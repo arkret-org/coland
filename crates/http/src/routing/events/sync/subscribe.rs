@@ -203,7 +203,7 @@ pub(super) async fn account_response(
         SyncCursor::default()
     };
     if body.after.is_some()
-        && (session.agent_session().is_none() || current_details::agent_sidecar_selection(&body))
+        && (session.agent_session().is_none() || current_details::sidecar_selection(&body))
     {
         let actor = match crate::routing::identity::session_actor::session_actor_from_credential(
             &state, &session,
@@ -419,6 +419,11 @@ pub(super) async fn account_response(
             yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
             return;
         }
+        let _views=crate::state::activate_project_views(&state,&session,body.filter.iter().flat_map(|filter|{
+            filter.realm_ids.iter().flatten().cloned().chain(filter.stream_refs.iter().flatten().filter_map(|stream|match stream{
+                arkret_wire::StreamRef::Realm{realm_id}=>Some(realm_id.clone()),_=>None
+            }))
+        }));
         if initial_has_delta {
             let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &response,publication.as_ref())).await {
                 Ok(guard) => guard,
@@ -709,7 +714,7 @@ pub(crate) fn account_checkpoint_frame(
     cursor: Option<String>,
 ) -> arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
     arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
-        realm_list: None,
+        sidecar_windows:None,sidecar_admissions:None,realm_list: None,
         realm_list_changes: None,
         realm_invalidations: None,
         baseline: None,
@@ -731,7 +736,7 @@ pub(crate) fn account_catchup_complete_frame(
     cursor: Option<String>,
 ) -> arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
     arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
-        realm_list: None,
+        sidecar_windows:None,sidecar_admissions:None,realm_list: None,
         realm_list_changes: None,
         realm_invalidations: None,
         baseline: None,
@@ -1069,6 +1074,8 @@ fn account_reconnect_control_frame(
         _ => (arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrameKind::ResyncRequired, None),
     };
     arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
+        sidecar_windows: None,
+        sidecar_admissions: None,
         kind,
         cursor,
         baseline: None,

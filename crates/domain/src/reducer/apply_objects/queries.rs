@@ -296,12 +296,6 @@ impl ProjectionState {
             == Some("direct_conversation")
     }
 
-    /// True once an accepted `ak.realm.destroy` has written the facet.
-    pub fn realm_is_destroyed(&self, realm_id: &str) -> bool {
-        self.realm_facet_value(realm_id, facet::REALM_DESTROY)
-            .is_some()
-    }
-
     /// True once an accepted `ak.realm.tombstone` has written the facet.
     pub fn realm_is_tombstoned(&self, realm_id: &str) -> bool {
         self.realm_facet_value(realm_id, facet::REALM_TOMBSTONE)
@@ -322,7 +316,7 @@ impl ProjectionState {
         // Fall back to facet presence so a Station that hydrated the
         // projection without rebuilding `realm_states` still sees terminal
         // state.
-        self.realm_is_tombstoned(realm_id) || self.realm_is_destroyed(realm_id)
+        self.realm_is_tombstoned(realm_id)
     }
 
     /// A gate facet blocks unless it is absent or explicitly `false`. Any
@@ -378,6 +372,10 @@ impl ProjectionState {
         &self,
         operation: &Operation,
     ) -> Result<Option<DeferredParentMembershipAdmission>, &'static str> {
+        let operation_realm = operation
+            .require_realm_id()
+            .map_err(|_| "realm_scope_required")?;
+
         let Some(arkret_wire::EventKind::MemberState) =
             crate::kinds::canonical_kind_for_operation(operation)
         else {
@@ -390,13 +388,13 @@ impl ProjectionState {
         if payload.membership
             != arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join
             || self
-                .member(operation.realm_id.as_str(), &payload.member_id.to_string())
+                .member(operation_realm.as_str(), &payload.member_id.to_string())
                 .is_some_and(|membership| membership.state == "join")
         {
             self.check_membership_join_admission(operation)?;
             return Ok(None);
         }
-        let Some(join_policy) = self.realm_join_policy_value(operation.realm_id.as_str()) else {
+        let Some(join_policy) = self.realm_join_policy_value(operation_realm.as_str()) else {
             self.check_membership_join_admission(operation)?;
             return Ok(None);
         };
@@ -435,6 +433,10 @@ impl ProjectionState {
         operation: &Operation,
         parent_membership_allows: bool,
     ) -> Result<(), &'static str> {
+        let operation_realm = operation
+            .require_realm_id()
+            .map_err(|_| "realm_scope_required")?;
+
         let kind = crate::kinds::canonical_kind_for_operation(operation);
         let (member, hard_gates_only) = match &kind {
             Some(arkret_wire::EventKind::MemberState) => {
@@ -461,7 +463,7 @@ impl ProjectionState {
                 arkret_wire::EventKind::InviteAccept
                 | arkret_wire::EventKind::RealmInviteLinkAccept,
             ) => {
-                let realm = operation.realm_id.as_str();
+                let realm = operation_realm.as_str();
                 let restricted = self.realm_default_join_rule(realm) == "knock_restricted";
                 let actor = operation.context.sender.to_string();
                 let membership = self
@@ -482,7 +484,7 @@ impl ProjectionState {
         };
         if kind == Some(arkret_wire::EventKind::MemberState)
             && self
-                .member(operation.realm_id.as_str(), member)
+                .member(operation_realm.as_str(), member)
                 .is_some_and(|membership| membership.state == "join")
         {
             // `join -> join` updates an existing member; it is not a new Realm
@@ -490,7 +492,7 @@ impl ProjectionState {
             return Ok(());
         }
         self.check_join_request_gates_with_parent_verdict(
-            operation.realm_id.as_str(),
+            operation_realm.as_str(),
             member,
             hard_gates_only,
             kind == Some(arkret_wire::EventKind::MemberState)

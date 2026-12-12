@@ -209,7 +209,10 @@ async fn recovery_proofs(
             None => authority.insert(
                 crate::routing::realm_join::resolve_verified_authority_of_service(
                     state,
-                    &request.realm_id,
+                    request
+                        .effective_scope
+                        .require_realm_id()
+                        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
                     governor,
                 )
                 .await
@@ -294,7 +297,12 @@ async fn recheck_self_cut(
     }
     if state
         .authority_commits()
-        .current_authority(&member.realm_id)
+        .current_authority(
+            member
+                .effective_scope
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
+        )
         .await
         .map_err(internal_read_error)?
         .as_ref()
@@ -334,7 +342,6 @@ pub(super) async fn resolve_self_mls_roster_authority(
             || member_request.caller_actor_id != device.authority.actor_id.clone()
             || device.authority.governance_service_id != state.service_core_id()
             || member_request.effective_scope != device.metadata.effective_scope
-            || member_request.effective_scope.realm_id() != &member_request.realm_id
         {
             return Err(not_found());
         }
@@ -342,7 +349,7 @@ pub(super) async fn resolve_self_mls_roster_authority(
             state,
             device,
             coland_storage::AccountContentDeliveryInput {
-                realms: vec![member_request.realm_id.clone()],
+                realms:member_request.effective_scope.realm_id().cloned().into_iter().collect(),
                 mls_roster_reads: vec![member_request.clone()],
                 ..Default::default()
             },
@@ -427,7 +434,7 @@ async fn member_page(
     }
     let authority = state
         .authority_commits()
-        .current_authority(&request.realm_id)
+        .current_authority(request.effective_scope.realm_id().ok_or_else(not_found)?)
         .await
         .map_err(internal_read_error)?
         .ok_or_else(not_found)?;
@@ -457,7 +464,7 @@ async fn member_page(
     }
     crate::routing::realm_join::resolve_verified_authority_of_service(
         state,
-        &request.realm_id,
+        request.effective_scope.realm_id().ok_or_else(not_found)?,
         &authority.service_id,
     )
     .await
@@ -574,7 +581,7 @@ pub(super) async fn reservation_roster(
     reservation: &arkret_wire::MlsJoinReservation,
 ) -> Result<Option<coland_storage::JoinReservationRoster>, AppError> {
     use arkret_models_crypto::MlsEndpointIdentity;
-    use arkret_wire::MlsWelcomeRecipientEndpoint;
+    use arkret_wire::EndpointId;
     let authority = state
         .authority_commits()
         .current_authority(&reservation.realm_id)
@@ -599,7 +606,8 @@ pub(super) async fn reservation_roster(
         return Err(unavailable());
     }
     let selector = MlsMemberRosterAuthorityReadRequestBody {
-        realm_id: reservation.realm_id.clone(),
+        installation_nonce: None,
+        full_manifest_digest: None,
         effective_scope: reservation.effective_scope.clone(),
         mls_group_id: reservation.mls_group_id.clone(),
         target_commit_event_ref: cut.current_mls_commit_event_ref.clone(),
@@ -666,7 +674,7 @@ pub(super) async fn reservation_roster(
                             principal_id,
                             device_id,
                         },
-                        MlsWelcomeRecipientEndpoint::Device {
+                        EndpointId::Device {
                             device_id: selected,
                         },
                     ) => {
@@ -683,7 +691,7 @@ pub(super) async fn reservation_roster(
                             agent_key_authorize_event_id,
                             ..
                         },
-                        MlsWelcomeRecipientEndpoint::AgentRuntime {
+                        EndpointId::AgentRuntime {
                             verification_method: selected,
                         },
                     ) => {
@@ -728,7 +736,8 @@ pub(super) async fn leaf_creation_history(
         return Ok(None);
     }
     let selector = MlsMemberRosterAuthorityReadRequestBody {
-        realm_id: grant.effective_scope.realm_id().clone(),
+        installation_nonce: None,
+        full_manifest_digest: None,
         effective_scope: grant.effective_scope.clone(),
         mls_group_id: grant.mls_group_id.clone(),
         target_commit_event_ref: cut.current_mls_commit_event_ref.clone(),

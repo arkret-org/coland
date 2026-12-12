@@ -275,7 +275,14 @@ pub(crate) async fn validate_event_proofs(
                         typed_identity_anchor_event
                             .as_ref()
                             .expect("candidate payload came from a typed Event")
-                            .realm_id
+                            .require_realm_id()
+                            .map_err(|_| {
+                                event_validation_error(
+                                    StatusCode::UNPROCESSABLE_ENTITY,
+                                    "schema_violation",
+                                    "device Event requires a PCR scope",
+                                )
+                            })?
                             .as_str(),
                     )
                     .cloned()

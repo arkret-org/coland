@@ -30,6 +30,12 @@ impl ProjectionState {
     /// passed the JSON schema; parsing the SDK's closed type here retains the
     /// semantic `policy_id == document id` check at the write boundary.
     pub(crate) fn apply_policy_set(&mut self, operation: &Operation) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let payload = match operation.typed_payload::<arkret_wire::event_spec::PolicySet>() {
             Ok(payload) if payload.validate().is_ok() => payload,
             _ => {
@@ -39,7 +45,7 @@ impl ProjectionState {
             }
         };
         let policy_id = payload.policy_id.to_string();
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         let Some(value) = operation.payload.get("value").cloned() else {
             return ProjectionEffect::Rejected {
                 reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
@@ -57,6 +63,12 @@ impl ProjectionState {
     /// to exist in this exact Realm. The Realm-local branch binds its opaque
     /// name to `(action, policy_scope)` on first write and cannot later move it.
     pub(crate) fn apply_policy_action(&mut self, operation: &Operation) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let payload = match operation.typed_payload::<arkret_wire::event_spec::PolicyAction>() {
             Ok(payload) => payload,
             Err(_) => {
@@ -70,7 +82,7 @@ impl ProjectionState {
                 reason: reason.to_owned(),
             };
         }
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         let Some(value) = operation.payload.get("value").cloned() else {
             return ProjectionEffect::Rejected {
                 reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),

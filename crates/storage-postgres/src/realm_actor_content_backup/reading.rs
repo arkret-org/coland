@@ -396,7 +396,7 @@ async fn qualified_inventory_in_connection(
 /// Backup.native_source retain their independent source verifier.
 fn inventory_original_commits(
     manifest: &arkret_models_integration::RealmActorArchiveInventoryManifest,
-) -> PersistenceResult<Vec<arkret_wire::RealmCommit>> {
+) -> PersistenceResult<Vec<arkret_wire::StreamCommit>> {
     use arkret_models_integration::RealmActorArchiveInventoryEntry;
     let mut commits = std::collections::BTreeMap::new();
     for entry in &manifest.entries {
@@ -434,7 +434,7 @@ fn inventory_original_commits(
 pub(crate) async fn native_inventory_commits(
     pool: &PgPool,
     reader: &RealmActorBackupManagerReader,
-) -> PersistenceResult<Vec<arkret_wire::RealmCommit>> {
+) -> PersistenceResult<Vec<arkret_wire::StreamCommit>> {
     let mut held = crate::account_content_delivery::DeliveryGuard::begin(pool).await?;
     let commits = {
         let conn = held.connection();

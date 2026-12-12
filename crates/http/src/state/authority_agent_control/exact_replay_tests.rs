@@ -4,7 +4,7 @@
 //! authentication itself is outside this selector's proof scope.
 use arkret_wire::{
     ActorId, AuthorityCommitStatus, AuthoritySubmitResponseBody, Did, DidUrl, Event,
-    EventAdmissionSubmission, EventKind, RealmCommit, ScopeRef,
+    EventAdmissionSubmission, EventKind, ScopeRef, StreamCommit,
 };
 use chrono::{DateTime, Duration, Utc};
 use coland_services::authority_commit::AuthorityProtocolPort;
@@ -23,8 +23,8 @@ use ed25519_dalek::SigningKey;
 
 use crate::state::AppState;
 
-fn seal(commit: &mut RealmCommit, method: &DidUrl) {
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+fn seal(commit: &mut StreamCommit, method: &DidUrl) {
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(
             &arkret_canonical::canonical::unsigned_value(commit, &["commit_id", "signature"])
                 .unwrap(),
@@ -33,7 +33,7 @@ fn seal(commit: &mut RealmCommit, method: &DidUrl) {
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         method.clone(),
         commit.committed_at,
         &SigningKey::from_bytes(&[83; 32]),
@@ -55,7 +55,7 @@ struct Fixture {
     agent_did: Did,
     delegation: String,
     genesis: Event,
-    originals: Vec<(Event, RealmCommit)>,
+    originals: Vec<(Event, StreamCommit)>,
 }
 impl Fixture {
     async fn new() -> Self {
@@ -204,9 +204,9 @@ impl Fixture {
             pcr.history.founding_device_signing_seed,
         );
         let provision=sign_event(arkret_wire::test_support::raw_event_for_actor_at(EventKind::AgentProvision.as_str(),
-            ScopeRef::Realm {realm_id:pcr.unit.transactions[0].event.realm_id.clone()},ActorId::account(controller.clone()),
+            ScopeRef::Realm {realm_id:pcr.unit.transactions[0].event.require_realm_id().expect("Realm fixture")},ActorId::account(controller.clone()),
             serde_json::json!({"schema":"ak.schema.agent_provision.v1","agent_id":agent.principal_id,"controller_principal_id":controller.principal_id,
-              "principal_control_realm_id":genesis.realm_id,"controller_authorization_ref":delegation,"agent_slug":"native-replay-agent",
+              "principal_control_realm_id":genesis.require_realm_id().unwrap(),"controller_authorization_ref":delegation,"agent_slug":"native-replay-agent",
               "accountability_scope":"agent_operator","requested_scope_digest":format!("sha256:{}","b".repeat(64)),"selector_visibility":"private",
               "created_at":arkret_canonical::format_timestamp_canonical(at)}),at).unwrap(),
             pcr.history.device_verification_method.clone(),pcr.history.founding_device_signing_seed);
@@ -325,7 +325,7 @@ impl Fixture {
         let mut event = arkret_wire::test_support::raw_event_for_actor_at(
             kind.as_str(),
             ScopeRef::Realm {
-                realm_id: self.genesis.realm_id.clone(),
+                realm_id: self.genesis.require_realm_id().unwrap().clone(),
             },
             ActorId::account(self.agent.clone()),
             payload,
@@ -522,7 +522,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     };
     let tail = &f.originals.last().unwrap().1;
     let current = store
-        .current_authority(&f.genesis.realm_id)
+        .current_authority(&f.genesis.require_realm_id().unwrap())
         .await
         .unwrap()
         .unwrap();
@@ -593,8 +593,8 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         "canonical_realms",
         "canonical_events",
         "realm_authorities",
-        "realm_commits",
-        "realm_commit_event_kinds",
+        "stream_commits",
+        "stream_commit_event_kinds",
         "realm_authority_handoffs",
         "pcr_private_handoff_imports",
         "realm_state_snapshots",
@@ -634,10 +634,10 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         tables.insert(table.into(), serde_json::json!([]));
     }
     tables["canonical_events"] = serde_json::json!([{"envelope":f.genesis}]);
-    let archive = serde_json::json!({"format":"postgres-native-v1","holder_account_id":f.agent,"realm_id":f.genesis.realm_id,"tables":tables});
+    let archive = serde_json::json!({"format":"postgres-native-v1","holder_account_id":f.agent,"realm_id":f.genesis.require_realm_id().unwrap(),"tables":tables});
     let bytes = arkret_canonical::canonical_json_bytes(&archive).unwrap();
     let manifest = PcrPrivateHandoffManifest {
-        realm_id: f.genesis.realm_id.clone(),
+        realm_id: f.genesis.require_realm_id().unwrap().clone(),
         holder_account_id: f.agent.clone(),
         governance_generation: 0,
         effective_stream_head: CommitStreamHead {
@@ -661,7 +661,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     assert!(error.to_string().contains("Agent PCR"), "{error}");
     assert_eq!(complete_database_digest(&target_pool).await, target_before);
     let material = store
-        .realm_state_snapshot_material(&f.genesis.realm_id)
+        .realm_state_snapshot_material(&f.genesis.require_realm_id().unwrap())
         .await
         .unwrap()
         .unwrap();
@@ -675,7 +675,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     .unwrap();
     let heads = material.visible_stream_heads.clone();
     let management = ManagementPrivateHandoffManifest {
-        realm_id: f.genesis.realm_id.clone(),
+        realm_id: f.genesis.require_realm_id().unwrap().clone(),
         governance_generation: 0,
         final_stream_heads_digest: Hash::new(arkret_canonical::canonical_sha256(&heads).unwrap())
             .unwrap(),
@@ -687,7 +687,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         mls_admission_floor_at: None,
         pcr_private_state_digest: Some(manifest.digest().unwrap()),
         handoff_id: RealmAuthorityHandoffId::from_digest([0x43; 32]),
-        realm_id: f.genesis.realm_id.clone(),
+        realm_id: f.genesis.require_realm_id().unwrap().clone(),
         from_generation: 0,
         to_generation: 1,
         from_service_id: f.agent.station_id.clone(),
@@ -739,7 +739,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     assert!(error.to_string().contains("Agent PCR"), "{error}");
     assert_eq!(
         store
-            .current_authority(&f.genesis.realm_id)
+            .current_authority(&f.genesis.require_realm_id().unwrap())
             .await
             .unwrap()
             .unwrap(),
@@ -777,7 +777,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         diesel::sql_query(
             "UPDATE realm_authorities SET service_id=$2,generation=$3,last_handoff_ref=CASE WHEN $3>0 THEN $4 ELSE NULL END WHERE realm_id=$1",
         )
-        .bind::<Text, _>(f.genesis.realm_id.as_str())
+        .bind::<Text, _>(f.genesis.require_realm_id().unwrap().as_str())
         .bind::<Text, _>(service)
         .bind::<BigInt, _>(generation)
         .bind::<Text, _>(RealmAuthorityHandoffId::from_digest([0xd4; 32]).as_str())
@@ -787,7 +787,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         drop(conn);
         let corrupted = complete_database_digest(&f.pool).await;
         let error = store
-            .current_authority(&f.genesis.realm_id)
+            .current_authority(&f.genesis.require_realm_id().unwrap())
             .await
             .unwrap_err();
         assert!(error.to_string().contains("Agent PCR"), "{error}");
@@ -811,7 +811,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         diesel::sql_query(
             "UPDATE realm_authorities SET service_id=$2,generation=0,last_handoff_ref=NULL WHERE realm_id=$1",
         )
-        .bind::<Text, _>(f.genesis.realm_id.as_str())
+        .bind::<Text, _>(f.genesis.require_realm_id().unwrap().as_str())
         .bind::<Text, _>(f.agent.station_id.as_str())
         .execute(&mut conn)
         .await
@@ -840,7 +840,7 @@ async fn accepted_agent_rejects_private_proxy_and_effect_publication_without_eff
         pool: f.pool.clone(),
     };
     let authority = store
-        .current_authority(&f.genesis.realm_id)
+        .current_authority(&f.genesis.require_realm_id().unwrap())
         .await
         .unwrap()
         .unwrap();
@@ -875,7 +875,7 @@ async fn accepted_agent_rejects_private_proxy_and_effect_publication_without_eff
     let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
     let publication = ConsentPrivateEffectsPublishRequestBody {
         holder_account_id: f.agent.clone(),
-        realm_id: f.genesis.realm_id.clone(),
+        realm_id: f.genesis.require_realm_id().unwrap().clone(),
         governance_generation: 0,
         nonce: arkret_canonical::base64url_encode([0xe9; 32]),
         effective_stream_head: head.clone(),
@@ -891,7 +891,7 @@ async fn accepted_agent_rejects_private_proxy_and_effect_publication_without_eff
         .validate_for_authority(
             &f.agent.station_id,
             &f.agent.station_id,
-            &f.genesis.realm_id,
+            &f.genesis.require_realm_id().unwrap(),
             &authority.service_id,
             0,
             at,

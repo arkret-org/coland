@@ -16,7 +16,7 @@ use arkret_models_identity::{
 };
 use arkret_wire::{
     AccountId, ActorId, AuthorityCommitStatus, AuthoritySubmitResponseBody, CommittedEventFullView,
-    DidCoreId, Event, EventAdmissionSubmission, RealmAuthorityBundle, RealmCommit, RealmId,
+    DidCoreId, Event, EventAdmissionSubmission, RealmAuthorityBundle, RealmId, StreamCommit,
 };
 use coland_storage::{CurrentRealmAuthority, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Bool, Jsonb, Nullable, Text, Timestamptz};
@@ -165,7 +165,7 @@ async fn intent(
 pub(crate) async fn fact_for_commit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<Option<OrganizationGenesisSignerFact>> {
     #[derive(diesel::QueryableByName)]
     struct Source {
@@ -176,7 +176,7 @@ pub(crate) async fn fact_for_commit_in_connection(
         #[diesel(sql_type=Jsonb)]
         fact: Value,
     }
-    let row = sql_query("SELECT f.original_submission_json AS original,f.terminal_outcome_json AS terminal,k.producer_source_fact AS fact FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk JOIN authority_forward_attempts f ON f.event_pk=e.pk JOIN agent_producer_signer_keys k ON k.commit_id=c.commit_id WHERE e.envelope=$1 AND e.state='committed' AND c.commit_json=$2 AND current_device_inventory_station()=(e.envelope#>>'{actor_id,account_id,station_id}') AND f.original_submission_json IS NOT NULL AND f.terminal_outcome_json IS NOT NULL AND f.peer_request_json IS NULL AND k.producer_source_fact IS NOT NULL")
+    let row = sql_query("SELECT f.original_submission_json AS original,f.terminal_outcome_json AS terminal,k.producer_source_fact AS fact FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk JOIN authority_forward_attempts f ON f.event_pk=e.pk JOIN agent_producer_signer_keys k ON k.commit_id=c.commit_id WHERE e.envelope=$1 AND e.state='committed' AND c.commit_json=$2 AND current_device_inventory_station()=(e.envelope#>>'{actor_id,account_id,station_id}') AND f.original_submission_json IS NOT NULL AND f.terminal_outcome_json IS NOT NULL AND f.peer_request_json IS NULL AND k.producer_source_fact IS NOT NULL")
         .bind::<Jsonb,_>(serde_json::to_value(event).map_err(invalid)?)
         .bind::<Jsonb,_>(serde_json::to_value(commit).map_err(invalid)?)
         .get_result::<Source>(conn).await.optional().map_err(crate::persistence_query_error)?;
@@ -254,7 +254,7 @@ pub(crate) async fn has_accepted_source_in_connection(
     }
     // Once H itself is current governor it must possess G's complete private
     // source. Hosting evidence never substitutes for that import obligation.
-    let original = sql_query("SELECT e.envelope AS event,c.commit_json AS commit FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk JOIN realm_authorities a ON a.realm_id=c.realm_id WHERE c.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' AND c.stream_position=0 AND a.service_id<>(e.envelope#>>'{actor_id,account_id,station_id}') AND current_device_inventory_station()=(e.envelope#>>'{actor_id,account_id,station_id}')")
+    let original = sql_query("SELECT e.envelope AS event,c.commit_json AS commit FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk JOIN realm_authorities a ON a.realm_id=c.realm_id WHERE c.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' AND c.stream_position=0 AND a.service_id<>(e.envelope#>>'{actor_id,account_id,station_id}') AND current_device_inventory_station()=(e.envelope#>>'{actor_id,account_id,station_id}')")
         .bind::<Text,_>(realm.as_str()).get_result::<Original>(&mut *conn).await.optional().map_err(crate::persistence_query_error)?;
     if let Some(original) = original {
         let event = serde_json::from_value(original.event).map_err(invalid)?;
@@ -388,16 +388,16 @@ impl PgAuthorityCommitStore {
             crate::pcr_private_authority::require_active_account_owner(conn, account).await?;
             #[derive(diesel::QueryableByName)]
             struct Origin { #[diesel(sql_type=Jsonb)] event: Value, #[diesel(sql_type=Jsonb)] commit: Value }
-            let row = sql_query("SELECT e.envelope AS event,c.commit_json AS commit FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.envelope->'actor_id'=$1 AND e.kind='ak.realm.create' AND e.state='committed' AND c.stream_position=0")
+            let row = sql_query("SELECT e.envelope AS event,c.commit_json AS commit FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->'actor_id'=$1 AND e.kind='ak.realm.create' AND e.state='committed' AND c.stream_position=0")
                 .bind::<Jsonb,_>(serde_json::to_value(ActorId::account(account.clone())).map_err(invalid)?)
                 .get_result::<Origin>(&mut *conn).await.optional()?.ok_or_else(|| invalid("accepted local Organization hosting original absent"))?;
             let event: Event = serde_json::from_value(row.event).map_err(invalid)?;
-            let commit: RealmCommit = serde_json::from_value(row.commit).map_err(invalid)?;
+            let commit: StreamCommit = serde_json::from_value(row.commit).map_err(invalid)?;
             fact_for_commit_in_connection(conn, &event, &commit).await?.ok_or_else(|| invalid("the local immutable accepted hosting intent/source is missing"))?;
-            let (current, _) = crate::principal_resolution_unit::current_in_connection(conn, Some(account), Some(&event.realm_id)).await?
+            let (current, _) = crate::principal_resolution_unit::current_in_connection(conn, Some(account), Some(&event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)).await?
                 .ok_or_else(|| invalid("accepted typed Organization current is missing"))?;
             if current.genesis_event != event { return Err(conflict("typed current belongs to another inception").into()); }
-            Ok(event.realm_id)
+            Ok(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)
         }).await.map_err(PgTransactionError::into_persistence)
     }
 
@@ -595,10 +595,10 @@ impl PgAuthorityCommitStore {
             let verified = arkret_identity::verify_realm_authority_bundle(bundle, &fresh, keys).map_err(invalid)?;
             verified.verify_commit(commit, keys).map_err(invalid)?;
             let (authority_ref, last_handoff_ref) = bundle.authority_transitions.last().map_or_else(
-                || (arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone()), None),
-                |transition| (arkret_wire::RealmCommitAuthorityRef::Handoff(transition.handoff.handoff_id.clone()), Some(transition.handoff.handoff_id.clone())),
+                || (arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone()), None),
+                |transition| (arkret_wire::StreamCommitAuthorityRef::Handoff(transition.handoff.handoff_id.clone()), Some(transition.handoff.handoff_id.clone())),
             );
-            let authority = CurrentRealmAuthority { realm_id: event.realm_id.clone(), generation: verified.current_generation(), service_id: verified.current_service_id().clone(), authority_ref, last_handoff_ref };
+            let authority = CurrentRealmAuthority { realm_id: event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?, generation: verified.current_generation(), service_id: verified.current_service_id().clone(), authority_ref, last_handoff_ref };
             crate::authority_commit::replica::record_remote_authority_in_connection(conn, &authority, hosting).await?;
             let key = crate::authority_commit::stream_key(&commit.stream_ref)?;
             crate::authority_commit::replica::store_replica_rows(conn, event, commit, &key, chrono::Utc::now()).await?;
@@ -618,7 +618,7 @@ impl PgAuthorityCommitStore {
             let resolution = event.as_realm_create().map_err(invalid)?.object.initial_resolution.clone().ok_or_else(|| invalid("initial resolution absent"))?;
             let projection = PrincipalResolutionProjection { did: resolution.did, method_history_head: resolution.method_history_head, version_id: resolution.version_id, resolution_event_ref: event.event_id.to_string(), updated_at: event.created_at };
             sql_query("WITH p AS (INSERT INTO principal_resolutions(principal_id,station_id,pcr_realm_id,genesis_event_id,current_event_id,projection,updated_at) VALUES($1,$2,$3,$4,$4,$5,$6) RETURNING principal_id,station_id) INSERT INTO principal_resolution_events(principal_id,station_id,event_id,previous_event_id,method_history_head,event_json,created_at) SELECT principal_id,station_id,$4,NULL,$7,$8,$6 FROM p")
-                .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str()).bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
+                .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str()).bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(event.event_id.as_str())
                 .bind::<Jsonb,_>(serde_json::to_value(&projection).map_err(invalid)?).bind::<Timestamptz,_>(projection.updated_at).bind::<Text,_>(&projection.method_history_head)
                 .bind::<Jsonb,_>(serde_json::to_value(event).map_err(invalid)?).execute(&mut *conn).await?;
             crate::principal_resolution_unit::initialize_in_connection(conn, account, event, commit, &projection).await?;

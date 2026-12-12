@@ -783,6 +783,6 @@ pub async fn native_control_source_footprint(
         value: serde_json::Value,
     }
     let mut conn = pool.get().await.expect("fixture PG connection");
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM realm_commits),'sources',(SELECT count(*) FROM agent_origin_control_sources),'histories',(SELECT count(*) FROM agent_origin_commit_histories),'staging',(SELECT count(*) FROM agent_origin_control_source_candidates),'facts',(SELECT count(*) FROM agent_producer_signer_keys),'outbox',(SELECT count(*) FROM event_federation_outbox),'roots',(SELECT count(*) FROM account_device_signer_evidence),'gates',(SELECT count(*) FROM agent_origin_gate_intents),'forward',(SELECT count(*) FROM agent_origin_forward_evidence)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM stream_commits),'sources',(SELECT count(*) FROM agent_origin_control_sources),'histories',(SELECT count(*) FROM agent_origin_commit_histories),'staging',(SELECT count(*) FROM agent_origin_control_source_candidates),'facts',(SELECT count(*) FROM agent_producer_signer_keys),'outbox',(SELECT count(*) FROM event_federation_outbox),'roots',(SELECT count(*) FROM account_device_signer_evidence),'gates',(SELECT count(*) FROM agent_origin_gate_intents),'forward',(SELECT count(*) FROM agent_origin_forward_evidence)) AS value")
         .get_result::<Counts>(&mut conn).await.expect("actual source footprint").value
 }

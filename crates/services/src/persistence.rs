@@ -564,7 +564,7 @@ impl PersistenceHandle {
     pub async fn forwarded_bound_account_device_signer_fact(
         &self,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         governance: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
@@ -761,7 +761,7 @@ impl PersistenceHandle {
     pub async fn agent_control_commit_id(
         &self,
         realm_id: &arkret_wire::RealmId,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommitId>> {
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommitId>> {
         self.persistence
             .actor_profiles()
             .agent_control_commit_id(realm_id)
@@ -821,7 +821,7 @@ impl PersistenceHandle {
     /// Read the authoritative Relation current-state rows used by exact CAS.
     ///
     /// The returned records include both the complete materialized Relation
-    /// and its accepting RealmCommit revision.  Keeping this behind the
+    /// and its accepting StreamCommit revision.  Keeping this behind the
     /// opaque application handle lets private read adapters observe the same
     /// durable truth as admission without exposing the storage registry.
     pub async fn relation_current_states(
@@ -1048,12 +1048,11 @@ impl PersistenceHandle {
         &self,
         account_id: &arkret_wire::AccountId,
         observations: &[coland_storage::AccountStatusAffectedServiceObservation],
-        max_services: usize,
     ) -> crate::ServiceResult<Vec<arkret_wire::DidCoreId>> {
         Ok(self
             .persistence
             .account_status_replicas()
-            .merge_affected_services(account_id, observations, max_services)
+            .merge_affected_services(account_id, observations)
             .await?)
     }
 
@@ -1247,7 +1246,7 @@ impl PersistenceHandle {
             .await
     }
 
-    pub async fn prepare_agent_sidecar_backup(
+    pub async fn prepare_sidecar_backup(
         &self,
         input: &coland_storage::AccountContentDeliveryInput,
         sidecar: &arkret_wire::SidecarId,
@@ -1257,7 +1256,7 @@ impl PersistenceHandle {
     )> {
         self.persistence
             .key_backups()
-            .prepare_agent_sidecar_backup(input, sidecar)
+            .prepare_sidecar_backup(input, sidecar)
             .await
     }
 
@@ -1306,7 +1305,7 @@ impl PersistenceHandle {
     pub async fn native_backup_inventory_commits(
         &self,
         reader: &coland_storage::RealmActorBackupManagerReader,
-    ) -> PersistenceResult<Vec<arkret_wire::RealmCommit>> {
+    ) -> PersistenceResult<Vec<arkret_wire::StreamCommit>> {
         self.persistence
             .key_backups()
             .native_inventory_commits(reader)

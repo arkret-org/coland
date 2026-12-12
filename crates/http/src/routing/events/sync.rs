@@ -180,7 +180,11 @@ pub(crate) async fn bind_agent_delivery_endpoint(
             ));
         }
         let guard = coland_storage::AgentEndpointGuard {
-            pcr_realm_id: current.stream_ref.realm_id().clone(),
+            pcr_realm_id: current
+                .stream_ref
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                .clone(),
             agent_id: agent_id.clone(),
             authorization_ref: current,
             verification_method: verification_method.clone(),
@@ -390,7 +394,11 @@ pub(crate) async fn native_message_reply_preparation_guard(
         return Err(denied());
     }
     let endpoint = coland_storage::AgentEndpointGuard {
-        pcr_realm_id: current.stream_ref.realm_id().clone(),
+        pcr_realm_id: current
+            .stream_ref
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            .clone(),
         agent_id: agent_id.clone(),
         authorization_ref: current,
         verification_method: verification_method.clone(),
@@ -440,70 +448,50 @@ async fn account_frame_delivery_guard(
     frame: &arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
     publication: Option<&coland_storage::OwnerSidecarWindowPublication>,
 ) -> Result<Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>, crate::error::AppError> {
-    let input = if publication.is_some() {
-        coland_storage::AccountContentDeliveryInput::account_frame(frame).map_err(|_| {
-            crate::error::AppError::capability_denied("invalid private history frame")
-        })?
-    } else {
-        account_frame_input(session, frame)?
-    };
-    if (session.human_device_id().is_some() || publication.is_some())
-        && let Some(realms) = &frame.realms
-        && let [realm] = input.realms.as_slice()
-        && let Some(detail) = realms.entries.get(realm.as_str())
-        && detail.streams.as_ref().is_some_and(|streams| {
-            streams.iter().any(|row| {
-                matches!(
-                    &row.stream_ref,
-                    arkret_wire::CommitStreamRef::Sidecar { .. }
-                )
-            })
-        })
-    {
+    if frame.sidecar_windows.is_some() || publication.is_some() {
+        let denied =
+            || crate::error::AppError::capability_denied("private window is no longer readable");
+        let [entry] = frame.sidecar_windows.as_deref().ok_or_else(denied)? else {
+            return Err(denied());
+        };
+        let frozen = publication.ok_or_else(denied)?;
+        if frame.realms.is_some()
+            || frame.to_device.is_some()
+            || frame.device_lists.is_some()
+            || frame.account_data.is_some()
+            || frame.notifications.is_some()
+            || frame.realm_list.is_some()
+            || frame.realm_list_changes.is_some()
+            || frame.baseline.is_some()
+            || frame.realm_invalidations.is_some()
+            || frame.sidecar_admissions.is_some()
+        {
+            return Err(denied());
+        }
         let actor =
             crate::routing::identity::session_actor::validated_session_actor(state, session)
                 .await?;
-        let account = actor.as_account_id().ok_or_else(|| {
-            crate::error::AppError::capability_denied("invalid history recipient")
-        })?;
-        if let Some(reader) =
-            crate::routing::events::pcr_history::owner_reader(state, session, account, realm)
-                .await?
-        {
-            if realms.entries.len() != 1
-                || frame.to_device.is_some()
-                || frame.device_lists.is_some()
-                || frame.account_data.is_some()
-                || frame.notifications.is_some()
-                || frame.realm_list.is_some()
-                || frame.realm_list_changes.is_some()
-                || frame.baseline.is_some()
-                || frame.realm_invalidations.is_some()
-            {
-                return Err(crate::error::AppError::capability_denied(
-                    "private window contains other channels",
-                ));
-            }
-            let frozen = publication.ok_or_else(|| {
-                crate::error::AppError::capability_denied("private window freeze is unavailable")
-            })?;
-            return state
-                .authority_commits()
-                .guard_owner_sidecar_frame(frozen, &reader, realm, &state.service_core_id(), detail)
-                .await
-                .map(Some)
-                .map_err(|_| {
-                    crate::error::AppError::capability_denied(
-                        "private window is no longer readable",
-                    )
-                });
-        }
+        let account = actor.as_account_id().ok_or_else(denied)?;
+        let Some((reader, pcr)) =
+            crate::routing::events::pcr_history::private_reader(state, session, account).await?
+        else {
+            return Err(denied());
+        };
+        let detail = arkret_models_collaboration::sync_frames::account_subscribe::RealmSyncEntry {
+            streams: Some(vec![entry.window.clone()]),
+            committed_events: Some(entry.committed_events.clone()),
+            event_states: entry.event_states.clone(),
+            window_snapshot_cursor: Some(frozen.cursor.clone()),
+            ..Default::default()
+        };
+        return state
+            .authority_commits()
+            .guard_owner_sidecar_frame(frozen, &reader, &pcr, &state.service_core_id(), &detail)
+            .await
+            .map(Some)
+            .map_err(|_| denied());
     }
-    if publication.is_some() {
-        return Err(crate::error::AppError::capability_denied(
-            "private window recipient is no longer active",
-        ));
-    }
+    let input = account_frame_input(session, frame)?;
     content_delivery_guard(state, session, &input).await
 }
 

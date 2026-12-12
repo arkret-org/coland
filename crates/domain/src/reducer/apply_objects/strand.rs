@@ -98,7 +98,11 @@ impl ProjectionState {
                 Some(stage)
             }
         };
-        let realm_id = projection_object_realm_id(object, operation);
+        let Some(realm_id) = projection_object_realm_id(object, operation) else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".into(),
+            };
+        };
         let created_by = object
             .get("created_by")
             .and_then(|v| v.as_str())
@@ -313,6 +317,12 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let Some(strand_id) = operation
             .payload
             .get("strand_id")
@@ -350,7 +360,7 @@ impl ProjectionState {
         if let Some((board_space_id, list_space_id, rank)) = position {
             self.store_strand_position_relation(
                 &strand_id,
-                operation.realm_id.as_ref(),
+                operation_realm.as_ref(),
                 &board_space_id,
                 &list_space_id,
                 rank.as_deref(),

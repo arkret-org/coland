@@ -491,8 +491,16 @@ pub(crate) async fn qualified_agent_scope_binding_at(
         .map_err(|error| schema_error(error.to_string()))?;
     if genesis.event != resolution.genesis_event
         || genesis.commit.event_ref != genesis.event.event_id
-        || genesis.commit.realm_id != realm
-        || genesis.event.realm_id != realm
+        || *genesis
+            .commit
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            != realm
+        || genesis
+            .event
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            != realm
         || genesis.commit.stream_position != 0
         || genesis.commit.committed_at > accepted_at
         || genesis.event.actor_id != actor
@@ -567,7 +575,14 @@ pub(crate) async fn qualified_agent_scope_binding_at(
         .map_err(|error| schema_error(error.to_string()))?;
     if provision.event.event_id != provision_id
         || provision.commit.event_ref != provision_id
-        || provision.commit.realm_id != provision.event.realm_id
+        || *provision
+            .commit
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            != provision
+                .event
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
         || provision.commit.committed_at > genesis.commit.committed_at
         || provision.event.actor_id != ActorId::account(controller.clone())
         || payload.agent_id != account.principal_id
@@ -737,7 +752,11 @@ fn validate_agent_pcr_genesis_effect(
 ) -> Result<(), AppError> {
     let event = serde_json::from_value::<arkret_wire::Event>(Value::Object(envelope.clone()))
         .map_err(|error| schema_error(format!("Agent PCR genesis Event is invalid: {error}")))?;
-    if &event.realm_id != realm_id {
+    if &event
+        .require_realm_id()
+        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+        != realm_id
+    {
         return Err(schema_error(
             "Agent PCR genesis Realm differs from its account binding",
         ));
@@ -989,7 +1008,12 @@ mod tests {
         let mut record = super::AgentPrincipalRecord::new(
             fixture.agent.principal_id.to_string(),
             local.principal_id.to_string(),
-            fixture.genesis.event.realm_id.to_string(),
+            fixture
+                .genesis
+                .event
+                .require_realm_id()
+                .expect("Realm fixture")
+                .to_string(),
             serde_json::from_value(
                 fixture.provision.event.payload["controller_authorization_ref"].clone(),
             )
@@ -1037,7 +1061,7 @@ mod tests {
             super::agent_record_for_controller_account_pcr(
                 &state,
                 &local,
-                fixture.genesis.event.realm_id.as_str()
+                fixture.genesis.event.require_realm_id().unwrap().as_str()
             )
             .await
             .unwrap()
@@ -1047,7 +1071,7 @@ mod tests {
             super::agent_record_for_controller_account_pcr(
                 &state,
                 &foreign,
-                fixture.genesis.event.realm_id.as_str()
+                fixture.genesis.event.require_realm_id().unwrap().as_str()
             )
             .await
             .unwrap()
@@ -1241,7 +1265,7 @@ mod tests {
         event
             .refresh_content_bound_identity_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
             .unwrap();
-        let realm_id = event.realm_id.clone();
+        let realm_id = event.require_realm_id().expect("Realm fixture");
         let envelope = serde_json::to_value(&event).unwrap();
         validate_agent_pcr_genesis_effect(envelope.as_object().unwrap(), &realm_id)
             .expect("canonical Agent PCR create has its event-derived Realm ID");

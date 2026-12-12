@@ -31,7 +31,13 @@ pub(super) fn validate_reaction_scope_policy(
         // Target not yet observed — reducer keeps the reaction pending.
         return Ok(());
     };
-    if realm_ids_match(operation.realm_id.as_str(), &target_realm) {
+    if realm_ids_match(
+        operation
+            .require_realm_id()
+            .map_err(|_| "realm_required")?
+            .as_str(),
+        &target_realm,
+    ) {
         Ok(())
     } else {
         Err("reaction_outside_scope")
@@ -72,7 +78,8 @@ pub(super) async fn validate_applet_registration_authz(
         return Ok(());
     }
     let actor = &operation.context.sender;
-    let realm_id = operation.realm_id.as_str();
+    let operation_realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
+    let realm_id = operation_realm_id.as_str();
     if crate::authz::actor_may(
         state,
         realm_id,
@@ -108,7 +115,10 @@ pub(in crate::routing::events::operations) fn validate_principal_control_realm_b
     let snapshot = state.projections().snapshot();
     if operation.context.sender.as_account_id().is_some()
         && snapshot.realm_is_principal_control_for_actor(
-            operation.realm_id.as_str(),
+            operation
+                .require_realm_id()
+                .map_err(|_| "realm_required")?
+                .as_str(),
             &operation.context.sender.to_string(),
         )
     {
@@ -157,7 +167,13 @@ pub(in crate::routing::events::operations) async fn validate_agent_control_realm
     };
     let agent_id = agent_actor.signing_principal_id().as_str();
     let expected = &record.principal_control_realm_id;
-    if !realm_ids_match(operation.realm_id.as_str(), expected) {
+    if !realm_ids_match(
+        operation
+            .require_realm_id()
+            .map_err(|_| "realm_required")?
+            .as_str(),
+        expected,
+    ) {
         return Err("principal_control_realm_mismatch");
     }
     if kind == arkret_wire::EventKind::RealmCreate.as_str() {

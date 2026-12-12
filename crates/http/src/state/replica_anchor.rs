@@ -23,8 +23,8 @@ use arkret_models_collaboration::governance::realm_join_intake::{
     PeerRealmJoinBootstrapRequestBody, PeerRealmJoinBootstrapResponseBody,
 };
 use arkret_wire::{
-    CommitStreamHead, CommitStreamRef, CommittedEventView, DidCoreId, RealmCommit, RealmId,
-    RequestId, StreamScanDirection, StreamScanRequestBody,
+    CommitStreamHead, CommittedEventView, DidCoreId, RealmId, RequestId, StreamCommit, StreamRef,
+    StreamScanDirection, StreamScanRequestBody,
 };
 use coland_services::committed_receipt::{
     CommitContinuity, ReceivedProducer, verify_committed_event_receipt_with_source,
@@ -66,14 +66,19 @@ async fn verify_native_genesis_producer(
     // may supply authorization. Current keys and projections are not sources.
     let resolution = state
         .authority_commits()
-        .historical_producer_signer_key(&event.realm_id, &selector)
+        .historical_producer_signer_key(
+            &event.require_realm_id().map_err(|e| e.to_string())?,
+            &selector,
+        )
         .await
         .map_err(temporary)?
         .ok_or(unavailable)?;
     if resolution.selector() != &selector {
         return Err(unavailable.to_owned());
     }
-    resolution.validate(&event.realm_id).map_err(temporary)?;
+    resolution
+        .validate(&event.require_realm_id().map_err(|e| e.to_string())?)
+        .map_err(temporary)?;
     let SignerKeyResolution::HistoricalResolved { key, .. } = resolution else {
         return Err(unavailable.to_owned());
     };
@@ -88,7 +93,11 @@ async fn verify_native_genesis_producer(
             .map_err(temporary)?,
         &event.actor_id,
         &material,
-        event.realm_id.digest_suite_code().digest_suite(),
+        event
+            .require_realm_id()
+            .map_err(|e| e.to_string())?
+            .digest_suite_code()
+            .digest_suite(),
     )
     .map_err(temporary)
 }
@@ -109,13 +118,13 @@ type ConvergenceGate = tokio::sync::Mutex<()>;
 static REALM_CONVERGENCE: LazyLock<Mutex<BTreeMap<(String, String), Weak<ConvergenceGate>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-fn realm_convergence_gate(
-    state: &AppState,
-    stream: &CommitStreamRef,
-) -> Option<Arc<ConvergenceGate>> {
+fn realm_convergence_gate(state: &AppState, stream: &StreamRef) -> Option<Arc<ConvergenceGate>> {
     let mut gates = REALM_CONVERGENCE.lock().ok()?;
     gates.retain(|_, gate| gate.strong_count() > 0);
-    let key = (state.service_id().to_owned(), stream.realm_id().to_string());
+    let key = (
+        state.service_id().to_owned(),
+        stream.require_realm_id().ok()?.to_string(),
+    );
     if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
         return Some(gate);
     }
@@ -134,13 +143,13 @@ impl Drop for ConvergenceInFlight {
     }
 }
 
-pub(crate) fn spawn_converge_stream(state: &AppState, stream: CommitStreamRef) {
+pub(crate) fn spawn_converge_stream(state: &AppState, stream: StreamRef) {
     spawn_stream_convergence(state, stream, false);
 }
 
 fn try_acquire_stream_convergence(
     state: &AppState,
-    stream: &CommitStreamRef,
+    stream: &StreamRef,
 ) -> Option<ConvergenceInFlight> {
     let key = (
         state.service_id().to_owned(),
@@ -153,7 +162,7 @@ fn try_acquire_stream_convergence(
     Some(ConvergenceInFlight(key))
 }
 
-fn spawn_stream_convergence(state: &AppState, stream: CommitStreamRef, refresh_pending: bool) {
+fn spawn_stream_convergence(state: &AppState, stream: StreamRef, refresh_pending: bool) {
     let Some(in_flight) = try_acquire_stream_convergence(state, &stream) else {
         return;
     };
@@ -168,7 +177,7 @@ fn spawn_stream_convergence(state: &AppState, stream: CommitStreamRef, refresh_p
 
 /// Let live tests settle replication before measuring another delivery rail.
 #[cfg(test)]
-pub(super) async fn wait_for_converge_stream(state: &AppState, stream: &CommitStreamRef) {
+pub(super) async fn wait_for_converge_stream(state: &AppState, stream: &StreamRef) {
     let key = (
         state.service_id().to_owned(),
         arkret_canonical::canonical_json_string(stream).unwrap(),
@@ -185,6 +194,169 @@ pub(super) async fn wait_for_converge_stream(state: &AppState, stream: &CommitSt
     .expect("replica convergence must settle before the receipt-only snapshot");
 }
 
+// Only explicit project views register here. A private stream never changes
+// the station pair's timer, selection, retry or convergence schedule.
+type ViewKey = (DidCoreId, RealmId, arkret_wire::ActorId);
+static PROJECT_VIEWS: LazyLock<Mutex<BTreeMap<ViewKey, usize>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+pub(crate) struct ProjectViews(Vec<ViewKey>);
+impl Drop for ProjectViews {
+    fn drop(&mut self) {
+        let mut views = PROJECT_VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+        for key in self.0.drain(..) {
+            if let Some(count) = views.get_mut(&key) {
+                *count -= 1;
+                if *count == 0 {
+                    views.remove(&key);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn activate_project_views(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    projects: impl IntoIterator<Item = RealmId>,
+) -> ProjectViews {
+    let mut guard = ProjectViews(Vec::new());
+    if !state.config().federation_outbound_enabled {
+        return guard;
+    }
+    let Ok(actor) =
+        crate::routing::identity::session_actor::session_actor_from_credential(state, session)
+    else {
+        return guard;
+    };
+    let mut views = PROJECT_VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    for realm in projects.into_iter().collect::<BTreeSet<_>>() {
+        let key = (state.service_core_id(), realm, actor.clone());
+        *views.entry(key.clone()).or_default() += 1;
+        guard.0.push(key);
+    }
+    guard
+}
+
+async fn refresh_project_views(state: &AppState) {
+    let local = state.service_core_id();
+    let active = PROJECT_VIEWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .filter(|(station, ..)| station == &local)
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut batches = BTreeMap::<DidCoreId, BTreeSet<RealmId>>::new();
+    for (_, realm, actor) in active {
+        if let Ok(Some(governor)) = state
+            .authority_commits()
+            .project_head_destination(&realm, &actor)
+            .await
+            && governor != local
+        {
+            batches.entry(governor).or_default().insert(realm);
+        }
+    }
+    for (governor, realms) in batches {
+        // 128 leaves room for the maximum supported ID spelling in both
+        // the 16 KiB request and the 64 KiB signed response.
+        for ids in realms.into_iter().collect::<Vec<_>>().chunks(128) {
+            if state.is_draining() {
+                return;
+            }
+            if let Err(error) = refresh_project_batch(state, &governor, ids).await {
+                tracing::debug!(%error,"project head batch did not advance");
+            }
+        }
+    }
+}
+
+async fn refresh_project_batch(
+    state: &AppState,
+    governor: &DidCoreId,
+    ids: &[RealmId],
+) -> Result<(), String> {
+    use arkret_models_collaboration::authority_commit::{
+        ProjectHead, ProjectHeadBranch, ProjectHeadFreshness, ProjectHeadQuery,
+    };
+    let query = ProjectHeadQuery {
+        branch: ProjectHeadBranch::HeadFreshness,
+        request_nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 16]>()),
+        realm_ids: ids.to_vec(),
+    };
+    query.validate().map_err(temporary)?;
+    let start = std::time::Instant::now();
+    let body = post_peer(state, governor, SCAN_PATH, &query, 64 * 1024).await?;
+    let response: ProjectHeadFreshness = serde_json::from_slice(&body).map_err(temporary)?;
+    let local = state.service_core_id();
+    let now = crate::wire::now();
+    response
+        .validate_for_request(&query, governor, &local, now)
+        .map_err(temporary)?;
+    let method = &response.signature.verification_method;
+    let did = arkret_identity::verification_method_did(method.as_str()).map_err(temporary)?;
+    let doc = state.dids().resolve_did(&did).await.map_err(temporary)?;
+    arkret_identity::validate_verification_method_relationship(
+        &doc,
+        method,
+        &did,
+        arkret_identity::DidVerificationRelationship::AssertionMethod,
+    )
+    .map_err(temporary)?;
+    let value = doc
+        .verification_methods
+        .get(method.as_str())
+        .ok_or("missing current project signer")?;
+    let key = arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
+        value: value.clone(),
+    };
+    arkret_signatures::detached_object::verify_detached_object_signature(
+        &response.signature,
+        &response.unsigned_body(),
+        arkret_wire::DetachedSignatureContext::ProjectHeadFreshness,
+        &key,
+    )
+    .map_err(temporary)?;
+    // Charge the whole round trip against the remaining remote lease.
+    // A replay cannot extend it: the nonce exists only in this exchange.
+    let deadline = start + (response.expires_at - now).to_std().map_err(temporary)?;
+    if std::time::Instant::now() >= deadline {
+        return Err("project head lease expired in flight".into());
+    }
+    state
+        .authority_commits()
+        .observe_project_heads(governor, &response, deadline)
+        .await
+        .map_err(temporary)?;
+    for head in response.heads {
+        if let ProjectHead::Visible {
+            realm_id,
+            stream_position,
+            governance_generation,
+            ..
+        } = head
+        {
+            let stream = StreamRef::Realm {
+                realm_id: realm_id.clone(),
+            };
+            if let Ok(Some(authority)) =
+                state.authority_commits().current_authority(&realm_id).await
+                && &authority.service_id == governor
+                && authority.generation == governance_generation
+                && let Ok(Some(held)) = state
+                    .authority_commits()
+                    .held_stream_head_commit(&stream)
+                    .await
+                && held.stream_position < stream_position
+            {
+                spawn_stream_convergence(state, stream, false);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Retry every pending anchor periodically. Needs outbound federation.
 pub fn spawn_pending_anchor_sweeper(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
     if !state.config().federation_outbound_enabled {
@@ -195,11 +367,23 @@ pub fn spawn_pending_anchor_sweeper(state: AppState) -> Option<tokio::task::Join
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut drain = state.subscribe_connection_drain();
         let mut tasks = tokio::task::JoinSet::new();
+        let mut refresh = tokio::time::interval(std::time::Duration::from_secs(30));
+        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let budget = Arc::new(tokio::sync::Semaphore::new(1));
         loop {
             if state.is_draining() {
                 break;
             }
             tokio::select! {
+                _ = refresh.tick() => {
+                    if let Ok(permit)=budget.clone().try_acquire_owned(){
+                        let state=state.clone();
+                        tasks.spawn(async move{
+                            let _permit=permit;
+                            let _=tokio::time::timeout(std::time::Duration::from_secs(25),refresh_project_views(&state)).await;
+                        });
+                    }
+                }
                 _ = interval.tick() => {
                     if state.is_draining() {
                         break;
@@ -241,10 +425,10 @@ pub fn spawn_pending_anchor_sweeper(state: AppState) -> Option<tokio::task::Join
 
 async fn converge(
     state: &AppState,
-    stream: &CommitStreamRef,
+    stream: &StreamRef,
     refresh_pending: bool,
 ) -> Result<(), String> {
-    let realm_id = stream.realm_id();
+    let realm_id = stream.require_realm_id().map_err(|e| e.to_string())?;
     let commits = state.authority_commits();
     let Some(anchor) = commits
         .replica_anchor_for_stream(stream)
@@ -357,7 +541,7 @@ pub(crate) async fn refresh_account_snapshot(
         Ok(issued) => issued,
         Err(error) => {
             for head in &snapshot.visible_stream_heads {
-                if matches!(head.stream_ref, CommitStreamRef::Realm { .. })
+                if matches!(head.stream_ref, StreamRef::Realm { .. })
                     || !material.visible_stream_heads.contains(head)
                 {
                     spawn_converge_stream(state, head.stream_ref.clone());
@@ -383,16 +567,20 @@ pub(crate) async fn refresh_account_snapshot(
 /// that it covers the required original before using its authorization rows.
 pub(crate) async fn refresh_current_baseline(
     state: &AppState,
-    required: &arkret_wire::RealmCommit,
+    required: &arkret_wire::StreamCommit,
     reader: Option<&arkret_wire::AccountId>,
 ) -> Result<(), String> {
+    let required_realm_id = required
+        .require_realm_id()
+        .map_err(|e| e.to_string())?
+        .clone();
     let commits = state.authority_commits();
     let mut anchor = commits
         .replica_anchor_for_stream(&required.stream_ref)
         .await
         .map_err(temporary)?
         .ok_or("current baseline has no held reader anchor")?;
-    if anchor.realm_id != required.realm_id
+    if anchor.realm_id != required_realm_id
         || anchor.member_account_id.station_id != state.service_core_id()
     {
         return Err("baseline reader does not bind this hosted Realm".into());
@@ -414,14 +602,14 @@ pub(crate) async fn refresh_current_baseline(
     anchor.member_account_id = account;
     anchor.join_commit = join;
     let governance = commits
-        .current_authority(&required.realm_id)
+        .current_authority(&required_realm_id)
         .await
         .map_err(temporary)?
         .ok_or("Reaction baseline has no governing authority")?
         .service_id;
     let mut located = crate::routing::realm_join::resolve_verified_authority_of_service(
         state,
-        &required.realm_id,
+        &required_realm_id,
         &governance,
     )
     .await
@@ -492,7 +680,7 @@ async fn prepare_history_originals(
         if let Err(reason) =
             prepare_history_original(state, account, issued, material, &governor, head).await
         {
-            tracing::debug!(%reason, realm_id=%issued.realm_id, "history original not prepared; full recovery retained");
+            tracing::debug!(%reason, realm_id=?issued.realm_id, "history original not prepared; full recovery retained");
         }
     }
 }
@@ -505,7 +693,7 @@ async fn prepare_history_original(
     governor: &DidCoreId,
     head: &CommitStreamHead,
 ) -> Result<(), String> {
-    let realm_id = &issued.realm_id;
+    let realm_id = issued.realm_id.as_ref().ok_or("Realm snapshot required")?;
     let membership_commit_id = material
         .current_state_entries
         .iter()
@@ -613,7 +801,10 @@ fn complete_snapshot_tails<'a>(
                 .ok_or("the disclosed stream has no installed replica anchor")?;
             fill_to_head(
                 state,
-                &snapshot.realm_id,
+                snapshot
+                    .realm_id
+                    .as_ref()
+                    .ok_or("Realm snapshot required")?,
                 &governance,
                 &anchor,
                 located,
@@ -654,7 +845,7 @@ async fn verified_account_snapshot(
         .map_err(temporary)?
         .ok_or("the Account has no disclosed current cut")?;
     let actor = arkret_wire::ActorId::account(account.clone());
-    let realm_stream = CommitStreamRef::Realm {
+    let realm_stream = StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     let own_join = material.current_state_entries.iter().find(|row| matches!(row,
@@ -697,7 +888,9 @@ async fn verified_account_snapshot(
     .await?;
     let outcome: PeerRealmJoinBootstrapResponseBody =
         serde_json::from_slice(&body).map_err(temporary)?;
-    if outcome.request_id != request.request_id || outcome.snapshot.realm_id != *realm_id {
+    if outcome.request_id != request.request_id
+        || outcome.snapshot.realm_id != Some(realm_id.clone())
+    {
         return Err("bootstrap answer does not bind the Account Snapshot request".to_owned());
     }
     let nonce = crate::routing::realm_join::nonce_for_request(&request.request_id)
@@ -789,7 +982,11 @@ pub(crate) async fn account_continuation_recoverable(
             .await
             .map_err(temporary)?
             .ok_or("the required stream has no verified local prefix")?;
-        if required.stream_ref.realm_id() != realm_id
+        if required
+            .stream_ref
+            .require_realm_id()
+            .map_err(|e| e.to_string())?
+            != realm_id
             || remote.stream_position < required.stream_position
             || held.stream_position < floor.oldest_position
             || held.stream_position > remote.stream_position
@@ -826,7 +1023,6 @@ pub(crate) async fn account_continuation_recoverable(
             }
             pages_left -= 1;
             let request = StreamScanRequestBody {
-                realm_id: realm_id.clone(),
                 stream_ref: required.stream_ref.clone(),
                 direction: StreamScanDirection::After(Some(held.stream_position)),
                 limit: SCAN_PAGE_LIMIT,
@@ -1052,7 +1248,12 @@ pub(crate) async fn verify_foreign_project_history(
     };
     let denied = || crate::error::AppError::capability_denied("Agent history is unavailable");
     let request = PeerRealmJoinBootstrapRequestBody {
-        realm_id: query.scan.realm_id.clone(),
+        realm_id: query
+            .scan
+            .stream_ref
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            .clone(),
         request_id: RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
             .map_err(|_| unavailable())?,
         member_account_id: query.member_account_id.clone(),
@@ -1163,7 +1364,11 @@ pub(crate) async fn verify_foreign_project_history(
             let rechecked = state
                 .authority_commits()
                 .issued_realm_state_snapshot(
-                    &query.scan.realm_id,
+                    query
+                        .scan
+                        .stream_ref
+                        .require_realm_id()
+                        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
                     &query.member_account_id,
                     &original.snapshot_id,
                     &state.service_core_id(),
@@ -1242,7 +1447,11 @@ pub(crate) async fn read_foreign_project_page(
                     &served.authority,
                     &served.keys,
                     &state.service_core_id(),
-                    commit.realm_id.digest_suite_code().digest_suite(),
+                    commit
+                        .require_realm_id()
+                        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                        .digest_suite_code()
+                        .digest_suite(),
                     fact.as_ref(),
                 )
                 .await
@@ -1413,6 +1622,7 @@ async fn verify_snapshot(
     for row in &snapshot.current_state_entries {
         let arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::CallRoster { call_id },
+            source_stream_ref,
             value,
             ..
         } = row
@@ -1421,8 +1631,12 @@ async fn verify_snapshot(
         };
         let roster: arkret_models_collaboration::events_payloads::call::CallRosterCurrentValue =
             serde_json::from_value(value.clone()).map_err(temporary)?;
-        arkret_signatures::media::verify_call_roster_bindings(&snapshot.realm_id, call_id, &roster)
-            .map_err(temporary)?;
+        arkret_signatures::media::verify_call_roster_bindings(
+            &source_stream_ref.scope_ref(),
+            call_id,
+            &roster,
+        )
+        .map_err(temporary)?;
         for entry in &roster.entries {
             let arkret_models_collaboration::events_payloads::call::CallRosterDelta::Join {
                 participant,
@@ -1545,7 +1759,9 @@ async fn anchor_stream_with_forward_source(
     }
     let outcome: PeerRealmJoinBootstrapResponseBody =
         serde_json::from_slice(&body).map_err(temporary)?;
-    if outcome.request_id != request.request_id || outcome.snapshot.realm_id != *realm_id {
+    if outcome.request_id != request.request_id
+        || outcome.snapshot.realm_id != Some(realm_id.clone())
+    {
         return Err("bootstrap answer does not bind the request".to_owned());
     }
     let nonce = crate::routing::realm_join::nonce_for_request(&request.request_id)
@@ -1683,7 +1899,6 @@ async fn fill_to_head(
             }
         }
         let request = StreamScanRequestBody {
-            realm_id: realm_id.clone(),
             stream_ref: realm_stream.clone(),
             direction: StreamScanDirection::After(Some(held.stream_position)),
             limit: SCAN_PAGE_LIMIT,
@@ -1759,15 +1974,15 @@ pub(crate) async fn ensure_forwarded_target(
     state: &AppState,
     governance: &DidCoreId,
     event: &arkret_wire::Event,
-    expected: Option<&RealmCommit>,
+    expected: Option<&StreamCommit>,
     located: &mut LocatedRealmAuthority,
     session: &coland_services::identity::SessionIdentityState,
-) -> Result<Option<RealmCommit>, String> {
+) -> Result<Option<StreamCommit>, String> {
+    let event_realm_id = event.require_realm_id().map_err(|e| e.to_string())?;
     const MAX_PAGES: usize = 16;
     const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
-    let stream = CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
-        .map_err(temporary)?;
-    if located.authority.realm_id() != &event.realm_id
+    let stream = event.stream_ref().map_err(temporary)?;
+    if located.authority.realm_id() != &event_realm_id
         || located.authority.current_service_id() != governance
     {
         return Err("forward recovery names another governing authority".into());
@@ -1877,7 +2092,7 @@ pub(crate) async fn ensure_forwarded_target(
                 &state.service_core_id(),
                 state
                     .projections()
-                    .realm_digest_suite(event.realm_id.as_str()),
+                    .realm_digest_suite(event_realm_id.as_str()),
                 fact.as_ref(),
             )
             .await
@@ -1907,7 +2122,6 @@ pub(crate) async fn ensure_forwarded_target(
             return Err("forward recovery page budget exhausted".into());
         }
         let request = StreamScanRequestBody {
-            realm_id: event.realm_id.clone(),
             stream_ref: stream.clone(),
             direction: StreamScanDirection::After(Some(held.stream_position)),
             limit: SCAN_PAGE_LIMIT,
@@ -1923,7 +2137,7 @@ pub(crate) async fn ensure_forwarded_target(
         let page: arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody =
             serde_json::from_slice(&body).map_err(temporary)?;
         page.validate_for_request(&request).map_err(temporary)?;
-        verify_scanned_page(state, &event.realm_id, located, &held, &page).await?;
+        verify_scanned_page(state, &event_realm_id, located, &held, &page).await?;
         for item in &page.committed_events {
             validate_forward_scan_target(item, event, expected)?;
         }
@@ -1953,7 +2167,7 @@ pub(crate) async fn ensure_forwarded_target(
                     &state.service_core_id(),
                     state
                         .projections()
-                        .realm_digest_suite(event.realm_id.as_str()),
+                        .realm_digest_suite(event_realm_id.as_str()),
                     fact,
                 )
                 .await
@@ -1978,7 +2192,7 @@ pub(crate) async fn ensure_forwarded_target(
             require_forward_source(state, session, event, located).await?;
             store_scanned(
                 state,
-                &event.realm_id,
+                &event_realm_id,
                 anchored,
                 located,
                 &held,
@@ -2015,7 +2229,7 @@ async fn open_forwarded_join(
     state: &AppState,
     governance: &DidCoreId,
     event: &arkret_wire::Event,
-    expected: Option<&RealmCommit>,
+    expected: Option<&StreamCommit>,
     located: &mut LocatedRealmAuthority,
     session: &coland_services::identity::SessionIdentityState,
     prior: Option<ReplicaStreamAnchor>,
@@ -2023,6 +2237,7 @@ async fn open_forwarded_join(
     total_bytes: &mut usize,
     max_total_bytes: usize,
 ) -> Result<ReplicaStreamAnchor, String> {
+    let event_realm_id = event.require_realm_id().map_err(|e| e.to_string())?;
     let commit = expected.ok_or("forward recovery has no authorized replica anchor")?;
     // The same hosted opening-join classifier used by committed replication
     // is reused here. The accepted Realm join is checked by the
@@ -2079,7 +2294,7 @@ async fn open_forwarded_join(
             &state.service_core_id(),
             state
                 .projections()
-                .realm_digest_suite(event.realm_id.as_str()),
+                .realm_digest_suite(event_realm_id.as_str()),
             fact.as_ref(),
         )
         .await
@@ -2098,7 +2313,6 @@ async fn open_forwarded_join(
         let mut original = None;
         {
             let request = StreamScanRequestBody {
-                realm_id: event.realm_id.clone(),
                 stream_ref: commit.stream_ref.clone(),
                 direction: StreamScanDirection::Before(Some(
                     commit
@@ -2144,7 +2358,7 @@ async fn open_forwarded_join(
                         &state.service_core_id(),
                         state
                             .projections()
-                            .realm_digest_suite(event.realm_id.as_str()),
+                            .realm_digest_suite(event_realm_id.as_str()),
                         fact.as_ref(),
                     )
                     .await
@@ -2232,7 +2446,7 @@ async fn open_forwarded_join(
 pub(super) fn validate_forward_scan_target(
     item: &CommittedEventView,
     event: &arkret_wire::Event,
-    expected: Option<&RealmCommit>,
+    expected: Option<&StreamCommit>,
 ) -> Result<bool, String> {
     let commit = item.commit();
     if expected
@@ -2285,8 +2499,8 @@ async fn require_forward_authority(
 async fn require_forward_bound_result_visibility(
     state: &AppState,
     event: &arkret_wire::Event,
-    commit: &RealmCommit,
-    expected: Option<&RealmCommit>,
+    commit: &StreamCommit,
+    expected: Option<&StreamCommit>,
     session: &coland_services::identity::SessionIdentityState,
 ) -> Result<(), String> {
     super::authority_forward::validate_recovery_caller(state, session, event)
@@ -2348,16 +2562,19 @@ fn own_runtime_recovery_receipt(
             && &session.account_id.principal_id == agent_id
             && &binding.authorization_event_ref == agent_key_authorization_ref
             && matches!(&binding.replacement.endpoint,
-                arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { verification_method: method }
+                arkret_wire::EndpointId::AgentRuntime { verification_method: method }
                 if method == verification_method)
-            && event.producer_proof.as_ref().is_some_and(|proof| &proof.verification_method == verification_method)
+            && event
+                .producer_proof
+                .as_ref()
+                .is_some_and(|proof| &proof.verification_method == verification_method)
     })
 }
 
 async fn require_forward_visibility(
     state: &AppState,
     event: &arkret_wire::Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> Result<(), String> {
     let account = event
         .actor_id
@@ -2367,7 +2584,6 @@ async fn require_forward_visibility(
         return Err("forward recovery producer is not hosted here".into());
     }
     let request = StreamScanRequestBody {
-        realm_id: event.realm_id.clone(),
         stream_ref: commit.stream_ref.clone(),
         direction: StreamScanDirection::Before(Some(
             commit
@@ -2431,7 +2647,7 @@ async fn require_forward_visibility(
 
 fn scan_fact<'a>(
     page: &'a arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> Option<&'a arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact> {
     page.producer_signer_facts
         .iter()
@@ -2451,7 +2667,7 @@ fn verify_scanned_page<'a>(
     state: &'a AppState,
     realm_id: &'a RealmId,
     located: &'a mut LocatedRealmAuthority,
-    held: &'a RealmCommit,
+    held: &'a StreamCommit,
     page: &'a arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody,
 ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
@@ -2494,7 +2710,7 @@ async fn store_scanned(
     realm_id: &RealmId,
     anchored: &CommitStreamHead,
     located: &mut LocatedRealmAuthority,
-    held: &RealmCommit,
+    held: &StreamCommit,
     item: &CommittedEventView,
     evidence: ScannedItemEvidence<'_>,
 ) -> Result<(), String> {

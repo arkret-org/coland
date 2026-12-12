@@ -755,7 +755,7 @@ pub struct ActivateAgentRuntimeCommand {
     pub frozen_authorize_event: arkret_wire::Event,
     pub scope_custody_ref: Option<coland_storage::AgentScopeCustodyRef>,
     /// Authority-signed commit that admitted `frozen_authorize_event`. It is
-    /// the sole activation precondition: one `RealmCommit` carries exactly one
+    /// the sole activation precondition: one `StreamCommit` carries exactly one
     /// `event_ref`, so this names the Event and the commit that settled it.
     pub authorize_ref: arkret_wire::CommittedEventRef,
     pub status: AgentLifecycleState,
@@ -872,32 +872,32 @@ pub trait AgentPairingPort: Send + Sync {
 }
 
 pub use coland_storage::{
-    AgentSidecarContextRecord as AgentSidecarContextState, AgentSidecarRecord as AgentSidecarState,
+    SidecarContextRecord as SidecarContextState, SidecarRecord as SidecarState,
 };
 
 #[async_trait]
 pub trait SidecarPort: Send + Sync {
-    async fn ensure_sidecar(&self, sidecar: AgentSidecarState) -> ServiceResult<AgentSidecarState>;
-    async fn sidecar(&self, sidecar_id: &str) -> ServiceResult<Option<AgentSidecarState>>;
+    async fn ensure_sidecar(&self, sidecar: SidecarState) -> ServiceResult<SidecarState>;
+    async fn sidecar(&self, sidecar_id: &str) -> ServiceResult<Option<SidecarState>>;
     async fn sidecar_for_realm_controller(
         &self,
         realm_id: &str,
         controller_account_id: &arkret_wire::AccountId,
-    ) -> ServiceResult<Option<AgentSidecarState>>;
+    ) -> ServiceResult<Option<SidecarState>>;
     async fn sidecars_for_controller(
         &self,
         controller_account_id: &arkret_wire::AccountId,
         realm_id: Option<&str>,
-    ) -> ServiceResult<Vec<AgentSidecarState>>;
+    ) -> ServiceResult<Vec<SidecarState>>;
     async fn ensure_context(
         &self,
-        context: AgentSidecarContextState,
-    ) -> ServiceResult<AgentSidecarContextState>;
+        context: SidecarContextState,
+    ) -> ServiceResult<SidecarContextState>;
     async fn context(
         &self,
         sidecar_id: &str,
         digest: &str,
-    ) -> ServiceResult<Option<AgentSidecarContextState>>;
+    ) -> ServiceResult<Option<SidecarContextState>>;
 }
 
 #[derive(Clone)]
@@ -1150,7 +1150,7 @@ pub trait SecurityTransactionPort: Send + Sync {
     async fn commit_revoke_proposal(
         &self,
         write: RevokeProposalCommitWrite,
-    ) -> ServiceResult<arkret_wire::RealmCommit>;
+    ) -> ServiceResult<arkret_wire::StreamCommit>;
     async fn commit_revoke_command_terminal(
         &self,
         write: RevokeCommandTerminalWrite,
@@ -1338,7 +1338,7 @@ impl SecurityTransactionService {
     pub async fn commit_revoke_proposal(
         &self,
         write: RevokeProposalCommitWrite,
-    ) -> ServiceResult<arkret_wire::RealmCommit> {
+    ) -> ServiceResult<arkret_wire::StreamCommit> {
         self.transactions.commit_revoke_proposal(write).await
     }
 
@@ -2073,20 +2073,17 @@ impl AgentPairingService {
             .await
     }
 
-    pub async fn ensure_sidecar(
-        &self,
-        sidecar: AgentSidecarState,
-    ) -> ServiceResult<AgentSidecarState> {
+    pub async fn ensure_sidecar(&self, sidecar: SidecarState) -> ServiceResult<SidecarState> {
         self.sidecars.ensure_sidecar(sidecar).await
     }
-    pub async fn sidecar(&self, sidecar_id: &str) -> ServiceResult<Option<AgentSidecarState>> {
+    pub async fn sidecar(&self, sidecar_id: &str) -> ServiceResult<Option<SidecarState>> {
         self.sidecars.sidecar(sidecar_id).await
     }
     pub async fn sidecar_for_realm_controller(
         &self,
         realm_id: &str,
         controller_account_id: &arkret_wire::AccountId,
-    ) -> ServiceResult<Option<AgentSidecarState>> {
+    ) -> ServiceResult<Option<SidecarState>> {
         self.sidecars
             .sidecar_for_realm_controller(realm_id, controller_account_id)
             .await
@@ -2095,22 +2092,22 @@ impl AgentPairingService {
         &self,
         controller_account_id: &arkret_wire::AccountId,
         realm_id: Option<&str>,
-    ) -> ServiceResult<Vec<AgentSidecarState>> {
+    ) -> ServiceResult<Vec<SidecarState>> {
         self.sidecars
             .sidecars_for_controller(controller_account_id, realm_id)
             .await
     }
     pub async fn ensure_sidecar_context(
         &self,
-        context: AgentSidecarContextState,
-    ) -> ServiceResult<AgentSidecarContextState> {
+        context: SidecarContextState,
+    ) -> ServiceResult<SidecarContextState> {
         self.sidecars.ensure_context(context).await
     }
     pub async fn sidecar_context(
         &self,
         sidecar_id: &str,
         digest: &str,
-    ) -> ServiceResult<Option<AgentSidecarContextState>> {
+    ) -> ServiceResult<Option<SidecarContextState>> {
         self.sidecars.context(sidecar_id, digest).await
     }
 }

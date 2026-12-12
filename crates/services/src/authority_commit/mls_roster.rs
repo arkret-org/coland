@@ -317,6 +317,7 @@ fn roster_page(
         None
     };
     Ok(MlsRosterAuthorityReadResponseBody {
+        installation: None,
         manifest: manifest.clone(),
         page_index: u64::try_from(page_index)
             .map_err(|_| internal("MLS roster page index exceeds u64"))?,
@@ -403,7 +404,7 @@ fn sign_page(
     let mut manifest = MlsRosterAuthorityManifest {
         sidecar_backup_strategy: facts.sidecar_backup_strategy,
         governance_station_id: issuer.clone(),
-        realm_id: request.realm_id.clone(),
+
         effective_scope: request.effective_scope.clone(),
         mls_group_id: request.mls_group_id.clone(),
         genesis_event_ref: request.genesis_event_ref.clone(),
@@ -489,8 +490,7 @@ mod tests {
         ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
     };
     use arkret_wire::{
-        AccountId, BlobRef, Did, MlsWelcomeRecipientEndpoint, RealmId, ScopeRef,
-        project_did_to_core_id,
+        AccountId, BlobRef, Did, EndpointId, RealmId, ScopeRef, project_did_to_core_id,
     };
 
     use super::*;
@@ -560,7 +560,7 @@ mod tests {
         )
         .unwrap();
         let agent_method = DidUrl::new("did:web:member.example#runtime").unwrap();
-        let endpoint = MlsWelcomeRecipientEndpoint::AgentRuntime {
+        let endpoint = EndpointId::AgentRuntime {
             verification_method: agent_method.clone(),
         };
         let authorization = event(14);
@@ -581,8 +581,7 @@ mod tests {
             request_digest: Hash::new(arkret_canonical::sha256_digest(b"original request"))
                 .unwrap(),
             claim_id,
-            intended_realm_id: realm_id.clone(),
-            effective_scope: scope.clone(),
+            intended_scope: scope.clone(),
             mls_group_id: group,
             target_membership_commit_id: None,
             requester_actor_id: actor.clone(),
@@ -624,7 +623,7 @@ mod tests {
                         arkret_canonical::base64url_encode([5; 32]),
                     )
                     .unwrap(),
-                    endpoint: MlsWelcomeRecipientEndpoint::AgentRuntime {
+                    endpoint: EndpointId::AgentRuntime {
                         verification_method: agent_method,
                     },
                     authorization_event_ref: event(15),
@@ -701,7 +700,8 @@ mod tests {
             issuer.clone(),
         ));
         let mut request = MlsRosterAuthorityReadRequestBody {
-            realm_id,
+            installation_nonce: None,
+            full_manifest_digest: None,
             mls_group_id: scope.canonical_mls_group_id().unwrap(),
             effective_scope: scope,
             genesis_event_ref: genesis.clone(),
@@ -720,7 +720,7 @@ mod tests {
                     genesis_event_ref: genesis.clone(),
                     actor_id: actor.clone(),
                     leaf_signature_key_base64url: Base64UrlString::new("AQ".to_owned()).unwrap(),
-                    endpoint: MlsWelcomeRecipientEndpoint::AgentRuntime {
+                    endpoint: EndpointId::AgentRuntime {
                         verification_method: method.clone(),
                     },
                     authorization_event_ref: genesis.clone(),
@@ -795,8 +795,9 @@ mod tests {
         let issuer = attestation.issuer_station_id.clone();
         let method = DidUrl::new(attestation.signature.kid.as_str().to_owned()).unwrap();
         let mut request = MlsRosterAuthorityReadRequestBody {
-            realm_id: attestation.intended_realm_id.clone(),
-            effective_scope: attestation.effective_scope.clone(),
+            installation_nonce: None,
+            full_manifest_digest: None,
+            effective_scope: attestation.intended_scope.clone(),
             mls_group_id: attestation.mls_group_id.clone(),
             genesis_event_ref: genesis_event_ref.clone(),
             target_commit_event_ref: commit_event_ref.clone(),

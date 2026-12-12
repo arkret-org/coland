@@ -117,19 +117,25 @@ fn accepted_value(
 ) -> PersistenceResult<RealmOrganizationPayload> {
     let event: arkret_wire::Event =
         serde_json::from_value(row.envelope.clone()).map_err(corrupt)?;
-    let commit: arkret_wire::RealmCommit =
+    let commit: arkret_wire::StreamCommit =
         serde_json::from_value(row.commit_json.clone()).map_err(corrupt)?;
     if event.kind != arkret_wire::EventKind::RealmOrganization
-        || &event.realm_id != realm
+        || &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
         || event.scope_ref
             != (arkret_wire::ScopeRef::Realm {
                 realm_id: realm.clone(),
             })
         || commit.event_ref != event.event_id
-        || &commit.realm_id != realm
+        || commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
         || commit.commit_id.as_str() != row.current_commit_id
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
+            != (arkret_wire::StreamRef::Realm {
                 realm_id: realm.clone(),
             })
         || i64::try_from(commit.stream_position).map_err(corrupt)? != row.current_stream_position
@@ -165,7 +171,7 @@ async fn relationships(
     diesel::sql_query(
         "SELECT r.organization_id,r.relationship,r.value,r.organization_public_key,e.envelope,c.commit_json,r.current_stream_position,r.current_commit_id \
          FROM realm_organization_current_states r \
-         LEFT JOIN realm_commits c ON c.commit_id=r.current_commit_id AND c.realm_id=r.realm_id \
+         LEFT JOIN stream_commits c ON c.commit_id=r.current_commit_id AND c.realm_id=r.realm_id \
              AND c.stream_position=r.current_stream_position \
          LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
          WHERE r.realm_id=$1 ORDER BY r.organization_id,r.relationship FOR UPDATE OF r",
@@ -192,7 +198,7 @@ pub(crate) async fn accepted_relationships_in_connection(
         } else {
             RealmOrganizationLifecyclePhase::RevokedOrExpired
         };
-        let commit: arkret_wire::RealmCommit =
+        let commit: arkret_wire::StreamCommit =
             serde_json::from_value(row.commit_json).map_err(corrupt)?;
         result.push(RealmOrganizationRelationshipView {
             statement_id: value.statement_id,
@@ -205,7 +211,7 @@ pub(crate) async fn accepted_relationships_in_connection(
             expires_at: value.expires_at,
             supersedes_statement_id: value.supersedes_statement_id,
             revokes_statement_id: value.revokes_statement_id,
-            realm_commit_ref: value.realm_commit_ref,
+            stream_commit_ref: value.stream_commit_ref,
             issuer_role: value.authorization.issuer_role,
             delegation_ref: value
                 .authorization
@@ -221,7 +227,7 @@ pub(crate) async fn accepted_relationships_in_connection(
 pub(crate) async fn require_organization_join_gate_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     let join = match event.kind {
         arkret_wire::EventKind::InviteAccept | arkret_wire::EventKind::RealmInviteLinkAccept => {
@@ -241,7 +247,9 @@ pub(crate) async fn require_organization_join_gate_in_connection(
     }
     require_organization_moderation_authority_in_connection(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         Some(commit.stream_position),
         commit.committed_at,
     )
@@ -284,10 +292,13 @@ pub(crate) async fn require_organization_moderation_authority_in_connection(
 pub(crate) async fn commit_realm_organization_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     proof: Option<&RealmOrganizationProofCommit>,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::RealmOrganization {
         return Ok(());
     }
@@ -295,14 +306,17 @@ pub(crate) async fn commit_realm_organization_current_state_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
-            realm_id: event.realm_id.clone(),
+            realm_id: event_realm_id.clone(),
         })
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
         || commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
     {
         return Err(denied("organization statement source scope mismatch"));
     }
@@ -316,7 +330,7 @@ pub(crate) async fn commit_realm_organization_current_state_in_connection(
     }
     verify_proof(
         &value,
-        &event.realm_id,
+        &event_realm_id,
         commit.committed_at,
         &proof.public_key,
     )?;
@@ -331,15 +345,15 @@ pub(crate) async fn commit_realm_organization_current_state_in_connection(
         .ok_or_else(|| corrupt("relationship is not a string"))?;
     let previous: Option<RelationshipRow> = diesel::sql_query(
         "SELECT r.organization_id,r.relationship,r.value,r.organization_public_key,e.envelope,c.commit_json,r.current_stream_position,r.current_commit_id \
-         FROM realm_organization_current_states r LEFT JOIN realm_commits c ON c.commit_id=r.current_commit_id \
+         FROM realm_organization_current_states r LEFT JOIN stream_commits c ON c.commit_id=r.current_commit_id \
          AND c.realm_id=r.realm_id AND c.stream_position=r.current_stream_position \
          LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
          WHERE r.realm_id=$1 AND r.organization_id=$2 AND r.relationship=$3 FOR UPDATE OF r",
-    ).bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(value.organization_id.as_str())
+    ).bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(value.organization_id.as_str())
         .bind::<Text,_>(relationship).get_result(conn).await.optional().map_err(PersistenceError::database)?;
     let previous = previous
         .as_ref()
-        .map(|row| accepted_value(row, &event.realm_id, position))
+        .map(|row| accepted_value(row, &event_realm_id, position))
         .transpose()?;
     for reference in value
         .supersedes_statement_id
@@ -360,19 +374,19 @@ pub(crate) async fn commit_realm_organization_current_state_in_connection(
             "organization revocation has no accepted relationship",
         ));
     }
-    if let Some(reference) = &value.realm_commit_ref {
+    if let Some(reference) = &value.stream_commit_ref {
         #[derive(diesel::QueryableByName)]
         struct Covered {
             #[diesel(sql_type=BigInt)]
             stream_position: i64,
         }
-        let covered = diesel::sql_query("SELECT stream_position FROM realm_commits WHERE realm_id=$1 \
+        let covered = diesel::sql_query("SELECT stream_position FROM stream_commits WHERE realm_id=$1 \
             AND commit_id=$2 AND stream_ref->>'kind'='realm' AND stream_ref->>'realm_id'=$1 AND stream_position<$3")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(reference.as_str()).bind::<BigInt,_>(position)
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(reference.as_str()).bind::<BigInt,_>(position)
             .get_result::<Covered>(conn).await.optional().map_err(PersistenceError::database)?;
         if covered.is_none_or(|covered| covered.stream_position >= position) {
             return Err(denied(
-                "organization statement realm_commit_ref is not accepted on this source cut",
+                "organization statement stream_commit_ref is not accepted on this source cut",
             ));
         }
     }
@@ -382,7 +396,7 @@ pub(crate) async fn commit_realm_organization_current_state_in_connection(
         VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(realm_id,organization_id,relationship) DO UPDATE SET \
         value=EXCLUDED.value,current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position, \
         organization_public_key=EXCLUDED.organization_public_key,updated_at=EXCLUDED.updated_at")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(serialized["organization_id"].as_str().unwrap())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(serialized["organization_id"].as_str().unwrap())
         .bind::<Text,_>(relationship).bind::<Jsonb,_>(&serialized).bind::<Text,_>(commit.commit_id.as_str())
         .bind::<BigInt,_>(position).bind::<Binary,_>(proof.public_key.as_slice()).bind::<Timestamptz,_>(commit.committed_at)
         .execute(conn).await.map_err(PersistenceError::database)?;

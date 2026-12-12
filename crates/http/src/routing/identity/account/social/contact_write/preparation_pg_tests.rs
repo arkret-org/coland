@@ -192,8 +192,12 @@ async fn production_contact_prepare_concurrent_new_reservations_return_the_one_d
             .unwrap()
             .event()
             .scope_ref
-            .realm_id_opt(),
-        Some(&fixture.controller.history.events[0].realm_id)
+            .realm_id(),
+        Some(
+            &fixture.controller.history.events[0]
+                .require_realm_id()
+                .unwrap()
+        )
     );
     #[derive(diesel::QueryableByName)]
     struct Count {

@@ -51,7 +51,13 @@ pub(crate) async fn require_revoke_member_current_in_connection(
                 PersistenceError::SchemaViolation("Applet revoke member original is absent".into())
             })?;
         if original.event != *event
-            || request.effective_scope.realm_id() != &event.realm_id
+            || request
+                .effective_scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != &event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
             || row.record.pointer("/package/service_id")
                 != Some(&serde_json::json!(request.service_id))
         {
@@ -264,7 +270,11 @@ impl AppletStore for PgAppletStore {
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             crate::realm_authorization_cut::lock_realm_authorization_cut(
                 conn,
-                record.install.effective_scope.realm_id(),
+                record
+                    .install
+                    .effective_scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             )
             .await?;
             Ok(crate::applet_widget_tokens::issue(conn, &record).await?)
@@ -299,7 +309,10 @@ impl AppletStore for PgAppletStore {
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             crate::realm_authorization_cut::lock_realm_authorization_cut(
                 conn,
-                gate.install.effective_scope.realm_id(),
+                gate.install
+                    .effective_scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             )
             .await?;
             Ok(crate::applet_widget_tokens::check(conn, gate, at).await?)

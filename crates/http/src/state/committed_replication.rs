@@ -2,7 +2,7 @@
 //! (`federation.md` §3 and §4.1.1).
 //!
 //! Each item is judged in request order and stored or rejected on its own:
-//! the producer proof must be self-consistent, the source RealmCommit must
+//! the producer proof must be self-consistent, the source StreamCommit must
 //! verify under the Realm's current authority chain as served and verified
 //! from the authenticated source Station, and the Commit must directly follow
 //! the stream this Station holds. A human device of an Account this Station
@@ -23,7 +23,7 @@ use arkret_models_collaboration::authority_commit::{
 use arkret_models_collaboration::governance::membership_invite::{
     MembershipPayload, MembershipPayloadState,
 };
-use arkret_wire::{CommitStreamRef, ErrorCode, RealmId};
+use arkret_wire::{ErrorCode, RealmId, StreamRef};
 use coland_services::authority_commit::AuthenticatedPeerContext;
 use coland_services::committed_receipt::{
     CommitContinuity, verify_committed_event_receipt_with_source,
@@ -79,10 +79,10 @@ fn rejection_reason(error: ServiceError) -> ServiceResult<String> {
 pub(super) fn hosted_member_join(
     state: &AppState,
     event: &arkret_wire::Event,
-    source_commit: &arkret_wire::RealmCommit,
+    source_commit: &arkret_wire::StreamCommit,
 ) -> Option<arkret_wire::AccountId> {
     if source_commit.stream_ref
-        != arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, None).ok()?
+        != arkret_wire::StreamRef::from_scope(&event.scope_ref, None).ok()?
     {
         return None;
     }
@@ -94,6 +94,7 @@ pub(super) fn hosted_member_join_event(
     state: &AppState,
     event: &arkret_wire::Event,
 ) -> Option<arkret_wire::AccountId> {
+    let event_realm_id = event.require_realm_id().ok()?;
     let member = match event.kind {
         arkret_wire::EventKind::MemberState => {
             let payload = serde_json::to_value(&event.payload)
@@ -103,7 +104,7 @@ pub(super) fn hosted_member_join_event(
                 || payload
                     .realm_id
                     .as_ref()
-                    .is_some_and(|realm_id| realm_id != &event.realm_id)
+                    .is_some_and(|realm_id| realm_id != &event_realm_id)
             {
                 return None;
             }
@@ -200,14 +201,14 @@ async fn verified_replicated_welcomes(
 /// accepted replication. The native delivery gate still checks the local cut.
 async fn refresh_welcome_baseline(
     state: &AppState,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     welcomes: &[VerifiedMlsWelcome],
     authority: &LocatedRealmAuthority,
 ) {
     if !welcomes.iter().any(|welcome| {
         matches!(
             welcome.delivery.recipient_endpoint,
-            arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+            arkret_wire::EndpointId::AgentRuntime { .. }
         )
     }) || !matches!(
         arkret_wire::GenesisGovernance::from_genesis(&authority.bundle.genesis_event),
@@ -258,7 +259,7 @@ async fn prepare_or_replicate_one(
     let commit = &item.source_commit;
     if event.kind == arkret_wire::EventKind::SidecarCreate
         || matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
-        || !matches!(commit.stream_ref, CommitStreamRef::Realm { .. })
+        || !matches!(commit.stream_ref, StreamRef::Realm { .. })
     {
         return Err(ServiceError::UnsupportedEventKind(
             "replication requires a shared Realm original".to_owned(),
@@ -266,7 +267,11 @@ async fn prepare_or_replicate_one(
     }
     let current_authority = state
         .authority_commits()
-        .current_authority(&event.realm_id)
+        .current_authority(
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        )
         .await?;
     if current_authority
         .as_ref()
@@ -277,10 +282,14 @@ async fn prepare_or_replicate_one(
             ConflictCode::ForkQuarantine
         )));
     }
-    if !authorities.contains_key(&event.realm_id) {
+    if !authorities.contains_key(
+        &event
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+    ) {
         let located = crate::routing::realm_join::resolve_verified_authority_of_service(
             state,
-            &event.realm_id,
+            &event.require_realm_id().map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
             &peer.source_service_id,
         )
         .await
@@ -297,10 +306,19 @@ async fn prepare_or_replicate_one(
                 temporarily_unavailable(format!("source Realm authority: {error}"))
             }
         })?;
-        authorities.insert(event.realm_id.clone(), located);
+        authorities.insert(
+            event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+            located,
+        );
     }
     let located = authorities
-        .get_mut(&event.realm_id)
+        .get_mut(
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        )
         .ok_or_else(|| ServiceError::internal("verified Realm authority vanished"))?;
     let welcomes = verified_replicated_welcomes(state, item).await?;
     if let Some(existing) = state
@@ -370,7 +388,7 @@ async fn prepare_or_replicate_one(
             &located.bundle,
         )
         .await
-        .map_err(|error| temporarily_unavailable(format!("RealmCommit signing key: {error}")))?;
+        .map_err(|error| temporarily_unavailable(format!("StreamCommit signing key: {error}")))?;
     }
     // The locked installation proves exact replay or direct succession.
     // An unlocked head can advance after the duplicate lookup and wrongly
@@ -384,9 +402,12 @@ async fn prepare_or_replicate_one(
         &located.authority,
         &located.keys,
         &state.service_core_id(),
-        state
-            .projections()
-            .realm_digest_suite(event.realm_id.as_str()),
+        state.projections().realm_digest_suite(
+            event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+                .as_str(),
+        ),
         item.producer_signer_fact.as_ref(),
     )
     .await?;
@@ -476,7 +497,13 @@ async fn replicate_one(
         super::replica_anchor::refresh_current_baseline(state, &item.source_commit, None)
             .await
             .map_err(temporarily_unavailable)?;
-        authorities.remove(&item.event_submission.event.realm_id);
+        authorities.remove(
+            &item
+                .event_submission
+                .event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        );
         return prepare_or_replicate_one(state, peer, authorities, item, receipt, None)
             .await.map_err(|error| {
                 if needs_reaction_baseline(&item.event_submission.event.kind, &error) {

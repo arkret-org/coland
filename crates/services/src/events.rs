@@ -517,7 +517,7 @@ pub struct CommitAcceptedEventCommand {
     pub verified_media_participant: Option<arkret_signatures::media::VerifiedCallParticipant>,
     pub verified_livekit_stop: Option<coland_storage::VerifiedLiveKitStop>,
     /// Current-authority transaction that orders this Event on its Realm
-    /// or Sidecar stream. One `RealmCommit` accepts exactly one Event,
+    /// or Sidecar stream. One `StreamCommit` accepts exactly one Event,
     /// so the signed commit travels with the Event it admits.
     pub authority_commit: coland_storage::AuthorityCommitTransaction,
     pub self_producer_guard: Option<coland_storage::SelfProducerCommitGuard>,
@@ -1858,11 +1858,11 @@ mod tests {
         realm_id: &arkret_identifiers::RealmId,
         now: DateTime<Utc>,
     ) -> coland_storage::AuthorityCommitTransaction {
-        let stream_ref = arkret_wire::CommitStreamRef::Realm {
+        let stream_ref = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
         let authority_ref =
-            arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(event_id.clone());
+            arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(event_id.clone());
         coland_storage::AuthorityCommitTransaction {
             expected_authority: coland_storage::CurrentRealmAuthority {
                 realm_id: realm_id.clone(),
@@ -1874,7 +1874,7 @@ mod tests {
             event: arkret_wire::Event {
                 event_id: event_id.clone(),
                 kind: arkret_wire::EventKind::MessageCreate,
-                realm_id: realm_id.clone(),
+
                 scope_ref: arkret_wire::ScopeRef::Realm {
                     realm_id: realm_id.clone(),
                 },
@@ -1891,10 +1891,10 @@ mod tests {
                 payload: BTreeMap::new(),
                 producer_proof: None,
             },
-            commit: arkret_wire::RealmCommit {
+            commit: arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
-                commit_id: arkret_wire::RealmCommitId::from_digest([0x32; 32]),
-                realm_id: realm_id.clone(),
+                commit_id: arkret_wire::StreamCommitId::from_digest([0x32; 32]),
+
                 stream_ref,
                 stream_position: 0,
                 previous_commit_ref: None,
@@ -1903,7 +1903,7 @@ mod tests {
                 authority_ref,
                 committed_at: now,
                 signature: arkret_wire::DetachedObjectSignature {
-                    context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                    context: arkret_wire::DetachedSignatureContext::StreamCommit,
                     signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret_wire::DidUrl::new(
                         "did:web:station.example#authority",

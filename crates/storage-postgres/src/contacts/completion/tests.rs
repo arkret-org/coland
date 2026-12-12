@@ -11,8 +11,8 @@ use arkret_models_collaboration::governance::peer_contact::{
 };
 use arkret_models_identity::ServiceResolutionCarrier;
 use arkret_wire::{
-    AccountId, CommitStreamRef, CommittedEventRef, DidCoreId, DidUrl, Event, EventId,
-    ProtocolSignature, RealmCommitId, RealmId, ScopeRef,
+    AccountId, CommittedEventRef, DidCoreId, DidUrl, Event, EventId, ProtocolSignature, RealmId,
+    ScopeRef, StreamCommitId, StreamRef,
 };
 use chrono::{DateTime, Duration, Utc};
 use coland_storage::{
@@ -213,8 +213,8 @@ fn fixture(remote: bool) -> Fixture {
     assert_eq!(intent.requires_delivery(), remote);
     let committed_ref = CommittedEventRef {
         event_id: event.event_id.clone(),
-        commit_id: RealmCommitId::from_digest(arkret_canonical::sha256_bytes(b"contact-commit")),
-        stream_ref: CommitStreamRef::Realm { realm_id },
+        commit_id: StreamCommitId::from_digest(arkret_canonical::sha256_bytes(b"contact-commit")),
+        stream_ref: StreamRef::Realm { realm_id },
         stream_position: 7,
     };
     let ready = CommittedContactCompletionIntent {

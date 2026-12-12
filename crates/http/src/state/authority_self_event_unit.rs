@@ -2,7 +2,7 @@
 //!
 //! One producer-signed Event is admitted by the current governing Station in
 //! a single PostgreSQL transaction: the queued Event, its Station-signed
-//! `RealmCommit` at the exact per-stream head, the kind's registered typed
+//! `StreamCommit` at the exact per-stream head, the kind's registered typed
 //! current result, the source outbox (empty for the supported local-only
 //! Realm kinds), the projection event and any kind-specific effect such as the
 //! committed event effects. A same-Station producer guard is rechecked
@@ -132,9 +132,11 @@ fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
             | arkret_wire::EventKind::ProfileCreate
             | arkret_wire::EventKind::ProfileUpdate
             | arkret_wire::EventKind::SidecarCreate
-            | arkret_wire::EventKind::SidecarMemberState
+            | arkret_wire::EventKind::SidecarAudienceConfirm
+            | arkret_wire::EventKind::SidecarPermissionSet
+            | arkret_wire::EventKind::SidecarEndpointConfirm
             | arkret_wire::EventKind::SidecarContextAttach
-            | arkret_wire::EventKind::AgentSidecarExchangeControl
+            | arkret_wire::EventKind::SidecarExchangeControl
             | arkret_wire::EventKind::RealmOrganization
             | arkret_wire::EventKind::RealmLink
             | arkret_wire::EventKind::RealmSetDefaultStrand
@@ -159,7 +161,6 @@ fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
             | arkret_wire::EventKind::RealmPreviewPolicy
             | arkret_wire::EventKind::RealmAssetPrivacyPolicy
             | arkret_wire::EventKind::RealmTombstone
-            | arkret_wire::EventKind::RealmDestroy
             | arkret_wire::EventKind::RealmArchive
             | arkret_wire::EventKind::RealmRestore
             | arkret_wire::EventKind::RealmFreeze
@@ -511,8 +512,10 @@ async fn prepare_self_event_unit(
     // MLS claims. In particular, neither depends on an answering device or
     // the peer's Contact or MLS state.
     if event.kind != arkret_wire::EventKind::RealmGovernanceStationChange && !native_call_deadline {
-        crate::boxed_future(|| refresh_direct_conversation_peer_claim(state, &event.realm_id))
-            .await?;
+        let event_realm = event
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
+        crate::boxed_future(|| refresh_direct_conversation_peer_claim(state, &event_realm)).await?;
     }
     // contact-and-direct-conversation.md section 8.4: a Direct Conversation
     // Realm's profile table precedes every other authority, so its Events
@@ -714,7 +717,12 @@ async fn prepare_self_event_unit(
     let record = coland_storage::CanonicalEventRecord {
         event_id: event.event_id.to_string(),
         actor_id: event.actor_id.to_string(),
-        realm_id: Some(event.realm_id.to_string()),
+        realm_id: Some(
+            event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+                .to_string(),
+        ),
         kind: event.kind.as_str().to_owned(),
         schema_id: arkret_wire::SchemaId::EVENT_V1.to_owned(),
         digest_suite: arkret_canonical::DigestSuite::Sha256,
@@ -775,7 +783,10 @@ async fn prepare_self_event_unit(
         } else {
             vec![coland_services::events::ProjectedEvent {
                 event_id: event.event_id.to_string(),
-                realm_id: event.realm_id.to_string(),
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+                    .to_string(),
                 event_kind: event.kind.clone(),
                 operation_kind: "create".to_owned(),
                 operation_id: Some(operation.operation_id.to_string()),
@@ -1158,6 +1169,7 @@ mod claim_privacy_tests {
             .unwrap()
             .with_timezone(&chrono::Utc);
         let payload = MlsGenesisPayload {
+            encryption_backup_strategy: None,
             cipher_suite: NonEmptyString::new("MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519")
                 .unwrap(),
             group_info_ref: BlobRef::new(format!("ak:blob:sha256:{}", "1".repeat(64))).unwrap(),
@@ -1167,7 +1179,7 @@ mod claim_privacy_tests {
                     arkret_canonical::base64url_encode([7; 32]),
                 )
                 .unwrap(),
-                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                endpoint: arkret_wire::EndpointId::Device {
                     device_id: DeviceId::new("ak:device:01904100-0000-7000-8000-000000000086")
                         .unwrap(),
                 },

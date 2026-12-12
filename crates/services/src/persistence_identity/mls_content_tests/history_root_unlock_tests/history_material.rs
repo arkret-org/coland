@@ -21,7 +21,6 @@ pub(super) async fn exercise(
     let payload: MlsGenesisPayload =
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let request = MlsGroupStateMaterialRequestBody {
-        realm_id: genesis.event.realm_id.clone(),
         effective_scope: genesis.event.scope_ref.clone(),
         mls_group_id: payload.mls_group_id().unwrap(),
         epoch: 0,
@@ -49,7 +48,7 @@ pub(super) async fn exercise(
         payload: serde_json::Value,
     }
     let members = diesel::sql_query("SELECT to_jsonb(count(*)) AS payload FROM member_state_current_states WHERE realm_id=$1 AND member_id=$2")
-        .bind::<Text,_>(request.realm_id.as_str())
+        .bind::<Text,_>(request.effective_scope.require_realm_id().unwrap().as_str())
         .bind::<Text,_>(ActorId::account(reader.account_id.clone()).to_string())
         .get_result::<Count>(&mut *conn).await.unwrap();
     assert_eq!(members.payload, serde_json::json!(0));
@@ -176,7 +175,6 @@ async fn ordinary_material_reads_keep_member_peer_actor_and_epoch_gates() {
     let payload: MlsGenesisPayload =
         serde_json::from_value(serde_json::to_value(&original.payload).unwrap()).unwrap();
     let mut request = MlsGroupStateMaterialRequestBody {
-        realm_id: original.realm_id.clone(),
         effective_scope: original.scope_ref.clone(),
         mls_group_id: payload.mls_group_id().unwrap(),
         epoch: 0,

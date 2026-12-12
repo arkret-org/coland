@@ -29,7 +29,6 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         reducer_input: false,
         slot: CacheSlot::FailClosed,
     },
-
     EffectRegistration {
         kind: arkret_wire::event_kind_str::AGENT_INTERACTION_SET,
         owner: EventEffectOwnership::TypedStateWriter,
@@ -59,7 +58,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::FailClosed,
     },
     EffectRegistration {
-        kind: arkret_wire::CapabilityActionId::AGENT_SIDECAR_EXCHANGE_CONTROL,
+        kind: arkret_wire::CapabilityActionId::SIDECAR_EXCHANGE_CONTROL,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
@@ -542,13 +541,6 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::Shared(apply_realm_create_dispatch),
     },
     EffectRegistration {
-        kind: arkret_wire::CapabilityActionId::REALM_DESTROY,
-        owner: EventEffectOwnership::TypedStateWriter,
-        scope: EventWireScope::DurableEvent,
-        reducer_input: true,
-        slot: CacheSlot::Shared(apply_realm_destroy_dispatch),
-    },
-    EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_DISCOVERY,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
@@ -766,7 +758,21 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::Shared(apply_sidecar_create_dispatch),
     },
     EffectRegistration {
-        kind: arkret_wire::event_kind_str::SIDECAR_MEMBER_STATE,
+        kind: arkret_wire::event_kind_str::SIDECAR_AUDIENCE_CONFIRM,
+        owner: EventEffectOwnership::DurableFactNoCurrentProjection,
+        scope: EventWireScope::DurableEvent,
+        reducer_input: true,
+        slot: CacheSlot::Shared(apply_durable_fact_dispatch),
+    },
+    EffectRegistration {
+        kind: arkret_wire::event_kind_str::SIDECAR_ENDPOINT_CONFIRM,
+        owner: EventEffectOwnership::DurableFactNoCurrentProjection,
+        scope: EventWireScope::DurableEvent,
+        reducer_input: true,
+        slot: CacheSlot::Shared(apply_durable_fact_dispatch),
+    },
+    EffectRegistration {
+        kind: arkret_wire::event_kind_str::SIDECAR_PERMISSION_SET,
         owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,

@@ -125,7 +125,15 @@ pub(in crate::routing) fn applet_committed_ref(
             "failed_precondition: Applet finalization lacks an accepted Event reference".to_owned(),
         )
     })?;
-    if matching.next().is_some() || reference.stream_ref.realm_id() != &event.realm_id {
+    if matching.next().is_some()
+        || reference
+            .stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+    {
         return Err(coland_storage::PersistenceError::Conflict(
             "schema_violation: Applet accepted Event reference is not unique or has a foreign Realm".to_owned(),
         ));

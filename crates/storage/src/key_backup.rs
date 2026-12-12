@@ -43,7 +43,7 @@ pub struct AgentKeyBackupListPage {
 }
 
 /// One self-authored `ak.key_backup.active_series` Event together with the
-/// RealmCommit the governance Station signed for it on the PCR stream. The
+/// StreamCommit the governance Station signed for it on the PCR stream. The
 /// storage unit rechecks the signing device, generation, source checkpoint,
 /// record signature and pointer CAS at the locked PCR cut before any write.
 #[derive(Clone, Debug)]
@@ -101,9 +101,9 @@ pub type RealmActorBackupAdmissionSigner<'a> = &'a (
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum KeyBackupActiveSeriesCommitOutcome {
-    Committed(arkret_wire::RealmCommit),
+    Committed(arkret_wire::StreamCommit),
     /// The exact same Event and Commit were already accepted by this unit.
-    Duplicate(arkret_wire::RealmCommit),
+    Duplicate(arkret_wire::StreamCommit),
 }
 
 use super::{PersistenceResult, Utc, Value, async_trait};
@@ -219,7 +219,7 @@ pub trait KeyBackupStore: Send + Sync {
             "Agent history custody unavailable".into(),
         ))
     }
-    async fn prepare_agent_sidecar_backup(
+    async fn prepare_sidecar_backup(
         &self,
         _input: &crate::AccountContentDeliveryInput,
         _sidecar: &arkret_wire::SidecarId,
@@ -285,7 +285,7 @@ pub trait KeyBackupStore: Send + Sync {
     async fn native_inventory_commits(
         &self,
         _reader: &RealmActorBackupManagerReader,
-    ) -> PersistenceResult<Vec<arkret_wire::RealmCommit>> {
+    ) -> PersistenceResult<Vec<arkret_wire::StreamCommit>> {
         Err(crate::PersistenceError::Conflict(format!(
             "{}: native archive historical-key preflight is unavailable",
             crate::ConflictCode::TemporarilyUnavailable.as_str(),
@@ -392,7 +392,7 @@ pub trait KeyBackupStore: Send + Sync {
             "same-cut KeyBackup listing is unavailable".to_owned(),
         ))
     }
-    /// Accept one active-series pointer Event, its PCR RealmCommit and the
+    /// Accept one active-series pointer Event, its PCR StreamCommit and the
     /// typed current pointer atomically.
     async fn commit_active_series_pointer(
         &self,

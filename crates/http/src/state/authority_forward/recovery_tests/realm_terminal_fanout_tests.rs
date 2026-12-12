@@ -206,7 +206,7 @@ async fn install_opening_anchor(
         pool: source.pool.clone(),
     }
     .member_station_bootstrap_material(
-        &tx.event.realm_id,
+        &tx.event.require_realm_id().expect("Realm fixture"),
         &member.pcr.history.account,
         &tx.commit.commit_id,
     )
@@ -239,12 +239,12 @@ async fn install_opening_anchor(
     .unwrap();
     store
         .install_replica_anchor(&ReplicaAnchorInstall {
-            realm_id: tx.event.realm_id.clone(),
+            realm_id: tx.event.require_realm_id().expect("Realm fixture"),
             genesis_original: coland_test_support::member_bootstrap::genesis_original(
                 &PgAuthorityCommitStore {
                     pool: source.pool.clone(),
                 },
-                &tx.event.realm_id,
+                &tx.event.require_realm_id().expect("Realm fixture"),
             )
             .await,
             join_commit_id: tx.commit.commit_id.clone(),
@@ -387,7 +387,7 @@ async fn execute(pool: &PgPool, sql: &str) {
 
 fn fanout_row<'a>(
     snapshot: &'a serde_json::Value,
-    commit: &arkret_wire::RealmCommitId,
+    commit: &arkret_wire::StreamCommitId,
 ) -> &'a serde_json::Value {
     let key = format!("realm-fanout:{commit}");
     let rows: Vec<_> = snapshot["federation_outbox"]
@@ -403,7 +403,7 @@ fn fanout_row<'a>(
 async fn dispatch_due(
     dispatcher: &crate::routing::federation::outbox::FederationDispatcher,
     source: &LiveStation,
-    commit: &arkret_wire::RealmCommitId,
+    commit: &arkret_wire::StreamCommitId,
 ) {
     let snapshot = terminal_persistent_rows(&source.pool).await;
     let row = fanout_row(&snapshot, commit);
@@ -450,7 +450,7 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
     let previous = owner.unit.transactions.last().unwrap();
     register_local_account(&receiver.pool, &member).await;
     let mut join = Box::pin(foreign_request(&receiver.state, &member, &owner, previous, EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.realm_id,"member_id":ActorId::account(member.pcr.history.account.clone()),"membership":"join","reason":"terminal replica holder"}))).await;
+        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":ActorId::account(member.pcr.history.account.clone()),"membership":"join","reason":"terminal replica holder"}))).await;
     seal_service_commit(&mut join.authority_commit.commit, &source.state);
     let uow = PgEventCommitUnitOfWork::new(source.pool.clone());
     Box::pin(uow.commit_event(join.clone())).await.unwrap();
@@ -496,7 +496,12 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
     assert!(
         crate::routing::events::structural_navigation_available(
             &source.state,
-            terminal.authority_commit.event.realm_id.as_str()
+            terminal
+                .authority_commit
+                .event
+                .require_realm_id()
+                .unwrap()
+                .as_str()
         )
         .await
         .unwrap()
@@ -516,7 +521,12 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
     assert!(
         !crate::routing::events::structural_navigation_available(
             &source.state,
-            terminal.authority_commit.event.realm_id.as_str()
+            terminal
+                .authority_commit
+                .event
+                .require_realm_id()
+                .unwrap()
+                .as_str()
         )
         .await
         .unwrap()
@@ -545,7 +555,12 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
         serde_json::from_value(intent["realm_fanout"].clone()).unwrap();
     assert_eq!(
         binding.realm_id,
-        terminal.authority_commit.event.realm_id.as_str()
+        terminal
+            .authority_commit
+            .event
+            .require_realm_id()
+            .unwrap()
+            .as_str()
     );
     assert_eq!(
         binding.authority_witnesses,
@@ -630,7 +645,12 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
     assert!(
         !crate::routing::events::structural_navigation_available(
             &receiver.state,
-            terminal.authority_commit.event.realm_id.as_str()
+            terminal
+                .authority_commit
+                .event
+                .require_realm_id()
+                .unwrap()
+                .as_str()
         )
         .await
         .unwrap()

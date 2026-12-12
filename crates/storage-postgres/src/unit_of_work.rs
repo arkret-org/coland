@@ -1,7 +1,7 @@
 //! One durable boundary for an accepted Event batch.
 //!
 //! Admission decides; this module installs. Every write an accepted Event
-//! produces — the queued producer Event, its authority-signed `RealmCommit`,
+//! produces — the queued producer Event, its authority-signed `StreamCommit`,
 //! the installed MLS successor and its recipient Welcome deliveries, the
 //! business projections, the federation outbox rows, the idempotency
 //! reservation, and the Applet / Agent / moderation batch effects — lands in a
@@ -86,7 +86,7 @@ async fn enforce_realm_snapshot_capacity_in_connection(
         purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
         history_basis: None,
         snapshot_id: arkret_wire::RealmSnapshotId::from_digest([0; 32]),
-        realm_id: material.realm_id,
+        realm_id: Some(material.realm_id.clone()),
         governance_generation: material.governance_generation,
         visible_stream_heads: material.visible_stream_heads,
         current_state_entries: material.current_state_entries,
@@ -117,7 +117,7 @@ mod snapshot_capacity_tests {
             arkret_canonical::DigestSuite::Sha256,
             [1; 32],
         ));
-        let stream_ref = arkret_wire::CommitStreamRef::Realm {
+        let stream_ref = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
         let created_at = chrono::Utc.timestamp_opt(1_800_000_000, 0).unwrap();
@@ -125,18 +125,18 @@ mod snapshot_capacity_tests {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: arkret_wire::RealmSnapshotId::from_digest([2; 32]),
-            realm_id,
+            realm_id: Some(realm_id),
             governance_generation: 0,
             visible_stream_heads: vec![arkret_wire::CommitStreamHead {
                 stream_ref: stream_ref.clone(),
                 stream_position: 0,
-                commit_id: arkret_wire::RealmCommitId::from_digest([3; 32]),
+                commit_id: arkret_wire::StreamCommitId::from_digest([3; 32]),
             }],
             current_state_entries: vec![arkret_wire::CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::RealmProfile,
                 source_stream_ref: stream_ref.clone(),
                 revision: arkret_wire::CurrentRevision {
-                    commit_id: arkret_wire::RealmCommitId::from_digest([3; 32]),
+                    commit_id: arkret_wire::StreamCommitId::from_digest([3; 32]),
                     stream_position: 0,
                 },
                 value: serde_json::json!({"payload": "x".repeat(payload_bytes)}),
@@ -553,7 +553,9 @@ pub(crate) async fn check_invitation_policy(
             .get("membership")
             .and_then(serde_json::Value::as_str)
             == Some("knock");
-    let realm = &event.realm_id;
+    let realm = &event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let candidate = crate::member_state_admission::join_policy_candidate(conn, realm).await?;
     let dependencies = candidate
         .as_ref()
@@ -612,7 +614,7 @@ pub(crate) async fn check_invitation_policy(
         match gate["kind"].as_str() {
             Some("principal_admission") => {
                 let did = if fields.contains_key("allowed_did_methods") {
-                    let row = sql_query("SELECT v.value->'did' AS value FROM principal_resolution_current_states v JOIN realm_commits c ON c.commit_id=v.current_commit_id AND c.stream_position=v.current_stream_position WHERE v.principal_id=$1 AND v.station_id=$2 AND c.committed_at <= $3 FOR SHARE OF v")
+                    let row = sql_query("SELECT v.value->'did' AS value FROM principal_resolution_current_states v JOIN stream_commits c ON c.commit_id=v.current_commit_id AND c.stream_position=v.current_stream_position WHERE v.principal_id=$1 AND v.station_id=$2 AND c.committed_at <= $3 FOR SHARE OF v")
                         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str()).bind::<diesel::sql_types::Timestamptz,_>(event.created_at)
                         .get_result::<ParentMembershipPolicyRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(gate_check_failed)?;
                     Some(
@@ -640,7 +642,7 @@ pub(crate) async fn check_invitation_policy(
                 let threshold = cut_at
                     .checked_sub_signed(interval)
                     .ok_or_else(gate_check_failed)?;
-                let denied = sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.member.state' AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'member_id'=$2 AND e.envelope->'payload'->>'membership'='leave' AND c.committed_at > $3) AS present")
+                let denied = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.member.state' AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'member_id'=$2 AND e.envelope->'payload'->>'membership'='leave' AND c.committed_at > $3) AS present")
                     .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::to_value(&event.actor_id).map_err(PersistenceError::database)?).bind::<diesel::sql_types::Timestamptz,_>(threshold)
                     .get_result::<crate::member_state_admission::PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
                 if denied.present {
@@ -685,7 +687,7 @@ pub(crate) async fn check_invitation_policy(
 
 /// Lock and revalidate the complete co-governed `parent_membership` cut before
 /// the canonical Event is queued. Any error therefore rolls back with zero
-/// Event, RealmCommit, or current-state writes.
+/// Event, StreamCommit, or current-state writes.
 async fn prepare_parent_membership_transaction(
     conn: &mut AsyncPgConnection,
     request: &EventCommitRequest,
@@ -700,18 +702,34 @@ async fn prepare_parent_membership_transaction(
         };
         lock_authorities_for_parent_membership(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             &dependencies.sources,
             &request.authority_commit.expected_authority,
         )
         .await?;
         advisory_lock(
             conn,
-            format!("parent-membership:policy:{}", event.realm_id.as_str()),
+            format!(
+                "parent-membership:policy:{}",
+                event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .as_str()
+            ),
         )
         .await?;
-        validate_parent_membership_dependencies(conn, &event.realm_id, &dependencies, None, false)
-            .await?;
+        validate_parent_membership_dependencies(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            &dependencies,
+            None,
+            false,
+        )
+        .await?;
         return Ok(());
     }
 
@@ -763,7 +781,12 @@ async fn prepare_parent_membership_transaction(
     // change a fail-closed retry rather than a mixed transaction cut.
     let candidate =
         sql_query("SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1")
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(
+                event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .as_str(),
+            )
             .get_result::<ParentMembershipPolicyRow>(&mut *conn)
             .await
             .optional()
@@ -783,7 +806,9 @@ async fn prepare_parent_membership_transaction(
     };
     lock_authorities_for_parent_membership(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &dependencies.sources,
         &request.authority_commit.expected_authority,
     )
@@ -791,9 +816,15 @@ async fn prepare_parent_membership_transaction(
 
     // Existing join -> join updates are not entry admissions. Recheck under
     // the same target authority and member-key locks used by the mutation.
-    if locked_member_state(conn, &event.realm_id, &member)
-        .await?
-        .as_deref()
+    if locked_member_state(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        &member,
+    )
+    .await?
+    .as_deref()
         == Some("join")
     {
         return Ok(());
@@ -831,13 +862,24 @@ async fn prepare_parent_membership_transaction(
     };
     advisory_lock(
         conn,
-        format!("parent-membership:policy:{}", event.realm_id.as_str()),
+        format!(
+            "parent-membership:policy:{}",
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str()
+        ),
     )
     .await?;
     let current = sql_query(
         "SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1 FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .get_result::<ParentMembershipPolicyRow>(&mut *conn)
     .await
     .optional()
@@ -858,7 +900,9 @@ async fn prepare_parent_membership_transaction(
     }
     validate_parent_membership_dependencies(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &dependencies,
         Some(&member),
         plan.require_joined_source,
@@ -912,7 +956,7 @@ fn relation_domain_matches_value(
 
 fn relation_revision_matches(
     row: &RelationCurrentStateRow,
-    expected: &arkret_wire::RealmCommitId,
+    expected: &arkret_wire::StreamCommitId,
 ) -> bool {
     row.current_commit_id == expected.as_str()
 }
@@ -921,11 +965,14 @@ fn relation_current_value_for_create(
     event: &arkret_wire::Event,
     payload: arkret_models_collaboration::events_payloads::RelationCreatePayload,
     lifecycle_time: chrono::DateTime<chrono::Utc>,
-) -> arkret_models_collaboration::objects::relation::Relation {
-    arkret_models_collaboration::objects::relation::Relation {
+) -> PersistenceResult<arkret_models_collaboration::objects::relation::Relation> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
+    Ok(arkret_models_collaboration::objects::relation::Relation {
         schema: arkret_models_collaboration::objects::relation::Relation::SCHEMA.to_owned(),
         id: Some(arkret_wire::RelationId::from_event_id(&event.event_id)),
-        realm_id: event.realm_id.clone(),
+        realm_id: event_realm_id.clone(),
         effective_scope: Some(event.scope_ref.clone()),
         relation_kind: payload.relation.relation_kind,
         from_ref: payload.relation.from_ref,
@@ -938,7 +985,7 @@ fn relation_current_value_for_create(
         created_at: lifecycle_time,
         updated_by: None,
         updated_at: None,
-    }
+    })
 }
 
 /// Write the `relation` typed current of one accepted `ak.relation.*`.
@@ -950,10 +997,13 @@ fn relation_current_value_for_create(
 pub(crate) async fn commit_relation_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     authorize: bool,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let Some(mutation) = relation_current_state_mutation(event)? else {
         return Ok(());
     };
@@ -989,7 +1039,12 @@ pub(crate) async fn commit_relation_current_state_in_connection(
             "Relation primary conflict domain serialization failed: {error}"
         ))
     })?;
-    let lock_key = format!("relation:{}:{domain_key}", event.realm_id);
+    let lock_key = format!(
+        "relation:{}:{domain_key}",
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+    );
     sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL AS accepted")
         .bind::<Text, _>(&lock_key)
         .get_result::<AcceptedFlagRow>(&mut *conn)
@@ -1000,7 +1055,7 @@ pub(crate) async fn commit_relation_current_state_in_connection(
         "SELECT relation_id,state,current_commit_id,value \
          FROM relation_current_states WHERE realm_id=$1 AND domain_key=$2 FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(&domain_key)
     .get_result::<RelationCurrentStateRow>(&mut *conn)
     .await
@@ -1014,7 +1069,7 @@ pub(crate) async fn commit_relation_current_state_in_connection(
                     "failed_precondition: Relation current revision is absent",
                 ));
             }
-            relation_current_value_for_create(event, payload, lifecycle_time)
+            relation_current_value_for_create(event, payload, lifecycle_time)?
         }
         (RelationCurrentStateMutation::Create(payload), Some(row)) => {
             if row.state != "tombstoned"
@@ -1045,7 +1100,7 @@ pub(crate) async fn commit_relation_current_state_in_connection(
                         .to_owned(),
                 ));
             }
-            relation_current_value_for_create(event, payload, lifecycle_time)
+            relation_current_value_for_create(event, payload, lifecycle_time)?
         }
         (RelationCurrentStateMutation::Update(payload), Some(row)) => {
             if row.state != "active"
@@ -1199,7 +1254,7 @@ pub(crate) async fn commit_relation_current_state_in_connection(
            current_commit_id=EXCLUDED.current_commit_id, \
            current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(&domain_key)
     .bind::<Jsonb, _>(&domain_json)
     .bind::<Text, _>(relation_id.as_str())
@@ -1217,8 +1272,14 @@ pub(crate) async fn commit_relation_current_state_in_connection(
 pub(crate) async fn commit_parent_membership_current_states(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let resolved_event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let stream_position = i64::try_from(commit.stream_position).map_err(|_| {
         PersistenceError::Internal("current-state stream position exceeds PostgreSQL BIGINT".into())
     })?;
@@ -1230,7 +1291,10 @@ pub(crate) async fn commit_parent_membership_current_states(
         arkret_wire::EventKind::RealmPolicyBundle => {
             advisory_lock(
                 conn,
-                format!("parent-membership:policy:{}", event.realm_id.as_str()),
+                format!(
+                    "parent-membership:policy:{}",
+                    resolved_event_realm_id.as_str()
+                ),
             )
             .await?;
             let bundle: arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload =
@@ -1242,7 +1306,7 @@ pub(crate) async fn commit_parent_membership_current_states(
             let previous = sql_query(
                 "SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1 FOR UPDATE",
             )
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .get_result::<ParentMembershipPolicyRow>(&mut *conn)
             .await
             .optional()
@@ -1265,7 +1329,7 @@ pub(crate) async fn commit_parent_membership_current_states(
                 ));
             }
             let join_rule = sql_query("SELECT value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_join_rule' FOR SHARE")
-                .bind::<Text,_>(event.realm_id.as_str()).get_result::<ParentMembershipPolicyRow>(&mut *conn)
+                .bind::<Text,_>(event_realm_id.as_str()).get_result::<ParentMembershipPolicyRow>(&mut *conn)
                 .await.optional().map_err(PersistenceError::database)?;
             if let Some(policy) = payload_value.get("join_policy") {
                 coland_storage::validate_join_policy_payload(policy)
@@ -1285,7 +1349,7 @@ pub(crate) async fn commit_parent_membership_current_states(
                 ));
             }
             let genesis = sql_query("SELECT value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_genesis' FOR SHARE")
-                .bind::<Text,_>(event.realm_id.as_str()).get_result::<ParentMembershipPolicyRow>(&mut *conn)
+                .bind::<Text,_>(event_realm_id.as_str()).get_result::<ParentMembershipPolicyRow>(&mut *conn)
                 .await.optional().map_err(PersistenceError::database)?;
             if genesis
                 .as_ref()
@@ -1311,7 +1375,7 @@ pub(crate) async fn commit_parent_membership_current_states(
                  current_stream_position=EXCLUDED.current_stream_position, \
                  value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
             )
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .bind::<Text, _>(commit.commit_id.as_str())
             .bind::<BigInt, _>(stream_position)
             .bind::<Jsonb, _>(&payload_value)
@@ -1334,7 +1398,7 @@ pub(crate) async fn commit_parent_membership_current_states(
                 conn,
                 format!(
                     "parent-membership:link:{}:{target_realm_id}:{link_kind}",
-                    event.realm_id.as_str()
+                    resolved_event_realm_id.as_str()
                 ),
             )
             .await?;
@@ -1347,7 +1411,7 @@ pub(crate) async fn commit_parent_membership_current_states(
                  current_stream_position=EXCLUDED.current_stream_position, \
                  value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
             )
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .bind::<Text, _>(target_realm_id)
             .bind::<Text, _>(link_kind)
             .bind::<Text, _>(status)
@@ -1365,7 +1429,18 @@ pub(crate) async fn commit_parent_membership_current_states(
             let Some((member_id, membership, value)) = member_state_mutation(event)? else {
                 return Ok(());
             };
-            locked_member_state(conn, &event.realm_id, &member_id).await?;
+            let prior = locked_member_state(conn, &event_realm_id, &member_id).await?;
+            if membership == "join" {
+                Box::pin(crate::member_join_origin::record(
+                    conn,
+                    event,
+                    commit,
+                    &event_realm_id,
+                    &member_id,
+                    prior.as_deref(),
+                ))
+                .await?;
+            }
             sql_query(
                 "INSERT INTO member_state_current_states \
                  (realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at) \
@@ -1374,7 +1449,7 @@ pub(crate) async fn commit_parent_membership_current_states(
                  current_stream_position=EXCLUDED.current_stream_position, \
                  value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
             )
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .bind::<Text, _>(&member_id)
             .bind::<Text, _>(&membership)
             .bind::<Text, _>(commit.commit_id.as_str())
@@ -1421,8 +1496,14 @@ async fn ensure_applet_admission_in_transaction(
     let Some(applet_id) = &event.applet_id else {
         return Ok(());
     };
-    let grants =
-        crate::managed_message_actor::load_current_grants(conn, &event.realm_id, false).await?;
+    let grants = crate::managed_message_actor::load_current_grants(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        false,
+    )
+    .await?;
     let finite =
         crate::applet_current_states::finite_source_for_event(conn, event, &grants).await?;
     // Original-issuer cleanup is sourced by the accepted child and frozen
@@ -1761,7 +1842,7 @@ struct ActorPrivateLedgerRow {
     canonical_event_digest: Vec<u8>,
 }
 
-/// Admit one actor-private account-data Event outside any RealmCommit: exact
+/// Admit one actor-private account-data Event outside any StreamCommit: exact
 /// retry first, then the producer guard, then the ledger row and the holder
 /// CAS it sources, all in the caller's transaction.
 pub(crate) async fn admit_actor_private_account_data_in_connection(
@@ -1821,7 +1902,9 @@ pub(crate) async fn admit_actor_private_account_data_in_connection(
     .await
     .optional()
     .map_err(PersistenceError::database)?;
-    if pcr.is_none_or(|row| row.pcr_realm_id != event.realm_id.as_str()) {
+    if pcr.is_none_or(|row| {
+        Some(row.pcr_realm_id.as_str()) != event.realm_id().as_ref().map(|id| id.as_str())
+    }) {
         return Err(PersistenceError::SchemaViolation(
             "the account data Event realm is not the holder's principal-control Realm".to_owned(),
         ));
@@ -1909,7 +1992,7 @@ async fn cascade_membership_prestate(
 
     let rows = sql_query(
         "SELECT e.envelope FROM member_state_current_states m \
-         JOIN realm_commits c ON c.commit_id = m.current_commit_id \
+         JOIN stream_commits c ON c.commit_id = m.current_commit_id \
          JOIN canonical_events e ON e.pk = c.event_pk \
          WHERE m.realm_id = $1 AND m.membership = 'join' \
            AND c.realm_id = m.realm_id \
@@ -2053,8 +2136,14 @@ async fn stage_agent_membership_cascade(
                     "controller cascade actor is not an account".to_owned(),
                 )
             })?;
-            let (_, active_agents) =
-                cascade_membership_prestate(conn, &controller.realm_id, controller_account).await?;
+            let (_, active_agents) = cascade_membership_prestate(
+                conn,
+                &controller
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
+                controller_account,
+            )
+            .await?;
             if active_agents != expected_agent_ids {
                 return Err(conflict(
                     "failed_precondition: atomic Agent cascade differs from the current exact set",
@@ -2625,8 +2714,14 @@ async fn commit_prepared_event_authority(
     })
     .await?
     {
-        crate::boxed_future(|| {
-            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id)
+        crate::boxed_future(|| async {
+            crate::realm_authorization_cut::lock_realm_authorization_cut(
+                conn,
+                &event
+                    .require_realm_id()
+                    .map_err(PersistenceError::wire_validation)?,
+            )
+            .await
         })
         .await?;
         let cut = crate::boxed_future(|| {
@@ -2990,7 +3085,7 @@ async fn commit_prepared_event_effects(
         if event.kind == arkret_wire::EventKind::MlsCommit {
             if matches!(authority_write, AuthorityCommitWriteOutcome::Duplicate) {
                 // An already accepted Event cannot acquire a second retry identity.
-                // The exact RealmCommit comparison above binds this full response.
+                // The exact StreamCommit comparison above binds this full response.
                 require_committed_mls_result(conn, record, event).await?;
             } else {
                 crate::idempotency::record_native_mls_idempotency_in_connection(
@@ -3296,7 +3391,9 @@ async fn commit_content_current_states_inner(
         Box::pin(
             crate::account_summary::publish_realm_account_summary_in_connection(
                 conn,
-                &event.realm_id,
+                &event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             ),
         )
         .await?;
@@ -3315,7 +3412,11 @@ pub(crate) async fn commit_batch_in_connection(
     let mut snapshot_contexts = std::collections::BTreeMap::new();
     for request in &request.events {
         snapshot_contexts.insert(
-            request.authority_commit.event.realm_id.clone(),
+            request
+                .authority_commit
+                .event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             (
                 request
                     .authority_commit
@@ -3492,8 +3593,8 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
                 )
                 .into());
             }
-            advisory_lock(conn, format!("realm-snapshot-capacity:{}", event.realm_id)).await?;
-            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id)
+            advisory_lock(conn, format!("realm-snapshot-capacity:{}",event.require_realm_id().map_err(PersistenceError::wire_validation)?)).await?;
+            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)
                 .await?;
             if let Some(identity) = &attempt {
                 let record = write.idempotency.as_ref().ok_or_else(|| {
@@ -3644,10 +3745,13 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
 pub(crate) async fn commit_schema_definition_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     authorize: bool,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::SchemaDefine {
         return Ok(());
     }
@@ -3661,11 +3765,11 @@ pub(crate) async fn commit_schema_definition_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
-            realm_id: event.realm_id.clone(),
+            realm_id: event_realm_id.clone(),
         })
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
         || commit.event_ref != event.event_id
     {
@@ -3681,7 +3785,7 @@ pub(crate) async fn commit_schema_definition_in_connection(
     }
     let document = serde_json::Value::Object(payload.value.clone());
     let previous = sql_query("SELECT value FROM schema_definition_current_states WHERE realm_id=$1 AND schema_id=$2 FOR UPDATE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(subject)
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(subject)
         .get_result::<ParentMembershipPolicyRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(previous) = previous {
         if previous.value != document {
@@ -3691,7 +3795,7 @@ pub(crate) async fn commit_schema_definition_in_connection(
     }
     let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;
     sql_query("INSERT INTO schema_definition_current_states (realm_id,schema_id,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6)")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(subject)
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(subject)
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(position)
         .bind::<Jsonb,_>(&document).bind::<Timestamptz,_>(commit.committed_at)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -3791,7 +3895,13 @@ async fn commit_one_inner(
             | arkret_wire::ScopeRef::Sidecar { .. }
     ) {
         // Shared writes acquire the Realm cut before controller or Agent producer current.
-        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+        crate::realm_authorization_cut::lock_realm_authorization_cut(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+        .await?;
     }
 
     // Only the full original accepted Event and Commit witness permits replay.
@@ -3841,7 +3951,9 @@ async fn commit_one_inner(
         } else {
             if crate::agent_producer_signer_keys::native_control_target_in_connection(
                 conn,
-                &event.realm_id,
+                &event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             )
             .await?
             {
@@ -3853,7 +3965,7 @@ async fn commit_one_inner(
             let verified = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
                 &retained.evidence, event, &core.account_id.station_id,
                 &request.authority_commit.expected_authority.service_id, &source.forward_body_digest,
-                event.realm_id.digest_suite_code().digest_suite(), request.authority_commit.commit.committed_at,
+                event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(), request.authority_commit.commit.committed_at,
             ).map_err(|e| PersistenceError::Conflict(format!("forward original source failed acceptance: {e}")))?;
             let fact = verified.into_fact();
             if request

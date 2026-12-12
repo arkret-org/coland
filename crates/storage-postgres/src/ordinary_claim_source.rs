@@ -128,6 +128,11 @@ pub(crate) async fn prepare(
     request: &KeyPackagesClaimRequestBody,
     transport_expires_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<bool> {
+    let request_realm_id = request
+        .intended_scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        .clone();
     request.validate_shape().map_err(denied)?;
     require_window(request, transport_expires_at)?;
     let mut conn = pg_conn(pool).await?;
@@ -141,7 +146,7 @@ pub(crate) async fn prepare(
         ).await?;
         let mut realms = vec![endpoint.realm()];
         if request.mls_join_admission_receipt.is_some() {
-            realms.push(&request.intended_realm_id);
+            realms.push(&request_realm_id);
         }
         realms.sort_unstable();
         realms.dedup();
@@ -176,7 +181,7 @@ pub(crate) async fn prepare(
                 .bind::<Text,_>(slot).execute(&mut *conn).await.map_err(PersistenceError::database)?;
             require_slot_retry(conn, request, slot).await?;
         }
-        let inserted = sql_query("INSERT INTO ordinary_keypackage_claim_sources(source_id,claim_request_id,actor_id,request_digest,request_body,authorization_event_pk,authorization_commit_id,allocation_slot) SELECT $1,$2,$3,$4,$5,e.pk,$7,$8 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$6 AND e.state='committed' AND c.commit_id=$7 ON CONFLICT(source_id,claim_request_id) DO NOTHING")
+        let inserted = sql_query("INSERT INTO ordinary_keypackage_claim_sources(source_id,claim_request_id,actor_id,request_digest,request_body,authorization_event_pk,authorization_commit_id,allocation_slot) SELECT $1,$2,$3,$4,$5,e.pk,$7,$8 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$6 AND e.state='committed' AND c.commit_id=$7 ON CONFLICT(source_id,claim_request_id) DO NOTHING")
             .bind::<Text, _>(station.as_str()).bind::<Text, _>(request.claim_request_id.as_str())
             .bind::<Jsonb, _>(&actor).bind::<Text, _>(&digest).bind::<Jsonb, _>(&body)
             .bind::<Binary, _>(authorization.event_id.token_bytes().to_vec())
@@ -202,7 +207,7 @@ pub(crate) async fn prepare(
             // C has the signed Event in its own private journal. Bind this
             // exact original to the accepted J before dispatch becomes possible.
             let observed = sql_query("SELECT to_jsonb(e.envelope=j.reservation_request->'event') AS payload
-                FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
+                FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
                 JOIN mls_join_receipt_journals j ON j.issuer_station_id=$3 AND j.admission_id=$4
                 WHERE c.realm_id=$1 AND c.commit_id=$2")
                 .bind::<Text,_>(r.realm_id.as_str()).bind::<Text,_>(join.as_str())

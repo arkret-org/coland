@@ -27,7 +27,11 @@ pub(crate) async fn admit_forwarded(
     let event = &request.event_submission.event;
     let origin = state
         .persistence()
-        .principal_resolution_for_realm(&event.realm_id)
+        .principal_resolution_for_realm(
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        )
         .await?
         .ok_or_else(|| unavailable("inception is unavailable"))?;
     arkret_wire::GenesisGovernance::from_genesis(&origin.genesis_event)
@@ -130,7 +134,11 @@ pub(crate) async fn submit_self(
     let event = &request.event;
     let Some(origin) = state
         .persistence()
-        .principal_resolution_for_realm(&event.realm_id)
+        .principal_resolution_for_realm(
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        )
         .await?
     else {
         return Ok(None);
@@ -340,7 +348,11 @@ pub(crate) async fn submit_from_host(
     let event = &request.event;
     let origin = state
         .persistence()
-        .principal_resolution_for_realm(&event.realm_id)
+        .principal_resolution_for_realm(
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        )
         .await?
         .ok_or_else(|| unavailable("holder inception is unavailable"))?;
     if origin.account_id.station_id != state.service_core_id()
@@ -402,7 +414,7 @@ pub(crate) async fn submit_from_host(
 /// Dedicated Consent and MIMI adapters must not report a native refusal as success.
 pub(crate) fn require_accepted(
     outcome: AuthoritySubmitResponseBody,
-) -> ServiceResult<arkret_wire::RealmCommit> {
+) -> ServiceResult<arkret_wire::StreamCommit> {
     match outcome {
         AuthoritySubmitResponseBody::Accepted { commit, .. } => Ok(commit),
         AuthoritySubmitResponseBody::Rejected {

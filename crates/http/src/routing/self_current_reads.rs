@@ -131,21 +131,29 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
     if account.station_id != state.service_core_id() {
         return not_found(res);
     }
-    let authority = match exact_governor(state, &request.realm_id).await {
-        Ok(authority) => authority,
-        Err(reason) => {
-            return render_unresolved(
-                res,
-                ErrorCode::RevisionUnavailable,
-                ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
-                &reason,
-            );
-        }
+    if matches!(request.selector,arkret_models_collaboration::exact_current_state::ExactCurrentStateSelector::MemberJoinOrigin(_)|arkret_models_collaboration::exact_current_state::ExactCurrentStateSelector::MemberCleanupBasis(_)) && (session.human_device_id().is_none() || session.agent_session().is_some()){return not_found(res)}
+    let authority = if let Some(realm_id) = request.stream_ref.realm_id() {
+        Some(match exact_governor(state, realm_id).await {
+            Ok(authority) => authority,
+            Err(reason) => {
+                return render_unresolved(
+                    res,
+                    ErrorCode::RevisionUnavailable,
+                    ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                    &reason,
+                );
+            }
+        })
+    } else {
+        None
     };
-    let remote = authority.service_id != state.service_core_id();
-    let result = if remote {
+    let result = if let Some(authority) = authority
+        .as_ref()
+        .filter(|a| a.service_id != state.service_core_id())
+        && let Some(realm_id) = request.stream_ref.realm_id()
+    {
         let peer = arkret_models_collaboration::exact_current_state::PeerExactCurrentStateReadRequestBody {
-            realm_id: request.realm_id.clone(), requester_account_id: account.clone(), selector: request.selector.clone(),
+            realm_id:realm_id.clone(), requester_account_id: account.clone(), selector: request.selector.clone(),
         };
         let bytes = match arkret_canonical::canonical_json_bytes(&peer) {
             Ok(bytes) => bytes,
@@ -236,8 +244,12 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
             };
             let input = coland_storage::AccountContentDeliveryInput {
                 realms: Vec::new(),
-                exact_reads: Vec::new(),
-                governed_exact_read: Some((request.clone(), outcome.clone(), authority)),
+                exact_reads: if authority.is_none() {
+                    vec![(request.clone(), outcome.clone())]
+                } else {
+                    vec![]
+                },
+                governed_exact_read: authority.map(|a| (request.clone(), outcome.clone(), a)),
                 watch_delivery_device: delivery_device,
                 watch_local_session: if session.session_grant.is_none() {
                     session
@@ -302,7 +314,7 @@ async fn native_exact_current_state(
             &error.to_string(),
         );
     }
-    if &request.realm_id != device.metadata.effective_scope.realm_id()
+    if request.stream_ref.scope_ref()!=device.metadata.effective_scope
         || matches!(request.selector,
             arkret_models_collaboration::exact_current_state::ExactCurrentStateSelector::CapabilityGrant(_) | arkret_models_collaboration::exact_current_state::ExactCurrentStateSelector::AppletRegistration(_))
     { return not_found(res); }
@@ -327,7 +339,7 @@ async fn native_exact_current_state(
         }
     };
     let input = coland_storage::AccountContentDeliveryInput {
-        realms: vec![request.realm_id.clone()],
+        realms: request.stream_ref.realm_id().cloned().into_iter().collect(),
         exact_reads: vec![(request, outcome.clone())],
         ..Default::default()
     };
@@ -637,7 +649,7 @@ async fn media_service_binding(req: &mut Request, depot: &Depot, res: &mut Respo
     match resolve_media_binding(state, &account, &request).await {
         Ok(Some(outcome)) => {
             let input = coland_storage::AccountContentDeliveryInput {
-                realms: vec![request.realm_id.clone()],
+                realms: request.scope_ref.realm_id().cloned().into_iter().collect(),
                 ..Default::default()
             };
             let guard =
@@ -742,9 +754,12 @@ async fn resolve_media_binding(
     use coland_services::ServiceError;
     let unavailable =
         |detail: &str| ServiceError::Conflict(format!("temporarily_unavailable: {detail}"));
+    let Some(realm_id) = request.scope_ref.realm_id() else {
+        return Ok(None);
+    };
     let anchor = state
         .authority_commits()
-        .media_service_anchor_for_account(&request.realm_id, account, &state.service_core_id())
+        .media_service_anchor_for_account(realm_id, account, &state.service_core_id())
         .await?;
     let MediaServiceAnchorRead::Anchored { value, .. } = &anchor else {
         return Ok(None);
@@ -753,7 +768,7 @@ async fn resolve_media_binding(
     let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let outcome = MediaServiceBindingResponseBody {
         request_id: request.request_id.clone(),
-        realm_id: request.realm_id.clone(),
+        scope_ref: request.scope_ref.clone(),
         route: issuer.route,
         signing_keys: issuer.keys,
         observed_at: now,
@@ -764,7 +779,7 @@ async fn resolve_media_binding(
         .map_err(|e| unavailable(&e.to_string()))?;
     let current = state
         .authority_commits()
-        .media_service_anchor_for_account(&request.realm_id, account, &state.service_core_id())
+        .media_service_anchor_for_account(realm_id, account, &state.service_core_id())
         .await?;
     if matches!(current, MediaServiceAnchorRead::NotFound) {
         return Ok(None);

@@ -6,7 +6,7 @@ use arkret_models_collaboration::events_payloads::{
     validate_key_backup_active_series_transition,
 };
 use arkret_models_integration::{RealmActorManagerValue, RealmActorRecoveryValue};
-use arkret_wire::{ActorId, CommitStreamRef, CurrentSelector, EventKind, ScopeRef};
+use arkret_wire::{ActorId, CurrentSelector, EventKind, ScopeRef, StreamRef};
 use coland_storage::{
     AppletEventProducerGuard, AuthorityCommitWriteOutcome, KeyBackupActiveSeriesCommitOutcome,
     KeyBackupActiveSeriesCommitWrite, PersistenceError, PersistenceResult,
@@ -61,13 +61,16 @@ async fn admit_in_connection(
         .as_ref()
         .ok_or_else(|| refused("native series exact scope is absent"))?;
     if event.kind != EventKind::KeyBackupActiveSeries
-        || event.realm_id != subject.realm_id
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != subject.realm_id
         || event.scope_ref
             != (ScopeRef::RealmControl {
                 realm_id: subject.realm_id.clone(),
             })
         || commit.stream_ref
-            != (CommitStreamRef::RealmControl {
+            != (StreamRef::RealmControl {
                 realm_id: subject.realm_id.clone(),
             })
         || event.executed_by.is_some()
@@ -78,14 +81,28 @@ async fn admit_in_connection(
             refused("native series requires its registered manager-only control branch").into(),
         );
     }
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     crate::realm_actor_control::require_current_governor(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &write.commit.expected_authority.service_id,
     )
     .await?;
-    crate::realm_management_archive::require_unfrozen(conn, &event.realm_id).await?;
+    crate::realm_management_archive::require_unfrozen(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let revision = super::lock_namespace(conn, &record.actor_id).await?;
     let fact = crate::realm_actor_control::recovery_service_fact(
         conn,
@@ -144,7 +161,9 @@ async fn admit_in_connection(
     // actor or disabling identity reset is not a business-install dependency.
     let lifecycle = crate::realm_authorization_cut::RealmAuthorizationCut::read(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &event.actor_id,
     )
     .await?;
@@ -179,14 +198,14 @@ async fn admit_in_connection(
         ));
     }
     let previous=sql_query("SELECT record AS value FROM realm_actor_backup_series WHERE realm_id=$1 AND actor_id=$2 AND effective_scope=$3 ORDER BY series_pointer_version DESC LIMIT 1 FOR UPDATE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(record.actor_id)).bind::<Jsonb,_>(json!(scope))
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(record.actor_id)).bind::<Jsonb,_>(json!(scope))
         .get_result::<JsonRow>(&mut *conn).await.optional()?;
     let previous = previous
         .map(|row| serde_json::from_value::<KeyBackupActiveSeries>(row.value))
         .transpose()
         .map_err(refused)?;
     let reused=sql_query("SELECT effective_scope AS value FROM realm_actor_backup_series WHERE realm_id=$1 AND actor_id=$2 AND active_series_id=$3 LIMIT 1 FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(record.actor_id)).bind::<Text,_>(record.active_series_id.as_str())
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(record.actor_id)).bind::<Text,_>(record.active_series_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional()?;
     if let Some(reused) = reused
         && (reused.value != json!(scope)
@@ -212,7 +231,7 @@ async fn admit_in_connection(
     }
     for old in &record.previous_series_ids {
         let old=sql_query("SELECT record AS value FROM realm_actor_backup_series WHERE realm_id=$1 AND actor_id=$2 AND effective_scope=$3 AND active_series_id=$4 FOR SHARE")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(record.actor_id))
+            .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(record.actor_id))
             .bind::<Jsonb,_>(json!(scope)).bind::<Text,_>(old.as_str())
             .get_result::<JsonRow>(&mut *conn).await.optional()?;
         if old.is_none() {
@@ -244,7 +263,7 @@ async fn admit_in_connection(
     };
     let source = super::original_material(conn, &reference).await?;
     sql_query("INSERT INTO realm_actor_backup_series(realm_id,actor_id,effective_scope,active_series_id,series_pointer_version,record,source) VALUES($1,$2,$3,$4,$5,$6,$7)")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(record.actor_id)).bind::<Jsonb,_>(json!(scope))
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(record.actor_id)).bind::<Jsonb,_>(json!(scope))
         .bind::<Text,_>(record.active_series_id.as_str()).bind::<BigInt,_>(i64::try_from(record.series_pointer_version).map_err(refused)?)
         .bind::<Jsonb,_>(json!(record)).bind::<Jsonb,_>(json!(source)).execute(&mut *conn).await?;
     let selector = CurrentSelector::RealmActorKeyBackupActiveSeries {

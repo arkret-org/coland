@@ -106,6 +106,9 @@ pub(crate) async fn prepare_verified_livekit_stop(
     state: &AppState,
     event: &arkret_wire::Event,
 ) -> coland_services::ServiceResult<Option<coland_storage::VerifiedLiveKitStop>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
     use arkret_models_collaboration::events_payloads::call::{
         CallModerationDelta, CallStatePayload,
     };
@@ -117,7 +120,7 @@ pub(crate) async fn prepare_verified_livekit_stop(
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let Some(CallModerationDelta::StopTrack {
         actor_id,
-        device_id,
+        endpoint,
         track_id,
         media,
     }) = payload.moderation_delta
@@ -134,7 +137,7 @@ pub(crate) async fn prepare_verified_livekit_stop(
     };
     let Some(cut) = state
         .authority_commits()
-        .call_current_cut(&event.realm_id, &payload.call_id, &event.actor_id)
+        .call_current_cut(&event_realm_id, &payload.call_id, &event.actor_id)
         .await?
     else {
         return Ok(None);
@@ -144,7 +147,7 @@ pub(crate) async fn prepare_verified_livekit_stop(
     };
     let configured = state
         .authority_commits()
-        .realm_media_service_current(&event.realm_id)
+        .realm_media_service_current(&event_realm_id)
         .await?;
     if !configured.is_some_and(|value| {
         value.foci.iter().any(|entry| {
@@ -157,7 +160,7 @@ pub(crate) async fn prepare_verified_livekit_stop(
     }
     let Some((participant, joined)) = cut.participants.iter().find(|(participant, _)| {
         participant.actor_id == actor_id
-            && participant.device_id == device_id.as_str()
+            && participant.endpoint == endpoint
             && participant.focus_id.as_deref() == Some(focus.as_str())
     }) else {
         return Err(ServiceError::Conflict(
@@ -168,7 +171,7 @@ pub(crate) async fn prepare_verified_livekit_stop(
         return Ok(None);
     };
     let room = coland_storage::livekit_room_name(
-        event.realm_id.as_str(),
+        event_realm_id.as_str(),
         payload.call_id.as_str(),
         focus.as_str(),
     );
@@ -222,7 +225,7 @@ pub(crate) async fn prepare_verified_livekit_stop(
     }
     Ok(Some(coland_storage::VerifiedLiveKitStop {
         event_id: event.event_id.clone(),
-        realm_id: event.realm_id.clone(),
+        realm_id: event_realm_id.clone(),
         focus_id: focus.to_string(),
         connect_url: connect.clone(),
         room,
@@ -364,10 +367,10 @@ async fn livekit_admission(depot: &mut Depot, req: &mut Request, res: &mut Respo
 
 #[derive(Clone, Debug)]
 struct IceConfigRequestContext {
-    pub realm_id: RealmId,
+    pub scope_ref: arkret_wire::ScopeRef,
     pub call_id: CallId,
     pub actor_id: arkret_wire::ActorId,
-    pub device_id: DeviceId,
+    pub endpoint: arkret_wire::EndpointId,
     pub turn_required: bool,
 }
 
@@ -396,10 +399,10 @@ async fn arkret_ice_config(
         state,
         &session,
         IceConfigRequestContext {
-            realm_id: body.realm_id,
+            scope_ref: body.scope_ref,
             call_id: body.call_id,
             actor_id: body.actor_id,
-            device_id: body.device_id,
+            endpoint: body.endpoint,
             turn_required: matches!(body.mode, MediaIceMode::Turn),
         },
     )
@@ -411,12 +414,16 @@ async fn issue_ice_config(
     session: &SessionRecord,
     body: IceConfigRequestContext,
 ) -> JsonResult<MediaIceConfigurationResponseBody> {
-    let realm_id = body.realm_id.as_str();
+    let realm = body
+        .scope_ref
+        .require_realm_id()
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
     let call_id = body.call_id.as_str();
     if call_id.is_empty() {
         return Err(AppError::param_missing("call_id is required"));
     }
-    let device_id = body.device_id.as_str();
+    let device = media_device(&body.endpoint)?;
+    let device_id = device.as_str();
 
     if !is_valid_webrtc_session_id(call_id) {
         return Err(AppError::param_invalid("invalid call_id"));
@@ -442,7 +449,7 @@ async fn issue_ice_config(
     // the media token issuer, not on ICE discovery.
     if !state
         .authority_commits()
-        .accepted_current_member_joined(&body.realm_id, &body.actor_id)
+        .accepted_current_member_joined(realm, &body.actor_id)
         .await
         .map_err(|error| {
             crate::app_error!(
@@ -456,7 +463,7 @@ async fn issue_ice_config(
         ));
     }
 
-    home_media_device_key(state, &body.actor_id, &body.device_id).await?;
+    home_media_device_key(state, &body.actor_id, media_device(&body.endpoint)?).await?;
     let issued_at = now();
     let ttl_seconds: u32 = state.config().ice.ttl_seconds;
     // `webrtc-signaling.md` §4.2 — `refresh_lead_seconds` MUST be strictly less
@@ -480,10 +487,10 @@ async fn issue_ice_config(
     // refreshes within the same signed time bucket.
     let pseudonym = pairwise_turn_username(
         state,
-        realm_id,
+        &body.scope_ref,
         call_id,
         &body.actor_id,
-        device_id,
+        &body.endpoint,
         ice_bucket,
     )?;
     let turn_username = format!("{}:{}", credential_expires_at.timestamp(), pseudonym);
@@ -507,10 +514,10 @@ async fn issue_ice_config(
         ice_servers = vec![turn_server.clone()];
     }
     let mut response = MediaIceConfigurationResponseBody {
-        realm_id: body.realm_id,
+        scope_ref: body.scope_ref,
         call_id: body.call_id,
         actor_id: body.actor_id,
-        device_id: body.device_id,
+        endpoint: body.endpoint,
         ice_servers,
         ttl_ms: u64::from(ttl_seconds) * 1000,
         refresh_lead_ms: u64::from(refresh_lead_seconds) * 1000,
@@ -573,10 +580,10 @@ fn ice_bucket(timestamp: DateTime<Utc>) -> DateTime<Utc> {
 /// The full Actor includes its Station; neither the nonce nor input is exposed.
 fn pairwise_turn_username(
     state: &AppState,
-    realm_id: &str,
+    scope_ref: &arkret_wire::ScopeRef,
     call_id: &str,
     actor_id: &arkret_wire::ActorId,
-    device_id: &str,
+    endpoint: &arkret_wire::EndpointId,
     ice_bucket: DateTime<Utc>,
 ) -> Result<String, AppError> {
     let secret = hmac_sha256(
@@ -585,10 +592,10 @@ fn pairwise_turn_username(
     );
     let nonce = rand::random::<[u8; 32]>();
     let input = json!({
-        "realm_id": realm_id,
+        "scope_ref": scope_ref,
         "call_id": call_id,
         "actor_id": actor_id,
-        "device_id": device_id,
+        "endpoint": endpoint,
         "ice_bucket": ice_bucket,
         "media_service_id": state.service_id(),
         "nonce": URL_SAFE_NO_PAD.encode(nonce),
@@ -806,24 +813,23 @@ impl MediaTokenIssuer for LiveKitMediaIssuer {
 
 async fn handle_rtc_token_with_original(
     state: &AppState,
-    device_signing_key: &str,
+    device_signing_key: &arkret_models_collaboration::objects::media::MediaEndpointSigner,
     body: CallMediaTokenExchangeRequestBody,
     original: Option<Value>,
 ) -> JsonResult<CallMediaTokenExchangeResponseBody> {
+    let body_realm_id = body
+        .scope_ref
+        .require_realm_id()
+        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+        .clone();
     body.validate()
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
-    // The request body is the SDK typed shape: `realm_id`/`call_id`/`actor_id`/
-    // `device_id` retain their exact complete ActorId and typed DeviceId shapes,
-    // and the response binding carries the same typed ids — so the wire outcome
-    // reuses `arkret_models_collaboration::objects::media::CallMediaTokenExchangeResponseBody`
-    // directly instead of a stringly coland mirror.
-    let realm_id = body.realm_id.clone();
     if !is_valid_webrtc_session_id(body.call_id.as_str()) {
         return Err(AppError::param_invalid("invalid call_id"));
     }
     let call_id = body.call_id.clone();
     let actor_id = body.actor_id.clone();
-    let device_id = body.device_id.clone();
+
     // Authz (`media-service-binding.md` §6 commit ordering) — the token issuer does NOT
     // depend on any ephemeral signaling session. Per `media-service-binding.md`
     // the client redeems the media token BEFORE it joins the durable
@@ -836,7 +842,7 @@ async fn handle_rtc_token_with_original(
     // scope. The final release rechecks this durable cut in its transaction.
     let call_cells = CallMediaCells::load(
         state,
-        body.realm_id.as_str(),
+        body_realm_id.as_str(),
         body.call_id.as_str(),
         &body.actor_id,
     )
@@ -845,10 +851,10 @@ async fn handle_rtc_token_with_original(
     call_cells.accepted.as_ref().ok_or_else(|| {
         crate::app_error!(TemporarilyUnavailable, "accepted Call scope is unavailable")
     })?;
-    let resource = body.realm_id.as_str();
+    let resource = body_realm_id.as_str();
     if !crate::authz::authorize(
         state,
-        body.realm_id.as_str(),
+        body_realm_id.as_str(),
         &body.actor_id,
         &[CapabilityActionId::CALL_JOIN],
         resource,
@@ -872,7 +878,7 @@ async fn handle_rtc_token_with_original(
         )
         .with_reason_code(arkret_wire::ReasonCode::CALL_PARTICIPANT_REMOVED));
     }
-    let media_epoch = media_service_epoch_for_realm(state, body.realm_id.as_str()).await?;
+    let media_epoch = media_service_epoch_for_realm(state, body_realm_id.as_str()).await?;
 
     // MEDIA-2 — focus selection. A committed
     // `ak.component.call.focus.v1` value wins when present and `focus_id`
@@ -960,7 +966,7 @@ async fn handle_rtc_token_with_original(
     // without the capability never receives a screen-share publish grant.
     let allow_screen_share = crate::authz::authorize(
         state,
-        body.realm_id.as_str(),
+        body_realm_id.as_str(),
         &body.actor_id,
         &[CapabilityActionId::CALL_SCREEN_SHARE],
         resource,
@@ -977,7 +983,7 @@ async fn handle_rtc_token_with_original(
     let issue_request = MediaTokenIssueRequestBody {
         focus,
         issuer_kid: &issuer_kid,
-        realm_id: body.realm_id.as_str(),
+        realm_id: body_realm_id.as_str(),
         call_id: body.call_id.as_str(),
         participant_id: &participant_id,
         desired_media,
@@ -1009,10 +1015,10 @@ async fn handle_rtc_token_with_original(
             signature: "A".repeat(86),
         },
         expires_at,
-        realm_id,
+        scope_ref: body.scope_ref.clone(),
         call_id,
         actor_id: actor_id.clone(),
-        device_id: device_id.clone(),
+        endpoint: body.endpoint.clone(),
         media: arkret_models_collaboration::call_invitation::CallInvitationMedia {
             audio: desired_media.0,
             video: desired_media.1,
@@ -1048,7 +1054,7 @@ async fn handle_rtc_token_with_original(
 
 async fn validate_token_join_context(
     state: &AppState,
-    device_signing_key: &str,
+    device_signing_key: &arkret_models_collaboration::objects::media::MediaEndpointSigner,
     body: &CallMediaTokenExchangeRequestBody,
     cells: &CallMediaCells,
     original: Option<&Value>,
@@ -1123,15 +1129,13 @@ async fn validate_token_join_context(
                     .as_str()
                     .rsplit_once('#')
                     .map(|(_, fragment)| fragment)
-                    != Some(body.device_id.as_str())
+                    != Some(media_device(&body.endpoint)?.as_str())
             {
                 return Err(invalid("voluntary signer is not exact request device"));
             }
-            let key = arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
-                value: device_signing_key
-                    .strip_prefix("did:key:")
-                    .ok_or_else(|| invalid("invalid device key"))?
-                    .to_owned(),
+            let key = arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+                bytes: arkret_canonical::base64url_decode(&device_signing_key.public_key_base64url)
+                    .map_err(|_| invalid("invalid endpoint signing key"))?,
             };
             let value = original.cloned().unwrap_or(
                 serde_json::to_value(body).map_err(|e| AppError::internal(e.to_string()))?,
@@ -1149,7 +1153,7 @@ async fn validate_token_join_context(
                 .iter()
                 .find(|(p, _)| {
                     p.actor_id == body.actor_id
-                        && p.device_id == body.device_id.as_str()
+                        && p.endpoint == body.endpoint
                         && p.participant_id.as_deref() == Some(context.participant_id.as_str())
                         && p.focus_id.as_deref() == Some(body.focus_id.as_str())
                 })
@@ -1211,11 +1215,11 @@ async fn validate_token_join_context(
             let public = arkret_signatures::media::ParticipantBindingContext {
                 actor_id: &participant.actor_id,
                 call_id: &body.call_id,
-                device_id: &body.device_id,
+                endpoint: &body.endpoint,
                 expires_at: binding.expires_at,
                 focus_id: &body.focus_id,
                 participant_id: &context.participant_id,
-                realm_id: &body.realm_id,
+                scope_ref: &body.scope_ref,
                 issuer_kid: binding.issuer_kid.as_str(),
                 media: participant
                     .signed_media()
@@ -1262,7 +1266,7 @@ async fn final_invitation_token_cut(
             admission_phase: CallInvitationAdmissionPhase::MediaToken,
             audience_actor_id: arkret_wire::ActorId::service(state.service_core_id()),
             subject_actor_id: body.actor_id.clone(),
-            subject_device_id: body.device_id.clone(),
+            subject_endpoint: body.endpoint.clone(),
             nonce: crate::routing::call_admission::nonce(),
             focus_id: Some(body.focus_id.clone()),
             desired_media: Some(CallInvitationMedia {
@@ -1451,7 +1455,11 @@ pub(crate) async fn prepare_verified_roster_participant(
     };
     let descriptor = state
         .authority_commits()
-        .realm_media_service_current(&event.realm_id)
+        .realm_media_service_current(
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        )
         .await?
         .ok_or_else(|| {
             coland_services::ServiceError::Conflict(
@@ -1760,16 +1768,22 @@ async fn arkret_rtc_token(
     let subject =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
     if body.actor_id != subject
-        || session.human_device_id().map(String::as_str) != Some(body.device_id.as_str())
+        || session.human_device_id().map(String::as_str)
+            != Some(media_device(&body.endpoint)?.as_str())
     {
         return Err(AppError::capability_denied(
             "media request differs from authenticated device",
         ));
     }
-    let device_signing_key = home_media_device_key(state, &body.actor_id, &body.device_id).await?;
+    let device_signing_key =
+        home_media_device_key(state, &body.actor_id, media_device(&body.endpoint)?).await?;
     let descriptor = state
         .authority_commits()
-        .realm_media_service_current(&body.realm_id)
+        .realm_media_service_current(
+            body.scope_ref
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
+        )
         .await
         .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?
         .ok_or_else(|| token_issuer_unauthorised("media service is not assigned"))?;
@@ -1797,7 +1811,7 @@ async fn arkret_rtc_token(
         crate::routing::call_admission::require_human_home(state, account).await?;
         let relay = PeerCallMediaTokenRequestBody {
             nonce: crate::routing::call_admission::nonce(),
-            device_signing_key_did: device_signing_key.clone(),
+            endpoint_signer: device_signing_key.clone(),
             request: body.clone(),
         };
         let target = issuer
@@ -1820,7 +1834,9 @@ async fn arkret_rtc_token(
         .map_err(|error| crate::app_error!(TemporarilyUnavailable, error))?;
         crate::routing::call_admission::read_peer_response(response)?
     };
-    if home_media_device_key(state, &body.actor_id, &body.device_id).await? != device_signing_key {
+    if home_media_device_key(state, &body.actor_id, media_device(&body.endpoint)?).await?
+        != device_signing_key
+    {
         return Err(AppError::capability_denied(
             "device authorization changed before credential delivery",
         ));
@@ -1828,11 +1844,20 @@ async fn arkret_rtc_token(
     json_ok(outcome)
 }
 
+fn media_device(endpoint: &arkret_wire::EndpointId) -> Result<&DeviceId, AppError> {
+    match endpoint {
+        arkret_wire::EndpointId::Device { device_id } => Ok(device_id),
+        _ => Err(AppError::capability_denied(
+            "media request requires a device session",
+        )),
+    }
+}
+
 async fn home_media_device_key(
     state: &AppState,
     actor: &arkret_wire::ActorId,
     device: &DeviceId,
-) -> Result<arkret_wire::DidKey, AppError> {
+) -> Result<arkret_models_collaboration::objects::media::MediaEndpointSigner, AppError> {
     let facet =
         crate::routing::identity::device_signing::try_resolve_device_signing_directory_facet(
             state,
@@ -1852,12 +1877,25 @@ async fn home_media_device_key(
             "device authority changed before token release"
         )
     })?;
-    arkret_wire::DidKey::new(
-        facet
-            .signing_key_did
-            .ok_or_else(|| AppError::capability_denied("authorized device key unavailable"))?,
+    let did = facet
+        .signing_key_did
+        .ok_or_else(|| AppError::capability_denied("authorized device key unavailable"))?;
+    let value = did
+        .strip_prefix("did:key:")
+        .ok_or_else(|| AppError::capability_denied("invalid device key"))?;
+    let key = arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
+        value: value.to_owned(),
+    };
+    let raw = key
+        .ed25519_bytes()
+        .map_err(|e| AppError::capability_denied(e.to_string()))?;
+    Ok(
+        arkret_models_collaboration::objects::media::MediaEndpointSigner {
+            verification_method: DidUrl::new(format!("{did}#{value}"))
+                .map_err(|e| AppError::capability_denied(e.to_string()))?,
+            public_key_base64url: arkret_canonical::base64url_encode(raw),
+        },
     )
-    .map_err(AppError::capability_denied)
 }
 
 #[cfg_attr(
@@ -1926,7 +1964,7 @@ pub(crate) async fn peer_rtc_token(
     }
     handle_rtc_token_with_original(
         state,
-        &relay.device_signing_key_did,
+        &relay.endpoint_signer,
         relay.request,
         original.get("request").cloned(),
     )
@@ -1986,7 +2024,7 @@ mod tests {
             video_muted: false,
             changed_by: arkret_models_collaboration::call_signal::MuteChangedBy::Moderator,
             target_actor_id: None,
-            target_device_id: None,
+            target_endpoint: None,
         };
         assert!(
             moderator

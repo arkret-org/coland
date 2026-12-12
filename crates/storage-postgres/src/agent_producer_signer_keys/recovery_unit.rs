@@ -60,7 +60,7 @@ pub(crate) async fn retain_recovery_unit_in_connection(
     };
     key.validate().map_err(rejected)?;
     let provenance = serde_json::json!({
-        "accepted_pcr_realm_id": authorize.event.realm_id,
+        "accepted_pcr_realm_id": authorize.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?,
         "recovery_transaction_id": resource.transaction_id,
         "recovery_session_id": receipt.recovery_session_id,
         "reanchor_event_ref": reference(reanchor),
@@ -68,7 +68,11 @@ pub(crate) async fn retain_recovery_unit_in_connection(
     });
     for transaction in &write.commits {
         let event = &transaction.event;
-        let suite = event.realm_id.digest_suite_code().digest_suite();
+        let suite = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .digest_suite_code()
+            .digest_suite();
         let producer = event
             .verify_producer_proof_self_consistency(suite)
             .map_err(rejected)?
@@ -112,7 +116,13 @@ pub(crate) async fn retain_recovery_unit_in_connection(
             key: key.clone(),
             accepted_at: authorize.commit.committed_at,
         };
-        outcome.validate(&event.realm_id).map_err(rejected)?;
+        outcome
+            .validate(
+                &event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
+            )
+            .map_err(rejected)?;
         retain_self_outcome_in_connection(
             conn,
             event,

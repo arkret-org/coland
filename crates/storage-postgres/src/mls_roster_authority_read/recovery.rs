@@ -34,7 +34,7 @@ pub(super) async fn merge(
     conn: &mut AsyncPgConnection,
     request: &MlsRosterAuthorityReadRequestBody,
     scope_key: &str,
-    target: &arkret_wire::RealmCommit,
+    target: &arkret_wire::StreamCommit,
     records: &mut Vec<MlsRosterRecord>,
 ) -> PersistenceResult<bool> {
     // Start with accepted Events, so a missing provenance row cannot silently
@@ -44,7 +44,7 @@ pub(super) async fn merge(
              CASE WHEN r.event_ref=e.envelope->>'event_id'
                  AND r.authorization_event_ref=e.envelope#>>'{payload,recovery_binding,authorization_event_ref}' THEN r.step END AS step,
              r.recovery_source,r.producer_signer_fact
-         FROM realm_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk
+         FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk
          LEFT JOIN content_recovery_group_commits r ON r.commit_id=c.commit_id AND r.scope_key=$2
          WHERE c.stream_ref=$1 AND c.stream_position<=$3 AND
              (r.event_ref IS NOT NULL OR (e.kind='ak.mls.commit' AND e.envelope->'payload' ? 'recovery_binding'))
@@ -95,7 +95,12 @@ pub(super) async fn merge(
             || covering_base.stream_ref != commit.stream_ref
             || covering_base.stream_position >= commit.stream_position
             || base.scope_ref != event.scope_ref
-            || base.realm_id != event.realm_id
+            || base
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
         {
             return Ok(false);
         }

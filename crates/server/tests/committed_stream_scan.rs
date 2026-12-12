@@ -11,7 +11,7 @@ use committed_stream::scan;
 mod ordinary_realm;
 
 use arkret_wire::{
-    CommitStreamRef, CommittedEventView, EventKind, MessageId, StrandId, StreamScanDirection,
+    CommittedEventView, EventKind, MessageId, StrandId, StreamRef, StreamScanDirection,
     StreamScanRequestBody, StreamScanResponseBody,
 };
 use coland_http::config::AppConfig;
@@ -49,12 +49,18 @@ async fn authority_bundle_unknown_refuses_and_unavailable_remote_locator_fails_c
     // while an unknown Realm has the registered non-enumerating not_found.
     for (realm_id, status, code) in [
         (
-            foreign.transactions[0].event.realm_id.clone(),
+            foreign.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
             StatusCode::SERVICE_UNAVAILABLE,
             "temporarily_unavailable",
         ),
         (
-            unknown.transactions[0].event.realm_id.clone(),
+            unknown.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
             StatusCode::NOT_FOUND,
             "not_found",
         ),
@@ -97,7 +103,7 @@ async fn authority_bundle_unknown_refuses_and_unavailable_remote_locator_fails_c
             state
                 .test_persistence()
                 .authority_commits()
-                .held_stream_head_commit(&CommitStreamRef::Realm {
+                .held_stream_head_commit(&StreamRef::Realm {
                     realm_id: request.realm_id
                 })
                 .await
@@ -128,7 +134,7 @@ async fn dev_session(
         .to_owned()
 }
 
-fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::RealmCommit) {
+fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::StreamCommit) {
     let identity = coland_test_support::fixture_service_identity(state.config());
     let key = ed25519_dalek::SigningKey::from_bytes(&coland_test_support::fixture_signing_seed(
         state.config(),
@@ -136,7 +142,7 @@ fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::R
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         arkret_wire::DidUrl::new(format!("{}#notary-key", state.service_did())).unwrap(),
         commit.committed_at,
         &key,
@@ -200,7 +206,7 @@ async fn canonical_scan_withholds_redacted_message_without_skipping_commit() {
         .expect("accepted Realm bootstrap Events and Commits");
 
     let initial = unit.transactions.last().expect("bootstrap head");
-    let realm_id = initial.event.realm_id.clone();
+    let realm_id = initial.event.require_realm_id().expect("Realm fixture");
     let founder = human.principal_id.clone();
     let token = dev_session(&state, &founder).await;
     let outsider = dev_session(
@@ -209,8 +215,7 @@ async fn canonical_scan_withholds_redacted_message_without_skipping_commit() {
     )
     .await;
     let request = StreamScanRequestBody {
-        realm_id: realm_id.clone(),
-        stream_ref: CommitStreamRef::Realm {
+        stream_ref: StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         direction: StreamScanDirection::After(None),

@@ -4,8 +4,8 @@ use arkret_models_collaboration::agent_interaction::{
     AgentInteractionCurrentValue, AgentInteractionMode, AgentInteractionSetPayload,
 };
 use arkret_wire::{
-    AccountId, ActorId, CommitStreamRef, CurrentRevision, Event, EventKind, RealmCommit, RealmId,
-    ScopeRef,
+    AccountId, ActorId, CurrentRevision, Event, EventKind, RealmId, ScopeRef, StreamCommit,
+    StreamRef,
 };
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
@@ -68,13 +68,15 @@ pub(crate) async fn controller_for_accepted_join_in_connection(
     conn: &mut AsyncPgConnection,
     agent: &AccountId,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     at: chrono::DateTime<chrono::Utc>,
     lock: bool,
 ) -> PersistenceResult<Option<AccountId>> {
     read_controller_in_connection(
         conn,
-        &commit.realm_id,
+        commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         agent,
         at,
         lock,
@@ -106,26 +108,32 @@ struct OwnedCurrentSourceRow {
 fn owned_current_source(
     row: &OwnedCurrentSourceRow,
     at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<(Event, RealmCommit)> {
+) -> PersistenceResult<(Event, StreamCommit)> {
     let event: Event = serde_json::from_value(
         row.envelope
             .clone()
             .ok_or_else(|| denied("owned current has no accepted source Event"))?,
     )
     .map_err(invalid)?;
-    let commit: RealmCommit = serde_json::from_value(
+    let commit: StreamCommit = serde_json::from_value(
         row.commit_json
             .clone()
             .ok_or_else(|| denied("owned current has no accepting Commit"))?,
     )
     .map_err(invalid)?;
     let realm: RealmId = row.realm_id.parse().map_err(invalid)?;
-    let stream = CommitStreamRef::Realm {
+    let stream = StreamRef::Realm {
         realm_id: realm.clone(),
     };
     let position = u64::try_from(row.current_stream_position).map_err(invalid)?;
-    if event.realm_id != realm
-        || commit.realm_id != realm
+    if event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != realm
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
         || commit.commit_id.as_str() != row.current_commit_id
         || commit.stream_position != position
         || commit.stream_ref != stream
@@ -138,7 +146,11 @@ fn owned_current_source(
     }
     event
         .verify_event_id_matches_content_with_digest_suite(
-            event.realm_id.digest_suite_code().digest_suite(),
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite(),
         )
         .map_err(invalid)?;
     commit.verify_commit_id_matches_content().map_err(invalid)?;
@@ -151,12 +163,15 @@ fn owned_current_source(
 async fn require_owned_controller_source(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     controller: &AccountId,
     controller_pcr: &RealmId,
     kind: &str,
     provision_ref: Option<&arkret_wire::CommittedEventRef>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_identity::signer_key_operations::{
         HistoricalSignerKeyQuerySender, SignerKeyQuerySelector, SignerKeyResolution,
     };
@@ -191,15 +206,15 @@ async fn require_owned_controller_source(
         {
             return Err(denied("owned current original provision witness differs"));
         }
-    } else if event.realm_id != *controller_pcr || event.executed_by.is_some() {
+    } else if event_realm_id != *controller_pcr || event.executed_by.is_some() {
         return Err(denied(
             "owned current is not the controller's original PCR write",
         ));
     }
     let outcome: SignerKeyResolution = serde_json::from_value(row.outcome).map_err(invalid)?;
-    outcome.validate(&event.realm_id).map_err(invalid)?;
+    outcome.validate(&event_realm_id).map_err(invalid)?;
     let producer = event
-        .verify_producer_proof_self_consistency(event.realm_id.digest_suite_code().digest_suite())
+        .verify_producer_proof_self_consistency(event_realm_id.digest_suite_code().digest_suite())
         .map_err(invalid)?
         .ok_or_else(|| denied("owned current controller device proof is unavailable"))?;
     let expected = SignerKeyQuerySelector::HistoricalEvent {
@@ -228,7 +243,13 @@ async fn require_owned_controller_source(
     let key = outcome
         .key()
         .ok_or_else(|| denied("owned current historical key unavailable"))?;
-    if key.authorization_ref.stream_ref.realm_id() != controller_pcr {
+    if key
+        .authorization_ref
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != controller_pcr
+    {
         return Err(denied(
             "owned current device authorization belongs to another PCR",
         ));
@@ -245,14 +266,14 @@ async fn require_owned_controller_source(
         #[diesel(sql_type=Jsonb)]
         commit_json: Value,
     }
-    let original=sql_query("SELECT e.envelope,c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.realm_id=$1 AND c.commit_id=$2 AND c.stream_position=$3 AND c.stream_ref=$4")
+    let original=sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.realm_id=$1 AND c.commit_id=$2 AND c.stream_position=$3 AND c.stream_ref=$4")
         .bind::<Text,_>(controller_pcr.as_str()).bind::<Text,_>(key.authorization_ref.commit_id.as_str())
         .bind::<BigInt,_>(i64::try_from(key.authorization_ref.stream_position).map_err(invalid)?)
         .bind::<Jsonb,_>(json!(key.authorization_ref.stream_ref)).get_result::<AuthorizationSource>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("owned current original device authorization is unavailable"))?;
     let authorization_event: Event = serde_json::from_value(original.envelope).map_err(invalid)?;
-    let authorization_commit: RealmCommit =
+    let authorization_commit: StreamCommit =
         serde_json::from_value(original.commit_json).map_err(invalid)?;
     let authorization: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
         serde_json::from_value(json!(authorization_event.payload)).map_err(invalid)?;
@@ -261,8 +282,14 @@ async fn require_owned_controller_source(
         || authorization_event.event_id != key.authorization_ref.event_id
         || authorization_commit.event_ref != authorization_event.event_id
         || authorization_commit.commit_id != key.authorization_ref.commit_id
-        || authorization_commit.realm_id != *controller_pcr
-        || authorization_event.realm_id != *controller_pcr
+        || *authorization_commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *controller_pcr
+        || authorization_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *controller_pcr
         || authorization_commit.stream_ref != key.authorization_ref.stream_ref
         || authorization_commit.stream_position != key.authorization_ref.stream_position
         || outcome.accepted_at() != Some(authorization_commit.committed_at)
@@ -299,17 +326,23 @@ async fn require_owned_controller_source(
         .verify_commit_id_matches_content()
         .map_err(invalid)?;
     authorization.validate_wire_constraints().map_err(invalid)?;
-    let revision = sql_query("SELECT e.envelope,c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.realm_id=$1 AND c.commit_id=$2 AND c.stream_position=$3 AND c.stream_ref=$4")
+    let revision = sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.realm_id=$1 AND c.commit_id=$2 AND c.stream_position=$3 AND c.stream_ref=$4")
         .bind::<Text,_>(controller_pcr.as_str()).bind::<Text,_>(key.revision.commit_id.as_str())
         .bind::<BigInt,_>(i64::try_from(key.revision.stream_position).map_err(invalid)?)
         .bind::<Jsonb,_>(json!(key.authorization_ref.stream_ref)).get_result::<AuthorizationSource>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("owned current original PCR revision is unavailable"))?;
     let revision_event: Event = serde_json::from_value(revision.envelope).map_err(invalid)?;
-    let revision_commit: RealmCommit =
+    let revision_commit: StreamCommit =
         serde_json::from_value(revision.commit_json).map_err(invalid)?;
-    if revision_event.realm_id != *controller_pcr
-        || revision_commit.realm_id != *controller_pcr
+    if revision_event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != *controller_pcr
+        || *revision_commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *controller_pcr
         || revision_commit.event_ref != revision_event.event_id
         || revision_commit.commit_id != key.revision.commit_id
         || revision_commit.stream_ref != key.authorization_ref.stream_ref
@@ -354,7 +387,7 @@ async fn require_owned_controller_source(
         &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
             bytes: raw.to_vec(),
         },
-        event.realm_id.digest_suite_code().digest_suite(),
+        event_realm_id.digest_suite_code().digest_suite(),
     )
     .map_err(invalid)?;
     Ok(())
@@ -366,7 +399,7 @@ async fn read_controller_in_connection(
     agent: &AccountId,
     at: chrono::DateTime<chrono::Utc>,
     lock: bool,
-    expected_join: Option<(&Event, &RealmCommit)>,
+    expected_join: Option<(&Event, &StreamCommit)>,
 ) -> PersistenceResult<Option<AccountId>> {
     let Some(pair) = governed_join_pair(conn, realm, agent, at, lock, expected_join).await? else {
         return Ok(None);
@@ -381,8 +414,8 @@ async fn read_controller_in_connection(
 /// Only the two governing membership originals; native lifecycle is owned by H.
 pub(crate) struct GovernedJoinPair {
     pub(crate) controller: AccountId,
-    pub(crate) controller_commit: RealmCommit,
-    pub(crate) agent_commit: RealmCommit,
+    pub(crate) controller_commit: StreamCommit,
+    pub(crate) agent_commit: StreamCommit,
 }
 
 pub(crate) async fn governed_join_pair(
@@ -391,9 +424,9 @@ pub(crate) async fn governed_join_pair(
     agent: &AccountId,
     at: chrono::DateTime<chrono::Utc>,
     lock: bool,
-    expected_join: Option<(&Event, &RealmCommit)>,
+    expected_join: Option<(&Event, &StreamCommit)>,
 ) -> PersistenceResult<Option<GovernedJoinPair>> {
-    let joined = sql_query(format!("SELECT m.realm_id,m.current_commit_id,m.current_stream_position,m.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM member_state_current_states m LEFT JOIN realm_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join'{}",if lock { " FOR SHARE OF m" } else { "" }))
+    let joined = sql_query(format!("SELECT m.realm_id,m.current_commit_id,m.current_stream_position,m.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM member_state_current_states m LEFT JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join'{}",if lock { " FOR SHARE OF m" } else { "" }))
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(ActorId::account(agent.clone()).to_string())
         .get_result::<OwnedCurrentSourceRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(joined) = joined else {
@@ -440,7 +473,7 @@ pub(crate) async fn governed_join_pair(
             "owned Agent join original producer source is unavailable",
         ));
     }
-    let current=sql_query(format!("SELECT m.realm_id,m.current_commit_id,m.current_stream_position,m.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM member_state_current_states m LEFT JOIN realm_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join'{}",if lock { " FOR SHARE OF m" } else { "" }))
+    let current=sql_query(format!("SELECT m.realm_id,m.current_commit_id,m.current_stream_position,m.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM member_state_current_states m LEFT JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join'{}",if lock { " FOR SHARE OF m" } else { "" }))
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(ActorId::account(controller.clone()).to_string())
         .get_result::<OwnedCurrentSourceRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(current) = current else {
@@ -536,7 +569,7 @@ async fn owned_provenance(
     allow_paused_history: bool,
 ) -> PersistenceResult<Option<Value>> {
     let controller = controller.clone();
-    let provisions = sql_query(format!("SELECT p.realm_id,p.current_commit_id,p.current_stream_position,p.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id AND g.principal_id=$2 AND g.station_id=$3 LEFT JOIN realm_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE p.agent_id=$1{}", if lock { " FOR SHARE OF p" } else { "" }))
+    let provisions = sql_query(format!("SELECT p.realm_id,p.current_commit_id,p.current_stream_position,p.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id AND g.principal_id=$2 AND g.station_id=$3 LEFT JOIN stream_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE p.agent_id=$1{}", if lock { " FOR SHARE OF p" } else { "" }))
         .bind::<Text,_>(agent.principal_id.as_str()).bind::<Text,_>(controller.principal_id.as_str()).bind::<Text,_>(controller.station_id.as_str())
         .load::<OwnedCurrentSourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let [row] = provisions.as_slice() else {
@@ -564,7 +597,9 @@ async fn owned_provenance(
     }
     let provision_pin =
         json!({"current":row.value,"event":provision_event,"commit":provision_commit});
-    let controller_pcr = &provision_event.realm_id;
+    let controller_pcr = &provision_event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     require_owned_controller_source(
         conn,
         &provision_event,
@@ -590,7 +625,7 @@ async fn owned_provenance(
         )
         .await?;
     }
-    let status = sql_query(format!("SELECT s.realm_id,s.current_commit_id,s.current_stream_position,s.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM agent_status_current_states s LEFT JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.actor_id=$3 AND s.current_key=$4 AND NOT EXISTS(SELECT 1 FROM realm_commits newer JOIN canonical_events ne ON ne.pk=newer.event_pk AND ne.state='committed' WHERE newer.realm_id=s.realm_id AND newer.stream_ref=c.stream_ref AND newer.stream_position>s.current_stream_position AND ne.envelope->'actor_id'=s.actor_id AND ne.kind IN ('ak.self.agent.pause','ak.self.agent.resume','ak.self.agent.deactivate')){}",if lock { " FOR SHARE OF s" } else { "" }))
+    let status = sql_query(format!("SELECT s.realm_id,s.current_commit_id,s.current_stream_position,s.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM agent_status_current_states s LEFT JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.actor_id=$3 AND s.current_key=$4 AND NOT EXISTS(SELECT 1 FROM stream_commits newer JOIN canonical_events ne ON ne.pk=newer.event_pk AND ne.state='committed' WHERE newer.realm_id=s.realm_id AND newer.stream_ref=c.stream_ref AND newer.stream_position>s.current_stream_position AND ne.envelope->'actor_id'=s.actor_id AND ne.kind IN ('ak.self.agent.pause','ak.self.agent.resume','ak.self.agent.deactivate')){}",if lock { " FOR SHARE OF s" } else { "" }))
         .bind::<Text,_>(provision.principal_control_realm_id.as_str()).bind::<Text,_>(agent.principal_id.as_str())
         .bind::<Jsonb,_>(json!(ActorId::account(agent.clone())))
         .bind::<Text,_>(arkret_wire::derive_agent_status_current_key(&ActorId::account(agent.clone())).map_err(invalid)?)
@@ -619,7 +654,10 @@ async fn owned_provenance(
             if body.object.purpose
                 != arkret_models_collaboration::events_payloads::realm::RealmPurpose::AgentControl
                 || status_commit.stream_position != 0
-                || status_event.realm_id != RealmId::from_event_id(&status_event.event_id)
+                || status_event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    != RealmId::from_event_id(&status_event.event_id)
             {
                 return Err(denied(
                     "owned status source is not the Agent's accepted genesis",
@@ -661,7 +699,7 @@ async fn owned_provenance(
     if expected_status != "active" && !(allow_paused_history && expected_status == "paused") {
         return Ok(None);
     }
-    let rows = sql_query(format!("SELECT a.realm_id,a.current_commit_id,a.current_stream_position,a.value,e.envelope,c.commit_json,a.scope_set_digest,a.accountability_scope FROM identity_accountability_current_states a LEFT JOIN realm_commits c ON c.commit_id=a.current_commit_id AND c.realm_id=a.realm_id AND c.stream_position=a.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE a.subject_id=$1 AND a.issuer_id=$2 AND a.realm_id=$3 ORDER BY a.realm_id,a.scope_set_digest{}", if lock { " FOR SHARE OF a" } else { "" }))
+    let rows = sql_query(format!("SELECT a.realm_id,a.current_commit_id,a.current_stream_position,a.value,e.envelope,c.commit_json,a.scope_set_digest,a.accountability_scope FROM identity_accountability_current_states a LEFT JOIN stream_commits c ON c.commit_id=a.current_commit_id AND c.realm_id=a.realm_id AND c.stream_position=a.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE a.subject_id=$1 AND a.issuer_id=$2 AND a.realm_id=$3 ORDER BY a.realm_id,a.scope_set_digest{}", if lock { " FOR SHARE OF a" } else { "" }))
         .bind::<Text,_>(agent.principal_id.as_str()).bind::<Text,_>(controller.principal_id.as_str()).bind::<Text,_>(controller_pcr.as_str())
         .load::<OwnedCurrentSourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut accountable = false;
@@ -724,7 +762,7 @@ async fn owned_provenance(
             #[diesel(sql_type=Jsonb)]
             envelope: Value,
         }
-        let later=sql_query("SELECT e.envelope FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position>$3 AND e.kind='ak.identity.accountability_grant' AND e.envelope->'payload'->>'issuer_id'=$4 AND e.envelope->'payload'->>'subject_id'=$5")
+        let later=sql_query("SELECT e.envelope FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position>$3 AND e.kind='ak.identity.accountability_grant' AND e.envelope->'payload'->>'issuer_id'=$4 AND e.envelope->'payload'->>'subject_id'=$5")
             .bind::<Text,_>(controller_pcr.as_str()).bind::<Jsonb,_>(json!(commit.stream_ref))
             .bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(invalid)?)
             .bind::<Text,_>(controller.principal_id.as_str()).bind::<Text,_>(agent.principal_id.as_str())
@@ -769,7 +807,7 @@ pub(crate) async fn owned_bootstrap_in_connection(
 ) -> PersistenceResult<Value> {
     let provision_event: Event =
         serde_json::from_value(ownership["provision"]["event"].clone()).map_err(invalid)?;
-    let provision_commit: RealmCommit =
+    let provision_commit: StreamCommit =
         serde_json::from_value(ownership["provision"]["commit"].clone()).map_err(invalid)?;
     let provision =
         arkret_models_collaboration::events_payloads::agent::AgentProvisionPayload::try_from(
@@ -783,13 +821,13 @@ pub(crate) async fn owned_bootstrap_in_connection(
         #[diesel(sql_type=Jsonb)]
         commit_json: Value,
     }
-    let genesis = sql_query(format!("SELECT e.envelope,c.commit_json FROM principal_resolutions r JOIN canonical_events e ON e.envelope->>'event_id'=r.genesis_event_id AND e.realm_id=r.pcr_realm_id AND e.state='committed' JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=r.pcr_realm_id WHERE r.principal_id=$1 AND r.station_id=$2 AND r.pcr_realm_id=$3{}", if lock { " FOR SHARE OF r" } else { "" }))
+    let genesis = sql_query(format!("SELECT e.envelope,c.commit_json FROM principal_resolutions r JOIN canonical_events e ON e.envelope->>'event_id'=r.genesis_event_id AND e.realm_id=r.pcr_realm_id AND e.state='committed' JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=r.pcr_realm_id WHERE r.principal_id=$1 AND r.station_id=$2 AND r.pcr_realm_id=$3{}", if lock { " FOR SHARE OF r" } else { "" }))
         .bind::<Text,_>(agent.principal_id.as_str()).bind::<Text,_>(agent.station_id.as_str())
         .bind::<Text,_>(provision.principal_control_realm_id.as_str())
         .get_result::<GenesisRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| precondition("Agent accepted PCR genesis is unavailable"))?;
     let genesis_event: Event = serde_json::from_value(genesis.envelope).map_err(invalid)?;
-    let genesis_commit: RealmCommit =
+    let genesis_commit: StreamCommit =
         serde_json::from_value(genesis.commit_json).map_err(invalid)?;
     let create = genesis_event.as_realm_create().map_err(invalid)?.object;
     let initial = create
@@ -805,14 +843,24 @@ pub(crate) async fn owned_bootstrap_in_connection(
             != Some(controller)
         || genesis_event.authorization_ref.as_deref()
             != Some(provision.controller_authorization_ref.as_str())
-        || genesis_event.realm_id != provision.principal_control_realm_id
+        || genesis_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != provision.principal_control_realm_id
         || genesis_event.scope_ref != ScopeRef::RealmGenesis
         || genesis_commit.event_ref != genesis_event.event_id
-        || genesis_commit.realm_id != genesis_event.realm_id
+        || *genesis_commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != genesis_event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || genesis_commit.stream_position != 0
         || genesis_commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: genesis_event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: genesis_event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
         || genesis_commit.previous_commit_ref.is_some()
         || genesis_commit.committed_at > at
@@ -828,7 +876,11 @@ pub(crate) async fn owned_bootstrap_in_connection(
     }
     genesis_event
         .verify_event_id_matches_content_with_digest_suite(
-            genesis_event.realm_id.digest_suite_code().digest_suite(),
+            genesis_event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite(),
         )
         .map_err(invalid)?;
     genesis_commit
@@ -845,7 +897,9 @@ pub(crate) async fn owned_bootstrap_in_connection(
         &genesis_event,
         &genesis_commit,
         controller,
-        &provision_event.realm_id,
+        &provision_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         "agent_pcr_genesis",
         Some(&provision_ref),
     )
@@ -1062,7 +1116,7 @@ pub(crate) async fn read_in_connection(
     let key = arkret_wire::derive_agent_interaction_current_key(agent).map_err(invalid)?;
     // A projection cannot establish an already-public transition by itself.
     // Bind the whole value to the last accepted mode Event for this account.
-    sql_query("SELECT r.current_commit_id,r.current_stream_position,r.value FROM agent_interaction_current_states r JOIN realm_commits c ON c.realm_id=r.realm_id AND c.commit_id=r.current_commit_id AND c.stream_position=r.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.realm_id=c.realm_id AND e.state='committed' AND e.kind='ak.agent.interaction.set' WHERE r.realm_id=$1 AND r.current_key=$2 AND r.agent_account_id=$3 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND e.scope_ref=c.stream_ref AND e.envelope->'payload'->'agent_account_id'=$3 AND r.value=jsonb_build_object('controller_account_id',e.envelope->'payload'->'controller_account_id','interaction_mode',e.envelope->'payload'->'interaction_mode') AND NOT EXISTS(SELECT 1 FROM realm_commits newer JOIN canonical_events ne ON ne.pk=newer.event_pk AND ne.realm_id=newer.realm_id AND ne.state='committed' AND ne.kind='ak.agent.interaction.set' WHERE newer.realm_id=$1 AND newer.stream_ref=c.stream_ref AND newer.stream_position>c.stream_position AND ne.envelope->'payload'->'agent_account_id'=$3)")
+    sql_query("SELECT r.current_commit_id,r.current_stream_position,r.value FROM agent_interaction_current_states r JOIN stream_commits c ON c.realm_id=r.realm_id AND c.commit_id=r.current_commit_id AND c.stream_position=r.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.realm_id=c.realm_id AND e.state='committed' AND e.kind='ak.agent.interaction.set' WHERE r.realm_id=$1 AND r.current_key=$2 AND r.agent_account_id=$3 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND e.scope_ref=c.stream_ref AND e.envelope->'payload'->'agent_account_id'=$3 AND r.value=jsonb_build_object('controller_account_id',e.envelope->'payload'->'controller_account_id','interaction_mode',e.envelope->'payload'->'interaction_mode') AND NOT EXISTS(SELECT 1 FROM stream_commits newer JOIN canonical_events ne ON ne.pk=newer.event_pk AND ne.realm_id=newer.realm_id AND ne.state='committed' AND ne.kind='ak.agent.interaction.set' WHERE newer.realm_id=$1 AND newer.stream_ref=c.stream_ref AND newer.stream_position>c.stream_position AND ne.envelope->'payload'->'agent_account_id'=$3)")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(key).bind::<Jsonb,_>(json!(agent)).get_result(&mut *conn).await.optional().map_err(PersistenceError::database)
 }
 
@@ -1073,7 +1127,7 @@ pub(crate) async fn known_never_written(
     head_position: u64,
 ) -> PersistenceResult<bool> {
     // A prefix with an unheld genesis or a gap cannot prove absence.
-    let complete = sql_query("SELECT (COUNT(DISTINCT stream_position)=$2+1 AND MIN(stream_position)=0 AND MAX(stream_position)=$2) AS present FROM realm_commits WHERE realm_id=$1 AND stream_ref=jsonb_build_object('kind','realm','realm_id',$1)")
+    let complete = sql_query("SELECT (COUNT(DISTINCT stream_position)=$2+1 AND MIN(stream_position)=0 AND MAX(stream_position)=$2) AS present FROM stream_commits WHERE realm_id=$1 AND stream_ref=jsonb_build_object('kind','realm','realm_id',$1)")
         .bind::<Text,_>(realm.as_str()).bind::<BigInt,_>(i64::try_from(head_position).map_err(invalid)?)
         .get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
     if !complete {
@@ -1086,10 +1140,13 @@ pub(crate) async fn known_never_written(
 pub(crate) async fn admit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     forwarded_controller: Option<&AccountId>,
     review: Option<&crate::agent_management_review::ReviewAdmission>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != EventKind::AgentInteractionSet {
         return Ok(());
     }
@@ -1101,24 +1158,24 @@ pub(crate) async fn admit_in_connection(
         || event.producer_proof.is_none()
         || event.scope_ref
             != (ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event_realm_id.clone(),
             })
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(denied(
             "Agent mode requires the exact controller device author",
         ));
     }
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let controller = if payload.interaction_mode == AgentInteractionMode::Public
         && forwarded_controller == Some(&payload.controller_account_id)
     {
         governed_join_pair(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             &payload.agent_account_id,
             commit.committed_at,
             true,
@@ -1129,7 +1186,7 @@ pub(crate) async fn admit_in_connection(
     } else {
         controller_in_connection(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             &payload.agent_account_id,
             commit.committed_at,
         )
@@ -1140,11 +1197,11 @@ pub(crate) async fn admit_in_connection(
             "Agent ownership or member generation is not current",
         ));
     }
-    let prior = read_in_connection(conn, &event.realm_id, &payload.agent_account_id).await?;
+    let prior = read_in_connection(conn, &event_realm_id, &payload.agent_account_id).await?;
     if prior.is_none()
         && !known_never_written(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             &payload.agent_account_id,
             commit
                 .stream_position
@@ -1156,8 +1213,8 @@ pub(crate) async fn admit_in_connection(
         // A candidate built before another accepted Commit must reach the
         // existing exact-Event retry path, not become an unknown-mode error.
         // This check never supplies an absence proof or permits a write.
-        let head_advanced = sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits WHERE realm_id=$1 AND stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND stream_position >= $2) AS present")
-            .bind::<Text, _>(event.realm_id.as_str())
+        let head_advanced = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits WHERE realm_id=$1 AND stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND stream_position >= $2) AS present")
+            .bind::<Text, _>(event_realm_id.as_str())
             .bind::<BigInt, _>(i64::try_from(commit.stream_position).map_err(invalid)?)
             .get_result::<PresentRow>(&mut *conn)
             .await
@@ -1175,7 +1232,7 @@ pub(crate) async fn admit_in_connection(
     }
     let current = prior
         .as_ref()
-        .map(|row| -> PersistenceResult<arkret_wire::RealmCommitId> {
+        .map(|row| -> PersistenceResult<arkret_wire::StreamCommitId> {
             row.current_commit_id.parse().map_err(invalid)
         })
         .transpose()?;
@@ -1197,7 +1254,7 @@ pub(crate) async fn admit_in_connection(
         if !already_public {
             crate::agent_management_admission::require_publish_in_connection(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &payload.controller_account_id,
                 &payload.agent_account_id,
                 commit.committed_at,
@@ -1227,7 +1284,7 @@ pub(crate) async fn install_in_connection(
 pub(crate) async fn project_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
     if event.kind != EventKind::AgentInteractionSet {
         return Ok(());
@@ -1236,7 +1293,9 @@ pub(crate) async fn project_in_connection(
         serde_json::from_value(json!(&event.payload)).map_err(invalid)?;
     install_in_connection(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &payload.agent_account_id,
         &CurrentRevision {
             commit_id: commit.commit_id.clone(),
@@ -1300,16 +1359,19 @@ pub(crate) async fn require_current_public_in_connection(
 pub(crate) async fn require_shared_producer_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     forwarded: Option<&arkret_identity::agent_authority_evidence::VerifiedAgentProducer>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if !requires_shared_public_mode(event) {
         return Ok(());
     }
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     // PCR governance is independent of collaboration mode.
     let governance = sql_query("SELECT EXISTS(SELECT 1 FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_genesis' AND value->>'purpose' IN ('principal_control','agent_control')) AS present")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+        .bind::<Text,_>(event_realm_id.as_str()).get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
     if governance {
         return Ok(());
     }
@@ -1318,9 +1380,9 @@ pub(crate) async fn require_shared_producer_in_connection(
             continue;
         };
         let is_agent =
-            sql_query("SELECT (EXISTS(SELECT 1 FROM agent_principals WHERE id=$1) OR EXISTS(SELECT 1 FROM member_state_current_states m JOIN realm_commits c ON c.commit_id=m.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE m.realm_id=$2 AND m.member_id=$3 AND e.envelope->'payload' ? 'agent_controller_binding')) AS present")
+            sql_query("SELECT (EXISTS(SELECT 1 FROM agent_principals WHERE id=$1) OR EXISTS(SELECT 1 FROM member_state_current_states m JOIN stream_commits c ON c.commit_id=m.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE m.realm_id=$2 AND m.member_id=$3 AND e.envelope->'payload' ? 'agent_controller_binding')) AS present")
                 .bind::<Text, _>(agent.principal_id.as_str())
-                .bind::<Text, _>(event.realm_id.as_str())
+                .bind::<Text, _>(event_realm_id.as_str())
                 .bind::<Text, _>(actor.to_string())
                 .get_result::<PresentRow>(&mut *conn)
                 .await
@@ -1331,7 +1393,7 @@ pub(crate) async fn require_shared_producer_in_connection(
         }
         // An independent owner Direct remains private and does not read group mode.
         let direct = sql_query("SELECT value FROM direct_conversation_binding_current_states WHERE realm_id=$1 FOR SHARE")
-            .bind::<Text,_>(event.realm_id.as_str()).get_result::<ValueRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+            .bind::<Text,_>(event_realm_id.as_str()).get_result::<ValueRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
         if let Some(direct) = direct {
             let value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue = serde_json::from_value(direct.value).map_err(invalid)?;
             value.binding.validate_shape().map_err(invalid)?;
@@ -1344,7 +1406,7 @@ pub(crate) async fn require_shared_producer_in_connection(
         }) {
             governed_join_pair(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 agent,
                 commit.committed_at,
                 true,
@@ -1360,12 +1422,12 @@ pub(crate) async fn require_shared_producer_in_connection(
             })
             .map(|pair| pair.controller)
         } else {
-            controller_in_connection(conn, &event.realm_id, agent, commit.committed_at).await?
+            controller_in_connection(conn, &event_realm_id, agent, commit.committed_at).await?
         };
         let Some(controller) = current else {
             return Err(denied("shared Agent authority is unavailable"));
         };
-        require_current_public_in_connection(conn, &event.realm_id, &controller, agent).await?;
+        require_current_public_in_connection(conn, &event_realm_id, &controller, agent).await?;
     }
     Ok(())
 }

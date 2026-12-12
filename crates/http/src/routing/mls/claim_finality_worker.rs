@@ -156,7 +156,11 @@ async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result
     }
     let Some(current) = state
         .authority_commits()
-        .current_authority(&p.intended_realm_id)
+        .current_authority(
+            p.intended_scope
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
+        )
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
     else {
@@ -165,7 +169,9 @@ async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result
     let g = current.service_id;
     let located = crate::routing::realm_join::resolve_verified_authority_of_service(
         state,
-        &p.intended_realm_id,
+        p.intended_scope
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
         &g,
     )
     .await?;

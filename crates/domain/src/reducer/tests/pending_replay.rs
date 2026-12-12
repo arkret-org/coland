@@ -146,7 +146,7 @@ fn relation_update_for_missing_current_value_is_not_queued_for_replay() {
                 "from_ref": STRAND,
                 "to_ref": RELATION_TARGET
             },
-            "expected_commit_id": arkret_wire::RealmCommitId::from_digest([1; 32]),
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
             "relation_id": RELATION,
             "patch": { "fields.label": "m" }
         }),

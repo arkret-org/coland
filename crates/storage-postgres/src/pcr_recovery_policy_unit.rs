@@ -18,7 +18,7 @@ use arkret_models_crypto::{
     RecoveryMethod, RecoveryPolicy, RecoveryPolicySetPayload, RecoverySignatureAlgorithm,
     recovery_policy_signature_transcript_bytes,
 };
-use arkret_wire::{CommitStreamRef, ScopeRef};
+use arkret_wire::{ScopeRef, StreamRef};
 use coland_storage::{
     AuthorityCommitWriteOutcome, ConflictCode, PersistenceError, RecoveryPolicyPublicationOutcome,
     RecoveryPolicyPublicationWrite, RecoveryPolicyRecord,
@@ -67,7 +67,7 @@ const POLICY_COLUMNS: &str = "id AS policy_id, principal_id, station_id, version
 
 async fn policy_accepted_by(
     conn: &mut AsyncPgConnection,
-    commit_id: &arkret_wire::RealmCommitId,
+    commit_id: &arkret_wire::StreamCommitId,
 ) -> Result<Option<RecoveryPolicyRecord>, PgTransactionError> {
     let basis = serde_json::to_value(commit_id).map_err(PersistenceError::database)?;
     sql_query(format!(
@@ -196,14 +196,23 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
     if event.kind != arkret_wire::EventKind::PolicySet
         || event.executed_by.is_some()
         || commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || event.scope_ref
             != (ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
     {
         return Err(rejected(
@@ -293,7 +302,12 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
     // Every accepted PCR writer takes this row lock before changing its head,
     // so the status cut read below cannot move before this unit commits.
     let lock = sql_query("SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR UPDATE")
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .get_result::<RealmLockRow>(&mut *conn)
         .await
         .optional()?
@@ -303,7 +317,12 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
                 "recovery policy PCR authority is absent",
             )
         })?;
-    if lock.realm_id != event.realm_id.as_str() {
+    if lock.realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str()
+    {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
             "recovery policy PCR lock differs from the Event Realm",
@@ -317,7 +336,7 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
     })?;
     let known = sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-         LEFT JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1",
+         LEFT JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1",
     )
     .bind::<Binary, _>(token.to_vec())
     .get_result::<KnownEventRow>(&mut *conn)
@@ -331,7 +350,7 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
                 "recovery policy Event is already known with different content",
             ));
         };
-        let stored: arkret_wire::RealmCommit = serde_json::from_value(stored)
+        let stored: arkret_wire::StreamCommit = serde_json::from_value(stored)
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
         if let Some(verified) = &write.approval {
             let evidence =
@@ -371,7 +390,11 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
             "recovery policy signer has no confirmed PCR cut",
         )
     })?;
-    if status.authority.realm_id != event.realm_id {
+    if status.authority.realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+    {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
             "recovery policy Event is outside the account's PCR",
@@ -535,7 +558,7 @@ async fn upsert_policy_current_in_connection(
     conn: &mut AsyncPgConnection,
     record: &RecoveryPolicyRecord,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> Result<(), PgTransactionError> {
     let position = i64::try_from(commit.stream_position).map_err(|_| {
         rejected(
@@ -556,7 +579,7 @@ async fn upsert_policy_current_in_connection(
            AND (policy_current_states.value->>'schema' IS DISTINCT FROM 'ak.schema.policy.v1' \
                 OR policy_current_states.value->>'policy_kind' IS DISTINCT FROM 'agent')",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
     .bind::<Text, _>(&record.policy_id)
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<diesel::sql_types::BigInt, _>(position)
@@ -622,7 +645,7 @@ async fn check_quorum_members_active(
     conn: &mut AsyncPgConnection,
     account: &arkret_wire::AccountId,
     policy: &RecoveryPolicy,
-    head: &arkret_wire::RealmCommitId,
+    head: &arkret_wire::StreamCommitId,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), PgTransactionError> {
     for method in &policy.methods {

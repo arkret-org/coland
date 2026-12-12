@@ -84,7 +84,11 @@ async fn original_grant(
         EventId::from_token_bytes(id.token_bytes()).map_err(PersistenceError::database)?;
     let full = crate::applet_authority_material::accepted(conn, &event_id).await?;
     if full.event.kind != EventKind::CapabilityGrant
-        || full.event.realm_id != *realm
+        || full
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm
         || full.event.scope_ref != ScopeRef::realm(realm.clone())
     {
         return Err(refused(
@@ -118,6 +122,9 @@ async fn finite_source_for_event_inner(
     event: &Event,
     grants: &BTreeMap<GrantId, CapabilityGrant>,
 ) -> PersistenceResult<Option<FiniteAppletSource>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let ActorId::Service { service_id } = &event.actor_id else {
         return Ok(None);
     };
@@ -140,7 +147,7 @@ async fn finite_source_for_event_inner(
                 serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
             )
             .map_err(PersistenceError::database)?;
-            let (original, body) = original_grant(conn, &payload.grant_id, &event.realm_id).await?;
+            let (original, body) = original_grant(conn, &payload.grant_id, &event_realm_id).await?;
             if original.event.actor_id != event.actor_id || body.issuer_id != event.actor_id {
                 return Ok(None);
             }
@@ -151,19 +158,19 @@ async fn finite_source_for_event_inner(
     if !terminal_body(&child) {
         return Ok(None);
     }
-    if event.scope_ref != ScopeRef::realm(event.realm_id.clone()) {
+    if event.scope_ref != ScopeRef::realm(event_realm_id.clone()) {
         return Err(refused("finite governance Event must use the Realm stream"));
     }
     if child.issuer_id != event.actor_id {
         return Err(refused("finite child issuer differs from actual Service"));
     }
-    child.realm_id.get_or_insert_with(|| event.realm_id.clone());
+    child.realm_id.get_or_insert_with(|| event_realm_id.clone());
     let CapabilitySubject::Actor(subject) = &child.subject else {
         unreachable!("terminal body has an Actor");
     };
     if subject
         .as_realm_actor_id()
-        .is_none_or(|id| id.realm_id != event.realm_id)
+        .is_none_or(|id| id.realm_id != event_realm_id)
     {
         return Err(refused("finite child subject belongs to another Realm"));
     }
@@ -200,18 +207,18 @@ async fn finite_source_for_event_inner(
         let parent = grants
             .get(grant_id)
             .ok_or_else(|| refused("finite parent current unavailable"))?;
-        let (original, body) = original_grant(conn, grant_id, &event.realm_id).await?;
+        let (original, body) = original_grant(conn, grant_id, &event_realm_id).await?;
         if original_child_commit.as_ref().is_some_and(|child| {
             original.commit.stream_ref != child.stream_ref
                 || original.commit.stream_position >= child.stream_position
         }) {
             return Err(refused("finite parent is not prior to the accepted child"));
         }
-        original_body_matches(parent, body, &event.realm_id)?;
+        original_body_matches(parent, body, &event_realm_id)?;
         if !matches!(&parent.subject,CapabilitySubject::Actor(actor) if actor==&event.actor_id) {
             return Err(refused("finite parent has another Service subject"));
         }
-        let scope = super::exact_installation_scope(&event.realm_id, parent)
+        let scope = super::exact_installation_scope(&event_realm_id, parent)
             .ok_or_else(|| refused("finite parent lacks one canonical installation scope"))?;
         let bindings = parent
             .constraints
@@ -234,7 +241,7 @@ async fn finite_source_for_event_inner(
             .as_ref()
             .ok_or_else(|| refused("finite parent epoch absent"))?;
         let frozen=sql_query("SELECT registration_event_ref,install_id FROM applet_grant_registration_sources WHERE realm_id=$1 AND grant_id=$2 AND applet_id=$3 AND service_id=$4")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(grant_id.as_str()).bind::<Text,_>(applet.as_str()).bind::<Text,_>(service_id.as_str())
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(grant_id.as_str()).bind::<Text,_>(applet.as_str()).bind::<Text,_>(service_id.as_str())
             .get_result::<Frozen>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||refused("finite parent frozen source absent"))?;
         let install_id = frozen.install_id.filter(|s| !s.is_empty()).ok_or_else(|| {
             refused("registration-only parent is not a finite installation source")
@@ -251,8 +258,12 @@ async fn finite_source_for_event_inner(
         )
         .map_err(PersistenceError::database)?;
         if registration.event.kind != EventKind::AppletRegistration
-            || registration.event.realm_id != event.realm_id
-            || registration.event.scope_ref != ScopeRef::realm(event.realm_id.clone())
+            || registration
+                .event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != event_realm_id
+            || registration.event.scope_ref != ScopeRef::realm(event_realm_id.clone())
             || payload.applet_id != *applet
             || payload.service_id != *service_id
             || payload.registration_epoch != *epoch

@@ -6,7 +6,7 @@ use arkret_models_collaboration::events_payloads::{
 use arkret_models_crypto::{
     ContentEndpoint, ContentRecoveryPreparation, ContentRecoveryPreparationState,
 };
-use arkret_wire::{ActorId, CommittedEventRef, EventId, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{ActorId, CommittedEventRef, EndpointId, EventId};
 use coland_storage::{
     AccountContentDeliveryGuard as _, HumanPcrHistoryRead, HumanPcrHistoryReader, PersistenceError,
     PersistenceResult, RecoveryUnitCommitWrite,
@@ -47,7 +47,7 @@ pub(super) fn replacement(
     let public = arkret_canonical::decode_ed25519_multibase(multibase).map_err(unavailable)?;
     let endpoint = ContentEndpoint {
         actor_id: ActorId::account(account.clone()),
-        endpoint: MlsWelcomeRecipientEndpoint::Device {
+        endpoint: EndpointId::Device {
             device_id: payload.device_id,
         },
         authorization_event_ref: event.event_id.clone(),
@@ -76,7 +76,7 @@ pub(super) async fn retain_in_connection(
 pub(super) async fn retain_endpoint(
     conn: &mut AsyncPgConnection,
     endpoint: ContentEndpoint,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     transaction_id: Option<uuid::Uuid>,
 ) -> PersistenceResult<()> {
     let pcr_cut = CommittedEventRef {
@@ -132,7 +132,7 @@ pub(super) async fn stage_agent_manifest(
     };
     if !matches!(
         episode.value.replacement.endpoint,
-        MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+        EndpointId::AgentRuntime { .. }
     ) || episode.value.state != ContentRecoveryPreparationState::Prepared
         || episode.expires_at <= chrono::Utc::now()
     {
@@ -302,7 +302,7 @@ pub(super) async fn read_bound(
         SELECT jsonb_build_object('agent_delivery', jsonb_build_object('sealed_manifest_ref',m.blob_ref,
           'custodian_commit', jsonb_build_object('event_id',c.commit_json->'event_ref','commit_id',c.commit_id,
             'stream_ref',c.stream_ref,'stream_position',c.stream_position)))
-        FROM agent_recovery_staged_manifests m JOIN realm_commits c ON c.commit_id=m.custodian_commit_id
+        FROM agent_recovery_staged_manifests m JOIN stream_commits c ON c.commit_id=m.custodian_commit_id
         WHERE m.authorization_event_ref=$1), '{}'::jsonb) AS payload
         FROM content_recovery_episodes WHERE authorization_event_ref=$1 AND actor_id=$2 FOR SHARE")
         .bind::<Text,_>(authorization.as_str())

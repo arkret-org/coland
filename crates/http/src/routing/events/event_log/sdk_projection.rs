@@ -255,10 +255,7 @@ pub(crate) fn canonical_event_for_read(record: &AcceptedEvent) -> Result<Event, 
             != event.event_id
         || event.kind.as_str() != record.kind
         || event.actor_id.to_string() != record.actor_id
-        || record
-            .realm_id
-            .as_deref()
-            .is_some_and(|realm| realm != event.realm_id.as_str())
+        || record.realm_id.as_deref() != event.realm_id().as_ref().map(|id| id.as_str())
         || event
             .event_digest_with_digest_suite(record.digest_suite)
             .map_err(|error| AppError::internal(error.to_string()))?
@@ -308,7 +305,12 @@ pub(crate) async fn canonical_event_read_row(
             };
             if !arkret_wire::events::kinds::is_redaction_kind(&kind)
                 || canonical_realm_id_for_record(&candidate).as_deref()
-                    != Some(event.realm_id.as_str())
+                    != Some(
+                        event
+                            .require_realm_id()
+                            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                            .as_str(),
+                    )
             {
                 continue;
             }
@@ -331,7 +333,7 @@ pub(crate) async fn canonical_event_read_row(
         .committed_event(&event.event_id)
         .await
         .map_err(|error| AppError::internal(format!("committed Event lookup failed: {error}")))?
-        .ok_or_else(|| AppError::internal("accepted Event has no successful RealmCommit"))?;
+        .ok_or_else(|| AppError::internal("accepted Event has no successful StreamCommit"))?;
     Ok(if withheld {
         withheld_event_read_row(committed.commit)
     } else {
@@ -343,7 +345,7 @@ pub(crate) async fn canonical_event_read_row(
 }
 
 #[cfg(test)]
-pub(crate) fn withheld_event_read_row(commit: arkret_wire::RealmCommit) -> CommittedEventView {
+pub(crate) fn withheld_event_read_row(commit: arkret_wire::StreamCommit) -> CommittedEventView {
     CommittedEventView::Withheld(CommittedEventWithheldView {
         commit,
         event_disclosure: EventDisclosure {

@@ -6,8 +6,6 @@ const IDENTITY_CREATION_CONTROL_PROOF_MAX_FUTURE_SKEW_SECONDS: i64 = 30;
 
 mod ghost_provision;
 pub(in crate::routing) use ghost_provision::{applet_committed_ref, submit_applet_authoring_unit};
-mod sidecar_ensure;
-pub(crate) use sidecar_ensure::submit_sidecar_ensure_batch;
 
 #[cfg(test)]
 fn stamp_projection_operation_received_at(
@@ -156,9 +154,6 @@ enum InternalEventBinding {
         applet_id: arkret_wire::AppletId,
         staged_producer_authority: Option<(arkret_wire::DidUrl, arkret_wire::DidKey)>,
     },
-    SidecarEnsure {
-        event_id: String,
-    },
     AgentMembershipCascade {
         event_id: String,
         initiator_id: arkret_wire::ActorId,
@@ -238,9 +233,6 @@ impl InternalEventAdmission {
                     object.get("event_id").and_then(Value::as_str) == Some(event_id.as_str())
                         && object.get("applet_id").and_then(Value::as_str)
                             == Some(applet_id.as_str())
-                }
-                InternalEventBinding::SidecarEnsure { event_id } => {
-                    object.get("event_id").and_then(Value::as_str) == Some(event_id.as_str())
                 }
                 InternalEventBinding::AgentMembershipCascade {
                     event_id,
@@ -620,7 +612,7 @@ pub(in crate::routing) async fn submit_peer_pcr_genesis(
         realm_id: request.pcr_realm_id.clone(),
         generation: 0,
         service_id: request.account_authority_id.clone(),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             request.genesis_unit.create().event_id.clone(),
         ),
         last_handoff_ref: None,

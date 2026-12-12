@@ -84,7 +84,7 @@ pub struct VerifiedLiveKitStop {
     pub room: String,
     pub participant_id: String,
     pub participant_sid: String,
-    pub join_commit_id: arkret_wire::RealmCommitId,
+    pub join_commit_id: arkret_wire::StreamCommitId,
     pub track_sid: String,
     pub capture_ids: Vec<String>,
     pub media: arkret_models_collaboration::events_payloads::call::CallModeratedTrackMedia,
@@ -323,14 +323,14 @@ pub struct MlsApprovalAttempt {
 
 #[derive(Debug)]
 pub enum MlsSubmissionOutcome {
-    Accepted(Box<arkret_wire::RealmCommit>),
+    Accepted(Box<arkret_wire::StreamCommit>),
     MissingApprovals(Box<arkret_wire::problem_details::Problem>),
 }
 
 pub type MlsAdmissionCommitSigner<'a> = dyn Fn(
         &crate::AuthorityCommitTransaction,
         chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<arkret_wire::RealmCommit>
+    ) -> PersistenceResult<arkret_wire::StreamCommit>
     + Send
     + Sync
     + 'a;

@@ -242,7 +242,7 @@ pub(super) async fn prepare(
             let at = now();
             let prepared = source(conn, component, at, deadline).await?;
             if prepared.1.stream_ref
-                != (arkret_wire::CommitStreamRef::Realm {
+                != (arkret_wire::StreamRef::Realm {
                     realm_id: holder.realm_id,
                 })
             {
@@ -280,7 +280,7 @@ pub(super) async fn retain(
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_,PgTransactionError,_>(async |conn| {
         let holder=crate::pcr_private_authority::lock_holder(conn,account,Some(&account.station_id)).await?;
-        if authorization.stream_ref!=(arkret_wire::CommitStreamRef::Realm {realm_id:holder.realm_id.clone()}) {
+        if authorization.stream_ref!=(arkret_wire::StreamRef::Realm {realm_id:holder.realm_id.clone()}) {
             return Err(denied("original source differs from the locked PCR").into());
         }
         let deadline=lifecycle(conn,account,&holder.realm_id).await?;

@@ -13,7 +13,7 @@ use super::super::*;
 /// Sidecar events. Any plaintext occurrence on the
 /// submitted wire — the key `sidecar_exchange_binding`, the key `exchange_id`,
 /// or a string value equal to one of the two Sidecar schema ids — is a
-/// hard-reject `schema_violation`. `ak.agent.sidecar.exchange.control` needs
+/// hard-reject `schema_violation`. `ak.sidecar.exchange.control` needs
 /// no exemption: its outer payload carries only `strand_id` plus an
 /// `encrypted_payload` envelope whose ciphertext is an opaque string, so
 /// conforming producers never trip this structural scan.
@@ -25,8 +25,8 @@ use super::super::*;
 const SIDECAR_FORBIDDEN_WIRE_CONTEXT: &str = "plaintext_metadata_or_shared_scope_payload";
 
 const SIDECAR_FORBIDDEN_WIRE_STRING_VALUES: &[&str] = &[
-    arkret_wire::SchemaId::AGENT_SIDECAR_EVENT_EXCHANGE_BINDING_V1,
-    arkret_wire::SchemaId::AGENT_SIDECAR_EXCHANGE_CONTROL_V1,
+    arkret_wire::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1,
+    arkret_wire::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1,
 ];
 
 fn scan_sidecar_forbidden_wire_fields(value: &Value) -> Result<(), EventValidationError> {
@@ -269,8 +269,8 @@ mod tests {
     #[test]
     fn plaintext_sidecar_schema_id_values_are_rejected_pre_schema() {
         for schema_id in [
-            "ak.schema.agent_sidecar_event_exchange_binding.v1",
-            "ak.schema.agent_sidecar_exchange_control.v1",
+            "ak.schema.sidecar_event_exchange_binding.v1",
+            "ak.schema.sidecar_exchange_control.v1",
         ] {
             let payload = json!({
                 "strand_id": "ak:strand:ASeIBHNVQyeIcU4aBIt2t2BF_ikuVMH0kNru_HgO_gG1",
@@ -306,7 +306,7 @@ mod tests {
             }
         });
         validate_pre_schema_wire_shape(
-            arkret_wire::EventKind::AgentSidecarExchangeControl.as_str(),
+            arkret_wire::EventKind::SidecarExchangeControl.as_str(),
             &control,
         )
         .expect("conforming exchange control outer payloads carry no plaintext exchange material");

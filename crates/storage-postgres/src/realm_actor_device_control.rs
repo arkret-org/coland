@@ -45,14 +45,22 @@ pub(crate) async fn admit(
         || carrier.governance_generation != transaction.expected_authority.generation
         || event.scope_ref
             != (ScopeRef::RealmControl {
-                realm_id: event.realm_id.clone(),
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
     {
         return Err(invalid(
             "authorization requires its exact Realm control identity",
         ));
     }
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let control = crate::realm_actor_control_source::current(conn, actor).await?;
     let document =
         crate::realm_actor_control_source::document(conn, actor, &control, commit.committed_at)
@@ -68,7 +76,7 @@ pub(crate) async fn admit(
     {
         return Err(invalid("HTTP control identity changed before acceptance"));
     }
-    let known=sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'")
+    let known=sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'")
         .bind::<Binary,_>(event.event_id.token_bytes().to_vec()).get_result::<JsonRow>(&mut *conn).await.optional()?;
     if let Some(known) = known {
         let original: arkret_wire::Event = decode(known.value["event"].clone())?;
@@ -79,9 +87,14 @@ pub(crate) async fn admit(
             known.value["commit"].clone(),
         )?));
     }
-    let cut =
-        crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, &event.realm_id, actor)
-            .await?;
+    let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        actor,
+    )
+    .await?;
     cut.require_open_lifecycle(event)?;
     let creation = crate::realm_actor_control::creation_source(conn, actor).await?;
     if creation.applet_id != value.applet_id {
@@ -142,11 +155,11 @@ pub(crate) async fn admit(
             ));
         }
     }
-    let revokes=sql_query("SELECT c.commit_json AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.device.revoke' AND e.envelope->'actor_id'=$2 AND e.envelope#>>'{payload,device_id}'=$3")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Text,_>(payload.device_id.as_str())
+    let revokes=sql_query("SELECT c.commit_json AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.device.revoke' AND e.envelope->'actor_id'=$2 AND e.envelope#>>'{payload,device_id}'=$3")
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Text,_>(payload.device_id.as_str())
         .load::<JsonRow>(&mut *conn).await?;
     for revoke in revokes {
-        let commit: arkret_wire::RealmCommit = decode(revoke.value)?;
+        let commit: arkret_wire::StreamCommit = decode(revoke.value)?;
         let proposal = arkret_wire::CommittedEventRef {
             event_id: commit.event_ref,
             commit_id: commit.commit_id,
@@ -252,18 +265,20 @@ pub(crate) async fn admit(
         let policies =
             crate::policy_current_states::read_scoped_applet_management_policies_in_connection(
                 conn,
-                &event.realm_id,
+                &event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             )
             .await?;
         let resources =
             vec![arkret_models_collaboration::governance::operation_wire::PolicyResourceSelector {
             kind:arkret_models_collaboration::governance::operation_wire::PolicyResourceKind::Realm,
-            realm_id:Some(event.realm_id.clone()),resource_ref:Some(event.realm_id.to_string()),
+            realm_id:Some(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.clone()),resource_ref:Some(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.to_string()),
         }];
         let requester = ActorId::service(registration.service_id.clone());
         for action in &entry.actions {
             let decision=arkret_policy::applet_management::select_applet_management(Some(&policies),&arkret_policy::applet_management::AppletManagementContext {
-                device_control:None,realm_id:&event.realm_id,requester_actor_id:&requester,applet_id:&value.applet_id,
+                device_control:None,realm_id:&event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?,requester_actor_id:&requester,applet_id:&value.applet_id,
                 service_id: &registration.service_id,
             effective_scope:scope,managed_actor_id:Some(actor),
                 operation:arkret_models_collaboration::governance::operation_wire::AppletPolicyOperation::Authorize,

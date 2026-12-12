@@ -146,7 +146,9 @@ async fn accepted_terminal_projection_drains_prior_private_writer_and_refuses_la
         })
         .await
         .unwrap();
-    let pcr = &fixture.controller.history.events[0].realm_id;
+    let pcr = &fixture.controller.history.events[0]
+        .require_realm_id()
+        .unwrap();
     let active = signed_status(&fixture, &account, None, AccountStatus::Active, pcr);
     let store = PgAccountStatusReplicaStore {
         pool: fixture.pool.clone(),
@@ -312,7 +314,9 @@ async fn intent(
         fixture,
         account,
         receiver,
-        &fixture.controller.history.events[0].realm_id,
+        &fixture.controller.history.events[0]
+            .require_realm_id()
+            .unwrap(),
     )
     .await
 }
@@ -456,7 +460,9 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
     assert!(
         crate::pcr_private_authority::accepted_governance(
             &mut fixture.pool.get().await.unwrap(),
-            &fixture.controller.history.events[0].realm_id
+            &fixture.controller.history.events[0]
+                .require_realm_id()
+                .unwrap()
         )
         .await
         .is_ok()
@@ -600,7 +606,7 @@ async fn actual_queue_batch_returns_terminal_recipient_unknown_and_sender_typed_
         &fixture,
         &recipient.history.account,
         &fixture.station,
-        &recipient.history.events[0].realm_id,
+        &recipient.history.events[0].require_realm_id().unwrap(),
     )
     .await;
     let late = queue_batch(

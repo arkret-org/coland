@@ -7,7 +7,7 @@ use arkret_models_collaboration::events_payloads::message::{
 };
 use arkret_models_collaboration::events_payloads::poll::PollContentBlock;
 use arkret_models_collaboration::poll::{PollPartition, VerifiedPollVote};
-use arkret_wire::{CommittedEventRef, Event, EventId, EventKind, RealmCommit};
+use arkret_wire::{CommittedEventRef, Event, EventId, EventKind, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{Binary, Jsonb, Text};
 use diesel_async::AsyncPgConnection;
@@ -41,7 +41,9 @@ pub(crate) async fn require_message_actor(
     if event.executed_by.is_some() {
         let controller = crate::realm_authorization_cut::owned_controller_in_connection(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             event.actual_signer(),
             at,
         )
@@ -69,7 +71,7 @@ fn rejected(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("failed_precondition: {detail}"))
 }
 
-fn accepted_ref(commit: &RealmCommit) -> CommittedEventRef {
+fn accepted_ref(commit: &StreamCommit) -> CommittedEventRef {
     CommittedEventRef {
         event_id: commit.event_ref.clone(),
         commit_id: commit.commit_id.clone(),
@@ -81,22 +83,24 @@ fn accepted_ref(commit: &RealmCommit) -> CommittedEventRef {
 async fn require_reference_visibility(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    referenced: &RealmCommit,
+    referenced: &StreamCommit,
 ) -> PersistenceResult<()> {
     let floor = match &event.scope_ref {
-        arkret_wire::ScopeRef::Realm { .. } => {
+        arkret_wire::ScopeRef::Realm { realm_id } => {
             crate::account_stream_scan::caller_realm_floor_in_connection(
                 conn,
-                &event.realm_id,
+                realm_id,
                 &event.actor_id,
             )
             .await?
             .map(|floor| floor.oldest_position)
         }
         arkret_wire::ScopeRef::Sidecar { sidecar_id, .. } => {
+            let event_realm_id =
+                crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
             crate::sidecar_authority_cut::caller_floor_in_connection(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 sidecar_id,
                 &event.actor_id,
             )
@@ -117,20 +121,20 @@ async fn require_reference_visibility(
 pub(crate) async fn require_reply_and_mentions_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     payload: &MessageCreatePayload,
 ) -> PersistenceResult<()> {
     if let Some(reply) = &payload.reply_to_id {
         let target = arkret_wire::MessageId::new(reply)
             .map_err(|_| rejected("Reply target is not a Message id"))?;
-        let (_, target_commit, _) =
+        let (_, target_commit, source) =
             accepted_message(conn, event, &target.event_id(), commit).await?;
-        if crate::message_revision_current_states::message_is_redacted(
-            conn,
-            &event.realm_id,
-            &target,
-        )
-        .await?
+        if source.strand_id != payload.strand_id {
+            return Err(rejected("Reply is outside the discussion"));
+        }
+        if let Some(realm) = event.scope_ref.realm_id()
+            && crate::message_revision_current_states::message_is_redacted(conn, realm, &target)
+                .await?
         {
             return Err(rejected("Reply target is not available in this discussion"));
         }
@@ -150,7 +154,10 @@ pub(crate) async fn require_reply_and_mentions_in_connection(
                 let actor = arkret_wire::ActorId::account(mention.subject_account_id);
                 crate::scope_access::ensure_scope_member(
                     conn,
-                    &event.realm_id,
+                    event
+                        .scope_ref
+                        .require_realm_id()
+                        .map_err(PersistenceError::wire_validation)?,
                     &event.scope_ref,
                     &actor,
                 )
@@ -167,18 +174,18 @@ async fn accepted_message(
     conn: &mut AsyncPgConnection,
     event: &Event,
     event_id: &EventId,
-    current: &RealmCommit,
-) -> PersistenceResult<(Event, RealmCommit, MessageCreatePayload)> {
+    current: &StreamCommit,
+) -> PersistenceResult<(Event, StreamCommit, MessageCreatePayload)> {
     let token = crate::ids::parse_event_id(event_id.as_str())
         .ok_or_else(|| rejected("Message reference is invalid"))?;
     let row = diesel::sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk \
-         WHERE e.id=$1 AND e.realm_id=$2 AND e.state='committed' \
+         JOIN stream_commits c ON c.event_pk=e.pk \
+         WHERE e.id=$1 AND c.stream_ref=$2 AND e.state='committed' \
            AND e.kind='ak.message.create'",
     )
     .bind::<Binary, _>(token.to_vec())
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<diesel::sql_types::Jsonb, _>(serde_json::json!(current.stream_ref))
     .get_result::<AcceptedRow>(&mut *conn)
     .await
     .optional()
@@ -186,7 +193,7 @@ async fn accepted_message(
     .ok_or_else(|| rejected("Message reference has no accepted creating Event"))?;
     let referenced: Event =
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
-    let commit: RealmCommit =
+    let commit: StreamCommit =
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
     if referenced.event_id != *event_id
         || referenced.scope_ref != event.scope_ref
@@ -208,9 +215,12 @@ async fn accepted_message(
 pub(crate) async fn require_poll_content_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     payload: &MessageCreatePayload,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != EventKind::MessageCreate {
         return Ok(());
     }
@@ -248,7 +258,7 @@ pub(crate) async fn require_poll_content_in_connection(
     require_reference_visibility(conn, event, &definition_commit).await?;
     if crate::message_revision_current_states::message_is_redacted(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &response.poll_response.poll_ref,
     )
     .await?
@@ -263,7 +273,7 @@ pub(crate) async fn require_poll_content_in_connection(
         return Err(rejected("Poll target is not a poll definition"));
     };
     let partition = PollPartition {
-        realm_id: event.realm_id.clone(),
+        realm_id: event_realm_id.clone(),
         stream_ref: commit.stream_ref.clone(),
         poll_ref: response.poll_response.poll_ref.clone(),
         poll_event_ref: definition_event.event_id,

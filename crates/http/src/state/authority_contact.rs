@@ -3,7 +3,7 @@
 //! contact-and-direct-conversation.md sections 2 and 3.1: the holder's exact
 //! signed Contact Event is admitted by the current governing Station of the
 //! holder's PCR in one PostgreSQL transaction together with its successor
-//! `RealmCommit`, the holder-private Contact row (request-slot CAS, lineage
+//! `StreamCommit`, the holder-private Contact row (request-slot CAS, lineage
 //! head and scopes) and the frozen completion intent from which the source
 //! receipts, lineage and current proofs are later signed. The row CAS and the
 //! slot transcript are recomputed from the row that transaction locks; any
@@ -153,7 +153,12 @@ pub(crate) async fn commit_contact_event_unit(
         event: coland_storage::CanonicalEventRecord {
             event_id: event.event_id.to_string(),
             actor_id: event.actor_id.to_string(),
-            realm_id: Some(event.realm_id.to_string()),
+            realm_id: Some(
+                event
+                    .require_realm_id()
+                    .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+                    .to_string(),
+            ),
             kind: event.kind.as_str().to_owned(),
             schema_id: arkret_wire::SchemaId::EVENT_V1.to_owned(),
             digest_suite: arkret_canonical::DigestSuite::Sha256,

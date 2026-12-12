@@ -52,7 +52,8 @@ pub(super) async fn read(
         ));
     }
     let selector = MlsRosterAuthorityReadRequestBody {
-        realm_id: group.realm_id.clone(),
+        installation_nonce: None,
+        full_manifest_digest: None,
         effective_scope: scope.clone(),
         mls_group_id: group_id.clone(),
         genesis_event_ref: genesis.event_id.clone(),
@@ -186,11 +187,11 @@ pub(super) async fn read(
         head_commit.clone()
     } else {
         let projected = sql_query(
-            "SELECT commit_json->'event_ref' AS payload FROM realm_commits
-            WHERE commit_id=$1 AND realm_id=$2",
+            "SELECT commit_json->'event_ref' AS payload FROM stream_commits
+            WHERE commit_id=$1 AND stream_ref=$2",
         )
         .bind::<Text, _>(group.current_commit_id.as_str())
-        .bind::<Text, _>(group.realm_id.as_str())
+        .bind::<Jsonb, _>(serde_json::json!(head_commit.stream_ref))
         .get_result::<JsonPayloadRow>(&mut *conn)
         .await
         .optional()

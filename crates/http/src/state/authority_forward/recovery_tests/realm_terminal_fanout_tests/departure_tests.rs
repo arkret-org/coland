@@ -63,7 +63,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
         &owner,
         owner.unit.transactions.last().unwrap(),
         EventKind::MemberState,
-        serde_json::json!({"realm_id":owner.unit.transactions[0].event.realm_id,
+        serde_json::json!({"realm_id":owner.unit.transactions[0].event.require_realm_id().unwrap(),
             "member_id":actor,"membership":"join","reason":"departure holder"}),
     ))
     .await;
@@ -87,7 +87,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
             .signal_recipient_realms(&actor)
             .await
             .unwrap()
-            .contains(&join.authority_commit.event.realm_id)
+            .contains(&join.authority_commit.event.require_realm_id().unwrap())
     );
     let mut previous = join.authority_commit.clone();
     let other = if another_member_remains {
@@ -104,7 +104,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
             &owner,
             &previous,
             EventKind::MemberState,
-            serde_json::json!({"realm_id":previous.event.realm_id,"member_id":other_actor,
+            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":other_actor,
                 "membership":"join","reason":"independently qualified holder"}),
         ))
         .await;
@@ -130,7 +130,10 @@ async fn departure(membership: &str, another_member_remains: bool) {
         assert_delivered(&source, &other_join).await;
         assert!(
             store
-                .accepted_current_member_joined(&previous.event.realm_id, &other_actor)
+                .accepted_current_member_joined(
+                    &previous.event.require_realm_id().unwrap(),
+                    &other_actor
+                )
                 .await
                 .unwrap()
         );
@@ -147,7 +150,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
             &owner,
             &previous,
             EventKind::MemberState,
-            serde_json::json!({"realm_id":previous.event.realm_id,"member_id":actor,
+            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,
                 "membership":membership,"reason":"holder departure"}),
         ))
         .await;
@@ -159,7 +162,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
             &source.state,
             &previous,
             EventKind::MemberState,
-            serde_json::json!({"realm_id":previous.event.realm_id,"member_id":actor,
+            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,
                 "membership":membership,"reason":"governing administrator ban"}),
         )
     };
@@ -225,7 +228,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
     assert_eq!(live_basis(&receiver, &join).await, another_member_remains);
     assert!(
         !store
-            .accepted_current_member_joined(&previous.event.realm_id, &actor)
+            .accepted_current_member_joined(&previous.event.require_realm_id().unwrap(), &actor)
             .await
             .unwrap()
     );
@@ -234,7 +237,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
             .signal_recipient_realms(&actor)
             .await
             .unwrap()
-            .contains(&previous.event.realm_id)
+            .contains(&previous.event.require_realm_id().unwrap())
     );
     let departed = terminal_persistent_rows(&receiver.pool).await;
     let member_row = departed["member_state_current_states"]
@@ -242,7 +245,12 @@ async fn departure(membership: &str, another_member_remains: bool) {
         .unwrap()
         .iter()
         .find(|row| {
-            row["realm_id"] == previous.event.realm_id.as_str()
+            row["realm_id"]
+                == previous
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture")
+                    .as_str()
                 && row["member_id"] == actor.to_string()
         })
         .unwrap();
@@ -274,7 +282,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
                 .signal_recipient_realms(&other_actor)
                 .await
                 .unwrap()
-                .contains(&previous.event.realm_id)
+                .contains(&previous.event.require_realm_id().unwrap())
         );
         let ordinary = historical_human::signed_ordinary_event(
             other,

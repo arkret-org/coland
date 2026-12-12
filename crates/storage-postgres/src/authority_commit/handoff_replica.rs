@@ -40,7 +40,7 @@ pub(super) fn retain_outgoing_cut<'a>(
                 } = row;
                 !matches!(
                     source_stream_ref,
-                    arkret_wire::CommitStreamRef::RealmControl { .. }
+                    arkret_wire::StreamRef::RealmControl { .. }
                 )
             })
             .cloned()
@@ -50,10 +50,7 @@ pub(super) fn retain_outgoing_cut<'a>(
         // The authority transition cleared the old tenure before this fully
         // verified seed; its final activation must not erase the new proof.
         for head in &snapshot.visible_stream_heads {
-            if matches!(
-                head.stream_ref,
-                arkret_wire::CommitStreamRef::RealmControl { .. }
-            ) {
+            if matches!(head.stream_ref, arkret_wire::StreamRef::RealmControl { .. }) {
                 continue;
             }
             crate::replica_authorization::install_verified_head(conn, head, at).await?;
@@ -69,8 +66,8 @@ pub(super) fn retain_outgoing_cut<'a>(
         }
         for head in &snapshot.visible_stream_heads {
             let reader = match &head.stream_ref {
-                arkret_wire::CommitStreamRef::RealmControl { .. } => continue,
-                arkret_wire::CommitStreamRef::Realm { .. } => {
+                arkret_wire::StreamRef::RealmControl { .. } => continue,
+                arkret_wire::StreamRef::Realm { .. } => {
                     super::replica::bootstrap_readers_in_connection(
                         conn,
                         &head.stream_ref,
@@ -81,7 +78,7 @@ pub(super) fn retain_outgoing_cut<'a>(
                     .into_iter()
                     .min_by_key(|(_, join)| join.stream_position)
                 }
-                arkret_wire::CommitStreamRef::Sidecar { .. } => {
+                arkret_wire::StreamRef::Sidecar { .. } => {
                     return Err(
                         invalid("personal Sidecar is outside project handoff authority").into(),
                     );

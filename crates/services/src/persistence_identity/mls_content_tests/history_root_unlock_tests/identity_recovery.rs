@@ -52,7 +52,10 @@ pub(super) async fn recover(
     let store: Arc<dyn PersistenceStore> = Arc::new(PgPersistenceStore::new(pool.clone()));
     let pcr = &mut fixture.pcr;
     let account = pcr.history.account.clone();
-    let realm = pcr.history.events[0].realm_id.clone();
+    let realm = pcr.history.events[0]
+        .require_realm_id()
+        .expect("fixture Realm")
+        .clone();
     let policy_id = policy.policy_id.clone();
     let policy_commit = pcr
         .history
@@ -307,7 +310,11 @@ pub(super) async fn recover(
     let canonical_request = arkret_canonical::canonical_json_bytes(&request).unwrap();
     let authority = store
         .authority_commits()
-        .current_authority(&pcr.history.events[0].realm_id)
+        .current_authority(
+            &pcr.history.events[0]
+                .require_realm_id()
+                .expect("fixture Realm"),
+        )
         .await
         .unwrap()
         .unwrap();

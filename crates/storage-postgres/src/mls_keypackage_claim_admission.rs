@@ -6,23 +6,89 @@ use super::*;
 
 mod ordinary_endpoints;
 
+/// The room join is the allocation authority, not the parent Realm join.
+/// Both source policy and the allocating transaction query the live roster.
+async fn call_claim(
+    conn: &mut AsyncPgConnection,
+    request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
+) -> PersistenceResult<bool> {
+    use arkret_wire::EndpointId;
+    let ScopeRef::Call { .. } = &request.intended_scope else {
+        return Ok(false);
+    };
+    if request.claim_purpose != PeerKeyPackageClaimPurpose::CallParticipation
+        || request
+            .intended_scope
+            .canonical_mls_group_id()
+            .map_err(denied)?
+            != request.mls_group_id
+        || request.leaf_allocation.is_some()
+        || request.mls_join_admission_receipt.is_some()
+        || request.last_resort_allowed == Some(true)
+    {
+        return Ok(false);
+    }
+    let Some(join) = &request.target_membership_commit_id else {
+        return Ok(false);
+    };
+
+    let (requester, target) = claim_participants(request)?;
+    let sender = match &request.requester_authorization {
+        PeerKeyPackageRequesterAuthorization::Agent {
+            verification_method,
+            ..
+        } => EndpointId::AgentRuntime {
+            verification_method: verification_method.clone(),
+        },
+        PeerKeyPackageRequesterAuthorization::Device {
+            requester_device_id,
+            ..
+        }
+        | PeerKeyPackageRequesterAuthorization::RealmDevice {
+            requester_device_id,
+            ..
+        } => EndpointId::Device {
+            device_id: requester_device_id.clone(),
+        },
+    };
+    let recipient = match (
+        request.target_device_ids.as_slice(),
+        &request.target_agent_verification_method,
+    ) {
+        ([device_id], None) => EndpointId::Device {
+            device_id: device_id.clone(),
+        },
+        ([], Some(verification_method)) => EndpointId::AgentRuntime {
+            verification_method: verification_method.clone(),
+        },
+        _ => return Ok(false),
+    };
+    let Some(cut) =
+        crate::mls_group_current_states::call::roster(conn, &request.intended_scope).await?
+    else {
+        return Ok(false);
+    };
+    Ok(cut.joined(&requester, &sender).is_some() && cut.joined(&target, &recipient) == Some(join))
+}
+
 pub(crate) async fn personal_claim(
     conn: &mut AsyncPgConnection,
     request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
 ) -> PersistenceResult<Option<bool>> {
-    let ScopeRef::Sidecar {
-        realm_id: realm,
-        sidecar_id,
-    } = &request.effective_scope
-    else {
+    if request.claim_purpose == PeerKeyPackageClaimPurpose::CallParticipation
+        || matches!(request.intended_scope, ScopeRef::Call { .. })
+    {
+        return Ok(Some(Box::pin(call_claim(conn, request)).await?));
+    }
+    let ScopeRef::Sidecar { sidecar_id } = &request.intended_scope else {
         return Ok(None);
     };
-    if realm != &request.intended_realm_id
-        || request
-            .effective_scope
-            .canonical_mls_group_id()
-            .map_err(denied)?
-            != request.mls_group_id
+    let realm = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+    if request
+        .intended_scope
+        .canonical_mls_group_id()
+        .map_err(denied)?
+        != request.mls_group_id
     {
         return Ok(Some(false));
     }
@@ -40,8 +106,9 @@ pub(crate) async fn personal_claim(
         return Ok(Some(false));
     }
     let row = sql_query("SELECT g.value->'effective_scope' AS payload FROM mls_group_current_states g
-        JOIN pcr_genesis_units p ON p.realm_id=g.realm_id
-        WHERE g.realm_id=$1 AND g.mls_group_id=$2 AND g.value#>>'{effective_scope,kind}'='sidecar'
+        JOIN sidecar_current_states s ON s.sidecar_id=g.value#>>'{effective_scope,sidecar_id}'
+        JOIN pcr_genesis_units p ON p.principal_id=s.controller_account_id->>'principal_id' AND p.station_id=s.controller_account_id->>'station_id'
+        WHERE s.source_realm_id=$1 AND g.realm_id IS NULL AND g.mls_group_id=$2 AND g.value#>>'{effective_scope,kind}'='sidecar'
         AND p.principal_id=$3 AND p.station_id=$4 AND p.station_id=current_device_inventory_station()")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(request.mls_group_id.as_str())
         .bind::<Text,_>(owner.principal_id.as_str()).bind::<Text,_>(owner.station_id.as_str())
@@ -51,18 +118,37 @@ pub(crate) async fn personal_claim(
     };
     let scope: ScopeRef =
         serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
-    if scope != request.effective_scope {
+    if scope != request.intended_scope {
         return Ok(Some(false));
     }
     let cut =
         crate::sidecar_authority_cut::locked_in_connection(conn, realm, sidecar_id, owner).await?;
-    Ok(Some(cut.is_some_and(|cut| {
+    let Some(cut) = cut else {
+        return Ok(Some(false));
+    };
+    let key = crate::mls_group_current_states::scope_key(&request.intended_scope)?;
+    let Some(group) = crate::mls_group_current_states::locked_group(conn, &key).await? else {
+        return Ok(Some(false));
+    };
+    if !crate::sidecar_current_states::confirmed_audience(
+        conn,
+        &cut,
+        &group.value.genesis_event_ref,
+    )
+    .await?
+    {
+        return Ok(Some(false));
+    }
+    Ok(Some({
         match (&request.target_account_id, &request.target_agent_id) {
             (Some(account), None) => account == owner,
-            (None, Some(agent)) => cut.desired_agent_ids.contains(agent),
+            (None, Some(agent)) => cut
+                .desired_agents
+                .iter()
+                .any(|a| &a.agent_account_id.principal_id == agent),
             _ => false,
         }
-    })))
+    }))
 }
 
 fn denied(detail: impl std::fmt::Display) -> PersistenceError {
@@ -81,7 +167,11 @@ pub(crate) async fn lock_cuts(
             endpoint.authority.governance_service_id.clone(),
         ));
         realms.push((
-            endpoint.effective_scope.realm_id().clone(),
+            endpoint
+                .effective_scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .clone(),
             endpoint.authority.governance_service_id.clone(),
         ));
     }
@@ -116,8 +206,14 @@ fn matches_scope(
     request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
     scope: &ScopeRef,
 ) -> PersistenceResult<()> {
-    if request.effective_scope != *scope
-        || request.intended_realm_id != *scope.realm_id()
+    if request.intended_scope != *scope
+        || *request
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || request.mls_group_id != scope.canonical_mls_group_id().map_err(denied)?
     {
         return Err(denied(
@@ -190,7 +286,13 @@ pub(crate) async fn lock_mimi_cut(
         .iter()
         .map(|endpoint| endpoint.realm().clone())
         .collect::<Vec<_>>();
-    realms.push(request.intended_realm_id.clone());
+    realms.push(
+        request
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .clone(),
+    );
     realms.sort();
     realms.dedup();
     for realm in realms {
@@ -229,17 +331,34 @@ pub(crate) async fn require_mimi_room(
     {
         return Err(denied("MIMI requires ordinary single-use content packages"));
     }
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &request.intended_realm_id)
-        .await?;
-    crate::realm_management_archive::require_unfrozen(conn, &request.intended_realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(
+        conn,
+        request
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
+    crate::realm_management_archive::require_unfrozen(
+        conn,
+        request
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let row = sql_query("SELECT value AS payload FROM mimi_room_binding_current_states WHERE mimi_room_uri=$1 AND realm_id=$2 FOR SHARE")
-        .bind::<Text,_>(room.as_str()).bind::<Text,_>(request.intended_realm_id.as_str())
+        .bind::<Text,_>(room.as_str()).bind::<Text,_>(request.intended_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("current MIMI room is unavailable"))?;
     let binding: MimiRoomBindingPayload = serde_json::from_value(row.payload).map_err(denied)?;
     binding.validate_shape().map_err(denied)?;
     if binding.mimi_room_uri != *room
-        || binding.binding_scope.realm_id != request.intended_realm_id
+        || binding.binding_scope.realm_id
+            != *request
+                .intended_scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || binding.status != MimiRoomBindingStatus::Accepted
         || binding.mls_group_id.as_ref() != Some(&request.mls_group_id)
         || request
@@ -251,7 +370,10 @@ pub(crate) async fn require_mimi_room(
     }
     let scope = crate::strand_current_states::locked_active_strand_scope(
         conn,
-        &request.intended_realm_id,
+        request
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &binding.binding_scope.strand_id,
     )
     .await?;
@@ -273,9 +395,14 @@ async fn member(
     scope: &ScopeRef,
     actor: &ActorId,
 ) -> PersistenceResult<()> {
-    let cut =
-        crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, scope.realm_id(), actor)
-            .await?;
+    let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
+        conn,
+        scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        actor,
+    )
+    .await?;
     cut.require_open_content_read()?;
     if !cut.actor_is_joined() {
         return Err(denied("claim endpoint is not a current Realm member"));
@@ -415,10 +542,20 @@ async fn require_held_join(
     conn: &mut AsyncPgConnection,
     request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
 ) -> PersistenceResult<()> {
+    if request.claim_purpose == PeerKeyPackageClaimPurpose::CallParticipation {
+        return if Box::pin(call_claim(conn, request)).await? {
+            Ok(())
+        } else {
+            Err(denied("call roster or target join changed"))
+        };
+    }
     let Some(join) = &request.target_membership_commit_id else {
         return Ok(());
     };
-    let realm = &request.intended_realm_id;
+    let realm = request
+        .intended_scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let actor = request
         .target_actor_id
         .clone()
@@ -447,11 +584,11 @@ pub(super) async fn require_current_generation(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     actor: &ActorId,
-    join: &arkret_wire::RealmCommitId,
+    join: &arkret_wire::StreamCommitId,
     station: &arkret_wire::DidCoreId,
     needs_anchor: bool,
 ) -> PersistenceResult<()> {
-    let stream = arkret_wire::CommitStreamRef::Realm {
+    let stream = arkret_wire::StreamRef::Realm {
         realm_id: realm.clone(),
     };
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
@@ -459,7 +596,7 @@ pub(super) async fn require_current_generation(
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(station.as_str())
         .get_result::<ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
     if local {
-        let matches = sql_query("SELECT EXISTS (SELECT 1 FROM member_state_current_states m JOIN realm_commits c ON c.commit_id=m.current_commit_id WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND c.stream_key=$3 AND c.stream_position=m.current_stream_position AND c.commit_id=$4) AS present")
+        let matches = sql_query("SELECT EXISTS (SELECT 1 FROM member_state_current_states m JOIN stream_commits c ON c.commit_id=m.current_commit_id WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND c.stream_key=$3 AND c.stream_position=m.current_stream_position AND c.commit_id=$4) AS present")
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(actor.to_string())
             .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?).bind::<Text,_>(join.as_str())
             .get_result::<ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
@@ -499,7 +636,7 @@ pub(super) async fn require_current_generation(
             }
             // A different revision is conclusive only after this cut covers the original J.
             let covers_join = sql_query(
-                "SELECT EXISTS(SELECT 1 FROM realm_commits
+                "SELECT EXISTS(SELECT 1 FROM stream_commits
                 WHERE stream_key=$1 AND commit_id=$2 AND stream_position<=$3) AS present",
             )
             .bind::<Text, _>(crate::authority_commit::stream_key(&stream)?)
@@ -586,15 +723,18 @@ async fn freeze_leaf_allocation(
             "leaf allocation differs from the accepted Genesis or suite",
         ));
     }
-    let realm = grant.effective_scope.realm_id();
+    let realm = grant
+        .effective_scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let actor = serde_json::to_value(&grant.target.actor_id).map_err(denied)?;
     let endpoint = serde_json::to_value(&grant.target.endpoint).map_err(denied)?;
-    let stream = arkret_wire::CommitStreamRef::Realm {
+    let stream = arkret_wire::StreamRef::Realm {
         realm_id: realm.clone(),
     };
     let anchored = sql_query("SELECT jsonb_build_object('event',e.envelope,'genesis_at',genesis.stream_position,'join_at',j.stream_position) AS payload
-        FROM realm_commits genesis JOIN canonical_events e ON e.pk=genesis.event_pk
-        JOIN realm_commits j ON j.stream_key=genesis.stream_key JOIN canonical_events member ON member.pk=j.event_pk
+        FROM stream_commits genesis JOIN canonical_events e ON e.pk=genesis.event_pk
+        JOIN stream_commits j ON j.stream_key=genesis.stream_key JOIN canonical_events member ON member.pk=j.event_pk
         WHERE genesis.stream_key=$1 AND genesis.commit_json->>'event_ref'=$2
           AND e.kind='ak.mls.genesis' AND e.state='committed' AND j.commit_id=$3 AND member.state='committed'")
         .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)

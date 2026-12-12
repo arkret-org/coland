@@ -25,7 +25,9 @@ pub(crate) async fn prepare_event_current(
             )
         })?;
     Ok(Some(Box::new(coland_storage::AppletEventReviewCurrent {
-        realm_id: event.realm_id.clone(),
+        realm_id: event
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
         service_did_document,
     })))
 }

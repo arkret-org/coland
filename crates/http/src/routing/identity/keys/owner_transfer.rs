@@ -89,8 +89,22 @@ async fn original_algorithms(
         || original.commit.commit_id != authorization.commit_id
         || original.commit.stream_ref != authorization.stream_ref
         || original.commit.stream_position != authorization.stream_position
-        || original.event.realm_id != *authorization.stream_ref.realm_id()
-        || original.commit.realm_id != original.event.realm_id
+        || original
+            .event
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+            != *authorization
+                .stream_ref
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+        || *original
+            .commit
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+            != original
+                .event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
         || original.event.actor_id != arkret_wire::ActorId::account(core.account_id.clone())
     {
         return Err(missing());

@@ -63,6 +63,12 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let Some(object) = operation.payload.get("object").and_then(|v| v.as_object()) else {
             return ProjectionEffect::Rejected {
                 reason: "space_create_missing_object".to_owned(),
@@ -112,8 +118,12 @@ impl ProjectionState {
             .get("rank")
             .and_then(|v| v.as_str())
             .map(ToOwned::to_owned);
-        let realm_id = projection_object_realm_id(object, operation);
-        if realm_id != operation.realm_id.as_ref() {
+        let Some(realm_id) = projection_object_realm_id(object, operation) else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".into(),
+            };
+        };
+        if realm_id != operation_realm.as_ref() {
             return ProjectionEffect::Rejected {
                 reason: "space_realm_mismatch".to_owned(),
             };

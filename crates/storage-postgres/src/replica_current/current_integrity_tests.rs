@@ -1,7 +1,5 @@
 //! Real PostgreSQL snapshot replacement and competing current-row writes.
-use arkret_wire::{
-    CommitStreamHead, CommitStreamRef, CurrentRevision, CurrentSelector, CurrentState,
-};
+use arkret_wire::{CommitStreamHead, CurrentRevision, CurrentSelector, CurrentState, StreamRef};
 
 use super::*;
 use crate::test_database::TestDatabase;
@@ -28,11 +26,11 @@ async fn footprint(conn: &mut AsyncPgConnection, realm: &arkret_wire::RealmId) -
 fn entry(realm: &arkret_wire::RealmId, selector: CurrentSelector, value: Value) -> CurrentState {
     CurrentState::Value {
         selector,
-        source_stream_ref: CommitStreamRef::Realm {
+        source_stream_ref: StreamRef::Realm {
             realm_id: realm.clone(),
         },
         revision: CurrentRevision {
-            commit_id: arkret_wire::RealmCommitId::from_digest([31; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([31; 32]),
             stream_position: 0,
         },
         value,
@@ -80,7 +78,7 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
         let CurrentState::Value {
             revision, value, ..
         } = &mut candidates[0];
-        revision.commit_id = arkret_wire::RealmCommitId::from_digest([32; 32]);
+        revision.commit_id = arkret_wire::StreamCommitId::from_digest([32; 32]);
         revision.stream_position = 1;
         *value = serde_json::json!("closed");
         let new_head = CommitStreamHead {
@@ -94,8 +92,7 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
             ..
         } = &mut candidates[1];
         if source_conflict {
-            *source_stream_ref = CommitStreamRef::Sidecar {
-                realm_id: realm.clone(),
+            *source_stream_ref = StreamRef::Sidecar {
                 sidecar_id: arkret_wire::SidecarId::from_event_id(
                     &arkret_wire::EventId::from_digest(
                         arkret_canonical::DigestSuite::Sha256,
@@ -129,13 +126,13 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
     let mut successor = rows.clone();
     for row in &mut successor {
         let CurrentState::Value { revision, .. } = row;
-        revision.commit_id = arkret_wire::RealmCommitId::from_digest([32; 32]);
+        revision.commit_id = arkret_wire::StreamCommitId::from_digest([32; 32]);
         revision.stream_position = 1;
     }
     let CurrentState::Value { value, .. } = &mut successor[1];
     *value = serde_json::json!("all_history_for_current_members");
     let next = CommitStreamHead {
-        commit_id: arkret_wire::RealmCommitId::from_digest([32; 32]),
+        commit_id: arkret_wire::StreamCommitId::from_digest([32; 32]),
         stream_position: 1,
         ..head
     };
@@ -191,8 +188,7 @@ async fn concurrent_same_revision_values_have_one_winner_and_exact_replay() {
     let CurrentState::Value {
         source_stream_ref, ..
     } = &mut source_conflict;
-    *source_stream_ref = CommitStreamRef::Sidecar {
-        realm_id: realm.clone(),
+    *source_stream_ref = StreamRef::Sidecar {
         sidecar_id: arkret_wire::SidecarId::from_event_id(&arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [35; 32],

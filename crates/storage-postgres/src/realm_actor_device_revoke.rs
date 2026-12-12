@@ -96,7 +96,7 @@ pub(crate) async fn retain(
     };
     let event = &transaction.event;
     sql_query("INSERT INTO realm_actor_device_revoke_results(proposal_commit_id,realm_id,actor_id,request_digest,command_result,accepted_at,result_json,cleanup_digest) VALUES($1,$2,$3,$4,'pending',$5,$6,$7)")
-        .bind::<Text,_>(proposal_ref.commit_id.as_str()).bind::<Text,_>(event.realm_id.as_str())
+        .bind::<Text,_>(proposal_ref.commit_id.as_str()).bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Jsonb,_>(json!(event.actor_id)).bind::<Text,_>(digest.as_str())
         .bind::<Timestamptz,_>(transaction.commit.committed_at).bind::<Jsonb,_>(json!(outcome))
         .bind::<Text,_>(arkret_canonical::canonical_sha256(&Vec::<Value>::new()).map_err(invalid)?)
@@ -112,8 +112,8 @@ pub(crate) async fn retain(
     let inventory_digest = cleanup_digest(conn, proposal_ref).await?;
     sql_query("UPDATE realm_actor_device_revoke_results SET cleanup_digest=$1 WHERE proposal_commit_id=$2")
         .bind::<Text,_>(inventory_digest).bind::<Text,_>(proposal_ref.commit_id.as_str()).execute(&mut *conn).await?;
-    let proposals = sql_query("SELECT jsonb_build_object('tag_id',(e.envelope->>'event_id')||':1','value',e.envelope->'payload') AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.state='committed' AND e.kind='ak.device.revoke' AND e.envelope->'actor_id'=$3 AND e.envelope#>>'{payload,device_id}'=$4 ORDER BY (e.envelope->>'event_id') COLLATE \"C\"")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(proposal_ref.stream_ref))
+    let proposals = sql_query("SELECT jsonb_build_object('tag_id',(e.envelope->>'event_id')||':1','value',e.envelope->'payload') AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.state='committed' AND e.kind='ak.device.revoke' AND e.envelope->'actor_id'=$3 AND e.envelope#>>'{payload,device_id}'=$4 ORDER BY (e.envelope->>'event_id') COLLATE \"C\"")
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(proposal_ref.stream_ref))
         .bind::<Jsonb,_>(json!(event.actor_id)).bind::<Text,_>(device_id.as_str())
         .load::<Row>(&mut *conn).await?;
     write_current(conn, &event.actor_id,

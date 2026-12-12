@@ -1,5 +1,6 @@
 //! MLS readiness follows the desired authority cut; it never contributes refs.
 
+use arkret_models_collaboration::sidecar::SidecarEffectiveEndpoint;
 use arkret_wire::{ActorId, DidCoreId, MlsGroupValue, ScopeRef};
 use serde_json::Value;
 
@@ -27,20 +28,19 @@ struct KeyRow {
 
 async fn accepted_group_in_connection(
     conn: &mut AsyncPgConnection,
-    realm: &arkret_wire::RealmId,
+    _realm: &arkret_wire::RealmId,
     sidecar: &arkret_wire::SidecarId,
 ) -> PersistenceResult<Option<GroupRow>> {
     let scope = ScopeRef::Sidecar {
-        realm_id: realm.clone(),
         sidecar_id: sidecar.clone(),
     };
     let scope_key = crate::mls_group_current_states::scope_key(&scope)?;
     let group = sql_query("SELECT g.value,g.public_state,COALESCE(e.envelope,'null'::jsonb) AS envelope FROM mls_group_current_states g \
-        LEFT JOIN realm_commits c ON c.realm_id=g.realm_id AND c.commit_id=g.current_commit_id AND c.stream_position=g.current_stream_position \
-          AND c.stream_ref=jsonb_build_object('kind','sidecar','realm_id',$2,'sidecar_id',$3) \
+        LEFT JOIN stream_commits c ON c.realm_id IS NULL AND c.commit_id=g.current_commit_id AND c.stream_position=g.current_stream_position \
+          AND c.stream_ref=jsonb_build_object('kind','sidecar','sidecar_id',$2) \
         LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind IN ('ak.mls.genesis','ak.mls.commit') \
         WHERE g.scope_key=$1")
-        .bind::<Text,_>(&scope_key).bind::<Text,_>(realm.as_str()).bind::<Text,_>(sidecar.as_str())
+        .bind::<Text,_>(&scope_key).bind::<Text,_>(sidecar.as_str())
         .get_result::<GroupRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if group.as_ref().is_some_and(|group| group.envelope.is_null()) {
         return Err(PersistenceError::Conflict(format!(
@@ -79,7 +79,6 @@ pub(crate) async fn accepted_tree_contains_actor_in_connection(
     let current: MlsGroupValue =
         serde_json::from_value(group.value).map_err(PersistenceError::database)?;
     let scope = ScopeRef::Sidecar {
-        realm_id: realm.clone(),
         sidecar_id: sidecar.clone(),
     };
     if current.effective_scope != scope {
@@ -110,11 +109,28 @@ pub(crate) async fn effective_agents_for_endpoint_in_connection(
         Option<&arkret_wire::EventId>,
     )>,
 ) -> PersistenceResult<Vec<DidCoreId>> {
+    let endpoints = effective_endpoints_in_connection(conn, cut, endpoint).await?;
+    let mut agents = endpoints
+        .into_iter()
+        .map(|v| v.agent_account_id.principal_id)
+        .collect::<Vec<_>>();
+    agents.dedup();
+    Ok(agents)
+}
+
+pub(crate) async fn effective_endpoints_in_connection(
+    conn: &mut AsyncPgConnection,
+    cut: &SidecarParticipantAuthorityCut,
+    endpoint: Option<(
+        &DidCoreId,
+        &arkret_wire::DidUrl,
+        Option<&arkret_wire::EventId>,
+    )>,
+) -> PersistenceResult<Vec<SidecarEffectiveEndpoint>> {
     let scope = ScopeRef::Sidecar {
-        realm_id: cut.realm_id.clone(),
         sidecar_id: cut.sidecar_id.clone(),
     };
-    let group = accepted_group_in_connection(conn, &cut.realm_id, &cut.sidecar_id).await?;
+    let group = accepted_group_in_connection(conn, &cut.source_realm_id, &cut.sidecar_id).await?;
     let Some(group) = group else {
         return Ok(Vec::new());
     };
@@ -151,6 +167,11 @@ pub(crate) async fn effective_agents_for_endpoint_in_connection(
     }
     let current: MlsGroupValue =
         serde_json::from_value(group.value).map_err(PersistenceError::database)?;
+    if !crate::sidecar_current_states::confirmed_audience(conn, cut, &current.genesis_event_ref)
+        .await?
+    {
+        return Ok(Vec::new());
+    }
     if !crate::sidecar_mls_readiness::tree_authorized_in_connection(
         conn,
         cut,
@@ -164,7 +185,8 @@ pub(crate) async fn effective_agents_for_endpoint_in_connection(
     }
     let leaves = group_leaves(&scope, &current, &group.public_state)?;
     let mut effective = Vec::new();
-    for agent in &cut.desired_agent_ids {
+    for desired in &cut.desired_agents {
+        let agent = &desired.agent_account_id.principal_id;
         if endpoint.is_some_and(|(id, ..)| id != agent) {
             continue;
         }
@@ -173,12 +195,12 @@ pub(crate) async fn effective_agents_for_endpoint_in_connection(
             cut.controller_account_id.station_id.clone(),
         ));
         let keys = sql_query("SELECT k.value FROM agent_key_current_states k JOIN agent_status_current_states s ON s.realm_id=k.realm_id AND s.agent_id=k.agent_id \
-            JOIN realm_commits c ON c.realm_id=k.realm_id AND c.commit_id=k.current_commit_id AND c.stream_position=k.current_stream_position \
+            JOIN stream_commits c ON c.realm_id=k.realm_id AND c.commit_id=k.current_commit_id AND c.stream_position=k.current_stream_position \
             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
             WHERE s.actor_id=$2::jsonb AND k.agent_id=$1 ORDER BY k.agent_key_id")
             .bind::<Text,_>(agent.as_str()).bind::<Text,_>(actor.to_string())
             .load::<KeyRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-        let mut ready = false;
+
         for key in keys {
             let Some(entries) = key.value.get("authorizations").and_then(Value::as_array) else {
                 return Err(PersistenceError::SchemaViolation(
@@ -230,7 +252,7 @@ pub(crate) async fn effective_agents_for_endpoint_in_connection(
                     &scope,
                     &actor,
                     &cut.controller_account_id,
-                    &arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime {
+                    &arkret_wire::EndpointId::AgentRuntime {
                         verification_method: authorization.verification_method.clone(),
                     },
                     &event,
@@ -239,11 +261,29 @@ pub(crate) async fn effective_agents_for_endpoint_in_connection(
                     current.epoch,
                 )
                 .await?;
-                ready |= consumed;
+                if consumed {
+                    let Some(floor) =
+                        crate::sidecar_membership_provenance::agent_floor_in_connection(
+                            conn,
+                            &cut.source_realm_id,
+                            &cut.sidecar_id,
+                            &actor,
+                        )
+                        .await?
+                    else {
+                        continue;
+                    };
+                    effective.push(SidecarEffectiveEndpoint {
+                        agent_account_id: desired.agent_account_id.clone(),
+                        admission_generation: desired.admission_generation,
+                        endpoint: arkret_wire::EndpointId::AgentRuntime {
+                            verification_method: authorization.verification_method,
+                        },
+                        authorization_event_ref: event,
+                        history_floor: floor.oldest_position,
+                    });
+                }
             }
-        }
-        if ready {
-            effective.push(agent.clone());
         }
     }
     Ok(effective)

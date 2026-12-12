@@ -10,6 +10,12 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let event_id = operation.context.event_id.to_string();
         let message_id = message_id_from_payload_or_event_id(&operation.payload, &event_id);
         let sender = operation.context.sender.to_string();
@@ -17,7 +23,7 @@ impl ProjectionState {
             .payload
             .get("strand_id")
             .and_then(|v| v.as_str())
-            .unwrap_or(operation.realm_id.as_str())
+            .unwrap_or(operation_realm.as_str())
             .to_owned();
         let content = message_content_from_payload(&operation.payload);
         let encrypted = operation
@@ -54,7 +60,7 @@ impl ProjectionState {
                     arkret_wire::ScopeRef::Realm { realm_id } => Some(realm_id),
                     _ => None,
                 };
-                if scope_realm != Some(&operation.realm_id) {
+                if scope_realm != Some(&operation_realm) {
                     return ProjectionEffect::Rejected {
                         reason: "poll_ref_cross_scope".to_owned(),
                     };
@@ -81,7 +87,7 @@ impl ProjectionState {
         let state = MessageState {
             event_id: event_id.clone(),
             message_id,
-            realm_id: operation.realm_id.to_string(),
+            realm_id: operation_realm.to_string(),
             sender,
             thread_id,
             content,
@@ -102,7 +108,7 @@ impl ProjectionState {
                 relation_id.clone(),
                 ColandRelationState {
                     relation_id,
-                    realm_id: operation.realm_id.to_string(),
+                    realm_id: operation_realm.to_string(),
                     relation_kind: "replies_to".to_owned(),
 
                     from_ref: Some(RelationEndpoint::Object(state.message_id.clone())),
@@ -118,7 +124,7 @@ impl ProjectionState {
             );
         }
         if let Some(definition) = definition {
-            self.apply_poll_create(operation, definition, now);
+            self.apply_poll_create(operation, operation_realm, definition, now);
         }
         self.messages.insert(event_id, state);
         effect
@@ -127,6 +133,7 @@ impl ProjectionState {
     fn apply_poll_create(
         &mut self,
         operation: &Operation,
+        realm_id: arkret_wire::RealmId,
         definition: PollBlock,
         now: chrono::DateTime<chrono::Utc>,
     ) {
@@ -134,7 +141,7 @@ impl ProjectionState {
             arkret_wire::MessageId::from_event_id(&operation.context.event_id),
             PollState {
                 message_event_id: operation.context.event_id.clone(),
-                realm_id: operation.realm_id.clone(),
+                realm_id,
                 effective_scope: operation.context.accepted_scope_ref.clone(),
                 definition,
                 votes: BTreeMap::new(),
@@ -151,13 +158,19 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let response = &content.poll_response;
         let Some(poll) = self.polls.get(&response.poll_ref) else {
             return ProjectionEffect::Rejected {
                 reason: "poll_ref_unknown".to_owned(),
             };
         };
-        if poll.realm_id != operation.realm_id
+        if poll.realm_id != operation_realm
             || poll.effective_scope != operation.context.accepted_scope_ref
         {
             return ProjectionEffect::Rejected {
@@ -203,7 +216,7 @@ impl ProjectionState {
             None => Vec::new(),
         };
         let partition = arkret_models_collaboration::poll::PollPartition {
-            realm_id: operation.realm_id.clone(),
+            realm_id: operation_realm.clone(),
             stream_ref: accepted_ref.stream_ref.clone(),
             poll_ref: response.poll_ref.clone(),
             poll_event_ref: poll.message_event_id.clone(),
@@ -443,6 +456,12 @@ impl ProjectionState {
     }
 
     fn apply_reaction_current(&mut self, operation: &Operation, add: bool) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         use arkret_models_collaboration::events_payloads::{
             MessageReactionsCurrentValue, ReactionCurrentEntry, ReactionPayload,
         };
@@ -477,9 +496,9 @@ impl ProjectionState {
         let Some(source) = operation.context.committed_ref.as_ref() else {
             return reject("reaction_commit_source_missing");
         };
-        let Ok(stream) = arkret_wire::CommitStreamRef::from_scope(
+        let Ok(stream) = arkret_wire::StreamRef::from_scope(
             &operation.context.accepted_scope_ref,
-            Some(operation.realm_id.clone()),
+            Some(operation_realm.clone()),
         ) else {
             return reject(arkret_wire::ErrorCode::SCHEMA_VIOLATION);
         };
@@ -563,6 +582,12 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let Some(event_ref) = operation.payload.get("event_ref").and_then(Value::as_str) else {
             return ProjectionEffect::Rejected {
                 reason: "rsvp_event_ref_missing".to_owned(),
@@ -604,7 +629,7 @@ impl ProjectionState {
                 reason: "rsvp_event_not_active".to_owned(),
             };
         }
-        if strand.realm_id != operation.realm_id.as_str() {
+        if strand.realm_id != operation_realm.as_str() {
             return ProjectionEffect::Rejected {
                 reason: "rsvp_event_cross_realm".to_owned(),
             };

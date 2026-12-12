@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
 use arkret_models_crypto::ContentEndpoint;
-use arkret_wire::{MlsGroupValue, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{EndpointId, MlsGroupValue};
 use coland_storage::{AuthorityCommitTransaction, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Nullable, Text};
 use diesel::{QueryableByName, sql_query};
@@ -44,6 +44,15 @@ pub(crate) async fn install_in_connection(
         .mls_state
         .as_ref()
         .ok_or_else(|| invalid("MLS endpoint install has no verified RFC result"))?;
+    install_verified(conn, event, installation, &transaction.welcomes).await
+}
+
+pub(crate) async fn install_verified(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    installation: &coland_storage::MlsStateInstallation,
+    welcomes: &[coland_storage::VerifiedMlsWelcome],
+) -> PersistenceResult<()> {
     let key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
     let group = crate::mls_group_current_states::locked_group(conn, &key)
         .await?
@@ -201,8 +210,7 @@ pub(crate) async fn install_in_connection(
         } else {
             let mut binding = None;
             if added {
-                let source = transaction
-                    .welcomes
+                let source = welcomes
                     .iter()
                     .filter_map(|w| w.claim_source.as_ref())
                     .find(|s| {
@@ -295,13 +303,10 @@ async fn local_agent_producer(
     event: &arkret_wire::Event,
     service_id: &arkret_wire::DidCoreId,
     group: &MlsGroupValue,
-) -> PersistenceResult<
-    Option<(
-        arkret_wire::ActorId,
-        MlsWelcomeRecipientEndpoint,
-        arkret_wire::EventId,
-    )>,
-> {
+) -> PersistenceResult<Option<(arkret_wire::ActorId, EndpointId, arkret_wire::EventId)>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use horme::OptionalExtension as _;
     let Some(account) = event.actual_signer().as_account_id() else {
         return Ok(None);
@@ -317,7 +322,7 @@ async fn local_agent_producer(
     {
         return Ok(None);
     }
-    if &account.station_id != service_id || event.executed_by.is_some() || event.realm_id == pcr {
+    if &account.station_id != service_id || event.executed_by.is_some() || event_realm_id == pcr {
         return Err(unavailable(
             "Agent content requires its own local ordinary runtime source",
         ));
@@ -330,7 +335,7 @@ async fn local_agent_producer(
         .producer_proof
         .as_ref()
         .ok_or_else(|| unavailable("Agent content has no producer proof"))?;
-    let endpoint = MlsWelcomeRecipientEndpoint::AgentRuntime {
+    let endpoint = EndpointId::AgentRuntime {
         verification_method: proof.verification_method.clone(),
     };
     let rows = sql_query("SELECT binding AS payload FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND epoch=$2 AND current_event_ref=$3 AND actor_id=$4 AND binding->'endpoint'=$5 LIMIT 2 FOR SHARE")
@@ -356,7 +361,11 @@ async fn local_agent_producer(
     )
     .await?
     .ok_or_else(|| unavailable("Agent content authorization original is unavailable"))?;
-    if authorization.event.realm_id != pcr
+    if authorization
+        .event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != pcr
         || authorization.event.actor_id != *event.actual_signer()
         || binding.actor_id != *event.actual_signer()
         || binding.endpoint != endpoint
@@ -394,7 +403,7 @@ async fn local_agent_producer(
         &proof.verification_method,
     )
     .map_err(|error| invalid(error.to_string()))?;
-    let suite = event.realm_id.digest_suite_code().digest_suite();
+    let suite = event_realm_id.digest_suite_code().digest_suite();
     event
         .verify_event_id_matches_content_with_digest_suite(suite)
         .map_err(|error| invalid(error.to_string()))?;
@@ -431,21 +440,21 @@ pub(crate) async fn current_producer_from_fact_in_connection(
     let (actor, endpoint, authorization) = match fact {
         HistoricalProducerSignerFact::AccountDevice(fact) => (
             fact.actor.clone(),
-            MlsWelcomeRecipientEndpoint::Device {
+            EndpointId::Device {
                 device_id: fact.device_id.clone(),
             },
             fact.key.authorization_ref.event_id.clone(),
         ),
         HistoricalProducerSignerFact::AgentRuntime(fact) => (
             fact.actor_id.clone(),
-            MlsWelcomeRecipientEndpoint::AgentRuntime {
+            EndpointId::AgentRuntime {
                 verification_method: fact.verification_method.clone(),
             },
             fact.authorization_event_ref.clone(),
         ),
         HistoricalProducerSignerFact::RealmDevice(fact) => (
             fact.actor_id.clone(),
-            MlsWelcomeRecipientEndpoint::Device {
+            EndpointId::Device {
                 device_id: fact.device_id.clone(),
             },
             fact.authorization_event_id.clone(),
@@ -464,7 +473,7 @@ pub(crate) async fn current_endpoint_in_connection(
     event: &arkret_wire::Event,
     group: &MlsGroupValue,
     actor: arkret_wire::ActorId,
-    endpoint: MlsWelcomeRecipientEndpoint,
+    endpoint: EndpointId,
     authorization: arkret_wire::EventId,
 ) -> PersistenceResult<ContentEndpoint> {
     if actor != *event.actual_signer() {
@@ -484,7 +493,7 @@ pub(crate) async fn native_backup_endpoint_in_connection(
         conn,
         group,
         authority.actor_id.clone(),
-        MlsWelcomeRecipientEndpoint::Device {
+        EndpointId::Device {
             device_id: authority.device_id.clone(),
         },
         authority.authorization_ref.event_id.clone(),
@@ -496,7 +505,7 @@ async fn current_exact_endpoint_in_connection(
     conn: &mut AsyncPgConnection,
     group: &MlsGroupValue,
     actor: arkret_wire::ActorId,
-    endpoint: MlsWelcomeRecipientEndpoint,
+    endpoint: EndpointId,
     authorization: arkret_wire::EventId,
 ) -> PersistenceResult<ContentEndpoint> {
     let rows = sql_query("SELECT binding AS payload FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND epoch=$2 AND current_event_ref=$3 AND actor_id=$4 AND binding->'endpoint'=$5 AND binding->>'authorization_event_ref'=$6 LIMIT 2 FOR SHARE")
@@ -572,7 +581,7 @@ pub(crate) async fn current_history_recipient_in_connection(
         }
         original_runtime_qualified = true;
     } else {
-        let (Some(account), MlsWelcomeRecipientEndpoint::Device { device_id }) =
+        let (Some(account), EndpointId::Device { device_id }) =
             (recipient.actor_id.as_account_id(), &recipient.endpoint)
         else {
             return Err(unavailable("history request has no native Device producer"));
@@ -598,9 +607,7 @@ pub(crate) async fn current_history_recipient_in_connection(
         crate::pcr_private_authority::lock_holder(conn, account, Some(native_station)).await?;
     }
     match &recipient.endpoint {
-        MlsWelcomeRecipientEndpoint::Device { device_id }
-            if recipient.actor_id.as_realm_actor_id().is_some() =>
-        {
+        EndpointId::Device { device_id } if recipient.actor_id.as_realm_actor_id().is_some() => {
             if fact.is_none() {
                 return Err(unavailable(
                     "history Realm Device request has no original native signer source",
@@ -623,7 +630,7 @@ pub(crate) async fn current_history_recipient_in_connection(
                 ));
             }
         }
-        MlsWelcomeRecipientEndpoint::Device { device_id } => {
+        EndpointId::Device { device_id } => {
             let account = recipient
                 .actor_id
                 .as_account_id()
@@ -640,7 +647,11 @@ pub(crate) async fn current_history_recipient_in_connection(
             .await?;
             current.require_current(conn).await?;
             if fact.is_none() {
-                if current.realm() != &original.event.realm_id
+                if current.realm()
+                    != &original
+                        .event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
                     || crate::pcr_private_authority::accepted_governance(conn, current.realm())
                         .await?
                         != arkret_wire::GenesisGovernance::Human(account.clone())
@@ -656,14 +667,19 @@ pub(crate) async fn current_history_recipient_in_connection(
                     device_id,
                     current.realm(),
                     chrono::Utc::now(),
-                    original.event.realm_id.digest_suite_code().digest_suite(),
+                    original
+                        .event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
+                        .digest_suite_code()
+                        .digest_suite(),
                     "history recipient original",
                 )
                 .await
                 .map_err(crate::PgTransactionError::into_persistence)?;
             }
         }
-        MlsWelcomeRecipientEndpoint::AgentRuntime {
+        EndpointId::AgentRuntime {
             verification_method,
         } => {
             if fact.is_none() && !original_runtime_qualified {
@@ -706,18 +722,20 @@ pub(crate) async fn home_human_device_producer(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
     group: Option<&MlsGroupValue>,
-) -> PersistenceResult<(
-    arkret_wire::ActorId,
-    MlsWelcomeRecipientEndpoint,
-    arkret_wire::EventId,
-)> {
+) -> PersistenceResult<(arkret_wire::ActorId, EndpointId, arkret_wire::EventId)> {
     let event = &transaction.event;
     if event.executed_by.is_some() || event.authorization_ref.is_some() {
         return Err(unavailable(
             "private content requires its actual Human Device",
         ));
     }
-    let origin = crate::pcr_private_authority::accepted_governance(conn, &event.realm_id).await?;
+    let origin = crate::pcr_private_authority::accepted_governance(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let arkret_wire::GenesisGovernance::Human(account) = origin else {
         return Err(unavailable(
             "content producer requires its native signer fact",
@@ -747,9 +765,15 @@ pub(crate) async fn home_human_device_producer(
         event,
         &account,
         &producer.device_id,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         chrono::Utc::now(),
-        event.realm_id.digest_suite_code().digest_suite(),
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .digest_suite_code()
+            .digest_suite(),
         "PCR encrypted original",
     )
     .await
@@ -760,7 +784,7 @@ pub(crate) async fn home_human_device_producer(
         .ok_or_else(|| unavailable("own-PCR Device has no current accepted authorization"))?;
     Ok((
         event.actor_id.clone(),
-        MlsWelcomeRecipientEndpoint::Device {
+        EndpointId::Device {
             device_id: producer.device_id,
         },
         accepted.event_id,
@@ -775,11 +799,9 @@ async fn require_home_device_scope(
     group: Option<&MlsGroupValue>,
 ) -> PersistenceResult<()> {
     match &event.scope_ref {
-        arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.realm_id => Ok(()),
-        arkret_wire::ScopeRef::Sidecar {
-            realm_id,
-            sidecar_id,
-        } if realm_id == &event.realm_id => {
+        arkret_wire::ScopeRef::Realm { .. } => Ok(()),
+        arkret_wire::ScopeRef::Sidecar { sidecar_id } => {
+            let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
             let group = group.ok_or_else(|| unavailable("private Sidecar group is unavailable"))?;
             let cut = crate::sidecar_authority_cut::locked_in_connection(
                 conn, realm_id, sidecar_id, account,

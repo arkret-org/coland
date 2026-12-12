@@ -13,8 +13,8 @@ use arkret_models_collaboration::governance::grant_constraint::{
 };
 use arkret_models_integration::AppletRegistrationPayload;
 use arkret_wire::{
-    ActorId, AppletId, CommitStreamHead, CommitStreamRef, CommittedEventFullView, DidCoreId,
-    EventId, EventKind, GrantId,
+    ActorId, AppletId, CommitStreamHead, CommittedEventFullView, DidCoreId, EventId, EventKind,
+    GrantId, StreamRef,
 };
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Binary, Jsonb, Nullable, Text};
@@ -66,7 +66,7 @@ pub(crate) async fn optional_accepted(
     conn: &mut AsyncPgConnection,
     event_id: &EventId,
 ) -> PersistenceResult<Option<CommittedEventFullView>> {
-    let row=sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'")
+    let row=sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'")
         .bind::<Binary,_>(event_id.token_bytes().to_vec()).get_result::<AcceptedRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(row) = row else {
         return Ok(None);
@@ -77,9 +77,18 @@ pub(crate) async fn optional_accepted(
     };
     if &full.event.event_id != event_id
         || full.commit.event_ref != *event_id
-        || full.commit.realm_id != full.event.realm_id
+        || *full
+            .commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != full
+                .event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || full.commit.stream_ref
-            != CommitStreamRef::from_scope(&full.event.scope_ref, Some(full.event.realm_id.clone()))
+            != full
+                .event
+                .stream_ref()
                 .map_err(PersistenceError::database)?
     {
         return Err(unavailable());
@@ -150,7 +159,10 @@ pub(crate) async fn read(
     {
         return Err(unavailable());
     }
-    let realm = request.effective_scope.realm_id();
+    let realm = request
+        .effective_scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     // Audit provenance follows the original accepted parent, never the latest
     // mutable installation. A replaced installation may remain a read boundary
     // for this Service while its old grants carry only historical authority.
@@ -201,7 +213,7 @@ pub(crate) async fn read(
             .ok_or_else(unavailable)?;
         // The acceptance transaction freezes each parent's exact registration,
         // including parents issued after installation.
-        let rows = sql_query("SELECT r.envelope,rc.commit_json,s.install_id FROM applet_grant_registration_sources s JOIN canonical_events r ON r.envelope->>'event_id'=s.registration_event_ref JOIN realm_commits rc ON rc.event_pk=r.pk WHERE s.realm_id=$1 AND s.grant_id=$2 AND s.applet_id=$3 AND s.service_id=$4 AND r.state='committed' AND r.kind='ak.applet.registration' AND r.envelope#>>'{payload,registration_epoch}'=$5")
+        let rows = sql_query("SELECT r.envelope,rc.commit_json,s.install_id FROM applet_grant_registration_sources s JOIN canonical_events r ON r.envelope->>'event_id'=s.registration_event_ref JOIN stream_commits rc ON rc.event_pk=r.pk WHERE s.realm_id=$1 AND s.grant_id=$2 AND s.applet_id=$3 AND s.service_id=$4 AND r.state='committed' AND r.kind='ak.applet.registration' AND r.envelope#>>'{payload,registration_epoch}'=$5")
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(id.as_str())
             .bind::<Text,_>(applet.as_str()).bind::<Text,_>(service.as_str()).bind::<Text,_>(epoch.as_str())
             .get_results::<FrozenSource>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -254,12 +266,12 @@ pub(crate) async fn read(
         return Err(unavailable());
     }
     let generation = u64::try_from(tenure.generation).map_err(PersistenceError::database)?;
-    let scope = CommitStreamRef::from_scope(&arkret_wire::ScopeRef::realm(realm.clone()), None)
+    let scope = StreamRef::from_scope(&arkret_wire::ScopeRef::realm(realm.clone()), None)
         .map_err(PersistenceError::database)?;
     let stream_key = crate::authority_commit::stream_key(&scope)?;
-    let head=sql_query("SELECT commit_json AS value FROM realm_commits WHERE stream_key=$1 ORDER BY stream_position DESC LIMIT 1")
+    let head=sql_query("SELECT commit_json AS value FROM stream_commits WHERE stream_key=$1 ORDER BY stream_position DESC LIMIT 1")
         .bind::<Text,_>(stream_key).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(unavailable)?;
-    let head: arkret_wire::RealmCommit = decode(head.value)?;
+    let head: arkret_wire::StreamCommit = decode(head.value)?;
     let effective_head = CommitStreamHead {
         stream_ref: head.stream_ref,
         stream_position: head.stream_position,
@@ -341,7 +353,7 @@ pub(crate) async fn read(
             grant_id: id.clone(),
         };
         let present = ExactCurrentStateReadResponseBody::Present {
-            realm_id: realm.clone(),
+            attribution: None,
             governance_generation: generation,
             effective_stream_head: effective_head.clone(),
             current_state: ExactCurrentState::CapabilityGrant(CurrentCapabilityGrant {
@@ -428,7 +440,7 @@ async fn current_binding(
     let current = sql_query(
         "SELECT value FROM applet_registration_current_states WHERE realm_id=$1 AND applet_id=$2 AND service_id=$3",
     )
-    .bind::<Text, _>(scope.realm_id().as_str())
+    .bind::<Text, _>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
     .bind::<Text, _>(applet.as_str())
     .bind::<Text, _>(service.as_str())
     .get_result::<JsonRow>(&mut *conn)
@@ -466,17 +478,23 @@ async fn current_binding(
     {
         return Ok(AppletInstallationCurrentBinding::Inactive);
     }
-    let current_instance = sql_query("SELECT c.commit_json AS value FROM applet_registration_current_states r JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref JOIN realm_commits c ON c.commit_id=a.accepted_commit_id WHERE r.realm_id=$1 AND r.applet_id=$2 AND a.registration_event_ref=$3 AND r.service_id=$4")
-        .bind::<Text,_>(scope.realm_id().as_str()).bind::<Text,_>(applet.as_str())
+    let current_instance = sql_query("SELECT c.commit_json AS value FROM applet_registration_current_states r JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref JOIN stream_commits c ON c.commit_id=a.accepted_commit_id WHERE r.realm_id=$1 AND r.applet_id=$2 AND a.registration_event_ref=$3 AND r.service_id=$4")
+        .bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(applet.as_str())
         .bind::<Text,_>(install["registration_event"]["event_id"].as_str().ok_or_else(unavailable)?)
         .bind::<Text,_>(service.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(current_instance) = current_instance else {
         return Ok(AppletInstallationCurrentBinding::Inactive);
     };
-    let commit: arkret_wire::RealmCommit = decode(current_instance.value)?;
+    let commit: arkret_wire::StreamCommit = decode(current_instance.value)?;
     let registration_full = accepted(conn, &commit.event_ref).await?;
-    if registration_full.event.scope_ref != arkret_wire::ScopeRef::realm(scope.realm_id().clone())
+    if registration_full.event.scope_ref
+        != arkret_wire::ScopeRef::realm(
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .clone(),
+        )
         || registration_full.commit != commit
         || serde_json::to_value(&registration_full.event).map_err(PersistenceError::database)?
             != install["registration_event"]
@@ -488,7 +506,7 @@ async fn current_binding(
         return Err(unavailable());
     }
     let rows = sql_query("SELECT realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value FROM capability_grant_current_states WHERE realm_id=$1 ORDER BY grant_id")
-        .bind::<Text,_>(scope.realm_id().as_str()).load::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).load::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut grants = std::collections::BTreeMap::new();
     for row in rows {
         if row.retired() {
@@ -498,7 +516,7 @@ async fn current_binding(
         grants.insert(row.grant_id, row.value);
     }
     let root = sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1")
-        .bind::<Text,_>(scope.realm_id().as_str()).get_result::<RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let root = decode_authority_root(root)?;
     let originals = install["capability_grant_events"]
         .as_array()
@@ -509,7 +527,13 @@ async fn current_binding(
         let event: arkret_wire::Event = decode(original.clone())?;
         let id = GrantId::from_event_id(&event.event_id);
         let grant = grants.get(&id).ok_or_else(unavailable)?;
-        if event.scope_ref != arkret_wire::ScopeRef::realm(scope.realm_id().clone())
+        if event.scope_ref
+            != arkret_wire::ScopeRef::realm(
+                scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .clone(),
+            )
             || !matches!(&grant.subject, CapabilitySubject::Actor(a) if a == &ActorId::service(service.clone()))
         {
             return Err(unavailable());
@@ -523,7 +547,13 @@ async fn current_binding(
                         == Some(GrantConstraintSubkind::AppletAuthority)
             })
             .collect::<Vec<_>>();
-        if event.scope_ref != arkret_wire::ScopeRef::realm(scope.realm_id().clone())
+        if event.scope_ref
+            != arkret_wire::ScopeRef::realm(
+                scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .clone(),
+            )
             || event.kind != EventKind::CapabilityGrant
             || bindings.len() != 1
             || bindings[0].applet_id.as_ref() != Some(applet)
@@ -536,12 +566,22 @@ async fn current_binding(
         {
             return Err(unavailable());
         }
-        if !accepted_grant_is_current(&id, &grants, &root, scope.realm_id(), at)? {
+        if !accepted_grant_is_current(
+            &id,
+            &grants,
+            &root,
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            at,
+        )? {
             continue;
         }
         let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
             conn,
-            scope.realm_id(),
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             &grant.issuer_id,
         )
         .await?;

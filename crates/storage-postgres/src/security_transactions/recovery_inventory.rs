@@ -8,8 +8,7 @@ use arkret_models_crypto::{
     ContentEndpoint, ContentRecoveryInventory, ContentRecoveryInventoryEntry,
 };
 use arkret_wire::{
-    BlobRef, CommittedEventRef, DidCoreId, EventId, EventKind, MlsWelcomeRecipientEndpoint,
-    ScopeRef,
+    BlobRef, CommittedEventRef, DidCoreId, EndpointId, EventId, EventKind, ScopeRef,
 };
 use coland_storage::{
     HumanPcrHistoryRead, HumanPcrHistoryReader, PersistenceError, PersistenceResult,
@@ -193,7 +192,7 @@ async fn missing_publication(
     scope: &ScopeRef,
 ) -> PersistenceResult<Option<MlsGroupStateMaterialRequestBody>> {
     let mut conn = pg_conn(pool).await?;
-    let stream = arkret_wire::CommitStreamRef::from_scope(scope, None).map_err(invalid)?;
+    let stream = arkret_wire::StreamRef::from_scope(scope, None).map_err(invalid)?;
     let selector = arkret_wire::CurrentSelector::MlsGroup {
         scope_ref: scope.clone(),
     };
@@ -226,7 +225,6 @@ async fn missing_publication(
         return Ok(None);
     }
     Ok(Some(MlsGroupStateMaterialRequestBody {
-        realm_id: event.realm_id,
         effective_scope: scope.clone(),
         mls_group_id: scope.canonical_mls_group_id().map_err(invalid)?,
         epoch: group.epoch,
@@ -357,7 +355,7 @@ async fn entry(
     replacement: &ContentEndpoint,
 ) -> PersistenceResult<Option<ContentRecoveryInventoryEntry>> {
     let realm = scope
-        .realm_id_opt()
+        .realm_id()
         .ok_or_else(|| invalid("no governing Realm"))?;
     let local = sql_query("SELECT to_jsonb(service_id) AS payload FROM realm_authorities WHERE realm_id=$1 AND service_id=$2 FOR SHARE")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(service.as_str()).get_result::<JsonPayloadRow>(&mut *conn)
@@ -371,7 +369,7 @@ async fn entry(
     } else {
         // Only an anchored, exact remote projection can select publication
         // bytes. An older cached prefix cannot establish a post-fence cut.
-        let stream = arkret_wire::CommitStreamRef::from_scope(&scope, None).map_err(invalid)?;
+        let stream = arkret_wire::StreamRef::from_scope(&scope, None).map_err(invalid)?;
         let selector = arkret_wire::CurrentSelector::MlsGroup {
             scope_ref: scope.clone(),
         };
@@ -399,7 +397,7 @@ async fn entry(
         } else {
             // The public assertion names the Realm stream only. A Sidecar
             // additionally needs its own post-fence verified replication head.
-            let confirmed=sql_query("SELECT to_jsonb(h.commit_id) AS payload FROM realm_commits h JOIN realm_commits cut ON cut.commit_id=$2 JOIN replica_authorization_cuts c ON c.head_commit_id=h.commit_id AND c.source_stream_ref=$3 WHERE h.commit_id=$1 AND h.committed_at>=cut.committed_at AND c.verified_at>=cut.committed_at FOR SHARE OF c")
+            let confirmed=sql_query("SELECT to_jsonb(h.commit_id) AS payload FROM stream_commits h JOIN stream_commits cut ON cut.commit_id=$2 JOIN replica_authorization_cuts c ON c.head_commit_id=h.commit_id AND c.source_stream_ref=$3 WHERE h.commit_id=$1 AND h.committed_at>=cut.committed_at AND c.verified_at>=cut.committed_at FOR SHARE OF c")
                 .bind::<Text,_>(head.commit_id.as_str()).bind::<Text,_>(pcr_cut.commit_id.as_str()).bind::<Jsonb,_>(json!(stream))
                 .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
             if confirmed.is_none() {
@@ -552,7 +550,7 @@ pub(super) async fn claim_commits(
     if receipt.source_id.as_str() != source_id
         || receipt.claim_request_id.as_str() != request_id
         || receipt.request_digest.as_str() != request_digest
-        || &receipt.request.effective_scope != scope
+        || &receipt.request.intended_scope != scope
     {
         return Err(invalid(
             "signed allocation differs from frozen recovery source",
@@ -626,16 +624,18 @@ async fn prepare(
         .ok_or_else(|| invalid("missing Account"))?;
     // Follow the native authorization writer's lock order for either endpoint.
     match &replacement.endpoint {
-        MlsWelcomeRecipientEndpoint::Device { .. } => {
+        EndpointId::Device { .. } => {
             crate::pcr_private_authority::lock_holder(conn, account, Some(service)).await?;
         }
-        MlsWelcomeRecipientEndpoint::AgentRuntime { .. } => {
+        EndpointId::AgentRuntime { .. } => {
             if account.station_id != *service {
                 return Ok(false);
             }
             crate::agent_current_states::lock_agent_producer_current(
                 conn,
-                cut.stream_ref.realm_id(),
+                cut.stream_ref
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 &account.principal_id,
             )
             .await?;
@@ -647,7 +647,7 @@ async fn prepare(
         return Ok(false);
     }
     let valid_until = match &replacement.endpoint {
-        MlsWelcomeRecipientEndpoint::Device { device_id } => {
+        EndpointId::Device { device_id } => {
             let current =
                 crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
                     conn,
@@ -695,7 +695,7 @@ async fn prepare(
             }
             valid_until
         }
-        MlsWelcomeRecipientEndpoint::AgentRuntime { .. } => {
+        EndpointId::AgentRuntime { .. } => {
             match super::agent_recovery_episode::current(conn, authorization, &cut, &replacement)
                 .await?
             {

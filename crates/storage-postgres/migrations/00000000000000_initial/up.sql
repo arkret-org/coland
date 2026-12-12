@@ -6,7 +6,7 @@
 -- artifact the row is about -- an operation target, audit target or selector
 -- target (`retention_tombstones.event_id`, `mls_key_packages.device_authorize_event_id`). `_ref` names an Event used as
 -- causal, finality or proof material (`contacts.request_event_ref`,
--- `agent_sidecar_contexts.predecessor_event_ref`,
+-- `sidecar_contexts.predecessor_event_ref`,
 -- `agent_principals.authorized_event_ref`). A column MUST carry the same name
 -- as the spec field it materializes.
 --
@@ -72,7 +72,7 @@ ALTER TABLE ONLY public.account_datas
 
 -- ak.private.read_cursor.v1: the deterministic causal-first winner per
 -- (AccountId, realm_id, canonical read_scope). Account-private state only; it
--- is never a Realm current result and never uses a RealmCommit as its head.
+-- is never a Realm current result and never uses a StreamCommit as its head.
 -- The winning position's Commit coordinate is kept to decide dominance.
 CREATE TABLE public.read_cursor_winners (
     account_key text NOT NULL,
@@ -94,7 +94,7 @@ CREATE TABLE public.read_cursor_winners (
 
 -- Accepted actor-private Events (actor-private-effects.md section 1): the
 -- exact signed bytes each account-private effect was admitted from, keyed by
--- the Event identity for exact retry. No RealmCommit covers these Events and
+-- the Event identity for exact retry. No StreamCommit covers these Events and
 -- no Realm stream carries them. `outcome` is the first saved response for
 -- kinds whose outcome is not re-derivable from the Event itself.
 CREATE TABLE public.actor_private_events (
@@ -607,7 +607,7 @@ ALTER TABLE ONLY public.agent_participation
 -- token. It stays a logical unique and the physical primary key is the local
 -- sequential `pk`: a content-addressed 33-byte key arrives in random order and
 -- would turn every insert into a scattered page write.
-CREATE TABLE public.agent_sidecars (
+CREATE TABLE public.sidecars (
     pk bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     id bytea NOT NULL CHECK (octet_length(id) = 33),
     realm_id text NOT NULL,
@@ -617,18 +617,18 @@ CREATE TABLE public.agent_sidecars (
     state_changed_at timestamp with time zone,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone,
-    CONSTRAINT agent_sidecars_id_key UNIQUE (id),
-    CONSTRAINT agent_sidecars_realm_controller_key UNIQUE (source_realm_id, controller_account_id),
-    CONSTRAINT agent_sidecars_state_check CHECK ((state = ANY (ARRAY['active'::text, 'suspended'::text, 'tombstoned'::text])))
+    CONSTRAINT sidecars_id_key UNIQUE (id),
+    CONSTRAINT sidecars_realm_controller_key UNIQUE (source_realm_id, controller_account_id),
+    CONSTRAINT sidecars_state_check CHECK ((state = ANY (ARRAY['active'::text, 'suspended'::text, 'tombstoned'::text])))
 );
 
-CREATE INDEX agent_sidecars_controller_idx ON public.agent_sidecars USING btree (controller_account_id, created_at, pk);
+CREATE INDEX sidecars_controller_idx ON public.sidecars USING btree (controller_account_id, created_at, pk);
 
 -- `sidecar_pk` is the local FK; the two Event references keep the protocol
 -- 33-byte identity because canonical Event interning belongs to the admission
 -- unit of work, and an FK here would invert that write order.
-CREATE TABLE public.agent_sidecar_contexts (
-    sidecar_pk bigint NOT NULL REFERENCES public.agent_sidecars(pk) ON DELETE CASCADE,
+CREATE TABLE public.sidecar_contexts (
+    sidecar_pk bigint NOT NULL REFERENCES public.sidecars(pk) ON DELETE CASCADE,
     normalized_context_ref_digest text NOT NULL,
     version bigint NOT NULL CHECK (version >= 1),
     normalized_context_ref jsonb NOT NULL,
@@ -1038,7 +1038,7 @@ CREATE INDEX canonical_events_realm_state_idx
     ON public.canonical_events (realm_id, state, received_at);
 
 -- Events of a Realm that are not committed: a signed cut proves none of them
--- carries a RealmCommit without walking the committed history.
+-- carries a StreamCommit without walking the committed history.
 CREATE INDEX canonical_events_realm_unsettled_idx
     ON public.canonical_events (realm_id) WHERE state <> 'committed';
 
@@ -1179,16 +1179,16 @@ EXCEPTION WHEN lock_not_available THEN
 END;
 $$;
 
--- One chain per serialized CommitStreamRef. Realm and Sidecar
+-- One chain per serialized StreamRef. Realm and Sidecar
 -- positions are intentionally incomparable: there is no global chain and no
 -- global position. A member Station keeps a Commit whose Event a hosted
 -- member may not hold in full as a continuity-only chain node: its `event_pk`
 -- is NULL, it advances the held head and anchors `previous_commit_ref`, and
 -- no canonical Event, reducer, dedupe or digest ever reads it
 -- (`federation.md` section 4.1.1, withheld chain nodes).
-CREATE TABLE public.realm_commits (
+CREATE TABLE public.stream_commits (
     commit_id text PRIMARY KEY,
-    realm_id text NOT NULL,
+    realm_id text,
     stream_key text NOT NULL,
     stream_ref jsonb NOT NULL,
     stream_position bigint NOT NULL CHECK (stream_position >= 0),
@@ -1198,18 +1198,26 @@ CREATE TABLE public.realm_commits (
     commit_json jsonb NOT NULL,
     committed_at timestamptz NOT NULL,
     sidecar_membership_basis jsonb,
-    CONSTRAINT realm_commits_position_key UNIQUE (stream_key, stream_position),
-    CONSTRAINT realm_commits_sidecar_membership_shape CHECK (
+    CONSTRAINT stream_commits_coordinate CHECK (
+        CASE stream_ref->>'kind'
+          WHEN 'sidecar' THEN realm_id IS NULL AND stream_ref ? 'sidecar_id' AND governance_generation=0
+          WHEN 'realm' THEN realm_id IS NOT NULL AND stream_ref->>'realm_id' IS NOT DISTINCT FROM realm_id
+          WHEN 'realm_control' THEN realm_id IS NOT NULL AND stream_ref->>'realm_id' IS NOT DISTINCT FROM realm_id
+          ELSE FALSE
+        END
+    ),
+    CONSTRAINT stream_commits_position_key UNIQUE (stream_key, stream_position),
+    CONSTRAINT stream_commits_sidecar_membership_shape CHECK (
         sidecar_membership_basis IS NULL OR (
             stream_ref->>'kind'='sidecar' AND event_pk IS NOT NULL
             AND jsonb_typeof(sidecar_membership_basis)='object'
-            AND sidecar_membership_basis ?& ARRAY['controller_create_event_ref','agent_join_event_refs']
-            AND sidecar_membership_basis - ARRAY['controller_create_event_ref','agent_join_event_refs']='{}'::jsonb
-            AND jsonb_typeof(sidecar_membership_basis->'controller_create_event_ref')='string'
-            AND jsonb_typeof(sidecar_membership_basis->'agent_join_event_refs')='array'
+            AND sidecar_membership_basis ?& ARRAY['controller_join_event_ref','agents']
+            AND sidecar_membership_basis - ARRAY['controller_join_event_ref','agents']='{}'::jsonb
+            AND jsonb_typeof(sidecar_membership_basis->'controller_join_event_ref')='string'
+            AND jsonb_typeof(sidecar_membership_basis->'agents')='array'
         )
     ),
-    CONSTRAINT realm_commits_predecessor_shape CHECK (
+    CONSTRAINT stream_commits_predecessor_shape CHECK (
         (stream_position = 0 AND previous_commit_ref IS NULL)
         OR (stream_position > 0 AND previous_commit_ref IS NOT NULL)
     )
@@ -1230,7 +1238,7 @@ BEGIN
     END IF;
     IF NEW.sidecar_membership_basis IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM public.canonical_events e WHERE e.pk=NEW.event_pk
-        AND e.state='committed' AND e.realm_id=NEW.realm_id
+        AND e.state='committed' AND e.realm_id IS NULL AND NEW.realm_id IS NULL
         AND e.kind IN ('ak.mls.genesis','ak.mls.commit')
         AND e.envelope->'scope_ref'=NEW.stream_ref
     ) THEN
@@ -1240,43 +1248,43 @@ BEGIN
 END
 $$;
 
-CREATE TRIGGER realm_commits_preserve_sidecar_membership_basis
-BEFORE UPDATE ON public.realm_commits
+CREATE TRIGGER stream_commits_preserve_sidecar_membership_basis
+BEFORE UPDATE ON public.stream_commits
 FOR EACH ROW EXECUTE FUNCTION public.preserve_sidecar_membership_basis();
 
-CREATE INDEX realm_commits_realm_stream_tail_idx
-    ON public.realm_commits (realm_id, stream_key, stream_position DESC);
+CREATE INDEX stream_commits_realm_stream_tail_idx
+    ON public.stream_commits (realm_id, stream_key, stream_position DESC);
 -- The loose head scan orders opaque stream keys bytewise. Keep that order
 -- distinct from the global stream-position index: a Realm filter on that
 -- global index can otherwise walk the histories of unrelated Realms.
-CREATE INDEX realm_commits_realm_stream_head_idx
-    ON public.realm_commits (realm_id, stream_key COLLATE "C", stream_position DESC);
-CREATE INDEX realm_commits_chain_node_event_ref_idx
-    ON public.realm_commits ((commit_json->>'event_ref')) WHERE event_pk IS NULL;
+CREATE INDEX stream_commits_realm_stream_head_idx
+    ON public.stream_commits (realm_id, stream_key COLLATE "C", stream_position DESC);
+CREATE INDEX stream_commits_chain_node_event_ref_idx
+    ON public.stream_commits ((commit_json->>'event_ref')) WHERE event_pk IS NULL;
 
--- Every Event kind a Realm has committed, maintained with each RealmCommit.
+-- Every Event kind a Realm has committed, maintained with each StreamCommit.
 -- A signed cut audits these kinds instead of re-reading the Realm history.
 -- A Commit is never removed, so the set only grows and stays exact.
-CREATE TABLE public.realm_commit_event_kinds (
+CREATE TABLE public.stream_commit_event_kinds (
     realm_id text NOT NULL,
     kind text NOT NULL,
     PRIMARY KEY (realm_id, kind)
 );
 
-CREATE FUNCTION public.record_realm_commit_event_kind() RETURNS trigger
+CREATE FUNCTION public.record_stream_commit_event_kind() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    INSERT INTO public.realm_commit_event_kinds (realm_id, kind)
+    INSERT INTO public.stream_commit_event_kinds (realm_id, kind)
     SELECT NEW.realm_id, event_row.kind FROM public.canonical_events event_row
-    WHERE event_row.pk = NEW.event_pk
+    WHERE NEW.realm_id IS NOT NULL AND event_row.pk = NEW.event_pk
     ON CONFLICT DO NOTHING;
     RETURN NULL;
 END
 $$;
 
-CREATE TRIGGER realm_commits_record_event_kind
-AFTER INSERT ON public.realm_commits
-FOR EACH ROW EXECUTE FUNCTION public.record_realm_commit_event_kind();
+CREATE TRIGGER stream_commits_record_event_kind
+AFTER INSERT ON public.stream_commits
+FOR EACH ROW EXECUTE FUNCTION public.record_stream_commit_event_kind();
 
 -- The Realm stream a member Station holds as the replica of a Realm another
 -- Station governs (`federation.md` section 4.1.1, member Station bootstrap).
@@ -1300,7 +1308,7 @@ CREATE TABLE public.replica_authorization_cuts (
 -- Indexed same-source tail probes must not walk a Realm's retained history.
 -- The JSONB source also covers signed extra snapshot heads whose originals
 -- have not yet been imported; no copied JCS stream-key construction is needed.
-CREATE INDEX realm_commits_source_position ON public.realm_commits
+CREATE INDEX stream_commits_source_position ON public.stream_commits
  (realm_id,stream_ref,stream_position DESC);
 
 CREATE TABLE public.replica_authorization_rows (
@@ -1317,7 +1325,7 @@ CREATE TABLE public.replica_authorization_rows (
 CREATE TABLE public.replica_stream_anchors (
     stream_key text PRIMARY KEY,
     realm_id text NOT NULL,
-    join_commit_id text NOT NULL UNIQUE REFERENCES public.realm_commits(commit_id),
+    join_commit_id text NOT NULL UNIQUE REFERENCES public.stream_commits(commit_id),
     member_account_id jsonb NOT NULL,
     pin_snapshot_disclosure jsonb,
     pin_refresh_pending boolean NOT NULL DEFAULT FALSE,
@@ -1342,7 +1350,7 @@ CREATE TABLE public.own_membership_terminal_originals (
     commit_id text NOT NULL UNIQUE,
     commit_json jsonb NOT NULL,
     producer_signer_fact jsonb NOT NULL,
-    retired_join_commit_id text REFERENCES public.realm_commits(commit_id),
+    retired_join_commit_id text REFERENCES public.stream_commits(commit_id),
     PRIMARY KEY (stream_key, stream_position)
 );
 CREATE INDEX own_membership_terminal_member ON public.own_membership_terminal_originals
@@ -1350,7 +1358,7 @@ CREATE INDEX own_membership_terminal_member ON public.own_membership_terminal_or
 
 CREATE FUNCTION own_terminal_covers_commit(source_pk bigint, recipient_actor jsonb)
 RETURNS boolean LANGUAGE sql STABLE AS $$
-    SELECT EXISTS (SELECT 1 FROM realm_commits c JOIN own_membership_terminal_originals t
+    SELECT EXISTS (SELECT 1 FROM stream_commits c JOIN own_membership_terminal_originals t
         ON t.stream_key=c.stream_key AND t.stream_position>c.stream_position
         WHERE c.event_pk=source_pk AND t.event_json->'actor_id'=recipient_actor)
 $$;
@@ -1431,7 +1439,7 @@ CREATE SEQUENCE public.recipient_delivery_position_seq AS bigint;
 -- none of it does.
 CREATE TABLE public.mls_welcome_deliveries (
     welcome_id text PRIMARY KEY,
-    realm_id text NOT NULL,
+    realm_id text,
     commit_event_pk bigint NOT NULL REFERENCES public.canonical_events(pk) ON DELETE RESTRICT,
     -- Human/Agent queues use the signing principal. Realm Devices use the
     -- canonical full ActorId so identities survive governance changes without
@@ -1531,7 +1539,7 @@ CREATE TABLE public.consent_current_states (
     holder_account_id jsonb NOT NULL,
     peer_id jsonb NOT NULL,
     realm_id text NOT NULL REFERENCES public.realm_authorities(realm_id),
-    current_commit_id text NOT NULL REFERENCES public.realm_commits(commit_id),
+    current_commit_id text NOT NULL REFERENCES public.stream_commits(commit_id),
     current_stream_position bigint NOT NULL CHECK (current_stream_position > 0),
     value jsonb NOT NULL CHECK (jsonb_typeof(value->'permissions')='array'),
     updated_at timestamptz NOT NULL,
@@ -1542,7 +1550,7 @@ CREATE TABLE public.consent_current_states (
     CHECK (jsonb_typeof(value->'permissions')='array')
 );
 CREATE TABLE public.consent_result_versions (
-    commit_id text PRIMARY KEY REFERENCES public.realm_commits(commit_id),
+    commit_id text PRIMARY KEY REFERENCES public.stream_commits(commit_id),
     peer_id jsonb NOT NULL,
     value jsonb NOT NULL,
     CHECK (value ? 'permissions'),
@@ -2329,7 +2337,7 @@ CREATE TRIGGER key_backup_identity_deleted AFTER DELETE ON public.key_backups
 CREATE TABLE public.content_originals (
     event_id text PRIMARY KEY,
     event_pk bigint NOT NULL UNIQUE REFERENCES public.canonical_events(pk) ON DELETE RESTRICT,
-    commit_id text NOT NULL UNIQUE REFERENCES public.realm_commits(commit_id) ON DELETE RESTRICT,
+    commit_id text NOT NULL UNIQUE REFERENCES public.stream_commits(commit_id) ON DELETE RESTRICT,
     scope_key text COLLATE "C" NOT NULL,
     coverage jsonb NOT NULL CHECK (jsonb_typeof(coverage) = 'object'),
     retain_full_history boolean NOT NULL,
@@ -2551,7 +2559,7 @@ CREATE TABLE ordinary_keypackage_claim_sources (
  request_digest TEXT NOT NULL CHECK(request_digest ~ '^sha256:[0-9a-f]{64}$'),
  request_body JSONB NOT NULL CHECK(jsonb_typeof(request_body)='object'),
  authorization_event_pk BIGINT NOT NULL REFERENCES canonical_events(pk),
- authorization_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ authorization_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  claim_issuer_resolution jsonb,
  allocation_slot TEXT,
     PRIMARY KEY(source_id,claim_request_id)
@@ -2822,7 +2830,7 @@ CREATE TABLE public.realm_organizations (
     expires_at timestamp with time zone,
     supersedes_statement_id text,
     revokes_statement_id text,
-    realm_commit_ref text,
+    stream_commit_ref text,
     proof_digest text,
     delegation_ref text,
     issuer_role text NOT NULL,
@@ -3331,7 +3339,7 @@ CREATE TABLE agent_recovery_staged_manifests (
     authorization_event_ref TEXT PRIMARY KEY REFERENCES content_recovery_inventory_blobs(authorization_event_ref) ON DELETE CASCADE,
     blob_ref TEXT NOT NULL,
     sealed_bytes BYTEA NOT NULL CHECK (octet_length(sealed_bytes) > 0),
-    custodian_commit_id TEXT UNIQUE REFERENCES realm_commits(commit_id) DEFERRABLE INITIALLY DEFERRED
+    custodian_commit_id TEXT UNIQUE REFERENCES stream_commits(commit_id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE TABLE content_recovery_cleanup_blobs (
     blob_ref TEXT PRIMARY KEY REFERENCES blobs(id),
@@ -3346,11 +3354,11 @@ CREATE TABLE content_recovery_group_commits (
     scope_key TEXT NOT NULL,
     step TEXT NOT NULL CHECK(step IN ('external','remove')),
     event_ref TEXT NOT NULL UNIQUE,
-    commit_id TEXT NOT NULL UNIQUE REFERENCES realm_commits(commit_id),
+    commit_id TEXT NOT NULL UNIQUE REFERENCES stream_commits(commit_id),
     recovery_source BYTEA NOT NULL,
     producer_signer_fact BYTEA NOT NULL,
     excluded_endpoints JSONB NOT NULL CHECK(jsonb_typeof(excluded_endpoints)='array'),
-    isolation_commit_id TEXT REFERENCES realm_commits(commit_id) CHECK(step='external' OR isolation_commit_id IS NULL),
+    isolation_commit_id TEXT REFERENCES stream_commits(commit_id) CHECK(step='external' OR isolation_commit_id IS NULL),
     PRIMARY KEY (authorization_event_ref, scope_key, step)
 );
 CREATE INDEX content_recovery_group_exclusions_by_scope
@@ -3505,7 +3513,7 @@ $$;
 CREATE TABLE content_recovery_scope_results (
     authorization_event_ref TEXT NOT NULL REFERENCES content_recovery_episodes(authorization_event_ref) ON DELETE CASCADE,
     scope_key TEXT NOT NULL,
-    winning_commit_id TEXT REFERENCES realm_commits(commit_id),
+    winning_commit_id TEXT REFERENCES stream_commits(commit_id),
     scope_cleanup JSONB NOT NULL CHECK((CASE scope_cleanup->>'state'
         WHEN 'rekeyed' THEN winning_commit_id IS NOT NULL AND scope_cleanup->'winning_commit'->>'commit_id'=winning_commit_id
         WHEN 'removed' THEN winning_commit_id IS NULL AND scope_cleanup->'retirement_proof'->>'state'='removed'
@@ -3863,7 +3871,7 @@ CREATE TABLE public.principal_resolution_current_states (
     station_id text NOT NULL CHECK (station_id LIKE 'ak:did_core:%'),
     pcr_realm_id text UNIQUE NOT NULL CHECK (pcr_realm_id LIKE 'ak:realm:%'),
     genesis_event_id text NOT NULL,
-    current_commit_id text NOT NULL REFERENCES public.realm_commits(commit_id),
+    current_commit_id text NOT NULL REFERENCES public.stream_commits(commit_id),
     current_stream_position bigint NOT NULL CHECK (current_stream_position >= 0),
     value jsonb NOT NULL,
     updated_at timestamptz NOT NULL,
@@ -4102,7 +4110,7 @@ CREATE TABLE public.applet_registration_instances (
     applet_id text NOT NULL,
     registration_event_ref text NOT NULL,
     instance_event_ref text NOT NULL,
-    accepted_commit_id text NOT NULL REFERENCES public.realm_commits(commit_id),
+    accepted_commit_id text NOT NULL REFERENCES public.stream_commits(commit_id),
     PRIMARY KEY (realm_id, applet_id, registration_event_ref)
 );
 
@@ -4128,7 +4136,7 @@ CREATE TABLE public.applet_registration_current_states (
     applet_id text NOT NULL,
     service_id text NOT NULL,
     instance_event_ref text NOT NULL,
-    current_commit_id text NOT NULL REFERENCES public.realm_commits(commit_id),
+    current_commit_id text NOT NULL REFERENCES public.stream_commits(commit_id),
     current_stream_position bigint NOT NULL CHECK (current_stream_position >= 0),
     value jsonb NOT NULL,
     updated_at timestamptz NOT NULL,
@@ -4141,7 +4149,7 @@ CREATE TABLE public.member_identity_updates_current_states (
     realm_id text NOT NULL,
     member_id text NOT NULL,
     segment text NOT NULL CHECK (segment = 'member_identity'),
-    current_commit_id text NOT NULL REFERENCES public.realm_commits(commit_id),
+    current_commit_id text NOT NULL REFERENCES public.stream_commits(commit_id),
     current_stream_position bigint NOT NULL CHECK (current_stream_position >= 0),
     value jsonb NOT NULL,
     updated_at timestamptz NOT NULL,
@@ -4425,7 +4433,7 @@ CREATE INDEX current_state_version_changes ON current_state_versions(realm_id,re
 CREATE INDEX current_state_version_gc ON current_state_versions(valid_until) WHERE valid_until IS NOT NULL;
 
 -- Relation is a single current result per typed primary conflict domain.  The
--- exact RealmCommit identity is the CAS revision; the materialized object is
+-- exact StreamCommit identity is the CAS revision; the materialized object is
 -- updated in the same transaction as that commit.
 CREATE TABLE relation_current_states (
  realm_id TEXT NOT NULL, domain_key TEXT COLLATE "C" NOT NULL,
@@ -4456,7 +4464,7 @@ CREATE TABLE realm_authority_root_current_states (
  CHECK(jsonb_typeof(controller_actor_id)='object')
 );
 
--- Capability Grant lifecycle and its exact accepting RealmCommit are one
+-- Capability Grant lifecycle and its exact accepting StreamCommit are one
 -- authoritative current state.  The effective-list read path consumes
 -- this row atomically; process-local facet counters and list digests are not
 -- revisions.
@@ -4512,7 +4520,7 @@ CREATE TABLE capability_quota_consumptions (
 
 -- Authoritative transaction inputs for co-governed parent-membership
 -- admission.  These are typed current results written in the same transaction
--- as their accepting RealmCommit; the in-process product projection is never
+-- as their accepting StreamCommit; the in-process product projection is never
 -- consulted by the admission cut.
 CREATE TABLE realm_policy_bundle_current_states (
  realm_id TEXT PRIMARY KEY,
@@ -4525,7 +4533,7 @@ CREATE TABLE realm_policy_bundle_current_states (
 
 -- The registered `policy` typed-current family.  Recovery policy publication
 -- also keeps its immutable/audit record in `recovery_policies`, but every
--- current read and snapshot is sourced from this RealmCommit-bound row.
+-- current read and snapshot is sourced from this StreamCommit-bound row.
 CREATE TABLE policy_current_states (
  realm_id TEXT NOT NULL,
  policy_id TEXT NOT NULL PRIMARY KEY,
@@ -4582,7 +4590,7 @@ CREATE TABLE policy_action_current_states (
  CHECK((subject_kind='policy_ref' AND action_key=value->>'action') OR (subject_kind='realm_action' AND action_key=''))
 );
 
--- URI-keyed MIMI binding current result. The accepting RealmCommit and the
+-- URI-keyed MIMI binding current result. The accepting StreamCommit and the
 -- typed value become visible in the same transaction; URI is unique across
 -- Realms so a room cannot resolve to two current Arkret targets.
 CREATE TABLE mimi_room_binding_current_states (
@@ -4634,6 +4642,40 @@ CREATE TABLE realm_organization_current_states (
  CHECK(value->>'relationship'=relationship)
 );
 
+-- Join provenance is bound to the exact accepted membership revision. It
+-- never participates in public current-state, list or snapshot projections.
+-- Account lifecycle never writes or replaces the signed membership value.
+-- Every disposition is bound to the winning join, not just the principal.
+CREATE TABLE member_join_dispositions (
+    realm_id text NOT NULL,
+    member_id text NOT NULL,
+    join_commit_id text NOT NULL,
+    status_record_id text NOT NULL,
+    status_sequence bigint NOT NULL CHECK(status_sequence>0),
+    policy_commit_id text,
+    policy_component jsonb,
+    permanent boolean NOT NULL,
+    resumed_by text,
+    cleanup_commit_id text,
+    PRIMARY KEY (realm_id,member_id,join_commit_id,status_record_id),
+    CHECK (NOT permanent OR resumed_by IS NULL),
+    CHECK (permanent OR cleanup_commit_id IS NULL)
+);
+CREATE UNIQUE INDEX member_join_dispositions_open ON member_join_dispositions(realm_id,member_id,join_commit_id) WHERE resumed_by IS NULL;
+CREATE FUNCTION member_join_eligible(r text,m text,j text) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT NOT EXISTS(SELECT FROM member_join_dispositions d
+       WHERE d.realm_id=r AND d.member_id=m AND d.join_commit_id=j AND d.resumed_by IS NULL)
+$$;
+
+CREATE TABLE member_join_origins(
+ realm_id TEXT NOT NULL,
+ member_id TEXT NOT NULL,
+ join_commit_id TEXT NOT NULL,
+ method TEXT NOT NULL CHECK(method IN ('creator','direct_invite','invite_link','knock_admitted','controller_added','self_join')),
+ preceded_by_knock BOOLEAN NOT NULL,
+ attribution JSONB,
+ PRIMARY KEY(realm_id,member_id,join_commit_id)
+);
 CREATE TABLE member_state_current_states (
  realm_id TEXT NOT NULL,
  member_id TEXT NOT NULL,
@@ -4650,7 +4692,7 @@ CREATE INDEX member_state_current_state_membership
  ON member_state_current_states(realm_id,membership,member_id);
 
 CREATE TABLE call_state_current_states (
- realm_id TEXT NOT NULL,
+ realm_id TEXT,
  call_id TEXT NOT NULL,
  create_event_id TEXT NOT NULL UNIQUE,
  source_stream_ref JSONB NOT NULL,
@@ -4658,14 +4700,16 @@ CREATE TABLE call_state_current_states (
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
- PRIMARY KEY(realm_id,call_id),
+ PRIMARY KEY(source_stream_ref,call_id),
+ UNIQUE(realm_id,call_id),
  CHECK(jsonb_typeof(value)='object'),
- CHECK(source_stream_ref->>'kind' = 'realm'),
- CHECK(source_stream_ref->>'realm_id'=realm_id)
+ CHECK((realm_id IS NOT NULL AND source_stream_ref=jsonb_build_object('kind','realm','realm_id',realm_id))
+    OR (realm_id IS NULL AND source_stream_ref->>'kind'='sidecar'
+        AND source_stream_ref ? 'sidecar_id' AND NOT source_stream_ref ? 'realm_id'))
 );
 
 CREATE TABLE call_component_current_states (
- realm_id TEXT NOT NULL,
+ realm_id TEXT,
  call_id TEXT NOT NULL,
  selector JSONB NOT NULL,
  source_stream_ref JSONB NOT NULL,
@@ -4673,11 +4717,13 @@ CREATE TABLE call_component_current_states (
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
- PRIMARY KEY(realm_id,call_id,selector),
+ PRIMARY KEY(source_stream_ref,call_id,selector),
+ UNIQUE(realm_id,call_id,selector),
  CHECK(selector->>'call_id'=call_id),
  CHECK(selector->>'kind' IN ('call_focus','call_roster','call_moderation','call_recording_state','call_recording_artifact','call_transcript_state','call_transcript_artifact')),
- CHECK(source_stream_ref->>'kind' = 'realm'),
- CHECK(source_stream_ref->>'realm_id'=realm_id)
+ CHECK((realm_id IS NOT NULL AND source_stream_ref=jsonb_build_object('kind','realm','realm_id',realm_id))
+    OR (realm_id IS NULL AND source_stream_ref->>'kind'='sidecar'
+        AND source_stream_ref ? 'sidecar_id' AND NOT source_stream_ref ? 'realm_id'))
 );
 
 -- Stop acceptance and its immutable backend target share the same transaction.
@@ -4685,7 +4731,7 @@ CREATE TABLE call_media_stop_intents (
  event_id TEXT PRIMARY KEY,
  realm_id TEXT NOT NULL,
  call_id TEXT NOT NULL,
- commit_id TEXT NOT NULL UNIQUE REFERENCES realm_commits(commit_id) ON DELETE CASCADE,
+ commit_id TEXT NOT NULL UNIQUE REFERENCES stream_commits(commit_id) ON DELETE CASCADE,
  intent JSONB NOT NULL CHECK(jsonb_typeof(intent)='object'),
  accepted_at TIMESTAMPTZ NOT NULL,
  executed_at TIMESTAMPTZ,
@@ -4709,11 +4755,11 @@ CREATE TABLE call_participant_issuer_sources (
 
 CREATE TABLE call_voluntary_join_nonces (
  subject_actor_id JSONB NOT NULL,
- subject_device_id TEXT NOT NULL,
+ subject_endpoint JSONB NOT NULL,
  nonce TEXT NOT NULL,
  expires_at TIMESTAMPTZ NOT NULL,
- PRIMARY KEY(subject_actor_id,subject_device_id,nonce),
- CHECK(jsonb_typeof(subject_actor_id)='object')
+ PRIMARY KEY(subject_actor_id,subject_endpoint,nonce),
+ CHECK(jsonb_typeof(subject_actor_id)='object' AND jsonb_typeof(subject_endpoint)='object')
 );
 
 CREATE TABLE realm_media_service_current_states (
@@ -4729,11 +4775,20 @@ CREATE TABLE realm_media_service_current_states (
 );
 
 
--- Native Sidecar genesis is a Realm-stream Event. This accepted current is
--- separate from the service-local agent_sidecars projection and permanently
--- reserves one (Realm, complete controller AccountId) singleton.
+-- A private stream belongs to a complete controller account. Its source
+-- project only supplies the membership and protection requirements.
+CREATE TABLE project_head_observations (
+    realm_id text PRIMARY KEY,
+    generation bigint NOT NULL CHECK(generation>=0),
+    stream_position bigint NOT NULL CHECK(stream_position>=0),
+    commit_id text NOT NULL,
+    evaluated_at timestamptz NOT NULL,
+    expires_at timestamptz,
+    process_id uuid NOT NULL,
+    deadline_ms bigint NOT NULL
+);
+
 CREATE TABLE sidecar_current_states (
- realm_id TEXT NOT NULL,
  source_realm_id TEXT NOT NULL,
  sidecar_id TEXT NOT NULL PRIMARY KEY,
  controller_account_id JSONB NOT NULL,
@@ -4745,18 +4800,25 @@ CREATE TABLE sidecar_current_states (
  updated_at TIMESTAMPTZ NOT NULL,
  UNIQUE(source_realm_id,controller_account_id),
  CHECK(jsonb_typeof(value)='object'),
- CHECK(source_stream_ref->>'kind'='realm'),
+ CHECK(source_stream_ref->>'kind'='sidecar'),
+ CHECK(source_stream_ref->>'sidecar_id'=sidecar_id),
  CHECK(value->>'id'=sidecar_id),
- CHECK(value->>'realm_id'=realm_id),
  CHECK(value->>'source_realm_id'=source_realm_id),
  CHECK(value->'controller_account_id'=controller_account_id)
 );
--- Realm snapshots use a narrow Realm-leading index instead of scanning the
--- wider controller-account uniqueness index or unrelated Realm currents.
-CREATE INDEX sidecar_current_states_realm
- ON sidecar_current_states(realm_id,sidecar_id);
+CREATE INDEX sidecar_current_states_controller
+ ON sidecar_current_states(controller_account_id,sidecar_id);
+
+-- Only successful creates receive a durable idempotency receipt. Both
+-- original envelopes and the two signed positions are fetched by stream.
+CREATE TABLE sidecar_ensure_receipts (
+ controller_account_id JSONB NOT NULL,
+ idempotency_key TEXT NOT NULL,
+ sidecar_id TEXT NOT NULL UNIQUE REFERENCES sidecar_current_states(sidecar_id),
+ PRIMARY KEY(controller_account_id,idempotency_key)
+);
+
 CREATE TABLE sidecar_context_current_states (
- realm_id TEXT NOT NULL,
  sidecar_id TEXT NOT NULL REFERENCES sidecar_current_states(sidecar_id),
  context_ref_digest TEXT NOT NULL,
  context_ref JSONB NOT NULL,
@@ -4772,19 +4834,12 @@ CREATE TABLE sidecar_context_current_states (
  CHECK(jsonb_typeof(value)='object'),
  CHECK(source_stream_ref->>'kind'='sidecar'),
  CHECK(source_stream_ref->>'sidecar_id'=sidecar_id),
- CHECK(value->>'sidecar_id'=sidecar_id),
  CHECK(value->'source_context_ref'=context_ref),
  CHECK((version=1 AND predecessor_event_ref IS NULL) OR (version>1 AND predecessor_event_ref IS NOT NULL))
 );
--- Snapshot material reads all disclosed context currents for one exact Realm.
--- The Sidecar-leading primary key serves exact context lookups separately.
-CREATE INDEX sidecar_context_current_states_realm
- ON sidecar_context_current_states(realm_id,sidecar_id,context_ref_digest);
-
 -- Encrypted controller controls are one native Sidecar-context keyed set.
 -- No exchange id or decrypted control member is stored outside the carrier.
 CREATE TABLE sidecar_exchange_controls_current_states (
- realm_id TEXT NOT NULL,
  sidecar_id TEXT NOT NULL,
  context_ref_digest TEXT NOT NULL,
  context_ref JSONB NOT NULL,
@@ -4796,13 +4851,11 @@ CREATE TABLE sidecar_exchange_controls_current_states (
  PRIMARY KEY(sidecar_id,context_ref_digest),
  CHECK(jsonb_typeof(context_ref)='object'),
  CHECK(source_stream_ref->>'kind'='sidecar'),
- CHECK(source_stream_ref->>'realm_id'=realm_id),
  CHECK(source_stream_ref->>'sidecar_id'=sidecar_id),
  CHECK(jsonb_typeof(value)='object'),
  CHECK(jsonb_typeof(value->'assertions')='array')
 );
-CREATE INDEX sidecar_exchange_controls_current_states_realm
- ON sidecar_exchange_controls_current_states(realm_id,sidecar_id,context_ref_digest);
+
 
 -- Event-derived Strand identity and its complete registered current value.
 CREATE TABLE strand_current_states (
@@ -4822,7 +4875,7 @@ CREATE INDEX strand_current_states_topic ON strand_current_states(realm_id, (val
 
 -- Registered typed-pair position current, including an explicit JSON null.
 -- The Board and Strand are separate typed identity components, never a hash
--- subject or a canonical Relation. RealmCommit order is the only revision.
+-- subject or a canonical Relation. StreamCommit order is the only revision.
 CREATE TABLE strand_position_current_states (
  realm_id TEXT NOT NULL,
  board_space_id TEXT NOT NULL,
@@ -4907,7 +4960,7 @@ CREATE TABLE realm_set_default_strand_current_states (
 );
 
 -- Event-derived Message revision chain: the exact registered payload of the
--- chain's current accepted carrier at its covering RealmCommit. The creating
+-- chain's current accepted carrier at its covering StreamCommit. The creating
 -- `ak.message.create` opens the row; every accepted `ak.message.revise` of the
 -- same MessageId replaces it whole, so the carrier is either the create payload
 -- (naming its Strand) or a revise payload (naming this Message).
@@ -4916,7 +4969,7 @@ CREATE TABLE strand_watch_current_states (
  realm_id TEXT NOT NULL,
  strand_id TEXT NOT NULL,
  watcher_actor_id TEXT NOT NULL,
- current_commit_id TEXT NOT NULL REFERENCES public.realm_commits(commit_id) ON DELETE RESTRICT,
+ current_commit_id TEXT NOT NULL REFERENCES public.stream_commits(commit_id) ON DELETE RESTRICT,
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL CHECK(value='null'::jsonb OR jsonb_typeof(value)='object'),
  updated_at TIMESTAMPTZ NOT NULL,
@@ -4930,7 +4983,7 @@ CREATE INDEX canonical_events_watch_key_idx ON public.canonical_events (realm_id
 CREATE TABLE poll_response_inputs (
  response_event_pk BIGINT PRIMARY KEY REFERENCES public.canonical_events(pk) ON DELETE RESTRICT,
  poll_event_pk BIGINT NOT NULL REFERENCES public.canonical_events(pk) ON DELETE RESTRICT,
- commit_id TEXT NOT NULL UNIQUE REFERENCES public.realm_commits(commit_id) ON DELETE RESTRICT
+ commit_id TEXT NOT NULL UNIQUE REFERENCES public.stream_commits(commit_id) ON DELETE RESTRICT
 );
 CREATE INDEX poll_response_inputs_poll_idx ON poll_response_inputs (poll_event_pk);
 
@@ -4946,19 +4999,20 @@ SELECT DISTINCT ON (e.realm_id,c.stream_ref,p.poll_event_pk,e.envelope->'actor_i
 FROM poll_response_inputs p
 JOIN public.canonical_events e ON e.pk=p.response_event_pk
 JOIN public.canonical_events original ON original.pk=p.poll_event_pk
-JOIN public.realm_commits c ON c.commit_id=p.commit_id AND c.event_pk=e.pk
+JOIN public.stream_commits c ON c.commit_id=p.commit_id AND c.event_pk=e.pk
 WHERE e.state='committed' AND original.state='committed'
 ORDER BY e.realm_id,c.stream_ref,p.poll_event_pk,e.envelope->'actor_id',c.stream_position DESC;
 
 CREATE TABLE message_revision_current_states (
- realm_id TEXT NOT NULL,
+ realm_id TEXT,
  message_id TEXT NOT NULL PRIMARY KEY,
  current_commit_id TEXT NOT NULL,
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
  CHECK(jsonb_typeof(value)='object'),
- CHECK((value ? 'strand_id' AND value->>'track_name'='discussion' AND NOT value ? 'message_id')
+ CHECK((realm_id IS NULL AND NOT (value ?| ARRAY['strand_id','track_name','message_id']))
+    OR (realm_id IS NOT NULL AND value ? 'strand_id' AND value->>'track_name'='discussion' AND NOT value ? 'message_id')
     OR (value->>'message_id'=message_id AND NOT value ? 'strand_id'
         AND (NOT value ? 'track_name' OR value->>'track_name'='discussion')))
 );
@@ -4993,7 +5047,7 @@ CREATE TABLE mls_membership_departures (
 CREATE INDEX mls_membership_departures_actor ON mls_membership_departures(scope_key,member_id,stream_position DESC);
 
 CREATE TABLE mls_group_current_states (
- realm_id TEXT NOT NULL,
+ realm_id TEXT,
  scope_key TEXT COLLATE "C" NOT NULL PRIMARY KEY,
  mls_group_id TEXT NOT NULL UNIQUE,
  current_commit_id TEXT NOT NULL,
@@ -5002,7 +5056,7 @@ CREATE TABLE mls_group_current_states (
  public_state BYTEA NOT NULL CHECK(octet_length(public_state) > 0),
  updated_at TIMESTAMPTZ NOT NULL,
  CHECK(jsonb_typeof(value)='object'),
- CHECK(value->'effective_scope'->>'realm_id'=realm_id),
+ CHECK((CASE WHEN value#>>'{effective_scope,kind}'='call' THEN value#>>'{effective_scope,parent_scope,realm_id}' ELSE value#>>'{effective_scope,realm_id}' END) IS NOT DISTINCT FROM realm_id),
  CHECK((value->>'covered_key_access_revision')::numeric <= (value->>'current_key_access_revision')::numeric)
 );
 CREATE INDEX mls_group_current_states_realm ON mls_group_current_states(realm_id,scope_key);
@@ -5044,7 +5098,7 @@ CREATE INDEX content_endpoint_admission_history_source
 -- original Proposal ordinal, so Remove+Add cannot reuse an old leaf tuple.
 -- No leaf index from this table is disclosed by roster read.
 CREATE TABLE mls_consumed_proposal_provenance (
- realm_id TEXT NOT NULL,
+ realm_id text,
  scope_key TEXT COLLATE "C" NOT NULL,
  commit_event_ref TEXT NOT NULL,
  commit_stream_position BIGINT NOT NULL CHECK(commit_stream_position BETWEEN 1 AND 9007199254740991),
@@ -5115,7 +5169,7 @@ CREATE INDEX mls_consumed_proposal_provenance_cut
 -- federation outbox cleanup, for exact historical Add attestation.
 CREATE TABLE mls_welcome_provenance (
  welcome_id TEXT PRIMARY KEY,
- realm_id TEXT NOT NULL,
+ realm_id text,
  scope_key TEXT COLLATE "C" NOT NULL,
  commit_event_ref TEXT NOT NULL,
  recipient_station_id TEXT NOT NULL,
@@ -5253,7 +5307,7 @@ CREATE TABLE invite_directed_invitee_current_states (
 
 -- Ordinary Realm bootstrap singleton families share one physical table. Each
 -- row is keyed by its registered current-state selector kind and by
--- the exact RealmCommit that first established it.
+-- the exact StreamCommit that first established it.
 CREATE TABLE realm_bootstrap_current_states (
  realm_id TEXT NOT NULL,
  state_family TEXT COLLATE "C" NOT NULL,
@@ -5342,7 +5396,7 @@ CREATE TABLE organization_pcr_genesis_sources (
  station_id TEXT NOT NULL,
  source_service_id TEXT NOT NULL,
  event_pk BIGINT NOT NULL UNIQUE REFERENCES canonical_events(pk) ON DELETE RESTRICT,
- accepted_commit_id TEXT NOT NULL UNIQUE REFERENCES realm_commits(commit_id),
+ accepted_commit_id TEXT NOT NULL UNIQUE REFERENCES stream_commits(commit_id),
  peer_request_json JSONB NOT NULL CHECK(jsonb_typeof(peer_request_json)='object'),
  organization_log_entries JSONB NOT NULL CHECK(jsonb_typeof(organization_log_entries)='array'),
  organization_witness_records JSONB NOT NULL CHECK(jsonb_typeof(organization_witness_records)='array'),
@@ -5368,7 +5422,7 @@ CREATE INDEX agent_status_current_state_agent
 -- Missing historical results are unavailable, never reconstructed from current keys.
 CREATE TABLE agent_producer_signer_keys (
  producer_source_fact JSONB CHECK(producer_source_fact IS NULL OR jsonb_typeof(producer_source_fact)='object'),
- commit_id TEXT PRIMARY KEY REFERENCES realm_commits(commit_id),
+ commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
  outcome JSONB NOT NULL CHECK(jsonb_typeof(outcome)='object'),
  self_admission_account JSONB CHECK(self_admission_account IS NULL OR jsonb_typeof(self_admission_account)='object'),
  self_admission_kind TEXT CHECK(self_admission_kind IS NULL OR self_admission_kind IN ('own_pcr','agent_pcr_genesis','agent_pcr_controller')),
@@ -5376,6 +5430,55 @@ CREATE TABLE agent_producer_signer_keys (
  CHECK((self_admission_account IS NULL) = (self_admission_kind IS NULL)),
  CHECK((self_admission_account IS NULL) = (self_admission_provenance IS NULL))
 );
+
+-- Project membership and runtime suspension invalidate previous admissions.
+-- Track actual transitions even when a read observes only the resumed state.
+CREATE TABLE sidecar_admission_generations (
+ sidecar_id text NOT NULL REFERENCES sidecar_current_states(sidecar_id),
+ agent_account_id jsonb NOT NULL,
+ generation bigint NOT NULL CHECK(generation >= 1),
+ PRIMARY KEY(sidecar_id,agent_account_id)
+);
+CREATE FUNCTION public.end_sidecar_admission() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_TABLE_NAME = 'member_state_current_states' THEN
+   IF OLD.membership='join' AND NEW.membership<>'join' THEN
+     INSERT INTO sidecar_admission_generations(sidecar_id,agent_account_id,generation)
+     SELECT s.sidecar_id,e.envelope->'payload'->'member_id'->'account_id',2
+     FROM sidecar_current_states s
+     JOIN member_state_current_states m ON m.realm_id=s.source_realm_id AND m.membership='join'
+     JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id
+     JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.member.state'
+     WHERE s.source_realm_id=NEW.realm_id
+       AND e.envelope->'payload'->'agent_controller_binding'->'controller_account_id'=s.controller_account_id
+       AND e.envelope->'payload'->'member_id'->'account_id' IS NOT NULL
+       AND (EXISTS(SELECT 1 FROM stream_commits oc JOIN canonical_events oe ON oe.pk=oc.event_pk
+         WHERE oc.commit_id=OLD.current_commit_id AND oc.realm_id=OLD.realm_id AND oe.state='committed'
+         AND CASE WHEN oe.kind='ak.member.state' THEN oe.envelope->'payload'->'member_id'->'account_id'
+             ELSE oe.envelope->'actor_id'->'account_id' END=s.controller_account_id) OR m.member_id=OLD.member_id)
+     ON CONFLICT(sidecar_id,agent_account_id) DO UPDATE
+       SET generation=sidecar_admission_generations.generation+1;
+   END IF;
+ ELSIF OLD.value = '"active"'::jsonb AND NEW.value <> OLD.value THEN
+   INSERT INTO sidecar_admission_generations(sidecar_id,agent_account_id,generation)
+   SELECT s.sidecar_id,OLD.actor_id->'account_id',2
+   FROM sidecar_current_states s
+   JOIN member_state_current_states m ON m.realm_id=s.source_realm_id AND m.membership='join'
+     JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id
+     JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.member.state'
+   WHERE e.envelope->'payload'->'member_id'=OLD.actor_id AND m.membership='join'
+     AND e.envelope->'payload'->'agent_controller_binding'->'controller_account_id'=s.controller_account_id
+   ON CONFLICT(sidecar_id,agent_account_id) DO UPDATE
+     SET generation=sidecar_admission_generations.generation+1;
+ END IF;
+ RETURN NEW;
+END
+$$;
+CREATE TRIGGER sidecar_project_membership BEFORE UPDATE OF membership ON member_state_current_states
+ FOR EACH ROW EXECUTE FUNCTION public.end_sidecar_admission();
+CREATE TRIGGER sidecar_agent_status BEFORE UPDATE OF value ON agent_status_current_states
+ FOR EACH ROW EXECUTE FUNCTION public.end_sidecar_admission();
 
 CREATE TABLE agent_key_current_states (
  realm_id TEXT NOT NULL,
@@ -5393,7 +5496,7 @@ CREATE TABLE agent_key_current_states (
 );
 
 -- The signed active-series payload is projected only with its accepting
--- RealmCommit. A missing row is meaningful only after the PCR Realm head has
+-- StreamCommit. A missing row is meaningful only after the PCR Realm head has
 -- been read from the same database snapshot.
 CREATE TABLE key_backup_active_series_current_states (
  realm_id TEXT NOT NULL,
@@ -5401,7 +5504,7 @@ CREATE TABLE key_backup_active_series_current_states (
  actor_id JSONB NOT NULL,
  backup_kind TEXT NOT NULL CHECK(backup_kind = 'secret_storage'),
  current_event_id TEXT NOT NULL,
- current_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ current_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
@@ -5415,12 +5518,12 @@ CREATE TABLE key_backup_active_series_current_states (
  CHECK((value->>'series_pointer_version')::bigint >= 1)
 );
 
--- PCR-local device authority is projected with the accepting RealmCommit.
+-- PCR-local device authority is projected with the accepting StreamCommit.
 -- The generation value is a singleton; authorization is keyed only by
 -- device_id because the PCR already fixes the AccountId.
 CREATE TABLE pcr_device_generation_current_states (
  realm_id TEXT PRIMARY KEY,
- current_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ current_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
@@ -5431,7 +5534,7 @@ CREATE TABLE pcr_device_generation_current_states (
 CREATE TABLE pcr_device_authorization_current_states (
  realm_id TEXT NOT NULL,
  device_id TEXT NOT NULL,
- current_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ current_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
@@ -5449,7 +5552,7 @@ CREATE TABLE pcr_device_revocation_proposals (
  device_id TEXT NOT NULL,
  tag_id TEXT NOT NULL,
  event_id TEXT NOT NULL,
- commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  stream_position BIGINT NOT NULL CHECK(stream_position BETWEEN 0 AND 9007199254740991),
  payload JSONB NOT NULL CHECK(jsonb_typeof(payload)='object'),
  PRIMARY KEY(realm_id,device_id,tag_id),
@@ -5470,7 +5573,7 @@ CREATE TABLE actor_profile_current_states (
  CHECK(actor_id->>'kind'='account'),
  CHECK(scope_ref->>'kind' = 'realm'),
  CHECK(scope_ref->>'realm_id'=realm_id),
- current_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ current_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
@@ -5487,7 +5590,7 @@ CREATE INDEX actor_profile_current_states_realm
 -- returns the value that Event produced after later updates have moved the
 -- current row.
 CREATE TABLE actor_profile_result_versions (
- commit_id TEXT PRIMARY KEY REFERENCES realm_commits(commit_id),
+ commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
  actor_profile_id TEXT NOT NULL,
  value JSONB NOT NULL,
  CHECK(jsonb_typeof(value)='object'),
@@ -5498,14 +5601,14 @@ CREATE TABLE actor_profile_result_versions (
 -- per (Realm, issuer, subject, normalized exact scope set); the scope
 -- component is its ak.accountability_scope_set.v1 digest. Both registered
 -- writers -- ak.identity.accountability_grant and the atomic projection of
--- ak.agent.provision -- write the same row with the accepting RealmCommit.
+-- ak.agent.provision -- write the same row with the accepting StreamCommit.
 CREATE TABLE identity_accountability_current_states (
  realm_id TEXT NOT NULL,
  issuer_id TEXT NOT NULL,
  subject_id TEXT NOT NULL,
  accountability_scope JSONB NOT NULL,
  scope_set_digest TEXT NOT NULL CHECK(scope_set_digest ~ '^sha256:[0-9a-f]{64}$'),
- current_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ current_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
@@ -5528,7 +5631,7 @@ CREATE INDEX identity_accountability_current_state_pair
 CREATE TABLE agent_provisioning_current_states (
  realm_id TEXT NOT NULL,
  agent_id TEXT NOT NULL,
- current_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ current_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
@@ -5546,7 +5649,7 @@ CREATE TABLE agent_provisioning_current_states (
 CREATE TABLE agent_pcr_genesis_declaration_current_states (
  realm_id TEXT NOT NULL,
  principal_control_realm_id TEXT NOT NULL UNIQUE,
- current_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ current_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
@@ -5563,7 +5666,7 @@ CREATE TABLE agent_selector_claim_current_states (
  realm_id TEXT NOT NULL,
  controller_principal_id TEXT NOT NULL,
  agent_slug TEXT NOT NULL,
- current_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ current_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
@@ -5675,7 +5778,7 @@ CREATE TABLE account_device_signer_evidence (
  station_id TEXT NOT NULL,
  device_id TEXT NOT NULL,
  authorization_event_id TEXT NOT NULL,
- authorization_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ authorization_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  attested_at TIMESTAMPTZ NOT NULL,
  evidence_json JSONB NOT NULL CHECK(jsonb_typeof(evidence_json)='object'),
  -- Forward roots retain their exact unaccepted original before publication.
@@ -5693,7 +5796,7 @@ CREATE INDEX account_device_signer_evidence_forward_event
 
 -- Exact native regular Device root frozen with its original acceptance Commit.
 CREATE TABLE account_device_committed_evidence (
- commit_id TEXT PRIMARY KEY REFERENCES realm_commits(commit_id),
+ commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
  evidence_ref TEXT NOT NULL REFERENCES account_device_signer_evidence(evidence_ref)
 );
 
@@ -5708,10 +5811,10 @@ CREATE TABLE applet_managed_creation_service_sources (
 
 -- Complete producer_device_evidence a governance Station verified for a
 -- cross-Station Account Device producer (device-lifecycle 8.2.2). One row per
--- accepted Event, written in the transaction that writes its RealmCommit;
+-- accepted Event, written in the transaction that writes its StreamCommit;
 -- audit only, never read back as device authority.
 CREATE TABLE forwarded_producer_device_evidence (
- commit_id TEXT PRIMARY KEY REFERENCES realm_commits(commit_id),
+ commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
  evidence_ref TEXT NOT NULL CHECK(evidence_ref ~ '^ak:signer_evidence:sha256:[0-9a-f]{64}$'),
  principal_id TEXT NOT NULL,
  station_id TEXT NOT NULL,
@@ -5722,7 +5825,7 @@ CREATE TABLE forwarded_producer_device_evidence (
 
 -- Complete verified Agent producer closure, retained with its accepting Commit.
 CREATE TABLE forwarded_producer_agent_evidence (
- commit_id TEXT PRIMARY KEY REFERENCES realm_commits(commit_id),
+ commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
  evidence_ref TEXT NOT NULL CHECK(evidence_ref ~ '^ak:signer_evidence:sha256:[0-9a-f]{64}$'),
  principal_id TEXT NOT NULL,
  station_id TEXT NOT NULL,
@@ -5738,7 +5841,7 @@ CREATE TABLE agent_action_approval_current_states (
  approval_nonce TEXT NOT NULL,
  approved_event_id TEXT NOT NULL,
  current_event_id TEXT NOT NULL,
- current_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+ current_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position > 0),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
@@ -5859,7 +5962,7 @@ CREATE TABLE public.realm_actor_creations (
     candidate_bytes bytea NOT NULL,
     external_ref jsonb,
     event_id text NOT NULL UNIQUE,
-    commit_id text NOT NULL REFERENCES public.realm_commits(commit_id),
+    commit_id text NOT NULL REFERENCES public.stream_commits(commit_id),
     PRIMARY KEY (realm_id, actor_id),
     UNIQUE (realm_id, applet_id, request_id),
     CHECK (actor_id->>'kind' = 'realm' AND actor_id#>>'{realm_actor_id,realm_id}' = realm_id)
@@ -5870,7 +5973,7 @@ CREATE TABLE public.realm_actor_current_states (
     actor_id jsonb NOT NULL,
     selector jsonb NOT NULL,
     source_stream_ref jsonb NOT NULL,
-    current_commit_id text NOT NULL REFERENCES public.realm_commits(commit_id),
+    current_commit_id text NOT NULL REFERENCES public.stream_commits(commit_id),
     current_stream_position bigint NOT NULL CHECK (current_stream_position >= 0),
     value jsonb NOT NULL,
     PRIMARY KEY (realm_id, selector),
@@ -5978,7 +6081,7 @@ CREATE TABLE public.realm_actor_backup_unlocks (
 
 -- Private control facts have no public signer-query outcome.
 CREATE TABLE realm_actor_private_signer_facts (
-    commit_id TEXT PRIMARY KEY REFERENCES realm_commits(commit_id),
+    commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
     realm_id TEXT NOT NULL,
     event_id TEXT NOT NULL UNIQUE,
     actor_id JSONB NOT NULL,
@@ -5994,7 +6097,7 @@ CREATE TABLE realm_ghost_current_states (
     protocol TEXT COLLATE "C" NOT NULL,
     instance_id TEXT COLLATE "C" NOT NULL,
     external_user_id TEXT COLLATE "C" NOT NULL,
-    current_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+    current_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
     value JSONB NOT NULL CHECK (jsonb_typeof(value) = 'object'),
     PRIMARY KEY (realm_id, ghost_id),
     UNIQUE (realm_id, protocol, instance_id, external_user_id)
@@ -6002,7 +6105,7 @@ CREATE TABLE realm_ghost_current_states (
 
 -- Keep the accepted Service proof private and independent of the current row.
 CREATE TABLE realm_ghost_private_signer_facts (
-    commit_id TEXT PRIMARY KEY REFERENCES realm_commits(commit_id),
+    commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
     realm_id TEXT NOT NULL,
     event_id TEXT NOT NULL UNIQUE,
     fact JSONB NOT NULL CHECK (jsonb_typeof(fact) = 'object')
@@ -6011,7 +6114,7 @@ CREATE TABLE realm_ghost_private_signer_facts (
 -- The command result is distinct from its immutable private revoke proposal.
 -- Absence is pending, never a successful revocation or an active override.
 CREATE TABLE public.realm_actor_device_revoke_results (
-    proposal_commit_id text PRIMARY KEY REFERENCES public.realm_commits(commit_id),
+    proposal_commit_id text PRIMARY KEY REFERENCES public.stream_commits(commit_id),
     realm_id text NOT NULL,
     actor_id jsonb NOT NULL CHECK(actor_id->>'kind'='realm'),
     request_digest text NOT NULL,
@@ -6054,7 +6157,7 @@ CREATE TABLE public.realm_claim_issuer_histories (
 -- Portable immutable regular Account Device evidence for private Realm history.
 -- The original PCR authorization address is historical provenance, not a local FK.
 CREATE TABLE realm_account_device_evidence (
-    commit_id text PRIMARY KEY REFERENCES realm_commits(commit_id),
+    commit_id text PRIMARY KEY REFERENCES stream_commits(commit_id),
     evidence_ref text NOT NULL,
     authorization_commit_id text NOT NULL,
     evidence_json jsonb NOT NULL CHECK(jsonb_typeof(evidence_json)='object')

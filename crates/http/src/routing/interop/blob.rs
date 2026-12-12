@@ -672,7 +672,13 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 custody_guard
             } else if let Some(native) = native {
                 let input = coland_storage::AccountContentDeliveryInput {
-                    realms: vec![native.metadata.effective_scope.realm_id().clone()],
+                    realms: native
+                        .metadata
+                        .effective_scope
+                        .realm_id()
+                        .cloned()
+                        .into_iter()
+                        .collect(),
                     blobs: vec![(
                         match BlobRef::new(blob_ref.clone()) {
                             Ok(reference) => reference,
@@ -1308,7 +1314,10 @@ async fn blob_presign(
             state,
             &blob,
             session,
-            body.realm_id.as_ref().map(|realm_id| realm_id.as_str()),
+            body.scope_ref
+                .as_ref()
+                .and_then(|scope| scope.realm_id())
+                .map(|id| id.as_str()),
         )
         .await
     {
@@ -1316,14 +1325,20 @@ async fn blob_presign(
     }
     let native_guard = if let Some(native) = native {
         if body
-            .realm_id
+            .scope_ref
             .as_ref()
-            .is_some_and(|realm| realm != native.metadata.effective_scope.realm_id())
+            .is_some_and(|scope| scope != &native.metadata.effective_scope)
         {
             return Err(AppError::not_found("blob not found"));
         }
         let input = coland_storage::AccountContentDeliveryInput {
-            realms: vec![native.metadata.effective_scope.realm_id().clone()],
+            realms: native
+                .metadata
+                .effective_scope
+                .realm_id()
+                .cloned()
+                .into_iter()
+                .collect(),
             blobs: vec![(
                 body.blob_ref.clone(),
                 blob.clone(),

@@ -151,6 +151,7 @@ async fn agent_grant_covers_operation(
     action: &str,
     reasons: AgentGrantRefReasons,
 ) -> Result<(), &'static str> {
+    let realm = operation.require_realm_id().map_err(|_| "realm_required")?;
     let agent = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         arkret_wire::DidCoreId::new(agent_id.to_owned()).map_err(|_| reasons.actor_invalid)?,
         operation
@@ -161,23 +162,18 @@ async fn agent_grant_covers_operation(
             .station_id
             .clone(),
     ));
-    let authorization = crate::authz::actor_realm_authorization(
-        state,
-        &operation.realm_id,
-        &agent,
-        operation.created_at,
-    )
-    .await
-    .map_err(|error| {
-        tracing::error!(?error, realm_id = %operation.realm_id, "agent grant read failed");
-        arkret_wire::ErrorCode::INTERNAL_ERROR
-    })?;
+    let authorization =
+        crate::authz::actor_realm_authorization(state, &realm, &agent, operation.created_at)
+            .await
+            .map_err(|error| {
+                tracing::error!(?error, realm_id = %realm, "agent grant read failed");
+                arkret_wire::ErrorCode::INTERNAL_ERROR
+            })?;
     let resource = operation
         .object_id
         .as_deref()
-        .unwrap_or_else(|| operation.realm_id.as_str());
-    let target =
-        crate::authz::resource_selector(&operation.realm_id, resource).ok_or(reasons.scope)?;
+        .unwrap_or_else(|| realm.as_str());
+    let target = crate::authz::resource_selector(&realm, resource).ok_or(reasons.scope)?;
     let grant_id =
         arkret_wire::GrantId::new(authorization_ref.to_owned()).map_err(|_| reasons.inactive)?;
     let grant = authorization
@@ -194,7 +190,7 @@ async fn agent_grant_covers_operation(
 
 /// Authorize one act-on-behalf Operation by its controller confirmation.
 ///
-/// `covering_committed_at` is the signed `committed_at` of the RealmCommit
+/// `covering_committed_at` is the signed `committed_at` of the StreamCommit
 /// that covers this Operation's Event. It is the only clock the approval
 /// window is judged against (`constraint-schema.md` §9.2.6): an Event
 /// covered after the approval's `expires_at` lacks a valid confirmation and
@@ -266,6 +262,7 @@ async fn require_committed_agent_action_approval(
     arkret_models_collaboration::events_payloads::agent::AgentActionApprovePayload,
     &'static str,
 > {
+    let realm = operation.require_realm_id().map_err(|_| "realm_required")?;
     let committed = state
         .authority_commits()
         .committed_event(approval_event_id)
@@ -277,8 +274,8 @@ async fn require_committed_agent_action_approval(
     if &event.event_id != approval_event_id
         || &committed.commit.event_ref != approval_event_id
         || event.kind != arkret_wire::EventKind::AgentActionApprove
-        || event.realm_id != operation.realm_id
-        || committed.commit.realm_id != operation.realm_id
+        || event.realm_id().as_ref() != Some(&realm)
+        || committed.commit.realm_id() != Some(&realm)
         || event.executed_by.is_some()
         || controller.is_none()
         || operation.context.sender.as_account_id() != controller
@@ -311,11 +308,14 @@ async fn require_committed_agent_action_approval(
 }
 
 fn agent_action_target_matches(target: &Value, operation: &Operation) -> bool {
+    let Ok(realm) = operation.require_realm_id() else {
+        return false;
+    };
     match target.get("kind").and_then(Value::as_str) {
         Some("realm") => target
             .get("realm_id")
             .and_then(Value::as_str)
-            .is_some_and(|realm_id| realm_id == operation.realm_id.as_str()),
+            .is_some_and(|id| id == realm.as_str()),
         Some("strand") => {
             let Some(target_ref) = target.get("object_ref").and_then(Value::as_str) else {
                 return false;
@@ -432,6 +432,7 @@ async fn operation_agent_write_context(
     state: &AppState,
     operation: &Operation,
 ) -> Result<Option<(String, AgentParticipationMode)>, &'static str> {
+    let realm = operation.require_realm_id().map_err(|_| "realm_required")?;
     let authorization_ref = operation.context.authorization_ref.as_deref();
     if let (Some(executed_by), Some(authorization_ref)) =
         (operation.context.executed_by.as_ref(), authorization_ref)
@@ -447,7 +448,7 @@ async fn operation_agent_write_context(
                 .await
                 .map_err(|_| "agent_principal_lookup_unavailable")?;
             if executed_by == &arkret_wire::ActorId::account(controller_account)
-                && record.principal_control_realm_id == operation.realm_id.as_str()
+                && record.principal_control_realm_id == realm.as_str()
                 && record.controller_authorization_ref.as_str() == authorization_ref
             {
                 return Ok(None);
@@ -501,19 +502,18 @@ pub(super) async fn validate_agent_context_authorization_ref(
     agent_id: &str,
     authorization_ref: &str,
 ) -> Result<(), &'static str> {
+    let realm = operation.require_realm_id().map_err(|_| "realm_required")?;
     // A two-principal Direct Conversation is itself an explicit invitation to
     // exchange messages. Bind reply authority to that canonical Realm/binding
     // instead of requiring a second capability grant that the materialization
     // protocol does not emit for the peer.
-    if authorization_ref == operation.realm_id.as_str()
+    if authorization_ref == realm.as_str()
         && agent_participation_action(operation) == Some(arkret_wire::EventKind::MessageCreate)
     {
-        let binding = super::governance::active_direct_conversation_binding_for_realm(
-            state,
-            operation.realm_id.as_str(),
-        )
-        .await?
-        .ok_or("agent_context_authorization_ref_inactive")?;
+        let binding =
+            super::governance::active_direct_conversation_binding_for_realm(state, realm.as_str())
+                .await?
+                .ok_or("agent_context_authorization_ref_inactive")?;
         let strand_id = operation
             .payload
             .get("strand_id")
@@ -601,6 +601,7 @@ pub async fn validate_agent_reply_participation(
         let Some((agent_id, mode)) = operation_agent_write_context(state, operation).await? else {
             continue;
         };
+        let realm = operation.require_realm_id().map_err(|_| "realm_required")?;
         if let Some(reason) = agent_lifecycle_rejection_reason(state, &agent_id).await? {
             return Err(reason);
         }
@@ -613,7 +614,7 @@ pub async fn validate_agent_reply_participation(
         let strand_id = operation.payload.get("strand_id").and_then(Value::as_str);
         let Some(scope_keys) = crate::routing::agent_participation::scope_keys_for_message(
             state,
-            operation.realm_id.as_str(),
+            realm.as_str(),
             strand_id,
         ) else {
             // The message's Strand is not projected, so its participation

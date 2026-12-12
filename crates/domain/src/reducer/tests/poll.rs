@@ -129,14 +129,19 @@ fn at_position(
     operation: arkret_event_draft::ProjectedEventOperation,
     position: u64,
 ) -> arkret_event_draft::ProjectedEventOperation {
-    let stream_ref = arkret_wire::CommitStreamRef::from_scope(
+    let stream_ref = arkret_wire::StreamRef::from_scope(
         &operation.context.accepted_scope_ref,
-        Some(operation.realm_id.clone()),
+        Some(
+            operation
+                .require_realm_id()
+                .expect("Realm operation")
+                .clone(),
+        ),
     )
     .unwrap();
     let reference = arkret_wire::CommittedEventRef {
         event_id: operation.context.accepted_event_id.clone(),
-        commit_id: arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        commit_id: arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             format!("poll-test-{position}-{}", operation.context.event_id).as_bytes(),
         )),
         stream_ref,

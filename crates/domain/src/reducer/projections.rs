@@ -70,7 +70,7 @@ pub struct RealmOrganizationStatementState {
     pub supersedes_statement_id: Option<String>,
     pub revokes_statement_id: Option<String>,
     /// Digest of the Realm control frontier the organization evaluated.
-    pub realm_commit_ref: Option<String>,
+    pub stream_commit_ref: Option<String>,
     /// Audit summary of the proof material (never the raw signature bytes).
     pub proof_digest: Option<String>,
     /// `authorization.delegation_ref` when present (delegated issuer roles).
@@ -293,10 +293,9 @@ pub(crate) fn default_strand_tracks() -> BTreeMap<String, StrandTrack> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SidecarProjection {
     pub sidecar_id: String,
-    pub realm_id: String,
     pub source_realm_id: String,
     pub controller_account_id: arkret_wire::AccountId,
-    pub state: arkret_models_collaboration::agent_sidecar::AgentSidecarState,
+    pub state: arkret_models_collaboration::sidecar::SidecarState,
     pub state_changed_at: Option<chrono::DateTime<chrono::Utc>>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,

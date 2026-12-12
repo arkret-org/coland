@@ -4,7 +4,9 @@
 //! signature, native Device acceptance, or H replica-readiness execution.
 
 use arkret_models_crypto::{MlsCommitPayload, MlsGovernanceBindingPayload};
-use arkret_wire::{AuthorityCommitStatus, AuthorityRejectionStatus, BlobRef, EventId, RealmCommit};
+use arkret_wire::{
+    AuthorityCommitStatus, AuthorityRejectionStatus, BlobRef, EventId, StreamCommit,
+};
 use diesel_async::RunQueryDsl as _;
 
 use super::*;
@@ -17,7 +19,7 @@ fn complete_with_material(
     human: &historical_human::HumanFixture,
 ) -> (arkret_wire::MlsCommitSubmission, MlsGroupStateMaterial) {
     let previous = human.unit.transactions.last().unwrap();
-    let realm = previous.event.realm_id.clone();
+    let realm = previous.event.require_realm_id().expect("Realm fixture");
     let scope = arkret_wire::ScopeRef::Realm {
         realm_id: realm.clone(),
     };
@@ -83,7 +85,7 @@ fn port_commit(
     state: &AppState,
     human: &historical_human::HumanFixture,
     event: &Event,
-) -> RealmCommit {
+) -> StreamCommit {
     let mut commit = human.unit.transactions.last().unwrap().commit.clone();
     commit.previous_commit_ref = Some(commit.commit_id.clone());
     commit.event_ref = event.event_id.clone();
@@ -135,7 +137,7 @@ async fn terminal_mls_origin_journal_reopens_original_status_and_refusal_without
             assert_eq!(store.queued_event(&event.event_id).await.unwrap().unwrap().forward_attempt.unwrap(), first);
             let reopened = PgAuthorityCommitStore { pool: pool.clone() };
             assert!(reopened.committed_event(&event.event_id).await.unwrap().is_none());
-            assert!(state.authority_commits().current_authority(&event.realm_id).await.unwrap().is_some());
+            assert!(state.authority_commits().current_authority(&event.require_realm_id().unwrap()).await.unwrap().is_some());
             let original_bytes = arkret_canonical::canonical_json_bytes(&outcome).unwrap();
             let recovered = recover_forwarded_original(&state, &session, &request).await.unwrap().unwrap();
             assert_eq!(arkret_canonical::canonical_json_bytes(&recovered).unwrap(), original_bytes);
@@ -261,7 +263,7 @@ async fn probe_write_footprint(pool: &PgPool) -> serde_json::Value {
         value: serde_json::Value,
     }
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM realm_commits),'results',(SELECT count(*) FROM idempotency_keys),'groups',(SELECT count(*) FROM mls_group_current_states),'blobs',(SELECT count(*) FROM blobs),'welcomes',(SELECT count(*) FROM mls_welcome_deliveries),'claims',(SELECT count(*) FROM peer_keypackage_claims),'proposals',(SELECT count(*) FROM mls_consumed_proposal_provenance),'journal',(SELECT count(*) FROM authority_forward_attempts),'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM stream_commits),'results',(SELECT count(*) FROM idempotency_keys),'groups',(SELECT count(*) FROM mls_group_current_states),'blobs',(SELECT count(*) FROM blobs),'welcomes',(SELECT count(*) FROM mls_welcome_deliveries),'claims',(SELECT count(*) FROM peer_keypackage_claims),'proposals',(SELECT count(*) FROM mls_consumed_proposal_provenance),'journal',(SELECT count(*) FROM authority_forward_attempts),'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
         .get_result::<Counts>(&mut *conn).await.unwrap().value
 }
 
@@ -279,7 +281,7 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
         let original = SelfAuthoritySubmitRequestBody::MlsCommit(submission.clone());
         let context = crate::state::authority_managed_device::mls::MlsRequest::from_request(&original).unwrap().unwrap();
         let store = PgAuthorityCommitStore { pool: pool.clone() };
-        let authority = store.current_authority(&submission.commit_event.realm_id).await.unwrap().unwrap();
+        let authority = store.current_authority(&submission.commit_event.require_realm_id().expect("Realm fixture")).await.unwrap().unwrap();
         let reason = "governance_binding_mismatch";
         let record = context.refusal_record(reason).unwrap();
         let outcome = store.finalize_mls_rejection(&submission.commit_event, &authority, reason, None, Some(&record)).await.unwrap();

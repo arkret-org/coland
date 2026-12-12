@@ -5,7 +5,7 @@
 //! The governing Station's verified bootstrap snapshot is installed once,
 //! anchored at its head; every later replica then advances the same result
 //! families with the registered result each committed Event derives. A
-//! member Station never admits: the governing Station's RealmCommit is the
+//! member Station never admits: the governing Station's StreamCommit is the
 //! accepted judgement, so these writers carry no capability, CAS or
 //! lifecycle gate, only the projection of the committed Event.
 //!
@@ -46,7 +46,6 @@ const MEMBER_STATION_FAMILIES: &[&str] = &[
     "message_revision_current_states",
     "object_redaction_current_states",
     "message_reactions_current_states",
-    "sidecar_exchange_controls_current_states",
     "pin_current_states",
     "schema_definition_current_states",
     "call_state_current_states",
@@ -169,7 +168,7 @@ async fn guard_snapshot_revisions_at_cut(
         let retained = entries.iter().any(|entry| matches!(entry,
             arkret_wire::CurrentState::Value {
                 selector: S::RealmTombstone, source_stream_ref, revision, value,
-            } if source_stream_ref == &arkret_wire::CommitStreamRef::Realm {realm_id: realm_id.clone()}
+            } if source_stream_ref == &arkret_wire::StreamRef::Realm {realm_id: realm_id.clone()}
                 && revision.commit_id.as_str() == terminal.current_commit_id
                 && position(revision.stream_position).ok() == Some(terminal.current_stream_position)
                 && value == &terminal.value
@@ -258,7 +257,7 @@ async fn guard_snapshot_revisions_at_cut(
                         )?
                     }
                     _ => {
-                        if !matches!(source_stream_ref, arkret_wire::CommitStreamRef::Realm { realm_id: source } if source == realm_id)
+                        if !matches!(source_stream_ref, arkret_wire::StreamRef::Realm { realm_id: source } if source == realm_id)
                         {
                             return Err(malformed(
                                 "Realm action policy requires its own Realm stream",
@@ -343,37 +342,8 @@ async fn guard_snapshot_revisions_at_cut(
                     ));
                 }
             }
-            S::AgentSidecarExchangeControls {
-                sidecar_id,
-                source_context_ref,
-            } => {
-                use arkret_models_collaboration::agent_sidecar::AgentSidecarExchangeControlsValue;
-                let incoming: AgentSidecarExchangeControlsValue =
-                    serde_json::from_value(value.clone()).map_err(malformed)?;
-                incoming
-                    .validate_for_context(sidecar_id, source_context_ref)
-                    .map_err(malformed)?;
-                let subject =
-                    arkret_canonical::canonical_sha256(source_context_ref).map_err(malformed)?;
-                let old = diesel::sql_query("SELECT current_commit_id,current_stream_position,source_stream_ref,value FROM sidecar_exchange_controls_current_states WHERE realm_id=$1 AND sidecar_id=$2 AND context_ref_digest=$3 FOR UPDATE")
-                    .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(sidecar_id.as_str()).bind::<Text,_>(&subject)
-                    .get_result::<ExistingCurrent>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-                if let Some(old) = old {
-                    let retained: AgentSidecarExchangeControlsValue =
-                        serde_json::from_value(old.value.clone()).map_err(malformed)?;
-                    if old.source_stream_ref != source
-                        || old.current_stream_position > incoming_position
-                        || retained
-                            .assertions()
-                            .iter()
-                            .any(|assertion| !incoming.assertions().contains(assertion))
-                        || (old.current_stream_position == incoming_position
-                            && (old.current_commit_id != revision.commit_id.as_str()
-                                || old.value != *value))
-                    {
-                        return Err(PersistenceError::Conflict("failed_precondition: Sidecar controls snapshot changes its source, revision or retained assertions".into()));
-                    }
-                }
+            S::SidecarExchangeControls { .. } | S::Sidecar { .. } | S::SidecarContext { .. } => {
+                return Err(malformed("private Sidecar state has no peer projection"));
             }
             S::MessageReactions { target_ref } => {
                 use arkret_models_collaboration::events_payloads::reaction::MessageReactionsCurrentValue;
@@ -441,7 +411,7 @@ async fn upsert_call_genesis(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     call: &arkret_wire::CallId,
-    source: &arkret_wire::CommitStreamRef,
+    source: &arkret_wire::StreamRef,
     revision: &Revision<'_>,
     value: &Value,
 ) -> PersistenceResult<()> {
@@ -451,7 +421,12 @@ async fn upsert_call_genesis(
     let current: CallStateCurrentValue =
         serde_json::from_value(value.clone()).map_err(malformed)?;
     current.validate().map_err(malformed)?;
-    if source.realm_id() != realm || !matches!(source, arkret_wire::CommitStreamRef::Realm { .. }) {
+    if source
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != realm
+        || !matches!(source, arkret_wire::StreamRef::Realm { .. })
+    {
         return Err(malformed(
             "Call replica currently requires a genesis value in its exact Realm",
         ));
@@ -467,12 +442,12 @@ async fn upsert_call_genesis(
     }
     // Bootstrap may legitimately precede retained create history. If the
     // covering accepted Event is available, it must prove every coordinate.
-    let accepted = diesel::sql_query("SELECT e.envelope,c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND e.state='committed'")
+    let accepted = diesel::sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND e.state='committed'")
         .bind::<Text,_>(revision.commit_id).get_result::<AcceptedRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(record) = accepted {
         let event: arkret_wire::Event =
             serde_json::from_value(record.envelope).map_err(malformed)?;
-        let commit: arkret_wire::RealmCommit =
+        let commit: arkret_wire::StreamCommit =
             serde_json::from_value(record.commit_json).map_err(malformed)?;
         let expected = match event.kind {
             arkret_wire::EventKind::CallCreate => {
@@ -502,9 +477,15 @@ async fn upsert_call_genesis(
             }
             _ => return Err(malformed("Call lifecycle source kind differs")),
         };
-        if event.realm_id != *realm
+        if event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm
             || !crate::call_state_current_states::scope::accepting(&event, &commit)
-            || commit.realm_id != *realm
+            || *commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != *realm
             || commit.stream_ref != *source
             || commit.commit_id.as_str() != revision.commit_id
             || position(commit.stream_position)? != revision.stream_position
@@ -627,7 +608,7 @@ async fn verify_retained_call_projection(
     realm: &arkret_wire::RealmId,
     call: &arkret_wire::CallId,
     selector: &arkret_wire::CurrentSelector,
-    stream: &arkret_wire::CommitStreamRef,
+    stream: &arkret_wire::StreamRef,
     revision: &arkret_wire::CurrentRevision,
     candidate: &Value,
     old: Option<&ExistingCurrent>,
@@ -642,9 +623,9 @@ async fn verify_retained_call_projection(
     let claimed = candidate
         .pointer("/last_source/source_commit")
         .ok_or_else(|| malformed("Call axis omits its last source"))?;
-    let commit: arkret_wire::RealmCommit =
+    let commit: arkret_wire::StreamCommit =
         serde_json::from_value(claimed.clone()).map_err(malformed)?;
-    let original=diesel::sql_query("SELECT e.envelope,c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND c.realm_id=$2 AND c.stream_key=$3 AND e.state='committed'")
+    let original=diesel::sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND c.realm_id=$2 AND c.stream_key=$3 AND e.state='committed'")
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(realm.as_str()).bind::<Text,_>(crate::authority_commit::stream_key(stream)?)
         .get_result::<Original>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(original) = original else {
@@ -661,7 +642,10 @@ async fn verify_retained_call_projection(
         || !crate::call_state_current_states::scope::accepting(&event, &commit)
         || event.kind != arkret_wire::EventKind::CallState
         || event.event_id != commit.event_ref
-        || event.realm_id != *realm
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm
         || payload.get("call_id").and_then(Value::as_str) != Some(call.as_str())
         || payload.get(member) != candidate.pointer("/last_source/value")
     {
@@ -735,7 +719,13 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
             return Err(malformed("a snapshot repeats a current selector"));
         }
     }
-    if head.stream_ref.realm_id() != realm_id || !visible_heads.contains(head) {
+    if head
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != realm_id
+        || !visible_heads.contains(head)
+    {
         return Err(malformed(
             "snapshot target head is not in its verified visible heads",
         ));
@@ -786,7 +776,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
     }
     let replaces_realm = visible_heads.iter().any(|head| {
         head.stream_ref
-            == (arkret_wire::CommitStreamRef::Realm {
+            == (arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             })
     });
@@ -868,7 +858,12 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
         }
     }
     for source_head in visible_heads {
-        if source_head.stream_ref.realm_id() != realm_id {
+        if source_head
+            .stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm_id
+        {
             return Err(malformed("a visible head crosses Realm"));
         }
         crate::replica_authorization::install_verified_head(conn, source_head, installed_at)
@@ -916,7 +911,10 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
             .iter()
             .find(|candidate| &candidate.stream_ref == source_stream_ref)
             .ok_or_else(|| malformed("row source stream is not disclosed"))?;
-        if source_stream_ref.realm_id() != realm_id
+        if source_stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm_id
             || revision.stream_position > source_head.stream_position
             || (revision.stream_position == source_head.stream_position
                 && revision.commit_id != source_head.commit_id)
@@ -960,7 +958,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
             S::RealmProfile => Some("realm_profile"),
             S::RealmPreviewPolicy => {
                 if source_stream_ref
-                    != &(arkret_wire::CommitStreamRef::Realm {
+                    != &(arkret_wire::StreamRef::Realm {
                         realm_id: realm_id.clone(),
                     })
                 {
@@ -973,7 +971,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
             }
             S::RealmAssetPrivacyPolicy => {
                 if source_stream_ref
-                    != &(arkret_wire::CommitStreamRef::Realm {
+                    != &(arkret_wire::StreamRef::Realm {
                         realm_id: realm_id.clone(),
                     })
                 {
@@ -1003,7 +1001,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                 let registration: arkret_models_integration::AppletRegistrationPayload =
                     serde_json::from_value(value.clone()).map_err(malformed)?;
                 if registration.applet_id != *applet_id || registration.service_id != *service_id
-                    || *source_stream_ref != (arkret_wire::CommitStreamRef::Realm { realm_id: realm_id.clone() }) {
+                    || *source_stream_ref != (arkret_wire::StreamRef::Realm { realm_id: realm_id.clone() }) {
                     return Err(malformed("Applet registration differs from its selector"));
                 }
                 // The signed row is retained in replica_authorization_rows.
@@ -1014,7 +1012,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
             }
             S::AgentInteraction { agent_account_id } => {
                 if *source_stream_ref
-                    != (arkret_wire::CommitStreamRef::Realm {
+                    != (arkret_wire::StreamRef::Realm {
                         realm_id: realm_id.clone(),
                     })
                 {
@@ -1042,16 +1040,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                 )
                 .await?;
             }
-            S::AgentSidecarExchangeControls { .. } => {
-                crate::sidecar_exchange_controls::install_in_connection(
-                    conn,
-                    realm_id,
-                    entry,
-                    installed_at,
-                )
-                .await?;
-            }
-            S::Sidecar { .. } | S::SidecarContext { .. } => return Err(malformed("personal Sidecar current cannot be installed from a peer")),
+            S::SidecarExchangeControls { .. } |             S::Sidecar { .. } | S::SidecarContext { .. } => return Err(malformed("personal Sidecar current cannot be installed from a peer")),
             S::CallState { call_id } => {
                 upsert_call_genesis(conn, realm_id, call_id, source_stream_ref, &row, value)
                     .await?;
@@ -1332,12 +1321,15 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
 pub(crate) async fn advance_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use crate::call_state_current_states::scope as call_scope;
     if call_scope::is_durable_call(&event.kind)
         && (!call_scope::accepting(event, commit)
-            || call_scope::eligible_realm(conn, &event.realm_id, commit.governance_generation)
+            || call_scope::eligible_realm(conn, &event_realm_id, commit.governance_generation)
                 .await?
                 .is_none())
     {
@@ -1364,19 +1356,21 @@ pub(crate) async fn advance_in_connection(
             | arkret_wire::EventKind::MlsCommit
     ) {
         diesel::sql_query("DELETE FROM replica_authorization_cuts WHERE realm_id=$1")
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .execute(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
-        diesel::sql_query("DELETE FROM replica_authorization_rows WHERE realm_id=$1 AND selector->>'kind' IN ('realm_authority_root','realm_policy_bundle')").bind::<Text, _>(event.realm_id.as_str()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        diesel::sql_query("DELETE FROM replica_authorization_rows WHERE realm_id=$1 AND selector->>'kind' IN ('realm_authority_root','realm_policy_bundle')").bind::<Text, _>(event_realm_id.as_str()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     }
 
     match event.kind {
         arkret_wire::EventKind::MimiRoomBinding => {
-            if event.realm_id != commit.realm_id
+            if event_realm_id
+                != *commit
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
                 || event.event_id != commit.event_ref
-                || arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, None)
-                    .map_err(malformed)?
+                || arkret_wire::StreamRef::from_scope(&event.scope_ref, None).map_err(malformed)?
                     != commit.stream_ref
             {
                 return Err(malformed("MIMI binding replica source differs"));
@@ -1397,7 +1391,7 @@ pub(crate) async fn advance_in_connection(
             crate::snapshot_disclosure_gate::mimi_binding_current(&entry)?;
             crate::replica_authorization::save_row(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &entry,
                 commit.committed_at,
             )
@@ -1410,14 +1404,14 @@ pub(crate) async fn advance_in_connection(
             .await?;
             let value = crate::direct_conversation_admission::binding_current_in_connection(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
             )
             .await?
             .ok_or_else(|| malformed("accepted binding has no projected current"))?;
             let pair_key = value.binding.pair_key.clone();
             crate::replica_authorization::save_row(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &arkret_wire::CurrentState::Value {
                     selector: arkret_wire::CurrentSelector::DirectConversationBinding { pair_key },
                     source_stream_ref: commit.stream_ref.clone(),
@@ -1449,7 +1443,7 @@ pub(crate) async fn advance_in_connection(
             if let Some(transition) = &body.state_transition {
                 upsert_call_genesis(
                     conn,
-                    &event.realm_id,
+                    &event_realm_id,
                     &body.call_id,
                     &commit.stream_ref,
                     &row,
@@ -1465,15 +1459,18 @@ pub(crate) async fn advance_in_connection(
             let body: arkret_models_collaboration::events_payloads::RealmMediaServicePayload =
                 serde_json::from_value(payload()?).map_err(malformed)?;
             body.value.validate().map_err(malformed)?;
-            if event.realm_id != commit.realm_id
+            if event_realm_id
+                != *commit
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
                 || event.event_id != commit.event_ref
                 || commit.stream_ref
-                    != (arkret_wire::CommitStreamRef::Realm {
-                        realm_id: event.realm_id.clone(),
+                    != (arkret_wire::StreamRef::Realm {
+                        realm_id: event_realm_id.clone(),
                     })
                 || event.scope_ref
                     != (arkret_wire::ScopeRef::Realm {
-                        realm_id: event.realm_id.clone(),
+                        realm_id: event_realm_id.clone(),
                     })
             {
                 return Err(malformed(
@@ -1482,7 +1479,7 @@ pub(crate) async fn advance_in_connection(
             }
             let value = serde_json::to_value(body.value).map_err(malformed)?;
             let changed = diesel::sql_query("INSERT INTO realm_media_service_current_states(realm_id,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(realm_id) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at WHERE realm_media_service_current_states.source_stream_ref=EXCLUDED.source_stream_ref AND (realm_media_service_current_states.current_stream_position<EXCLUDED.current_stream_position OR (realm_media_service_current_states.current_stream_position=EXCLUDED.current_stream_position AND realm_media_service_current_states.current_commit_id=EXCLUDED.current_commit_id AND realm_media_service_current_states.value=EXCLUDED.value))")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(malformed)?).bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(position(commit.stream_position)?).bind::<Jsonb,_>(&value).bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(malformed)?).bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(position(commit.stream_position)?).bind::<Jsonb,_>(&value).bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
             if changed == 1 {
                 let entry = arkret_wire::CurrentState::Value {
                     selector: arkret_wire::CurrentSelector::RealmMediaService,
@@ -1495,7 +1492,7 @@ pub(crate) async fn advance_in_connection(
                 };
                 crate::replica_authorization::save_row(
                     conn,
-                    &event.realm_id,
+                    &event_realm_id,
                     &entry,
                     commit.committed_at,
                 )
@@ -1516,7 +1513,7 @@ pub(crate) async fn advance_in_connection(
             let call_id = arkret_wire::CallId::from_event_id(&event.event_id);
             upsert_call_genesis(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &call_id,
                 &commit.stream_ref,
                 &row,
@@ -1534,20 +1531,16 @@ pub(crate) async fn advance_in_connection(
             };
             crate::replica_authorization::save_row(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &entry,
                 commit.committed_at,
             )
             .await?;
         }
-        arkret_wire::EventKind::AgentSidecarExchangeControl => {
-            crate::sidecar_exchange_controls::commit_in_connection(conn, event, commit, false)
-                .await?;
-        }
-        arkret_wire::EventKind::SidecarCreate | arkret_wire::EventKind::SidecarContextAttach => {
-            // The source authority accepted the immutable Event; project its
-            // result without rerunning the source Station's admission policy.
-            crate::sidecar_current_states::commit_in_connection(conn, event, commit).await?;
+        arkret_wire::EventKind::SidecarExchangeControl
+        | arkret_wire::EventKind::SidecarCreate
+        | arkret_wire::EventKind::SidecarContextAttach => {
+            return Err(malformed("private Sidecar events have no peer projection"));
         }
         arkret_wire::EventKind::PolicySet => {
             use arkret_models_collaboration::governance::operation_wire::{
@@ -1568,7 +1561,7 @@ pub(crate) async fn advance_in_connection(
                 present: bool,
             }
             let previous_agent = diesel::sql_query("SELECT EXISTS(SELECT 1 FROM replica_authorization_rows WHERE realm_id=$1 AND selector=$2 AND value->>'schema'='ak.schema.policy.v1' AND value->>'policy_kind'='agent') AS present")
-                .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&selector).map_err(malformed)?)
+                .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&selector).map_err(malformed)?)
                 .get_result::<Present>(&mut *conn).await.map_err(PersistenceError::database)?.present;
             if previous_agent && !agent {
                 return Err(malformed(
@@ -1585,9 +1578,12 @@ pub(crate) async fn advance_in_connection(
                 value,
             };
             if shared {
-                if event.realm_id != commit.realm_id
+                if event_realm_id
+                    != *commit
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
                     || event.event_id != commit.event_ref
-                    || arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, None)
+                    || arkret_wire::StreamRef::from_scope(&event.scope_ref, None)
                         .map_err(malformed)?
                         != commit.stream_ref
                 {
@@ -1595,19 +1591,19 @@ pub(crate) async fn advance_in_connection(
                 }
                 let arkret_wire::CurrentState::Value { value, .. } = &entry;
                 crate::policy_current_states::validate_disclosed_shared_policy(
-                    &event.realm_id,
+                    &event_realm_id,
                     &body.policy_id,
                     &commit.stream_ref,
                     value,
                 )?;
-                guard_snapshot_revisions(conn, &event.realm_id, std::slice::from_ref(&entry))
+                guard_snapshot_revisions(conn, &event_realm_id, std::slice::from_ref(&entry))
                     .await?;
             }
             crate::policy_current_states::commit_replica_in_connection(conn, event, commit).await?;
             if shared {
                 crate::replica_authorization::save_row(
                     conn,
-                    &event.realm_id,
+                    &event_realm_id,
                     &entry,
                     commit.committed_at,
                 )
@@ -1632,11 +1628,11 @@ pub(crate) async fn advance_in_connection(
                     },
                     value: serde_json::to_value(body.value).map_err(malformed)?,
                 };
-                guard_snapshot_revisions(conn, &event.realm_id, std::slice::from_ref(&entry))
+                guard_snapshot_revisions(conn, &event_realm_id, std::slice::from_ref(&entry))
                     .await?;
                 crate::replica_authorization::save_row(
                     conn,
-                    &event.realm_id,
+                    &event_realm_id,
                     &entry,
                     commit.committed_at,
                 )
@@ -1657,7 +1653,7 @@ pub(crate) async fn advance_in_connection(
                 #[diesel(sql_type=Jsonb)]
                 value: Value,
             }
-            let current = diesel::sql_query("SELECT value FROM moderation_state_current_states WHERE realm_id=$1 AND target_ref=$2 FOR UPDATE").bind::<Text, _>(event.realm_id.as_str()).bind::<Text, _>(&target).get_result::<StateRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+            let current = diesel::sql_query("SELECT value FROM moderation_state_current_states WHERE realm_id=$1 AND target_ref=$2 FOR UPDATE").bind::<Text, _>(event_realm_id.as_str()).bind::<Text, _>(&target).get_result::<StateRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
             let mut assertions = current
                 .map(|row| {
                     row.value
@@ -1676,7 +1672,7 @@ pub(crate) async fn advance_in_connection(
             });
             upsert_keyed(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 "moderation_state_current_states",
                 Some(("target_ref", &target)),
                 &row,
@@ -1727,7 +1723,7 @@ pub(crate) async fn advance_in_connection(
                 crate::strand_current_states::strand_create_current_value(event, commit)?;
             upsert_keyed(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 "strand_current_states",
                 Some(("strand_id", strand_id.as_str())),
                 &row,
@@ -1750,7 +1746,7 @@ pub(crate) async fn advance_in_connection(
             let payload: arkret_models_collaboration::events_payloads::strand::StrandWatchSetPayload = serde_json::from_value(serde_json::json!(&event.payload)).map_err(PersistenceError::database)?;
             crate::strand_watch_current_states::install_in_connection(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &payload.strand_id,
                 &payload.watcher_actor_id,
                 &arkret_wire::CurrentRevision {
@@ -1763,7 +1759,7 @@ pub(crate) async fn advance_in_connection(
             .await?;
         }
         arkret_wire::EventKind::StrandUpdate => {
-            // Only the already verified, immediately following RealmCommit
+            // Only the already verified, immediately following StreamCommit
             // reaches this fold. Use the same typed update as the authority;
             // skipping it would leave subsequent CAS guards on a stale value.
             crate::strand_current_states::commit_strand_update_current_state_in_connection(
@@ -1815,7 +1811,7 @@ pub(crate) async fn advance_in_connection(
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             upsert_keyed(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 "space_parent_current_states",
                 Some(("space_id", payload.space_id.as_str())),
                 &row,
@@ -1852,7 +1848,7 @@ pub(crate) async fn advance_in_connection(
             ] {
                 upsert_keyed(
                     conn,
-                    &event.realm_id,
+                    &event_realm_id,
                     table,
                     Some(("space_id", values.space_id.as_str())),
                     &row,
@@ -1867,7 +1863,7 @@ pub(crate) async fn advance_in_connection(
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             upsert_keyed(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 "realm_set_default_strand_current_states",
                 None,
                 &row,
@@ -1879,7 +1875,7 @@ pub(crate) async fn advance_in_connection(
             let message_id = arkret_wire::MessageId::from_event_id(&event.event_id);
             upsert_keyed(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 "message_revision_current_states",
                 Some(("message_id", message_id.as_str())),
                 &row,
@@ -1898,7 +1894,7 @@ pub(crate) async fn advance_in_connection(
                 .to_owned();
             upsert_keyed(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 "message_revision_current_states",
                 Some(("message_id", &message_id)),
                 &row,
@@ -1916,7 +1912,7 @@ pub(crate) async fn advance_in_connection(
             )?;
             upsert_keyed(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 "object_redaction_current_states",
                 Some(("target_ref", message_id.as_str())),
                 &row,
@@ -1945,7 +1941,7 @@ pub(crate) async fn advance_in_connection(
             value: Value,
         }
         let projected = diesel::sql_query("SELECT value FROM member_state_current_states WHERE realm_id=$1 AND member_id=$2 AND current_commit_id=$3 AND current_stream_position=$4")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(member.to_string()).bind::<Text,_>(commit.commit_id.as_str())
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(member.to_string()).bind::<Text,_>(commit.commit_id.as_str())
             .bind::<BigInt,_>(position(commit.stream_position)?).get_result::<ParentEffect>(&mut *conn).await.map_err(PersistenceError::database)?;
         let value: arkret_wire::MemberStateValue =
             serde_json::from_value(projected.value).map_err(malformed)?;
@@ -1958,7 +1954,7 @@ pub(crate) async fn advance_in_connection(
             },
             value: serde_json::to_value(value).map_err(malformed)?,
         };
-        crate::replica_authorization::save_row(conn, &event.realm_id, &entry, commit.committed_at)
+        crate::replica_authorization::save_row(conn, &event_realm_id, &entry, commit.committed_at)
             .await?;
     }
 
@@ -1985,8 +1981,8 @@ mod tests {
     #[tokio::test]
     async fn mimi_snapshot_and_tail_keep_public_current_without_inventing_admission() {
         use arkret_wire::{
-            AccountId, ActorId, CommitStreamHead, CommitStreamRef, CurrentRevision,
-            CurrentSelector, CurrentState, DidCoreId, RealmCommitId, RealmId, ScopeRef, StrandId,
+            AccountId, ActorId, CommitStreamHead, CurrentRevision, CurrentSelector, CurrentState,
+            DidCoreId, RealmId, ScopeRef, StrandId, StreamCommitId, StreamRef,
         };
         let database = TestDatabase::lease().await;
         let pool = database.pool();
@@ -2000,13 +1996,13 @@ mod tests {
             DidCoreId::new("ak:did_core:web:mimi-station.example").unwrap(),
         ));
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        let source = CommitStreamRef::Realm {
+        let source = StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let head = CommitStreamHead {
             stream_ref: source.clone(),
             stream_position: 7,
-            commit_id: RealmCommitId::from_digest([7; 32]),
+            commit_id: StreamCommitId::from_digest([7; 32]),
         };
         let strand = arkret_models_collaboration::objects::strand::Strand::discussion(
             strand_id.clone(),
@@ -2073,7 +2069,7 @@ mod tests {
             at,
         )
         .unwrap();
-        let mut commit = arkret_wire::test_support::structural_realm_commit_at(
+        let mut commit = arkret_wire::test_support::structural_stream_commit_at(
             &event,
             realm.clone(),
             8,
@@ -2179,11 +2175,11 @@ mod tests {
             "policy_kind":kind,"rules":rules,
             "default_effect":"allow","created_by":actor,"created_at":arkret_canonical::format_timestamp_canonical(at)});
         let head = arkret_wire::CommitStreamHead {
-            stream_ref: arkret_wire::CommitStreamRef::Realm {
+            stream_ref: arkret_wire::StreamRef::Realm {
                 realm_id: realm.clone(),
             },
             stream_position: 7,
-            commit_id: arkret_wire::RealmCommitId::from_digest([7; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([7; 32]),
         };
         let entry = arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::Policy {
@@ -2222,7 +2218,7 @@ mod tests {
                 value, revision, ..
             } = &mut changed;
             revision.stream_position = 8;
-            revision.commit_id = arkret_wire::RealmCommitId::from_digest([8; 32]);
+            revision.commit_id = arkret_wire::StreamCommitId::from_digest([8; 32]);
             value[field] = match field {
                 "id" => json!("ak:policy:0198ff00-0000-7000-8000-000000000002"),
                 "realm_id" => json!(null),
@@ -2244,14 +2240,13 @@ mod tests {
         let mut stale = entry.clone();
         let arkret_wire::CurrentState::Value { revision, .. } = &mut stale;
         revision.stream_position = 6;
-        revision.commit_id = arkret_wire::RealmCommitId::from_digest([6; 32]);
+        revision.commit_id = arkret_wire::StreamCommitId::from_digest([6; 32]);
         invalid.push(stale);
         let mut foreign = entry.clone();
         let arkret_wire::CurrentState::Value {
             source_stream_ref, ..
         } = &mut foreign;
-        *source_stream_ref = arkret_wire::CommitStreamRef::Sidecar {
-            realm_id: realm.clone(),
+        *source_stream_ref = arkret_wire::StreamRef::Sidecar {
             sidecar_id: arkret_wire::SidecarId::from_event_id(&arkret_wire::EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
                 [0x62; 32],
@@ -2260,7 +2255,7 @@ mod tests {
         invalid.push(foreign);
         let next_head = arkret_wire::CommitStreamHead {
             stream_position: 8,
-            commit_id: arkret_wire::RealmCommitId::from_digest([8; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([8; 32]),
             ..head.clone()
         };
         for rows in invalid
@@ -2303,21 +2298,21 @@ mod tests {
             at,
         )
         .unwrap();
-        let commit = arkret_wire::RealmCommit {
+        let commit = arkret_wire::StreamCommit {
             producer_signer_fact_digest: None,
             commit_id: next_head.commit_id.clone(),
-            realm_id: realm.clone(),
+
             stream_ref: head.stream_ref.clone(),
             stream_position: 8,
             previous_commit_ref: Some(head.commit_id.clone()),
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 event.event_id.clone(),
             ),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
                     "did:web:policy-station.example#authority",
@@ -2375,9 +2370,9 @@ mod tests {
             at,
         )
         .unwrap();
-        let commit = arkret_wire::RealmCommit {
+        let commit = arkret_wire::StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: arkret_wire::RealmCommitId::from_digest([9; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([9; 32]),
             stream_position: 9,
             previous_commit_ref: Some(commit.commit_id.clone()),
             event_ref: event.event_id.clone(),
@@ -2433,13 +2428,13 @@ mod tests {
             binding_event_ref: id(5),
             binding: payload.clone(),
         };
-        let source = arkret_wire::CommitStreamRef::Realm {
+        let source = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let head = arkret_wire::CommitStreamHead {
             stream_ref: source.clone(),
             stream_position: 7,
-            commit_id: arkret_wire::RealmCommitId::from_digest([7; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([7; 32]),
         };
         let entry = arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::DirectConversationBinding {
@@ -2470,19 +2465,19 @@ mod tests {
         .unwrap();
         // Projection input is downstream of source Commit verification, as in
         // the other replica fold tests. This is not a live signer fixture.
-        let commit = arkret_wire::RealmCommit {
+        let commit = arkret_wire::StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: arkret_wire::RealmCommitId::from_digest([8; 32]),
-            realm_id: realm.clone(),
+            commit_id: arkret_wire::StreamCommitId::from_digest([8; 32]),
+
             stream_ref: source.clone(),
             stream_position: 8,
             previous_commit_ref: Some(head.commit_id.clone()),
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(id(1)),
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(id(1)),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
                     "did:web:binding-station.example#authority",
@@ -2528,7 +2523,7 @@ mod tests {
             } = &mut bad;
             match mutation {
                 0 => revision.stream_position = 6,
-                1 => revision.commit_id = arkret_wire::RealmCommitId::from_digest([9; 32]),
+                1 => revision.commit_id = arkret_wire::StreamCommitId::from_digest([9; 32]),
                 2 => {
                     revision.stream_position = 9;
                     *value = serde_json::to_value(&initial).unwrap();
@@ -2540,7 +2535,7 @@ mod tests {
                     }
                 }
                 _ => {
-                    *source_stream_ref = arkret_wire::CommitStreamRef::Realm {
+                    *source_stream_ref = arkret_wire::StreamRef::Realm {
                         realm_id: arkret_wire::RealmId::from_event_id(&id(9)),
                     }
                 }
@@ -2578,18 +2573,18 @@ mod tests {
     async fn pin_snapshot_guard_accepts_a_newer_empty_roster_only_on_its_own_stream() {
         use arkret_models_collaboration::objects::productivity::{PinCurrentValue, PinEntry};
         use arkret_wire::{
-            CommitStreamRef, CurrentRevision, CurrentSelector, CurrentState, EventId, PinScope,
-            RealmCommitId, RealmId,
+            CurrentRevision, CurrentSelector, CurrentState, EventId, PinScope, RealmId,
+            StreamCommitId, StreamRef,
         };
         let database = TestDatabase::lease().await;
         let mut conn = database.pool().get().await.unwrap();
         let event = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x21; 32]);
         let realm = RealmId::from_event_id(&event);
         let home = PinScope::Realm { id: realm.clone() };
-        let source = CommitStreamRef::Realm {
+        let source = StreamRef::Realm {
             realm_id: realm.clone(),
         };
-        let commit = RealmCommitId::from_digest([0x42; 32]);
+        let commit = StreamCommitId::from_digest([0x42; 32]);
         let set = PinCurrentValue::new(vec![PinEntry {
             target_ref: arkret_wire::MessageId::from_event_id(&event).to_string(),
             rank: "a0".into(),
@@ -2618,7 +2613,7 @@ mod tests {
             revision, value, ..
         } = &mut removed;
         revision.stream_position = 8;
-        revision.commit_id = RealmCommitId::from_digest([0x45; 32]);
+        revision.commit_id = StreamCommitId::from_digest([0x45; 32]);
         *value = serde_json::json!({"entries": []});
         guard_snapshot_revisions(&mut conn, &realm, &[removed])
             .await
@@ -2637,7 +2632,7 @@ mod tests {
                 }
                 1 => {
                     revision.stream_position = 8;
-                    *source_stream_ref = CommitStreamRef::Realm {
+                    *source_stream_ref = StreamRef::Realm {
                         realm_id: RealmId::from_event_id(&EventId::from_digest(
                             arkret_canonical::DigestSuite::Sha256,
                             [0x43; 32],
@@ -2645,7 +2640,7 @@ mod tests {
                     };
                 }
                 2 => revision.stream_position = 6,
-                _ => revision.commit_id = RealmCommitId::from_digest([0x44; 32]),
+                _ => revision.commit_id = StreamCommitId::from_digest([0x44; 32]),
             }
             assert!(matches!(
                 guard_snapshot_revisions(&mut conn, &realm, &[changed]).await,
@@ -2864,13 +2859,13 @@ mod tests {
         let realm =
             arkret_wire::RealmId::new("ak:realm:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7")
                 .unwrap();
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let head = arkret_wire::CommitStreamHead {
             stream_ref: stream.clone(),
             stream_position: 9,
-            commit_id: arkret_wire::RealmCommitId::from_digest([42; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([42; 32]),
         };
         let value = json!({"reason":"migration", "successor_realm_id":
             "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"});
@@ -2932,13 +2927,13 @@ mod tests {
                 .unwrap();
         let call = arkret_wire::CallId::new("ak:call:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7")
             .unwrap();
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let head = arkret_wire::CommitStreamHead {
             stream_ref: stream.clone(),
             stream_position: 7,
-            commit_id: arkret_wire::RealmCommitId::from_digest([7; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([7; 32]),
         };
         let value = serde_json::json!({"from":null,"to":"ringing"});
         let entries = [arkret_wire::CurrentState::Value {
@@ -2982,8 +2977,7 @@ mod tests {
             stored["create"],
             call.as_str().replacen("ak:call:", "ak:event:", 1)
         );
-        let other = arkret_wire::CommitStreamRef::Sidecar {
-            realm_id: realm.clone(),
+        let other = arkret_wire::StreamRef::Sidecar {
             sidecar_id: arkret_wire::SidecarId::new(
                 "ak:sidecar:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7",
             )
@@ -3023,8 +3017,8 @@ mod tests {
         let space_id =
             arkret_wire::SpaceId::new("ak:space:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7")
                 .unwrap();
-        let commit_id = arkret_wire::RealmCommitId::from_digest([7u8; 32]);
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let commit_id = arkret_wire::StreamCommitId::from_digest([7u8; 32]);
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
         let head = arkret_wire::CommitStreamHead {
@@ -3142,21 +3136,21 @@ mod tests {
             jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
         });
         let next_id = arkret_wire::SpaceId::from_event_id(&event.event_id);
-        let next_commit = arkret_wire::RealmCommit {
+        let next_commit = arkret_wire::StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: arkret_wire::RealmCommitId::from_digest([8u8; 32]),
-            realm_id: realm_id.clone(),
+            commit_id: arkret_wire::StreamCommitId::from_digest([8u8; 32]),
+
             stream_ref: stream,
             stream_position: 8,
             previous_commit_ref: Some(head.commit_id),
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 event.event_id.clone(),
             ),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
                     "did:web:replica-station.example#authority",
@@ -3205,13 +3199,13 @@ mod tests {
         let mut strand = Strand::new(strand_id.clone(), realm_id.clone(), "Before", actor.clone());
         strand.created_at = at;
         let before = serde_json::to_value(strand).unwrap();
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
         let head = arkret_wire::CommitStreamHead {
             stream_ref: stream.clone(),
             stream_position: 7,
-            commit_id: arkret_wire::RealmCommitId::from_digest([7; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([7; 32]),
         };
         let entries = [arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::Strand {
@@ -3255,23 +3249,23 @@ mod tests {
                 proof_purpose: None,
                 jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
             });
-            let commit = arkret_wire::RealmCommit {
+            let commit = arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
-                commit_id: arkret_wire::RealmCommitId::from_digest([position as u8; 32]),
-                realm_id: realm_id.clone(),
+                commit_id: arkret_wire::StreamCommitId::from_digest([position as u8; 32]),
+
                 stream_ref: stream.clone(),
                 stream_position: position,
-                previous_commit_ref: Some(arkret_wire::RealmCommitId::from_digest(
+                previous_commit_ref: Some(arkret_wire::StreamCommitId::from_digest(
                     [(position - 1) as u8; 32],
                 )),
                 event_ref: event.event_id.clone(),
                 governance_generation: 0,
-                authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     event.event_id.clone(),
                 ),
                 committed_at: at,
                 signature: arkret_wire::DetachedObjectSignature {
-                    context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                    context: arkret_wire::DetachedSignatureContext::StreamCommit,
                     signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret_wire::DidUrl::new(
                         "did:web:replica-station.example#authority",
@@ -3320,13 +3314,13 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:replica-station.example").unwrap(),
         ));
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
         let head = arkret_wire::CommitStreamHead {
             stream_ref: stream.clone(),
             stream_position: 7,
-            commit_id: arkret_wire::RealmCommitId::from_digest([7; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([7; 32]),
         };
         let entries = [
             (&active_id, arkret_wire::ObjectState::Active),
@@ -3423,23 +3417,23 @@ mod tests {
                 proof_purpose: None,
                 jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
             });
-            let commit = arkret_wire::RealmCommit {
+            let commit = arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
-                commit_id: arkret_wire::RealmCommitId::from_digest([position as u8; 32]),
-                realm_id: realm_id.clone(),
+                commit_id: arkret_wire::StreamCommitId::from_digest([position as u8; 32]),
+
                 stream_ref: stream.clone(),
                 stream_position: position,
-                previous_commit_ref: Some(arkret_wire::RealmCommitId::from_digest(
+                previous_commit_ref: Some(arkret_wire::StreamCommitId::from_digest(
                     [(position - 1) as u8; 32],
                 )),
                 event_ref: event.event_id.clone(),
                 governance_generation: 0,
-                authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     event.event_id.clone(),
                 ),
                 committed_at: at,
                 signature: arkret_wire::DetachedObjectSignature {
-                    context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                    context: arkret_wire::DetachedSignatureContext::StreamCommit,
                     signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret_wire::DidUrl::new(
                         "did:web:replica-station.example#authority",
@@ -3509,13 +3503,13 @@ mod tests {
             actor.clone(),
         );
         strand.created_at = at;
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let head = arkret_wire::CommitStreamHead {
             stream_ref: stream.clone(),
             stream_position: 7,
-            commit_id: arkret_wire::RealmCommitId::from_digest([7; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([7; 32]),
         };
         let entries = [arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::Strand {
@@ -3535,7 +3529,7 @@ mod tests {
             .await
             .unwrap();
         let history: ValueRow =
-            diesel::sql_query("SELECT to_jsonb(count(*)) AS value FROM realm_commits")
+            diesel::sql_query("SELECT to_jsonb(count(*)) AS value FROM stream_commits")
                 .get_result(&mut conn)
                 .await
                 .unwrap();
@@ -3604,23 +3598,23 @@ mod tests {
                 jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
             });
             let commit_at = event_at + chrono::Duration::milliseconds(500);
-            let commit = arkret_wire::RealmCommit {
+            let commit = arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
-                commit_id: arkret_wire::RealmCommitId::from_digest([position as u8; 32]),
-                realm_id: realm.clone(),
+                commit_id: arkret_wire::StreamCommitId::from_digest([position as u8; 32]),
+
                 stream_ref: stream.clone(),
                 stream_position: position as u64,
-                previous_commit_ref: Some(arkret_wire::RealmCommitId::from_digest(
+                previous_commit_ref: Some(arkret_wire::StreamCommitId::from_digest(
                     [(position - 1) as u8; 32],
                 )),
                 event_ref: event.event_id.clone(),
                 governance_generation: 0,
-                authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     event.event_id.clone(),
                 ),
                 committed_at: commit_at,
                 signature: arkret_wire::DetachedObjectSignature {
-                    context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                    context: arkret_wire::DetachedSignatureContext::StreamCommit,
                     signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret_wire::DidUrl::new(
                         "did:web:replica-station.example#authority",
@@ -3701,13 +3695,13 @@ mod tests {
         let board_b = SpaceId::from_event_id(&id(4));
         let list = SpaceId::from_event_id(&id(5));
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let head = arkret_wire::CommitStreamHead {
             stream_ref: stream.clone(),
             stream_position: 7,
-            commit_id: arkret_wire::RealmCommitId::from_digest([7; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([7; 32]),
         };
         let revision = CurrentRevision {
             commit_id: head.commit_id.clone(),
@@ -3767,7 +3761,7 @@ mod tests {
         for (candidate_revision, candidate_value) in [
             (
                 CurrentRevision {
-                    commit_id: arkret_wire::RealmCommitId::from_digest([99; 32]),
+                    commit_id: arkret_wire::StreamCommitId::from_digest([99; 32]),
                     stream_position: 7,
                 },
                 placed.clone(),
@@ -3861,23 +3855,23 @@ mod tests {
                 at,
             )
             .unwrap();
-            let commit = arkret_wire::RealmCommit {
+            let commit = arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
-                commit_id: arkret_wire::RealmCommitId::from_digest([position as u8; 32]),
-                realm_id: realm.clone(),
+                commit_id: arkret_wire::StreamCommitId::from_digest([position as u8; 32]),
+
                 stream_ref: stream.clone(),
                 stream_position: position,
-                previous_commit_ref: Some(arkret_wire::RealmCommitId::from_digest(
+                previous_commit_ref: Some(arkret_wire::StreamCommitId::from_digest(
                     [(position - 1) as u8; 32],
                 )),
                 event_ref: event.event_id.clone(),
                 governance_generation: 0,
-                authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     event.event_id.clone(),
                 ),
                 committed_at: at,
                 signature: arkret_wire::DetachedObjectSignature {
-                    context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                    context: arkret_wire::DetachedSignatureContext::StreamCommit,
                     signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret_wire::DidUrl::new(
                         "did:web:replica-station.example#authority",
@@ -3918,14 +3912,14 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:rsvp-replica.example").unwrap(),
             arkret_wire::DidCoreId::new("ak:did_core:web:rsvp-host.example").unwrap(),
         ));
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
         let head = arkret_wire::CommitStreamHead {
             stream_ref: stream.clone(),
             stream_position: 7,
-            commit_id: arkret_wire::RealmCommitId::from_digest([7; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([7; 32]),
         };
         let entry = |ciphertext| {
             json!({
@@ -3982,21 +3976,21 @@ mod tests {
             at,
         )
         .unwrap();
-        let commit = arkret_wire::RealmCommit {
+        let commit = arkret_wire::StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: arkret_wire::RealmCommitId::from_digest([8; 32]),
-            realm_id: realm.clone(),
+            commit_id: arkret_wire::StreamCommitId::from_digest([8; 32]),
+
             stream_ref: stream.clone(),
             stream_position: 8,
             previous_commit_ref: Some(head.commit_id.clone()),
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 event.event_id.clone(),
             ),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
                     "did:web:rsvp-host.example#authority",
@@ -4031,9 +4025,9 @@ mod tests {
         crate::rsvp_current_states::project_verified_rsvp_in_connection(&mut conn, &event, &commit)
             .await
             .unwrap();
-        let stale = arkret_wire::RealmCommit {
+        let stale = arkret_wire::StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: arkret_wire::RealmCommitId::from_digest([6; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([6; 32]),
             stream_position: 6,
             previous_commit_ref: None,
             ..commit
@@ -4065,10 +4059,10 @@ mod tests {
             arkret_canonical::DigestSuite::Sha256,
             [0x78; 32],
         ));
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
-        let commit_id = arkret_wire::RealmCommitId::from_digest([7; 32]);
+        let commit_id = arkret_wire::StreamCommitId::from_digest([7; 32]);
         let head = arkret_wire::CommitStreamHead {
             stream_ref: stream.clone(),
             stream_position: 7,
@@ -4109,7 +4103,7 @@ mod tests {
         let mut regressed = entry.clone();
         let arkret_wire::CurrentState::Value { revision, .. } = &mut regressed;
         revision.stream_position = 6;
-        revision.commit_id = arkret_wire::RealmCommitId::from_digest([6; 32]);
+        revision.commit_id = arkret_wire::StreamCommitId::from_digest([6; 32]);
         for rows in [Vec::new(), vec![changed_revision], vec![regressed]] {
             diesel::sql_query("BEGIN").execute(&mut conn).await.unwrap();
             assert!(
@@ -4141,7 +4135,7 @@ mod tests {
                 value, revision, ..
             } = &mut malformed_entry;
             *value = invalid;
-            revision.commit_id = arkret_wire::RealmCommitId::from_digest([8; 32]);
+            revision.commit_id = arkret_wire::StreamCommitId::from_digest([8; 32]);
             revision.stream_position = 8;
             let malformed_head = arkret_wire::CommitStreamHead {
                 commit_id: revision.commit_id.clone(),
@@ -4168,8 +4162,7 @@ mod tests {
         let arkret_wire::CurrentState::Value {
             source_stream_ref, ..
         } = &mut foreign;
-        *source_stream_ref = arkret_wire::CommitStreamRef::Sidecar {
-            realm_id: realm.clone(),
+        *source_stream_ref = arkret_wire::StreamRef::Sidecar {
             sidecar_id: arkret_wire::SidecarId::from_event_id(&arkret_wire::EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
                 [0x79; 32],
@@ -4221,21 +4214,21 @@ mod tests {
         )
         .unwrap();
         event.producer_proof = Some(proof);
-        let commit = arkret_wire::RealmCommit {
+        let commit = arkret_wire::StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: arkret_wire::RealmCommitId::from_digest([8; 32]),
-            realm_id: realm.clone(),
+            commit_id: arkret_wire::StreamCommitId::from_digest([8; 32]),
+
             stream_ref: stream,
             stream_position: 8,
             previous_commit_ref: Some(head.commit_id),
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 event.event_id.clone(),
             ),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
                     "did:web:receipt-replica-station.example#authority",

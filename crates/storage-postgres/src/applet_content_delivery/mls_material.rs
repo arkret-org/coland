@@ -27,7 +27,6 @@ pub(super) async fn group_state(
     request.validate().map_err(PersistenceError::database)?;
     require_subject(endpoint, &request.caller_actor_id, &request.effective_scope)?;
     let selector = crate::mls_group_state_material_read::MemberMlsTargetSelector {
-        realm_id: request.realm_id.clone(),
         effective_scope: request.effective_scope.clone(),
         mls_group_id: request.mls_group_id.clone(),
         group_state_event_id: Some(request.group_state_event_id.clone()),

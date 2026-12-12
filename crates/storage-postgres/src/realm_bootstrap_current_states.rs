@@ -61,11 +61,11 @@ pub(crate) async fn asset_privacy_policy_at_snapshot(
         .map_err(PersistenceError::database)?;
         Ok(arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::RealmAssetPrivacyPolicy,
-            source_stream_ref: arkret_wire::CommitStreamRef::Realm {
+            source_stream_ref: arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             },
             revision: arkret_wire::CurrentRevision {
-                commit_id: arkret_wire::RealmCommitId::new(row.current_commit_id)
+                commit_id: arkret_wire::StreamCommitId::new(row.current_commit_id)
                     .map_err(PersistenceError::database)?,
                 stream_position: u64::try_from(row.current_stream_position)
                     .map_err(PersistenceError::database)?,
@@ -103,7 +103,7 @@ fn result_value<T: serde::Serialize>(value: &T) -> PersistenceResult<serde_json:
 pub(crate) async fn commit_ordinary_bootstrap_singleton_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     let rows = match event.kind {
         arkret_wire::EventKind::RealmCreate => {
@@ -167,7 +167,7 @@ pub(crate) async fn commit_ordinary_bootstrap_singleton_current_state_in_connect
 pub(crate) async fn commit_realm_join_rule_authority_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::RealmJoinRule {
@@ -186,8 +186,11 @@ pub(crate) async fn commit_realm_join_rule_authority_current_state_in_connection
 pub(crate) async fn commit_realm_join_rule_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::RealmJoinRule {
         return Ok(());
     }
@@ -195,13 +198,16 @@ pub(crate) async fn commit_realm_join_rule_current_state_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
-            realm_id: event.realm_id.clone(),
+            realm_id: event_realm_id.clone(),
         })
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || commit.event_ref != event.event_id
     {
         return Err(PersistenceError::Conflict(
@@ -222,7 +228,7 @@ pub(crate) async fn commit_realm_join_rule_current_state_in_connection(
         let policy = diesel::sql_query(
             "SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1 FOR SHARE",
         )
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(event_realm_id.as_str())
         .get_result::<PolicyRow>(&mut *conn)
         .await
         .optional()
@@ -239,12 +245,12 @@ pub(crate) async fn commit_realm_join_rule_current_state_in_connection(
     advance_singleton(conn, event, commit, "realm_join_rule", &value).await
 }
 
-/// Advance the complete profile value with its covering RealmCommit. Omitted
+/// Advance the complete profile value with its covering StreamCommit. Omitted
 /// optional fields disappear; no previous value is merged into the new value.
 pub(crate) async fn commit_realm_profile_authority_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::RealmProfile {
@@ -261,7 +267,7 @@ pub(crate) async fn commit_realm_profile_authority_current_state_in_connection(
 pub(crate) async fn commit_realm_profile_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::RealmProfile {
         return Ok(());
@@ -278,7 +284,7 @@ pub(crate) async fn commit_realm_profile_current_state_in_connection(
 pub(crate) async fn commit_plaintext_services_authority_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::RealmPlaintextVisibleServices {
@@ -295,8 +301,11 @@ pub(crate) async fn commit_plaintext_services_authority_current_state_in_connect
 pub(crate) async fn commit_plaintext_services_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::RealmPlaintextVisibleServices {
         return Ok(());
     }
@@ -304,13 +313,16 @@ pub(crate) async fn commit_plaintext_services_current_state_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
-            realm_id: event.realm_id.clone(),
+            realm_id: event_realm_id.clone(),
         })
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || commit.event_ref != event.event_id
     {
         return Err(PersistenceError::Conflict(
@@ -334,7 +346,7 @@ pub(crate) async fn commit_plaintext_services_current_state_in_connection(
 pub(crate) async fn commit_realm_history_access_authority_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::RealmHistoryAccess {
@@ -350,20 +362,26 @@ pub(crate) async fn commit_realm_history_access_authority_current_state_in_conne
 pub(crate) async fn commit_realm_history_access_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::RealmHistoryAccess {
         return Ok(());
     }
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
-            realm_id: event.realm_id.clone(),
+            realm_id: event_realm_id.clone(),
         })
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || commit.event_ref != event.event_id
     {
         return Err(PersistenceError::Conflict(
@@ -380,7 +398,7 @@ pub(crate) async fn commit_realm_history_access_current_state_in_connection(
         value: serde_json::Value,
     }
     let current = diesel::sql_query("SELECT value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_history_access' FOR UPDATE")
-        .bind::<Text,_>(event.realm_id.as_str())
+        .bind::<Text,_>(event_realm_id.as_str())
         .get_result::<Current>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| PersistenceError::Conflict("failed_precondition: history policy current is missing".to_owned()))?;
     let current: arkret_wire::HistoryAccess = serde_json::from_value(current.value)
@@ -403,7 +421,7 @@ pub(crate) async fn commit_realm_history_access_current_state_in_connection(
 pub(crate) async fn commit_preview_policy_authority_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::RealmPreviewPolicy {
@@ -420,8 +438,11 @@ pub(crate) async fn commit_preview_policy_authority_current_state_in_connection(
 pub(crate) async fn commit_preview_policy_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::RealmPreviewPolicy {
         return Ok(());
     }
@@ -429,13 +450,16 @@ pub(crate) async fn commit_preview_policy_current_state_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
-            realm_id: event.realm_id.clone(),
+            realm_id: event_realm_id.clone(),
         })
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || commit.event_ref != event.event_id
     {
         return Err(PersistenceError::SchemaViolation(
@@ -458,7 +482,7 @@ pub(crate) async fn commit_preview_policy_current_state_in_connection(
 pub(crate) async fn commit_asset_privacy_policy_authority_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::RealmAssetPrivacyPolicy {
@@ -475,8 +499,11 @@ pub(crate) async fn commit_asset_privacy_policy_authority_current_state_in_conne
 pub(crate) async fn commit_asset_privacy_policy_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::RealmAssetPrivacyPolicy {
         return Ok(());
     }
@@ -484,13 +511,16 @@ pub(crate) async fn commit_asset_privacy_policy_current_state_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
-            realm_id: event.realm_id.clone(),
+            realm_id: event_realm_id.clone(),
         })
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || commit.event_ref != event.event_id
     {
         return Err(PersistenceError::SchemaViolation(
@@ -513,7 +543,7 @@ pub(crate) async fn commit_asset_privacy_policy_current_state_in_connection(
 async fn advance_singleton(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     family: &str,
     value: &serde_json::Value,
 ) -> PersistenceResult<()> {
@@ -530,7 +560,7 @@ async fn advance_singleton(
          value=EXCLUDED.value,updated_at=EXCLUDED.updated_at \
          WHERE realm_bootstrap_current_states.current_stream_position < EXCLUDED.current_stream_position",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
     .bind::<Text, _>(family)
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
@@ -550,7 +580,7 @@ async fn advance_singleton(
 async fn insert_singleton(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     family: &str,
     value: &serde_json::Value,
 ) -> PersistenceResult<()> {
@@ -564,7 +594,12 @@ async fn insert_singleton(
          (realm_id,state_family,current_commit_id,current_stream_position,value,updated_at) \
          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Text, _>(family)
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
@@ -618,7 +653,13 @@ mod tests {
             uow.commit_event(request.clone()).await.unwrap();
             uow.commit_event(request.clone()).await.unwrap();
             let material = crate::PgAuthorityCommitStore { pool: pool.clone() }
-                .realm_state_snapshot_material(&request.authority_commit.event.realm_id)
+                .realm_state_snapshot_material(
+                    &request
+                        .authority_commit
+                        .event
+                        .require_realm_id()
+                        .expect("Realm fixture"),
+                )
                 .await
                 .unwrap()
                 .unwrap();
@@ -703,7 +744,7 @@ mod tests {
         }
         let mut conn = pool.get().await.unwrap();
         let current = diesel::sql_query("SELECT current_commit_id,value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_join_rule'")
-            .bind::<Text,_>(previous.event.realm_id.as_str()).get_result::<Row>(&mut *conn).await.unwrap();
+            .bind::<Text,_>(previous.event.require_realm_id().expect("Realm fixture").as_str()).get_result::<Row>(&mut *conn).await.unwrap();
         assert_eq!(
             current.current_commit_id,
             previous.commit.commit_id.as_str()
@@ -759,7 +800,7 @@ mod tests {
         );
         let mut conn = pool.get().await.unwrap();
         let current = diesel::sql_query("SELECT current_commit_id,value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_join_rule'")
-            .bind::<Text,_>(previous.event.realm_id.as_str()).get_result::<Row>(&mut *conn).await.unwrap();
+            .bind::<Text,_>(previous.event.require_realm_id().expect("Realm fixture").as_str()).get_result::<Row>(&mut *conn).await.unwrap();
         assert_eq!(
             current.current_commit_id,
             previous.commit.commit_id.as_str()
@@ -800,7 +841,7 @@ mod tests {
             .await
             .unwrap();
         let current = diesel::sql_query("SELECT current_commit_id,value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_join_rule'")
-            .bind::<Text,_>(source.event.realm_id.as_str()).get_result::<Row>(&mut *conn).await.unwrap();
+            .bind::<Text,_>(source.event.require_realm_id().expect("Realm fixture").as_str()).get_result::<Row>(&mut *conn).await.unwrap();
         assert_eq!(current.current_commit_id, source.commit.commit_id.as_str());
         assert_eq!(current.value, serde_json::json!("public"));
     }
@@ -834,7 +875,13 @@ mod tests {
                 first = Some(request.clone());
             }
             let material = crate::PgAuthorityCommitStore { pool: pool.clone() }
-                .realm_state_snapshot_material(&request.authority_commit.event.realm_id)
+                .realm_state_snapshot_material(
+                    &request
+                        .authority_commit
+                        .event
+                        .require_realm_id()
+                        .expect("Realm fixture"),
+                )
                 .await
                 .unwrap()
                 .unwrap();
@@ -928,7 +975,7 @@ mod tests {
             failed.is_err(),
             "the injected current write must actually fail"
         );
-        let current = diesel::sql_query("SELECT current_commit_id,value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_preview_policy'").bind::<Text,_>(candidate.authority_commit.event.realm_id.as_str()).get_result::<Row>(&mut *conn).await.unwrap();
+        let current = diesel::sql_query("SELECT current_commit_id,value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_preview_policy'").bind::<Text,_>(candidate.authority_commit.event.require_realm_id().expect("Realm fixture").as_str()).get_result::<Row>(&mut *conn).await.unwrap();
         assert_eq!(
             current.current_commit_id,
             previous.commit.commit_id.as_str()
@@ -983,7 +1030,13 @@ mod tests {
                 first = Some(request.clone());
             }
             let material = crate::PgAuthorityCommitStore { pool: pool.clone() }
-                .realm_state_snapshot_material(&request.authority_commit.event.realm_id)
+                .realm_state_snapshot_material(
+                    &request
+                        .authority_commit
+                        .event
+                        .require_realm_id()
+                        .expect("Realm fixture"),
+                )
                 .await
                 .unwrap()
                 .unwrap();
@@ -1001,7 +1054,13 @@ mod tests {
                 })
                 .expect("confirmed asset privacy current in material");
             let direct = crate::PgAuthorityCommitStore { pool: pool.clone() }
-                .realm_asset_privacy_policy_current(&request.authority_commit.event.realm_id)
+                .realm_asset_privacy_policy_current(
+                    &request
+                        .authority_commit
+                        .event
+                        .require_realm_id()
+                        .expect("Realm fixture"),
+                )
                 .await
                 .unwrap()
                 .expect("direct policy reader requires an accepted source cut");
@@ -1086,27 +1145,29 @@ mod tests {
             failed.is_err(),
             "the injected current write must actually fail"
         );
-        let current = diesel::sql_query("SELECT current_commit_id,value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_asset_privacy_policy'").bind::<Text,_>(candidate.authority_commit.event.realm_id.as_str()).get_result::<Row>(&mut *conn).await.unwrap();
+        let current = diesel::sql_query("SELECT current_commit_id,value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_asset_privacy_policy'").bind::<Text,_>(candidate.authority_commit.event.require_realm_id().expect("Realm fixture").as_str()).get_result::<Row>(&mut *conn).await.unwrap();
         assert_eq!(
             current.current_commit_id,
             previous.commit.commit_id.as_str()
         );
         assert_eq!(current.value, serde_json::json!({}));
         diesel::sql_query("UPDATE realm_bootstrap_current_states SET current_commit_id=$2 WHERE realm_id=$1 AND state_family='realm_asset_privacy_policy'")
-            .bind::<Text,_>(candidate.authority_commit.event.realm_id.as_str())
+            .bind::<Text,_>(candidate.authority_commit.event.require_realm_id().expect("Realm fixture").as_str())
             .bind::<Text,_>(candidate.authority_commit.commit.commit_id.as_str())
             .execute(&mut *conn).await.unwrap();
         drop(conn);
         assert!(
             crate::PgAuthorityCommitStore { pool: pool.clone() }
-                .realm_asset_privacy_policy_current(&candidate.authority_commit.event.realm_id)
+                .realm_asset_privacy_policy_current(
+                    &candidate.authority_commit.event.require_realm_id().unwrap()
+                )
                 .await
                 .is_err(),
             "unproved mutable policy row must not grant direct download"
         );
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query("UPDATE realm_bootstrap_current_states SET current_commit_id=$2 WHERE realm_id=$1 AND state_family='realm_asset_privacy_policy'")
-            .bind::<Text,_>(candidate.authority_commit.event.realm_id.as_str())
+            .bind::<Text,_>(candidate.authority_commit.event.require_realm_id().expect("Realm fixture").as_str())
             .bind::<Text,_>(previous.commit.commit_id.as_str())
             .execute(&mut *conn).await.unwrap();
         drop(conn);
@@ -1152,7 +1213,7 @@ mod tests {
             uow.commit_event(request.clone()).await.unwrap();
             let mut conn = pool.get().await.unwrap();
             let current = diesel::sql_query("SELECT current_commit_id,value FROM scope_read_receipt_policy_current_states WHERE realm_id=$1")
-                .bind::<Text, _>(request.authority_commit.event.realm_id.as_str()).get_result::<Row>(&mut *conn).await.unwrap();
+                .bind::<Text, _>(request.authority_commit.event.require_realm_id().expect("Realm fixture").as_str()).get_result::<Row>(&mut *conn).await.unwrap();
             assert_eq!(
                 current.current_commit_id,
                 request.authority_commit.commit.commit_id.as_str()
@@ -1174,7 +1235,7 @@ mod tests {
         assert!(uow.commit_event(denied.clone()).await.is_err());
         let mut conn = pool.get().await.unwrap();
         let current = diesel::sql_query("SELECT current_commit_id,value FROM scope_read_receipt_policy_current_states WHERE realm_id=$1")
-            .bind::<Text, _>(previous.event.realm_id.as_str()).get_result::<Row>(&mut *conn).await.unwrap();
+            .bind::<Text, _>(previous.event.require_realm_id().expect("Realm fixture").as_str()).get_result::<Row>(&mut *conn).await.unwrap();
         assert_eq!(
             current.current_commit_id,
             previous.commit.commit_id.as_str()

@@ -1,6 +1,6 @@
 //! PostgreSQL-backed Agent Origin fixtures shared by producer/consumer tests.
 use arkret_wire::{
-    DetachedSignatureContext, Did, DidCoreId, DidUrl, EventKind, RealmCommitId, RealmId,
+    DetachedSignatureContext, Did, DidCoreId, DidUrl, EventKind, RealmId, StreamCommitId,
 };
 use chrono::{Duration, Utc};
 use coland_storage::{
@@ -78,13 +78,16 @@ pub async fn admit_controller_history_custody(
     principal: &pcr_genesis_fixture::PcrGenesisFixture,
     station_method: &DidUrl,
     station_key: &SigningKey,
-) -> (arkret_wire::RealmCommit, AgentHistoryCustody) {
+) -> (arkret_wire::StreamCommit, AgentHistoryCustody) {
     let account = &principal.history.account;
-    let realm = &principal.unit.transactions[0].event.realm_id;
+    let realm = &principal.unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let policies = coland_storage_postgres::PgRecoveryPolicyStore { pool: pool.clone() };
     let mut head = store
-        .held_stream_head_commit(&arkret_wire::CommitStreamRef::Realm {
+        .held_stream_head_commit(&arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         })
         .await
@@ -243,7 +246,7 @@ pub fn agent_key_authorization(
         },
         "audience": ["ak:did_core:web:pcr-contract.example"],
         "issued_at": arkret_canonical::format_timestamp_canonical(at),
-        "expected_control_commit_id": arkret_wire::RealmCommitId::from_digest([42; 32])
+        "expected_control_commit_id": arkret_wire::StreamCommitId::from_digest([42; 32])
     });
     if !supersedes.is_empty() {
         value["supersedes"] = serde_json::Value::Array(
@@ -259,31 +262,30 @@ pub fn agent_key_authorization(
 }
 
 pub fn station_genesis_commit(
-    template: &arkret_wire::RealmCommit,
+    template: &arkret_wire::StreamCommit,
     event: &arkret_wire::Event,
     station_did: &arkret_wire::Did,
     committed_at: chrono::DateTime<chrono::Utc>,
-) -> arkret_wire::RealmCommit {
+) -> arkret_wire::StreamCommit {
     let realm_id = RealmId::from_event_id(&event.event_id);
     let mut commit = template.clone();
-    commit.realm_id = realm_id.clone();
-    commit.stream_ref = arkret_wire::CommitStreamRef::Realm { realm_id };
+    commit.stream_ref = arkret_wire::StreamRef::Realm { realm_id };
     commit.stream_position = 0;
     commit.previous_commit_ref = None;
     commit.event_ref = event.event_id.clone();
     commit.governance_generation = 0;
     commit.authority_ref =
-        arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
+        arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
     commit.committed_at = committed_at;
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     let unsigned = arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap();
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &unsigned,
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         DidUrl::new(format!("{station_did}#authority")).unwrap(),
         commit.committed_at,
         &SigningKey::from_bytes(&[83; 32]),
@@ -293,11 +295,11 @@ pub fn station_genesis_commit(
 }
 
 pub fn station_successor(
-    previous: &arkret_wire::RealmCommit,
+    previous: &arkret_wire::StreamCommit,
     event: &arkret_wire::Event,
     station_did: &arkret_wire::Did,
     offset_seconds: i64,
-) -> arkret_wire::RealmCommit {
+) -> arkret_wire::StreamCommit {
     let mut commit = previous.clone();
     commit.stream_position = previous.stream_position + 1;
     commit.previous_commit_ref = Some(previous.commit_id.clone());
@@ -305,13 +307,13 @@ pub fn station_successor(
     commit.committed_at = previous.committed_at + chrono::TimeDelta::seconds(offset_seconds);
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     let unsigned = arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap();
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &unsigned,
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         DidUrl::new(format!("{station_did}#authority")).unwrap(),
         commit.committed_at,
         &SigningKey::from_bytes(&[83; 32]),
@@ -340,12 +342,12 @@ pub struct OriginFixture {
 }
 pub fn origin_tx(
     event: arkret_wire::Event,
-    commit: arkret_wire::RealmCommit,
+    commit: arkret_wire::StreamCommit,
     station: &DidCoreId,
 ) -> AuthorityCommitTransaction {
     AuthorityCommitTransaction {
         expected_authority: coland_storage::CurrentRealmAuthority {
-            realm_id: commit.realm_id.clone(),
+            realm_id: commit.require_realm_id().expect("Realm fixture").clone(),
             generation: commit.governance_generation,
             service_id: station.clone(),
             authority_ref: commit.authority_ref.clone(),
@@ -360,8 +362,8 @@ pub fn origin_tx(
         recipient_queue_capacity: 0,
     }
 }
-pub fn origin_seal(commit: &mut arkret_wire::RealmCommit, method: &DidUrl, key: &SigningKey) {
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+pub fn origin_seal(commit: &mut arkret_wire::StreamCommit, method: &DidUrl, key: &SigningKey) {
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(
             &arkret_canonical::canonical::unsigned_value(commit, &["commit_id", "signature"])
                 .unwrap(),
@@ -370,7 +372,7 @@ pub fn origin_seal(commit: &mut arkret_wire::RealmCommit, method: &DidUrl, key: 
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         method.clone(),
         commit.committed_at,
         key,
@@ -381,7 +383,7 @@ pub fn origin_seal(commit: &mut arkret_wire::RealmCommit, method: &DidUrl, key: 
 impl OriginFixture {
     pub fn replacement_provision(
         &self,
-        parent: &arkret_wire::RealmCommit,
+        parent: &arkret_wire::StreamCommit,
         slug: &str,
     ) -> AuthorityCommitTransaction {
         let agent = arkret_wire::project_did_to_core_id(
@@ -400,7 +402,7 @@ impl OriginFixture {
         let event = agent_provision_event(
             &self.controller.history,
             &self.history_custody,
-            &parent.realm_id,
+            parent.require_realm_id().unwrap(),
             &agent,
             &pcr,
             slug,
@@ -414,7 +416,7 @@ impl OriginFixture {
 
     pub async fn lifecycle(
         &self,
-        parent: &arkret_wire::RealmCommit,
+        parent: &arkret_wire::StreamCommit,
         kind: EventKind,
         transition: &str,
         previous: &str,
@@ -423,7 +425,11 @@ impl OriginFixture {
         let event = agent_control_event(
             &self.controller.history,
             &self.agent,
-            &self.genesis.event.realm_id,
+            &self
+                .genesis
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
             &format!("{}#managed-controller", self.agent_did),
             kind,
             serde_json::json!({"transition":transition,"expected_status":previous,
@@ -601,7 +607,7 @@ impl OriginFixture {
         let mut provision = agent_provision_event(
             &controller.history,
             &history_custody,
-            &controller.history.events[0].realm_id,
+            &controller.history.events[0].require_realm_id().unwrap(),
             &agent.principal_id,
             &realm,
             "origin",
@@ -726,7 +732,11 @@ impl OriginFixture {
                 current_root_seed: &[102; 32],
                 next_root_public_key_multibase: &next_root,
                 controller_principal_id: &self.controller.history.account.principal_id,
-                principal_control_realm_id: &self.genesis.event.realm_id,
+                principal_control_realm_id: &self
+                    .genesis
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture"),
                 requested_scope_digest: &provision.requested_scope_digest,
             },
         )
@@ -778,7 +788,11 @@ impl OriginFixture {
         let event = agent_control_event(
             &self.controller.history,
             &self.agent,
-            &self.genesis.event.realm_id,
+            &self
+                .genesis
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
             &format!("{}#managed-controller", self.agent_did),
             EventKind::AgentKeyAuthorize,
             payload,
@@ -790,7 +804,10 @@ impl OriginFixture {
             &SigningKey::from_bytes(&[0x61; 32]),
             self.agent.clone(),
             self.controller.history.account.clone(),
-            self.genesis.event.realm_id.clone(),
+            self.genesis
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
             None,
             at,
             at + Duration::minutes(5),
@@ -814,7 +831,11 @@ impl OriginFixture {
         let event = arkret_wire::test_support::raw_event_for_actor_at(
             EventKind::MessageCreate.as_str(),
             arkret_wire::ScopeRef::Realm {
-                realm_id: self.genesis.event.realm_id.clone(),
+                realm_id: self
+                    .genesis
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture"),
             },
             arkret_wire::ActorId::account(self.agent.clone()),
             serde_json::json!({"content":{"kind":"text","text":"public fixture"}}),

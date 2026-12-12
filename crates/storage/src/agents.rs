@@ -168,7 +168,7 @@ pub struct AgentRuntimeActivation {
     pub frozen_authorize_event: arkret_wire::Event,
     pub scope_custody_ref: Option<AgentScopeCustodyRef>,
     /// Authority-signed commit that admitted `frozen_authorize_event`,
-    /// together with the terminal lifecycle it settled. One `RealmCommit`
+    /// together with the terminal lifecycle it settled. One `StreamCommit`
     /// carries exactly one `event_ref`, so this names both the Event and the
     /// commit that made it the activation precondition.
     pub authorize_ref: arkret_wire::CommittedEventRef,

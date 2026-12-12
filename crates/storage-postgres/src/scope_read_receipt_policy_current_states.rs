@@ -2,7 +2,7 @@
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::events_payloads::CurrentScopeReadReceiptPolicy;
-use arkret_wire::{CurrentRevision, CurrentSelector, Event, EventKind, RealmCommit, ScopeRef};
+use arkret_wire::{CurrentRevision, CurrentSelector, Event, EventKind, ScopeRef, StreamCommit};
 use chrono::{DateTime, Utc};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncPgConnection;
@@ -13,7 +13,7 @@ use crate::{PersistenceError, PersistenceResult};
 pub(crate) async fn commit_read_receipt_policy_authority_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if event.kind != EventKind::ScopeReadReceiptPolicy {
@@ -30,16 +30,21 @@ pub(crate) async fn commit_read_receipt_policy_authority_current_state_in_connec
 pub(crate) async fn commit_read_receipt_policy_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
     if event.kind != EventKind::ScopeReadReceiptPolicy {
         return Ok(());
     }
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    if !matches!(&event.scope_ref, ScopeRef::Realm { realm_id } if realm_id == &event.realm_id)
+    if !matches!(&event.scope_ref, ScopeRef::Realm { realm_id } if realm_id == &event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)
         || commit.stream_ref.scope_ref() != event.scope_ref
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || commit.event_ref != event.event_id
     {
         return Err(PersistenceError::Conflict(
@@ -72,7 +77,10 @@ pub(crate) async fn upsert_verified_current_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     arkret_canonical::canonical_json_bytes(current)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let realm = current.source_stream_ref.realm_id();
+    let realm = current
+        .source_stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let source =
         serde_json::to_value(&current.source_stream_ref).map_err(PersistenceError::database)?;
     let value = serde_json::to_value(&current.value).map_err(PersistenceError::database)?;
@@ -109,12 +117,12 @@ mod tests {
         conn: &mut AsyncPgConnection,
         realm: &arkret_wire::RealmId,
         scope: &ScopeRef,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
         revision: &CurrentRevision,
         value: &serde_json::Value,
         at: DateTime<Utc>,
     ) -> PersistenceResult<()> {
-        if scope.realm_id_opt() != Some(realm) || &stream.scope_ref() != scope {
+        if scope.realm_id() != Some(realm) || &stream.scope_ref() != scope {
             return Err(PersistenceError::SchemaViolation(
                 "test current belongs to another Realm".into(),
             ));
@@ -148,10 +156,10 @@ mod tests {
         ];
         let at = chrono::Utc::now();
         for (i, scope) in scopes.iter().enumerate() {
-            let realm = scope.realm_id();
-            let stream = arkret_wire::CommitStreamRef::from_scope(scope, None).unwrap();
+            let realm = scope.require_realm_id().expect("Realm fixture");
+            let stream = arkret_wire::StreamRef::from_scope(scope, None).unwrap();
             let revision = arkret_wire::CurrentRevision {
-                commit_id: arkret_wire::RealmCommitId::from_digest([i as u8 + 1; 32]),
+                commit_id: arkret_wire::StreamCommitId::from_digest([i as u8 + 1; 32]),
                 stream_position: 1,
             };
             let value = serde_json::json!({"disclosure":if i==0 {"required"} else {"disabled"}});
@@ -182,7 +190,7 @@ mod tests {
                 install(&mut conn, realm, scope, &stream, &overflow, &value, at).await,
                 Err(PersistenceError::SchemaViolation(_))
             ));
-            let other = arkret_wire::CommitStreamRef::from_scope(&scopes[1 - i], None).unwrap();
+            let other = arkret_wire::StreamRef::from_scope(&scopes[1 - i], None).unwrap();
             assert!(matches!(
                 install(&mut conn, realm, scope, &other, &revision, &value, at).await,
                 Err(PersistenceError::SchemaViolation(_))
@@ -204,7 +212,7 @@ mod tests {
             value: serde_json::Value,
         }
         for (i, scope) in scopes.iter().enumerate() {
-            let realm = scope.realm_id();
+            let realm = scope.require_realm_id().expect("Realm fixture");
             let row: Row = diesel::sql_query(
                 "SELECT value FROM scope_read_receipt_policy_current_states WHERE realm_id=$1",
             )

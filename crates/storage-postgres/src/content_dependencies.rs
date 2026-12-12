@@ -55,7 +55,7 @@ pub(crate) async fn original_event(
     conn: &mut AsyncPgConnection,
     event_id: &arkret_wire::EventId,
 ) -> PersistenceResult<Event> {
-    let row = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND e.state='committed'")
+    let row = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND e.state='committed'")
         .bind::<Text,_>(event_id.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| missing("content root basis is not an accepted original"))?;
@@ -210,6 +210,9 @@ pub(crate) async fn local_original_dependencies_in_connection(
     endpoint: &arkret_models_crypto::ContentEndpoint,
     agent_custody: Option<&crate::agent_control::ProfileRootCustody>,
 ) -> Result<LocalOriginalDependencies, PgTransactionError> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let group = &current.group;
     let carriers = event
         .event_content_envelopes()
@@ -243,8 +246,8 @@ pub(crate) async fn local_original_dependencies_in_connection(
     let declaration = if let Some(declaration) = &current.realm_declaration {
         declaration.clone()
     } else {
-        let declaration = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?
+        let declaration = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
+        .bind::<Text,_>(event_realm_id.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?
         .ok_or_else(|| missing("scope has no accepted original backup strategy declaration"))?;
         serde_json::from_value::<Event>(declaration.payload).map_err(PersistenceError::database)?
     };
@@ -276,7 +279,7 @@ pub(crate) async fn local_original_dependencies_in_connection(
             station_id: String,
         }
         let owner = sql_query("SELECT principal_id,station_id FROM principal_resolutions WHERE pcr_realm_id=$1 FOR SHARE")
-            .bind::<Text,_>(event.realm_id.as_str()).get_result::<Owner>(&mut *conn).await.optional()?
+            .bind::<Text,_>(event_realm_id.as_str()).get_result::<Owner>(&mut *conn).await.optional()?
             .ok_or_else(|| missing("PCR has no accepted full Account owner"))?;
         Some(arkret_wire::ActorId::account(arkret_wire::AccountId::new(
             arkret_wire::DidCoreId::new(owner.principal_id)
@@ -334,7 +337,7 @@ pub(crate) async fn local_original_dependencies_in_connection(
         recipients.insert(recipient.to_string(), recipient);
         actors.insert(actor.to_string(), actor);
     }
-    lock_local_root_subjects(conn, &event.realm_id, &recipients, &actors).await?;
+    lock_local_root_subjects(conn, &event_realm_id, &recipients, &actors).await?;
     let mut source_valid_until = chrono::DateTime::<chrono::Utc>::MAX_UTC;
     let mut roots = RootDependencies::new();
     let mut packet_roots = BTreeMap::new();
@@ -505,8 +508,8 @@ async fn foreign_original_dependencies_in_connection(
     {
         return Err(invalid("foreign original producer is not one exact current RFC leaf").into());
     }
-    let declaration = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?
+    let declaration = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?
         .ok_or_else(|| missing("foreign original has no accepted strategy declaration"))?;
     let declaration: Event =
         serde_json::from_value(declaration.payload).map_err(PersistenceError::database)?;
@@ -731,7 +734,7 @@ async fn freeze_coverage(
         .map(serde_json::to_value)
         .transpose()
         .map_err(PersistenceError::database)?;
-    let inserted = sql_query("INSERT INTO content_originals(event_id,event_pk,commit_id,scope_key,coverage,retain_full_history,backup_source) SELECT $1,e.pk,c.commit_id,$3,$4,$5,$6 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.state='committed'")
+    let inserted = sql_query("INSERT INTO content_originals(event_id,event_pk,commit_id,scope_key,coverage,retain_full_history,backup_source) SELECT $1,e.pk,c.commit_id,$3,$4,$5,$6 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.state='committed'")
         .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(transaction.commit.commit_id.as_str())
         .bind::<Text,_>(crate::mls_group_current_states::scope_key(&event.scope_ref)?)
         .bind::<Jsonb,_>(serde_json::to_value(coverage).map_err(PersistenceError::database)?)
@@ -759,8 +762,8 @@ async fn commit_plain_pcr_coverage(
     let declaration = if event.kind == EventKind::RealmCreate {
         Some(event.clone())
     } else {
-        sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
-            .bind::<Text,_>(event.realm_id.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?
+        sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
+            .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?
             .map(|row| serde_json::from_value::<Event>(row.payload)).transpose().map_err(PersistenceError::database)?
     };
     let Some(declaration) = declaration else {

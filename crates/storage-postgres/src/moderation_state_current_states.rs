@@ -1,4 +1,4 @@
-//! The `moderation_state` typed current writer at the accepting RealmCommit cut.
+//! The `moderation_state` typed current writer at the accepting StreamCommit cut.
 //!
 //! `governance/content-moderation.md` §2.6 makes every committed moderation
 //! decision and lift an assertion in the per-target `moderation_state` set:
@@ -51,7 +51,7 @@ async fn locked_state(
 ) -> PersistenceResult<Option<StateRow>> {
     diesel::sql_query(
         "SELECT s.value, s.current_commit_id, c.stream_ref \
-         FROM moderation_state_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id \
+         FROM moderation_state_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id \
          WHERE s.realm_id=$1 AND s.target_ref=$2 FOR UPDATE OF s",
     )
     .bind::<Text, _>(realm_id)
@@ -73,9 +73,12 @@ fn assertions(value: &Value) -> PersistenceResult<Vec<Value>> {
 pub(crate) async fn commit_moderation_state_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let lift = match event.kind {
         arkret_wire::EventKind::ModerationDecision => false,
         arkret_wire::EventKind::ModerationDecisionLift => true,
@@ -101,7 +104,7 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
     } else {
         arkret_wire::CapabilityActionId::MODERATION_DECISION
     };
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let cut =
         crate::realm_authorization_cut::RealmAuthorizationCut::read_for_event(conn, event).await?;
     let actions = [arkret_wire::CapabilityActionId::POLICY_MANAGE, action];
@@ -118,7 +121,7 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
     )
     .await?;
     let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
-    let realm_id = event.realm_id.as_str();
+    let realm_id = event_realm_id.as_str();
     let target_ref = if lift {
         let typed: arkret_models_collaboration::events_payloads::moderation::ModerationDecisionLiftPayload =
             serde_json::from_value(payload.clone())
@@ -135,7 +138,7 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
         }
         crate::scope_access::ensure_scope_target(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             &event.scope_ref,
             typed.target_ref.as_str(),
             before,

@@ -1,6 +1,6 @@
 //! List native stream heads from an anchored replica's single read cut.
 
-use arkret_wire::{ActorId, CommitStreamRef, RealmId, RealmStreamView};
+use arkret_wire::{ActorId, RealmId, RealmStreamView, StreamRef};
 use coland_storage::AccountRealmStreamList;
 
 use super::{
@@ -41,15 +41,19 @@ pub(crate) async fn in_connection(
         .map_err(PersistenceError::database)?;
     let mut rows = Vec::new();
     for head in heads {
-        let stream: CommitStreamRef =
+        let stream: StreamRef =
             serde_json::from_value(head.stream_ref).map_err(PersistenceError::database)?;
-        if stream.realm_id() != realm {
+        if stream
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
+        {
             return Err(PersistenceError::SchemaViolation(
                 "replica stream head belongs to a different Realm".into(),
             ));
         }
         let floor = match &stream {
-            CommitStreamRef::Realm { .. } => realm_floor.clone(),
+            StreamRef::Realm { .. } => realm_floor.clone(),
             _ => continue,
         };
         let position = u64::try_from(head.stream_position).map_err(|_| {
@@ -66,7 +70,7 @@ pub(crate) async fn in_connection(
     }
     if !rows
         .iter()
-        .any(|row| matches!(row.stream_ref, CommitStreamRef::Realm { .. }))
+        .any(|row| matches!(row.stream_ref, StreamRef::Realm { .. }))
     {
         return Ok(AccountRealmStreamList::Unproved(
             "the anchored Realm stream head is not held",

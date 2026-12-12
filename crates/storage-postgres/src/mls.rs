@@ -308,8 +308,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     ) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
         let denied = || PersistenceError::Conflict("reservation device unavailable".into());
         let account = signer.actor_id.as_account_id().ok_or_else(denied)?;
-        let arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } = &signer.endpoint
-        else {
+        let arkret_wire::EndpointId::Device { device_id } = &signer.endpoint else {
             return Err(denied());
         };
         let mut conn = pg_conn(&self.pool).await?;
@@ -909,7 +908,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                     {
                         return Ok(PeerKeyPackageClaimAttemptResult::KeyPackageUnavailable);
                     }
-                    let realm=attempt.admission.as_ref().map(|a|a.request.intended_realm_id.as_str()).or(candidate.last_resort_realm_id.as_deref()).ok_or_else(||PersistenceError::SchemaViolation("last-resort claim omits intended Realm".into()))?;
+                    let realm=attempt.admission.as_ref().and_then(|a|a.request.intended_scope.realm_id().map(|id|id.as_str())).or(candidate.last_resort_realm_id.as_deref()).ok_or_else(||PersistenceError::SchemaViolation("last-resort claim omits intended Realm".into()))?;
                     let claimed = sql_query(
                         "UPDATE mls_key_packages SET last_resort_realm_id=COALESCE(last_resort_realm_id,$6) \
                          WHERE id = $1 AND disposal_proof IS NULL AND last_resort AND claimed_by_mls_group_id IS NULL AND (last_resort_realm_id IS NULL OR last_resort_realm_id=$6) \

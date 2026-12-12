@@ -1,8 +1,8 @@
 //! Foreign Direct read facts derived from a verified public MLS replay.
 //! Neither the public cache nor snapshot rows are governing admission inputs.
 use arkret_wire::{
-    ActorId, CommitStreamHead, CommitStreamRef, CurrentSelector, CurrentState, Event,
-    MlsGroupValue, RealmCommit, RealmId,
+    ActorId, CommitStreamHead, CurrentSelector, CurrentState, Event, MlsGroupValue, RealmId,
+    StreamCommit, StreamRef,
 };
 use coland_storage::{
     DirectConversationDurableState, ForeignDirectMlsInput, PersistenceError, PersistenceResult,
@@ -72,7 +72,7 @@ async fn cut_in_connection(
     realm: &RealmId,
     caller: Option<&ActorId>,
 ) -> PersistenceResult<Option<Cut>> {
-    let stream = CommitStreamRef::Realm {
+    let stream = StreamRef::Realm {
         realm_id: realm.clone(),
     };
     let key = crate::authority_commit::stream_key(&stream)?;
@@ -100,10 +100,10 @@ async fn cut_in_connection(
     }) {
         return Ok(None);
     }
-    let latest = diesel::sql_query("SELECT commit_json,NULL::jsonb AS envelope FROM realm_commits WHERE stream_key=$1 ORDER BY stream_position DESC LIMIT 1")
+    let latest = diesel::sql_query("SELECT commit_json,NULL::jsonb AS envelope FROM stream_commits WHERE stream_key=$1 ORDER BY stream_position DESC LIMIT 1")
         .bind::<Text,_>(&key).get_result::<HistoryRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(latest) = latest {
-        let commit: RealmCommit = serde_json::from_value(latest.commit_json).map_err(invalid)?;
+        let commit: StreamCommit = serde_json::from_value(latest.commit_json).map_err(invalid)?;
         if commit.stream_position > head.stream_position
             || (commit.stream_position == head.stream_position
                 && commit.commit_id != head.commit_id)
@@ -237,12 +237,12 @@ pub(crate) async fn input_in_connection(
     let start = if let Some(base) = &base {
         base.head.stream_position.saturating_add(1)
     } else {
-        let genesis=diesel::sql_query("SELECT c.commit_json,e.envelope FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_key=$1 AND c.commit_json->>'event_ref'=$2")
+        let genesis=diesel::sql_query("SELECT c.commit_json,e.envelope FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_key=$1 AND c.commit_json->>'event_ref'=$2")
    .bind::<Text,_>(&key).bind::<Text,_>(group.genesis_event_ref.as_str()).get_result::<HistoryRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
         let Some(genesis) = genesis else {
             return Ok(None);
         };
-        let commit: RealmCommit = serde_json::from_value(genesis.commit_json).map_err(invalid)?;
+        let commit: StreamCommit = serde_json::from_value(genesis.commit_json).map_err(invalid)?;
         if commit.stream_position < floor.oldest_position {
             return Ok(None);
         }
@@ -259,19 +259,19 @@ pub(crate) async fn input_in_connection(
         #[diesel(sql_type=Bool)]
         valid: bool,
     }
-    let span=diesel::sql_query("SELECT COALESCE(COUNT(*)=$3-$2+1 AND bool_and(event_pk IS NOT NULL AND (stream_position=$2 OR previous_commit_ref=prior_commit)),false) AS valid FROM (SELECT event_pk,stream_position,previous_commit_ref,lag(commit_id) OVER(ORDER BY stream_position) AS prior_commit FROM realm_commits WHERE stream_key=$1 AND stream_position BETWEEN $2 AND $3) s")
+    let span=diesel::sql_query("SELECT COALESCE(COUNT(*)=$3-$2+1 AND bool_and(event_pk IS NOT NULL AND (stream_position=$2 OR previous_commit_ref=prior_commit)),false) AS valid FROM (SELECT event_pk,stream_position,previous_commit_ref,lag(commit_id) OVER(ORDER BY stream_position) AS prior_commit FROM stream_commits WHERE stream_key=$1 AND stream_position BETWEEN $2 AND $3) s")
   .bind::<Text,_>(&key).bind::<BigInt,_>(i64::try_from(start).map_err(invalid)?).bind::<BigInt,_>(i64::try_from(end).map_err(invalid)?).get_result::<Span>(&mut *conn).await.map_err(PersistenceError::database)?;
     if !span.valid {
         return Ok(None);
     }
     if let Some(base) = &base {
-        let first=diesel::sql_query("SELECT commit_json,NULL::jsonb AS envelope FROM realm_commits WHERE stream_key=$1 AND stream_position=$2").bind::<Text,_>(&key).bind::<BigInt,_>(i64::try_from(start).map_err(invalid)?).get_result::<HistoryRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-        let first: RealmCommit = serde_json::from_value(first.commit_json).map_err(invalid)?;
+        let first=diesel::sql_query("SELECT commit_json,NULL::jsonb AS envelope FROM stream_commits WHERE stream_key=$1 AND stream_position=$2").bind::<Text,_>(&key).bind::<BigInt,_>(i64::try_from(start).map_err(invalid)?).get_result::<HistoryRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        let first: StreamCommit = serde_json::from_value(first.commit_json).map_err(invalid)?;
         if first.previous_commit_ref.as_ref() != Some(&base.head.commit_id) {
             return Ok(None);
         }
     }
-    let rows=diesel::sql_query("WITH candidates AS (SELECT c.commit_json,c.stream_position,e.envelope,pg_column_size(e.envelope)::bigint AS bytes FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_key=$1 AND c.stream_position BETWEEN $2 AND $3 AND e.kind IN ('ak.mls.genesis','ak.mls.commit') ORDER BY c.stream_position LIMIT 257), sized AS (SELECT commit_json,envelope,stream_position,SUM(bytes) OVER(ORDER BY stream_position) AS total_bytes FROM candidates) SELECT commit_json,envelope FROM sized WHERE total_bytes<=16777216 ORDER BY stream_position")
+    let rows=diesel::sql_query("WITH candidates AS (SELECT c.commit_json,c.stream_position,e.envelope,pg_column_size(e.envelope)::bigint AS bytes FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_key=$1 AND c.stream_position BETWEEN $2 AND $3 AND e.kind IN ('ak.mls.genesis','ak.mls.commit') ORDER BY c.stream_position LIMIT 257), sized AS (SELECT commit_json,envelope,stream_position,SUM(bytes) OVER(ORDER BY stream_position) AS total_bytes FROM candidates) SELECT commit_json,envelope FROM sized WHERE total_bytes<=16777216 ORDER BY stream_position")
   .bind::<Text,_>(&key).bind::<BigInt,_>(i64::try_from(start).map_err(invalid)?).bind::<BigInt,_>(i64::try_from(end).map_err(invalid)?).load::<HistoryRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut bytes = 0usize;
     let mut history = Vec::new();
@@ -284,7 +284,7 @@ pub(crate) async fn input_in_connection(
             break;
         }
         history.push((
-            serde_json::from_value::<RealmCommit>(row.commit_json).map_err(invalid)?,
+            serde_json::from_value::<StreamCommit>(row.commit_json).map_err(invalid)?,
             serde_json::from_value::<Event>(envelope).map_err(invalid)?,
         ));
     }
@@ -295,7 +295,7 @@ pub(crate) async fn input_in_connection(
         .last()
         .map(|(commit, _)| commit.stream_position)
         .unwrap_or_else(|| base.as_ref().unwrap().head.stream_position);
-    let remaining=diesel::sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_key=$1 AND c.stream_position>$2 AND c.stream_position<=$3 AND e.kind IN ('ak.mls.genesis','ak.mls.commit')) AS present")
+    let remaining=diesel::sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_key=$1 AND c.stream_position>$2 AND c.stream_position<=$3 AND e.kind IN ('ak.mls.genesis','ak.mls.commit')) AS present")
       .bind::<Text,_>(&key).bind::<BigInt,_>(i64::try_from(last_position).map_err(invalid)?).bind::<BigInt,_>(i64::try_from(end).map_err(invalid)?).get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
     if remaining && history.is_empty() {
         return Ok(None);

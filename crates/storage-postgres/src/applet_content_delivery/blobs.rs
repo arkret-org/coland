@@ -14,7 +14,15 @@ pub(super) async fn commit_upload(
     if proof.operations.len() != 1
         || proof.operations[0].action != CapabilityActionId::SelfBlobUploadCreateV1
         || record.realm_id.as_deref()
-            != Some(proof.context.endpoint.effective_scope.realm_id().as_str())
+            != Some(
+                proof
+                    .context
+                    .endpoint
+                    .effective_scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .as_str(),
+            )
         || record.uploaded_by != proof.context.endpoint.authority.actor_id.to_string()
         || record.size_bytes < 0
         || record.redacted
@@ -121,7 +129,12 @@ pub(super) async fn prepare(
     input: &AccountContentDeliveryInput,
 ) -> PersistenceResult<ReadProof> {
     if let Some(realm) = &input.native_blob_upload {
-        if endpoint.effective_scope.realm_id() != realm {
+        if endpoint
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
+        {
             return Err(refused(
                 "Blob upload metadata does not prove the exact resource scope",
             ));
@@ -153,7 +166,14 @@ pub(super) async fn prepare(
         CapabilityActionId::SelfBlobResourceGetV1
             | CapabilityActionId::SelfBlobResourceHeadV1
             | CapabilityActionId::SelfBlobCommandPresignV1
-    ) || original.realm_id.as_deref() != Some(endpoint.effective_scope.realm_id().as_str())
+    ) || original.realm_id.as_deref()
+        != Some(
+            endpoint
+                .effective_scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
     {
         return Err(refused("native Blob operation or Realm differs"));
     }
@@ -182,8 +202,8 @@ pub(super) async fn prepare(
             "Blob upload binding is unavailable or has another exact scope",
         ));
     }
-    let sources = sql_query("SELECT e.envelope AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.message.create' AND e.envelope->'payload'->'blob_refs' ? $2 ORDER BY e.envelope->>'event_id'")
-        .bind::<Text,_>(endpoint.effective_scope.realm_id().as_str())
+    let sources = sql_query("SELECT e.envelope AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.message.create' AND e.envelope->'payload'->'blob_refs' ? $2 ORDER BY e.envelope->>'event_id'")
+        .bind::<Text,_>(endpoint.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Text,_>(reference.as_str()).load::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let context = Arc::new(read_context(conn, endpoint, current, at, expiry).await?);
     for source in sources {
@@ -212,7 +232,13 @@ pub(super) async fn prepare(
         actions.push(CapabilityActionId::ObjectReadContent);
         let resource = PolicyResourceSelector {
             kind: PolicyResourceKind::Object,
-            realm_id: Some(endpoint.effective_scope.realm_id().clone()),
+            realm_id: Some(
+                endpoint
+                    .effective_scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .clone(),
+            ),
             resource_ref: Some(reference.to_string()),
         };
         let proof = source_read_proof(Arc::clone(&context), &event, &actions, &[resource])?;

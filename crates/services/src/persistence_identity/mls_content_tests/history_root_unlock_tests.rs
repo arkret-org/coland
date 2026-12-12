@@ -191,7 +191,7 @@ pub(super) async fn exercise(
         .as_mut()
         .unwrap()
         .source
-        .stream_ref = arkret_wire::CommitStreamRef::Realm {
+        .stream_ref = arkret_wire::StreamRef::Realm {
         realm_id: arkret_wire::RealmId::from_event_id(&original.event.event_id),
     };
     let conflict = store

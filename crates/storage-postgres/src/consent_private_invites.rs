@@ -105,7 +105,7 @@ pub(crate) async fn admit(
             #[diesel(sql_type=Jsonb)]
             envelope: Value,
         }
-        let original = sql_query("SELECT e.envelope FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.realm_id=$2 AND e.envelope->>'kind'='ak.consent.replace' AND e.state='committed'")
+        let original = sql_query("SELECT e.envelope FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.realm_id=$2 AND e.envelope->>'kind'='ak.consent.replace' AND e.state='committed'")
             .bind::<Text,_>(consent_grant_ref.as_str()).bind::<Text,_>(realm.as_str())
             .get_result::<Evidence>(&mut *conn).await.optional()?;
         let original = original
@@ -119,7 +119,8 @@ pub(crate) async fn admit(
             Ok::<_, PersistenceError>(payload)
         }).transpose()?;
         original.as_ref().is_some_and(|event| {
-            event.realm_id == *realm && event.actor_id.as_account_id() == Some(holder)
+            event.realm_id().as_ref() == Some(realm)
+                && event.actor_id.as_account_id() == Some(holder)
         }) && original_payload.is_some_and(|payload| {
             let arkret_models_collaboration::events_payloads::consent::ConsentPeer::Actor {
                 actor_id,
@@ -179,7 +180,10 @@ pub(crate) async fn admit(
         value.validate().map_err(invalid)?;
         let entry = InviteDeliveryEntry {
             invite_id: arkret_wire::InviteId::from_event_id(&delivery.invite_event.event_id),
-            realm_id: delivery.invite_event.realm_id.clone(),
+            realm_id: delivery
+                .invite_event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             inviter_account_id: inviter.clone(),
             authority_locator_hints: delivery.authority_locator_hints.clone(),
             received_at: at,

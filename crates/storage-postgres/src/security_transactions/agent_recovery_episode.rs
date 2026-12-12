@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::ContentEndpoint;
-use arkret_wire::{CommittedEventRef, Event, EventId, MlsWelcomeRecipientEndpoint, RealmCommit};
+use arkret_wire::{CommittedEventRef, EndpointId, Event, EventId, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{Jsonb, Text};
@@ -43,7 +43,7 @@ pub(super) fn endpoint(event: &Event) -> PersistenceResult<(ContentEndpoint, Str
     .map_err(unavailable)?;
     let replacement = ContentEndpoint {
         actor_id: event.actor_id.clone(),
-        endpoint: MlsWelcomeRecipientEndpoint::AgentRuntime {
+        endpoint: EndpointId::AgentRuntime {
             verification_method: payload.verification_method,
         },
         authorization_event_ref: event.event_id.clone(),
@@ -62,7 +62,7 @@ pub(super) async fn receipt(
     let row = sql_query("SELECT to_jsonb(r.activation_state) AS payload FROM agent_pairing_receipts r JOIN agent_principals a ON a.id=r.agent_id WHERE r.authorize_event_ref=$1 AND r.agent_id=$2 AND r.controller_principal_id=$3 AND r.raw_key_digest=$4 AND a.principal_control_realm_id=$5 FOR SHARE OF r")
         .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(payload.agent_id.as_str())
         .bind::<Text,_>(payload.accountable_principal_id.as_str()).bind::<Text,_>(digest)
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
     row.map(|r| serde_json::from_value(r.payload).map_err(unavailable))
         .transpose()
 }
@@ -73,7 +73,7 @@ pub(super) async fn receipt(
 pub(crate) async fn retain_pairing(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
     let pending = sql_query("SELECT to_jsonb(authorize_event_ref) AS payload FROM agent_pairing_receipts WHERE authorize_event_ref=$1 AND activation_state='awaiting_source_commit' FOR SHARE")
         .bind::<Text,_>(event.event_id.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -90,8 +90,8 @@ pub(crate) async fn retain_pairing(
         .actor_id
         .as_account_id()
         .ok_or_else(|| unavailable("has no Account"))?;
-    let rows = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_position<$2 AND e.state='committed' AND e.kind='ak.agent.key.authorize' AND e.envelope->'actor_id'=$3 ORDER BY c.stream_position")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<diesel::sql_types::BigInt,_>(i64::try_from(commit.stream_position).map_err(unavailable)?)
+    let rows = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_position<$2 AND e.state='committed' AND e.kind='ak.agent.key.authorize' AND e.envelope->'actor_id'=$3 ORDER BY c.stream_position")
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<diesel::sql_types::BigInt,_>(i64::try_from(commit.stream_position).map_err(unavailable)?)
         .bind::<Jsonb,_>(json!(event.actor_id)).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     if rows.is_empty() {
         return Ok(());
@@ -132,7 +132,7 @@ async fn live(conn: &mut AsyncPgConnection, event: &Event) -> PersistenceResult<
         return Ok(false);
     }
     let exists=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM agent_status_current_states s JOIN agent_key_current_states k USING(realm_id,agent_id) CROSS JOIN LATERAL jsonb_array_elements(k.value->'authorizations') entry WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.value=to_jsonb('active'::text) AND entry->>'tag_id'=($3 || ':1'))) AS payload")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(key.agent_id.as_str()).bind::<Text,_>(event.event_id.as_str())
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(key.agent_id.as_str()).bind::<Text,_>(event.event_id.as_str())
         .get_result::<JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
     serde_json::from_value(exists.payload).map_err(unavailable)
 }
@@ -143,9 +143,14 @@ pub(super) async fn current(
     cut: &CommittedEventRef,
     expected: &ContentEndpoint,
 ) -> PersistenceResult<Option<Option<chrono::DateTime<chrono::Utc>>>> {
-    let (event, committed) =
-        super::content_recovery_source::original(conn, authorization, cut.stream_ref.realm_id())
-            .await?;
+    let (event, committed) = super::content_recovery_source::original(
+        conn,
+        authorization,
+        cut.stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let (replacement, _) = endpoint(&event)?;
     if &replacement != expected
         || cut.commit_id != committed.commit_id
@@ -163,7 +168,9 @@ pub(super) async fn current(
     }
     crate::authority_commit::check_agent_endpoint_current_in_connection(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &payload.agent_id,
         cut,
         &payload.verification_method,

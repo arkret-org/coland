@@ -21,7 +21,10 @@ pub(super) async fn admit_forwarded(
     let event = &request.event_submission.event;
     if event.kind != arkret_wire::EventKind::RealmGovernanceStationChange
         || event.actor_id.as_account_id() != Some(&origin.account_id)
-        || event.realm_id != origin.pcr_realm_id
+        || event
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+            != origin.pcr_realm_id
     {
         return Err(invalid(
             "finite change does not bind its independently accepted Org inception",

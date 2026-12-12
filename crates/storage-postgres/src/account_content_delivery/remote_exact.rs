@@ -34,9 +34,20 @@ fn operations(
     request: &arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody,
     outcome: &Outcome,
 ) -> PersistenceResult<Vec<PrivateDeliveryOperation>> {
-    let realm = &request.realm_id;
+    let realm = request
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let mut action = CapabilityActionId::ObjectRead;
     let targets = match &request.selector {
+        Selector::MemberJoinOrigin(_) | Selector::MemberCleanupBasis(_) => {
+            vec![WireResourceSelector::realm(realm.clone())]
+        }
+        Selector::Sidecar(_) => {
+            return Err(PersistenceError::Conflict(
+                "private current requires the owning Station".into(),
+            ));
+        }
         Selector::Relation(selector) => std::iter::once(&selector.primary_conflict_domain.from_ref)
             .chain(selector.primary_conflict_domain.to_ref.iter())
             .map(|endpoint| match endpoint {
@@ -74,7 +85,7 @@ fn operations(
                         ),
                     ..
                 } => current.source_stream_ref.clone(),
-                Outcome::NeverWritten { .. } => arkret_wire::CommitStreamRef::Realm {
+                Outcome::NeverWritten { .. } => arkret_wire::StreamRef::Realm {
                     realm_id: realm.clone(),
                 },
                 _ => return Err(unavailable("Policy exact read has no matching source")),
@@ -116,7 +127,11 @@ pub(super) async fn acquire(
         .credential_expires_at
         .ok_or_else(|| unavailable("remote exact credential has no expiry"))?;
     if account.station_id != *station
-        || authority.realm_id != request.realm_id
+        || authority.realm_id
+            != *request
+                .stream_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || !input.realms.is_empty()
         || !input.exact_reads.is_empty()
         || input.remote_watch_read.is_some()
@@ -151,7 +166,7 @@ pub(super) async fn acquire(
         authority_ref: serde_json::Value,
     }
     let observed = sql_query("SELECT generation,service_id,authority_ref FROM realm_authorities WHERE realm_id=$1 FOR SHARE")
-        .bind::<Text,_>(request.realm_id.as_str()).get_result::<ObservedAuthority>(held.connection()).await.optional().map_err(PersistenceError::database)?
+        .bind::<Text,_>(request.stream_ref.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<ObservedAuthority>(held.connection()).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| unavailable("remote exact authority observation is absent"))?;
     if u64::try_from(observed.generation).map_err(PersistenceError::database)?
         != authority.generation
@@ -184,24 +199,25 @@ pub(super) async fn acquire(
             ));
         }
     }
-    let head = match outcome {
-        Outcome::Present {
-            effective_stream_head,
-            ..
-        }
-        | Outcome::NeverWritten {
-            effective_stream_head,
-            ..
-        } => effective_stream_head,
-    };
-    let key = crate::authority_commit::stream_key(&head.stream_ref)?;
-    let newer = sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits WHERE realm_id=$1 AND stream_key=$2 AND (stream_position>$3 OR (stream_position=$3 AND commit_id<>$4))) AS present")
-        .bind::<Text,_>(request.realm_id.as_str()).bind::<Text,_>(key).bind::<BigInt,_>(i64::try_from(head.stream_position).map_err(PersistenceError::database)?)
+    if let Outcome::Present {
+        effective_stream_head,
+        ..
+    }
+    | Outcome::NeverWritten {
+        effective_stream_head,
+        ..
+    } = outcome
+    {
+        let head = effective_stream_head;
+        let key = crate::authority_commit::stream_key(&head.stream_ref)?;
+        let newer = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits WHERE realm_id=$1 AND stream_key=$2 AND (stream_position>$3 OR (stream_position=$3 AND commit_id<>$4))) AS present")
+        .bind::<Text,_>(request.stream_ref.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(key).bind::<BigInt,_>(i64::try_from(head.stream_position).map_err(PersistenceError::database)?)
         .bind::<Text,_>(head.commit_id.as_str()).get_result::<crate::ExistsRow>(held.connection()).await.map_err(PersistenceError::database)?.present;
-    if newer {
-        return Err(unavailable(
-            "remote exact answer conflicts with observed accepted provenance",
-        ));
+        if newer {
+            return Err(unavailable(
+                "remote exact answer conflicts with observed accepted provenance",
+            ));
+        }
     }
     let mut scope_operations = Vec::new();
     for operation in operations(request, outcome)? {

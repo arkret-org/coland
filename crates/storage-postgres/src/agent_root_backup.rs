@@ -283,7 +283,6 @@ async fn sidecar_context(
     sidecar: &SidecarId,
 ) -> PersistenceResult<ContentRootContext> {
     let scope = ScopeRef::Sidecar {
-        realm_id: realm.clone(),
         sidecar_id: sidecar.clone(),
     };
     let group =
@@ -294,7 +293,13 @@ async fn sidecar_context(
         crate::committed_disclosure::accepted_full_event_in_connection(conn, &realm.event_id())
             .await?
             .ok_or_else(denied)?;
-    if group.effective_scope != scope || &create.event.realm_id != realm {
+    if group.effective_scope != scope
+        || &create
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
+    {
         return Err(denied());
     }
     Ok(ContentRootContext {
@@ -394,7 +399,7 @@ async fn require_current_reply(
     } else {
         for strand in &details.strand_ids {
             let attached = sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_context_current_states s
-                JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position
+                JOIN stream_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position
                 JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.context.attach'
                 WHERE s.realm_id=$1 AND s.sidecar_id=$2 AND c.stream_ref=s.source_stream_ref AND e.envelope->'scope_ref'=s.source_stream_ref
                 AND e.envelope->'actor_id'=$4 AND e.envelope->'payload'=s.value

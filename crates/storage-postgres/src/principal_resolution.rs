@@ -121,7 +121,12 @@ impl PrincipalResolutionStore for PgPrincipalResolutionStore {
             .validate_against(&input)
             .map_err(PersistenceError::database)?;
         if governance != arkret_wire::GenesisGovernance::Human(account.clone())
-            || input.genesis_unit.create().realm_id != realm
+            || input
+                .genesis_unit
+                .create()
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != realm
         {
             return Err(PersistenceError::SchemaViolation(
                 "accepted Human creation differs from Account".into(),
@@ -272,11 +277,11 @@ impl PrincipalResolutionStore for PgPrincipalResolutionStore {
         let mut conn = crate::pg_db(&self.pool);
         let rows=sql_query("WITH RECURSIVE chain AS ( \
             SELECT c.commit_json,e.envelope AS event_json,0::bigint AS depth \
-            FROM principal_resolution_current_states r JOIN realm_commits c ON c.commit_id=r.current_commit_id AND c.stream_position=r.current_stream_position AND c.realm_id=r.pcr_realm_id \
+            FROM principal_resolution_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id AND c.stream_position=r.current_stream_position AND c.realm_id=r.pcr_realm_id \
             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE r.principal_id=$1 AND r.station_id=$2 \
             UNION ALL \
             SELECT c.commit_json,e.envelope,chain.depth+1 FROM chain \
-            JOIN realm_commits c ON c.commit_id=chain.event_json #>> '{payload,expected_commit_id}' \
+            JOIN stream_commits c ON c.commit_id=chain.event_json #>> '{payload,expected_commit_id}' \
               AND c.realm_id=chain.event_json->>'realm_id' \
             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.envelope->'actor_id'=chain.event_json->'actor_id' \
               AND e.kind IN ('ak.realm.create','ak.identity.resolution.update') \

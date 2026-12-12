@@ -119,7 +119,7 @@ pub(crate) async fn append_projection_batch_in_connection(
 /// Append one projection row on a caller-owned connection.
 ///
 /// The Event commit unit of work reuses this so business projection and the
-/// authority-signed `RealmCommit` share one transaction: a reader can never see
+/// authority-signed `StreamCommit` share one transaction: a reader can never see
 /// a committed Event whose current-state projection is missing.
 pub(crate) async fn append_projection_event_in_transaction(
     conn: &mut diesel_async::AsyncPgConnection,

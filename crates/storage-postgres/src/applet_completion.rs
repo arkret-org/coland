@@ -2,7 +2,7 @@
 use arkret_models_integration::{
     AppletManagedActorAuthoringContext, RealmActorMaterialRequestBody,
 };
-use arkret_wire::{CommittedEventRef, DidCoreId, Event, Hash, RealmCommit};
+use arkret_wire::{CommittedEventRef, DidCoreId, Event, Hash, StreamCommit};
 use coland_storage::{
     AppletAuthoringCompletion, PersistenceError, PersistenceResult, RealmActorMaterialCaller,
     RealmActorMaterialSigner,
@@ -29,7 +29,7 @@ fn decode(row: Row) -> PersistenceResult<AppletAuthoringCompletion> {
 pub(crate) async fn retain(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     digest: &Hash,
     governor: &DidCoreId,
 ) -> PersistenceResult<()> {
@@ -43,7 +43,7 @@ pub(crate) async fn retain(
         stream_position: commit.stream_position,
     };
     let inserted = sql_query("INSERT INTO applet_authoring_completions(applet_id,realm_id,actor_id,creation_ref,request_digest,source_id,destination_id,endpoint,idempotency_key,context,accepted_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10) ON CONFLICT DO NOTHING")
-        .bind::<Text,_>(creation.applet_id.as_str()).bind::<Text,_>(event.realm_id.as_str())
+        .bind::<Text,_>(creation.applet_id.as_str()).bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Jsonb,_>(json!(creation.actor_id)).bind::<Jsonb,_>(json!(reference)).bind::<Text,_>(digest.as_str())
         .bind::<Text,_>(governor.as_str()).bind::<Text,_>(creation.service_id.as_str())
         .bind::<Text,_>(&registration.base_url).bind::<Text,_>(format!("creation:{}",event.event_id))
@@ -58,7 +58,7 @@ pub(crate) async fn pending(
     conn: &mut AsyncPgConnection,
     limit: u32,
 ) -> PersistenceResult<Vec<AppletAuthoringCompletion>> {
-    sql_query(format!("SELECT {FIELDS} AS value FROM applet_authoring_completions c WHERE delivered_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at<=clock_timestamp()) AND EXISTS(SELECT 1 FROM realm_authorities a WHERE a.realm_id=c.realm_id AND a.service_id=current_device_inventory_station()) AND EXISTS(SELECT 1 FROM realm_actor_current_states m WHERE m.realm_id=c.realm_id AND m.selector=jsonb_build_object('kind','realm_actor_manager','actor_id',c.actor_id) AND m.value->>'service_id'=c.destination_id) AND NOT EXISTS(SELECT 1 FROM realm_authorities a JOIN realm_commits rc ON rc.realm_id=a.realm_id AND rc.governance_generation=a.generation JOIN canonical_events e ON e.pk=rc.event_pk WHERE a.realm_id=c.realm_id AND e.kind='ak.realm.governance_station.change') ORDER BY next_attempt_at NULLS FIRST,accepted_at,applet_id,request_digest LIMIT $1"))
+    sql_query(format!("SELECT {FIELDS} AS value FROM applet_authoring_completions c WHERE delivered_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at<=clock_timestamp()) AND EXISTS(SELECT 1 FROM realm_authorities a WHERE a.realm_id=c.realm_id AND a.service_id=current_device_inventory_station()) AND EXISTS(SELECT 1 FROM realm_actor_current_states m WHERE m.realm_id=c.realm_id AND m.selector=jsonb_build_object('kind','realm_actor_manager','actor_id',c.actor_id) AND m.value->>'service_id'=c.destination_id) AND NOT EXISTS(SELECT 1 FROM realm_authorities a JOIN stream_commits rc ON rc.realm_id=a.realm_id AND rc.governance_generation=a.generation JOIN canonical_events e ON e.pk=rc.event_pk WHERE a.realm_id=c.realm_id AND e.kind='ak.realm.governance_station.change') ORDER BY next_attempt_at NULLS FIRST,accepted_at,applet_id,request_digest LIMIT $1"))
         .bind::<BigInt,_>(i64::from(limit.min(128))).load::<Row>(conn).await.map_err(PersistenceError::database)?
         .into_iter().map(decode).collect()
 }

@@ -30,7 +30,11 @@ pub(super) async fn accept(
         .actor_id
         .as_account_id()
         .ok_or_else(|| unavailable("missing owning Station"))?;
-    if route.realm_id != *request.effective_scope.realm_id()
+    if route.realm_id
+        != *request
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
         || route.realm_id != *authority.realm_id()
         || route.current_generation != authority.current_generation()
         || &route.current_service_id != authority.current_service_id()
@@ -163,16 +167,18 @@ pub(in super::super) async fn verify_retained(
 ) -> PersistenceResult<()> {
     use arkret_models_crypto::ContentScopeCleanup;
     let (scope, genesis) = match item {
-        ContentScopeCleanup::Removed {
-            effective_scope,
-            genesis_event_ref,
-            ..
-        }
-        | ContentScopeCleanup::Terminated {
-            effective_scope,
-            genesis_event_ref,
-            ..
-        } => (effective_scope, genesis_event_ref),
+        ContentScopeCleanup::Retired(cleanup) => match &cleanup.retirement_proof {
+            arkret_models_crypto::ContentScopeRetirementProof::Removed {
+                effective_scope,
+                genesis_event_ref,
+                ..
+            }
+            | arkret_models_crypto::ContentScopeRetirementProof::Terminated {
+                effective_scope,
+                genesis_event_ref,
+                ..
+            } => (effective_scope, genesis_event_ref),
+        },
         ContentScopeCleanup::Rekeyed { .. } => return Ok(()),
     };
     #[derive(diesel::QueryableByName)]

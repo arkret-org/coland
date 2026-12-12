@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::*;
 
-fn fixture(constraints: Value) -> (Event, RealmCommit, ActorRealmAuthorization) {
+fn fixture(constraints: Value) -> (Event, StreamCommit, ActorRealmAuthorization) {
     let kat = arkret_schema_conformance::spec_json_artifact(
         "fixtures/security-transaction-resilience-fixture.json",
     )
@@ -44,11 +44,12 @@ fn fixture(constraints: Value) -> (Event, RealmCommit, ActorRealmAuthorization) 
     )
     .unwrap()
     .expect_verifiable();
-    let mut commit: RealmCommit = serde_json::from_value(kat["native_commits"][0].clone()).unwrap();
+    let mut commit: StreamCommit =
+        serde_json::from_value(kat["native_commits"][0].clone()).unwrap();
     commit.event_ref = start.event_id.clone();
     commit.committed_at = at;
     commit.producer_signer_fact_digest = None;
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(
             &arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"])
                 .unwrap(),
@@ -57,18 +58,18 @@ fn fixture(constraints: Value) -> (Event, RealmCommit, ActorRealmAuthorization) 
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         commit.signature.verification_method.clone(),
         at,
         &ed25519_dalek::SigningKey::from_bytes(&std::array::from_fn(|index| index as u8 + 33)),
     )
     .unwrap();
     validate_original(&start, &start, &commit, at).unwrap();
-    let root = json!({"kind":"realm_root","realm_id":start.realm_id,"authority_event_ref":event_id(0x90),"authority_generation":"0"});
-    let grant:CapabilityGrant = serde_json::from_value(json!({"id":cited,"schema":"ak.schema.capability.v1","realm_id":start.realm_id,"issuer_id":actor,"subject":actor,"actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":start.realm_id}],"constraints":constraints,"issuer_authority_refs":[root],"authority_depth":1,"authority_root_ref":root,"issued_at":arkret_canonical::format_timestamp_canonical(at-chrono::Duration::days(1)),"status":"active"})).unwrap();
+    let root = json!({"kind":"realm_root","realm_id":start.require_realm_id().unwrap(),"authority_event_ref":event_id(0x90),"authority_generation":"0"});
+    let grant:CapabilityGrant = serde_json::from_value(json!({"id":cited,"schema":"ak.schema.capability.v1","realm_id":start.require_realm_id().unwrap(),"issuer_id":actor,"subject":actor,"actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":start.require_realm_id().unwrap()}],"constraints":constraints,"issuer_authority_refs":[root],"authority_depth":1,"authority_root_ref":root,"issued_at":arkret_canonical::format_timestamp_canonical(at-chrono::Duration::days(1)),"status":"active"})).unwrap();
     let grant_id = grant.id.clone();
     let sources = coland_storage::GrantAuthorityCut::new(
-        start.realm_id.clone(),
+        start.require_realm_id().unwrap().clone(),
         arkret_wire::RealmAuthorityRootValue {
             controller_actor_id: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
                 "ak:did_core:web:current-owner.example".parse().unwrap(),
@@ -106,7 +107,7 @@ fn approval_constraint() -> Value {
 async fn store_approval(
     conn: &mut AsyncPgConnection,
     start: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     auth: &ActorRealmAuthorization,
 ) {
     let grant = &auth.grants[0].grant;
@@ -129,7 +130,7 @@ async fn store_approval(
             .unwrap(),
             operation: "ak.self.events.command.submit.v1".into(),
             action: CapabilityActionId::CallRecord,
-            realm_id: start.realm_id.clone(),
+            realm_id: start.require_realm_id().unwrap().clone(),
             initiating_actor_id: start.actor_id.clone(),
             approver_did: "did:web:reviewer.example".parse().unwrap(),
             approved_at: commit.committed_at - chrono::Duration::seconds(30),
@@ -159,7 +160,7 @@ async fn store_approval(
     let basis = json!({"public_key":arkret_canonical::ed25519_pubkey_to_did_key_multibase(signer.verifying_key().as_bytes()),"historical_method":vote.proof.verification_method,"qualifications":[{"voter":{"source":"original-adapter-fixture"},"consumer_authority_cut":{"call_axes":["ak.call.record"]},"grant_requirement":{"grant_id":grant.id,"constraint_digest":arkret_canonical::canonical_sha256(constraint).unwrap(),"constraint":constraint,"eligible_roster":[{"principal":"ak:did_core:web:reviewer.example","qualification":{"source":"original-adapter-fixture"}}],"effective_min_approver_count":1}}]});
     sql_query("INSERT INTO event_approval_private_audit(approval_context,approver_did,nonce,event_id,event_digest,realm_id,accepted_commit_id,evidence,accepted_basis,accepted_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
         .bind::<Text,_>(arkret_canonical::canonical_json_string(&vote.input.approval_context).unwrap()).bind::<Text,_>(vote.input.approver_did.as_str()).bind::<Text,_>(&vote.input.nonce)
-        .bind::<Text,_>(start.event_id.as_str()).bind::<Text,_>(arkret_canonical::canonical_sha256(start).unwrap()).bind::<Text,_>(start.realm_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
+        .bind::<Text,_>(start.event_id.as_str()).bind::<Text,_>(arkret_canonical::canonical_sha256(start).unwrap()).bind::<Text,_>(start.require_realm_id().unwrap().as_str()).bind::<Text,_>(commit.commit_id.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(&vote).unwrap()).bind::<Jsonb,_>(basis).bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.unwrap();
 }
 
@@ -180,7 +181,7 @@ async fn original_private_approval_is_read_only_after_timeout_and_rejects_wrong_
     .await
     .unwrap();
     assert_eq!(approvals.len(), 1);
-    let target = arkret_wire::WireResourceSelector::realm(start.realm_id.clone());
+    let target = arkret_wire::WireResourceSelector::realm(start.require_realm_id().unwrap());
     assert!(
         matches!(
             auth.evaluate_with_approvals(
@@ -215,7 +216,7 @@ async fn original_private_approval_is_read_only_after_timeout_and_rejects_wrong_
         "fresh reuse would be expired"
     );
     let mut wrong = commit.clone();
-    wrong.commit_id = arkret_wire::RealmCommitId::from_digest([99; 32]);
+    wrong.commit_id = arkret_wire::StreamCommitId::from_digest([99; 32]);
     assert!(
         read_accepted_approvals(
             &mut conn,
@@ -275,7 +276,7 @@ async fn original_quota_consumption_survives_window_change_without_new_charge() 
     let (start, commit, auth) = fixture(
         json!([{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"PT1H","constraint_scope":"per_realm"}]),
     );
-    let target = arkret_wire::WireResourceSelector::realm(start.realm_id.clone());
+    let target = arkret_wire::WireResourceSelector::realm(start.require_realm_id().unwrap());
     let facts = coland_storage::OperationFacts::default();
     let actions = [CapabilityActionId::CALL_RECORD];
     let original = auth

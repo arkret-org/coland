@@ -1,13 +1,13 @@
 //! Durable authority-commit persistence boundary.
 //!
 //! Producer Events are queued without ordering metadata. Only the current
-//! governance Station may atomically append a [`RealmCommit`], mark the Event
+//! governance Station may atomically append a [`StreamCommit`], mark the Event
 //! committed, and enqueue any MLS Welcome deliveries. Each Realm and
 //! Sidecar stream advances independently.
 
 use arkret_wire::{
-    CommitStreamHead, CommitStreamRef, Event, EventId, MlsWelcomeDelivery, RealmAuthorityHandoff,
-    RealmCommit, RealmCommitId, RealmStateSnapshot,
+    CommitStreamHead, Event, EventId, MlsWelcomeDelivery, RealmAuthorityHandoff,
+    RealmStateSnapshot, StreamCommit, StreamCommitId, StreamRef,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -166,7 +166,7 @@ pub struct ForwardAttemptRecord {
 }
 
 impl ForwardAttemptRecord {
-    pub fn accepted_commit(&self) -> Option<&RealmCommit> {
+    pub fn accepted_commit(&self) -> Option<&StreamCommit> {
         match self.terminal_outcome.as_ref() {
             Some(arkret_wire::AuthoritySubmitResponseBody::Accepted { commit, .. }) => Some(commit),
             _ => None,
@@ -186,7 +186,7 @@ pub struct QueuedEventRecord {
     pub event: Event,
     pub status: QueuedEventStatus,
     pub queued_at: DateTime<Utc>,
-    pub committed: Option<RealmCommit>,
+    pub committed: Option<StreamCommit>,
     pub rejection_reason: Option<String>,
     pub forward_attempt: Option<ForwardAttemptRecord>,
 }
@@ -196,11 +196,11 @@ pub struct QueuedEventRecord {
 /// object and has no identity or signature of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommittedEventRecord {
-    pub commit: RealmCommit,
+    pub commit: StreamCommit,
     pub event: Event,
 }
 
-/// Durable MIMI room binding winner at one accepted RealmCommit revision.
+/// Durable MIMI room binding winner at one accepted StreamCommit revision.
 #[derive(Clone, Debug)]
 pub struct MimiRoomBindingCurrentRecord {
     pub current: arkret_models_collaboration::events_payloads::mimi::CurrentMimiRoomBinding,
@@ -213,7 +213,7 @@ pub struct CurrentRealmAuthority {
     pub realm_id: arkret_wire::RealmId,
     pub generation: u64,
     pub service_id: arkret_wire::DidCoreId,
-    pub authority_ref: arkret_wire::RealmCommitAuthorityRef,
+    pub authority_ref: arkret_wire::StreamCommitAuthorityRef,
     pub last_handoff_ref: Option<arkret_wire::RealmAuthorityHandoffId>,
 }
 
@@ -286,7 +286,7 @@ pub type MembershipCompensationSigner<'a> = &'a (
     Option<&arkret_wire::CommitStreamHead>,
     &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
     DateTime<Utc>,
-) -> PersistenceResult<RealmCommit>
+) -> PersistenceResult<StreamCommit>
             + Send
             + Sync
     );
@@ -328,7 +328,7 @@ pub struct AccountRealmWindowRequest {
     pub delivered_heads: Vec<arkret_wire::CommitStreamHead>,
     /// `None` uses the bounded default visible set. An explicit selection
     /// carries the caller's exact per-stream filter for this Realm.
-    pub selected_stream_refs: Option<Vec<arkret_wire::CommitStreamRef>>,
+    pub selected_stream_refs: Option<Vec<arkret_wire::StreamRef>>,
 }
 
 /// Process-local publication coordinates recorded by the owner window producer.
@@ -418,7 +418,15 @@ pub fn signed_snapshot_matches_material(
     snapshot: &RealmStateSnapshot,
     material: &RealmStateSnapshotMaterial,
 ) -> bool {
-    snapshot.realm_id == material.realm_id
+    snapshot.realm_id.as_ref()
+        == material
+            .visible_stream_heads
+            .first()
+            .and_then(|head| head.stream_ref.realm_id())
+        && snapshot
+            .realm_id
+            .as_ref()
+            .is_none_or(|realm| realm == &material.realm_id)
         && snapshot.purpose == material.purpose
         && snapshot.history_basis == material.history_basis
         && snapshot.governance_generation == material.governance_generation
@@ -432,7 +440,7 @@ pub fn signed_snapshot_matches_material(
 pub struct AuthorityCommitTransaction {
     pub expected_authority: CurrentRealmAuthority,
     pub event: Event,
-    pub commit: RealmCommit,
+    pub commit: StreamCommit,
     pub producer_signer_fact:
         Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
     /// Original keeper source, privately retained with this winning original.
@@ -557,8 +565,8 @@ pub enum SelfProducerCommitGuard {
 pub struct CallDeadline {
     pub realm_id: arkret_wire::RealmId,
     pub call_id: arkret_wire::CallId,
-    pub source_commit: arkret_wire::RealmCommitId,
-    pub roster_commit: Option<arkret_wire::RealmCommitId>,
+    pub source_commit: arkret_wire::StreamCommitId,
+    pub roster_commit: Option<arkret_wire::StreamCommitId>,
     pub generation: u64,
     pub from: arkret_models_collaboration::events_payloads::call::CallLifecycleState,
     pub expires_at: DateTime<Utc>,
@@ -608,8 +616,8 @@ pub struct OrdinaryRealmBootstrapCommitUnit {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum OrdinaryRealmBootstrapCommitOutcome {
-    Committed(Vec<RealmCommit>),
-    Duplicate(Vec<RealmCommit>),
+    Committed(Vec<StreamCommit>),
+    Duplicate(Vec<StreamCommit>),
 }
 
 /// The caller-authored four-Event Direct Conversation founding unit with the
@@ -664,8 +672,8 @@ pub enum DirectConversationAdmissionCut {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DirectConversationFoundingCommitOutcome {
-    Committed([RealmCommit; 4]),
-    Duplicate([RealmCommit; 4]),
+    Committed([StreamCommit; 4]),
+    Duplicate([StreamCommit; 4]),
 }
 
 fn founding_unit_invalid(detail: impl std::fmt::Display) -> arkret_wire::WireError {
@@ -834,7 +842,7 @@ impl DirectConversationFoundingCommitUnit {
             || authority.generation != 0
             || authority.last_handoff_ref.is_some()
             || authority.authority_ref
-                != arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                != arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     first.event.event_id.clone(),
                 )
         {
@@ -876,7 +884,7 @@ impl DirectConversationFoundingCommitUnit {
     }
 
     #[must_use]
-    pub fn commits(&self) -> [RealmCommit; 4] {
+    pub fn commits(&self) -> [StreamCommit; 4] {
         self.transactions
             .each_ref()
             .map(|transaction| transaction.commit.clone())
@@ -916,7 +924,7 @@ impl PcrGenesisCommitUnit {
         let first = &self.transactions[0];
         let second = &self.transactions[1];
         let authority = &first.expected_authority;
-        let expected_stream = CommitStreamRef::Realm {
+        let expected_stream = StreamRef::Realm {
             realm_id: self.submission.pcr_realm_id.clone(),
         };
         if authority.realm_id != self.submission.pcr_realm_id
@@ -924,7 +932,7 @@ impl PcrGenesisCommitUnit {
             || authority.generation != 0
             || authority.last_handoff_ref.is_some()
             || authority.authority_ref
-                != arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                != arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     self.submission.genesis_unit.create().event_id.clone(),
                 )
             || second.expected_authority != *authority
@@ -1280,10 +1288,8 @@ impl AuthorityCommitTransaction {
         }
         self.event.validate_for_submit_structural()?;
         self.commit.validate_shape()?;
-        let expected_stream =
-            CommitStreamRef::from_scope(&self.event.scope_ref, Some(self.event.realm_id.clone()))?;
-        if self.expected_authority.realm_id != self.event.realm_id
-            || self.commit.realm_id != self.event.realm_id
+        let expected_stream = self.event.stream_ref()?;
+        if self.expected_authority.realm_id != self.event.require_realm_id()?
             || self.commit.event_ref != self.event.event_id
             || self.commit.stream_ref != expected_stream
             || self.commit.governance_generation != self.expected_authority.generation
@@ -1315,8 +1321,7 @@ impl AuthorityCommitTransaction {
         for welcome in &self.welcomes {
             let delivery = &welcome.delivery;
             delivery.validate_shape()?;
-            if delivery.realm_id != self.event.realm_id
-                || delivery.effective_scope != self.event.scope_ref
+            if delivery.effective_scope != self.event.scope_ref
                 || delivery.commit_event_ref != self.event.event_id
             {
                 return Err(arkret_wire::WireError::Protocol(
@@ -1434,10 +1439,10 @@ pub enum AuthorityCommitWriteOutcome {
 /// Outcome of the registered `accepted_device` authorization unit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AcceptedDeviceAuthorizationOutcome {
-    /// This call committed the Event, its RealmCommit and the device current.
-    Committed(arkret_wire::RealmCommit),
+    /// This call committed the Event, its StreamCommit and the device current.
+    Committed(arkret_wire::StreamCommit),
     /// The exact Event was already accepted; this is its stored Commit.
-    Duplicate(arkret_wire::RealmCommit),
+    Duplicate(arkret_wire::StreamCommit),
 }
 
 /// How a member Station holds one verified committed replica on a Realm
@@ -1468,7 +1473,7 @@ pub enum CommittedReplicaRole {
 /// source replica (`federation.md` §3, §4.1.1).
 ///
 /// The serving layer has already verified the producer proof, the source
-/// RealmCommit under `authority` and the Event/Commit binding. The store
+/// StreamCommit under `authority` and the Event/Commit binding. The store
 /// re-proves continuity, the anchor state and, for a successor, the
 /// hosted-member basis and visibility under its own locks.
 #[derive(Clone, Debug, PartialEq)]
@@ -1479,9 +1484,9 @@ pub struct CommittedReplica {
     /// The verified remote current authority the source Commit verified under.
     pub authority: CurrentRealmAuthority,
     /// Required for a verified older-tenure Full received under a newer cut.
-    pub historical_commit: Option<arkret_identity::VerifiedHistoricalRealmCommit>,
+    pub historical_commit: Option<arkret_identity::VerifiedHistoricalStreamCommit>,
     pub event: arkret_wire::Event,
-    pub commit: arkret_wire::RealmCommit,
+    pub commit: arkret_wire::StreamCommit,
     pub producer_signer_fact:
         Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
     /// The immutable Genesis selector carried by an authenticated
@@ -1496,7 +1501,7 @@ pub struct CommittedReplica {
     pub welcomes: Vec<VerifiedMlsWelcome>,
 }
 
-/// One verified RealmCommit whose Event the peer scan withheld, kept by a
+/// One verified StreamCommit whose Event the peer scan withheld, kept by a
 /// member Station as a continuity-only chain node (`federation.md` §4.1.1).
 /// It never enters the canonical Event store, a reducer, dedupe or digest.
 #[derive(Clone, Debug, PartialEq)]
@@ -1504,8 +1509,8 @@ pub struct CommittedChainNode {
     pub local_service_id: arkret_wire::DidCoreId,
     pub authority: CurrentRealmAuthority,
     /// The same proof is required for continuity-only older-tenure nodes.
-    pub historical_commit: Option<arkret_identity::VerifiedHistoricalRealmCommit>,
-    pub commit: arkret_wire::RealmCommit,
+    pub historical_commit: Option<arkret_identity::VerifiedHistoricalStreamCommit>,
+    pub commit: arkret_wire::StreamCommit,
 }
 
 /// Result of storing one committed replica.
@@ -1520,7 +1525,7 @@ pub enum CommittedReplicaOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplicaStreamAnchor {
     pub realm_id: arkret_wire::RealmId,
-    pub join_commit: arkret_wire::RealmCommit,
+    pub join_commit: arkret_wire::StreamCommit,
     pub member_account_id: arkret_wire::AccountId,
     /// The installed bootstrap snapshot head; `None` while pending anchor.
     pub anchored_head: Option<CommitStreamHead>,
@@ -1538,7 +1543,7 @@ pub struct ReplicaAnchorInstall {
     ),
     /// Exact current bootstrap reader join. A pending anchor requires its
     /// original opening; refresh may use another proved hosted current join.
-    pub join_commit_id: arkret_wire::RealmCommitId,
+    pub join_commit_id: arkret_wire::StreamCommitId,
     /// Generation authenticated by the signed bootstrap snapshot.
     pub governance_generation: u64,
     /// The snapshot's head on the Realm stream, at or after the join.
@@ -1563,7 +1568,7 @@ pub struct ReplicaBootstrapInstall {
 #[derive(Clone, Copy, Debug)]
 pub struct SignalScopeAuthorityQuery<'a> {
     pub scope: &'a arkret_wire::ScopeRef,
-    pub authority_commit_id: &'a RealmCommitId,
+    pub authority_commit_id: &'a StreamCommitId,
     pub sender: &'a arkret_wire::ActorId,
     pub signal_class: arkret_wire::SignalClass,
     pub sent_at: DateTime<Utc>,
@@ -1597,7 +1602,7 @@ pub struct CallCurrentCut {
     pub focus: Option<arkret_models_collaboration::events_payloads::call::CallFocus>,
     pub participants: Vec<(
         arkret_models_collaboration::events_payloads::call::CallParticipant,
-        arkret_wire::RealmCommit,
+        arkret_wire::StreamCommit,
     )>,
     pub roster_revision: Option<arkret_wire::CurrentRevision>,
     pub moderation_revision: Option<arkret_wire::CurrentRevision>,
@@ -1833,7 +1838,7 @@ impl AccountContentDeliveryInput {
         Self {
             realms: rows
                 .iter()
-                .map(|row| row.commit().realm_id.clone())
+                .filter_map(|row| row.commit().realm_id().cloned())
                 .collect(),
             committed_events: rows.to_vec(),
             ..Self::default()
@@ -1842,7 +1847,7 @@ impl AccountContentDeliveryInput {
 
     pub fn snapshot(snapshot: &arkret_wire::RealmStateSnapshot) -> Self {
         Self {
-            realms: vec![snapshot.realm_id.clone()],
+            realms: snapshot.realm_id.iter().cloned().collect(),
             snapshots: vec![snapshot.clone()],
             ..Self::default()
         }
@@ -1869,10 +1874,18 @@ impl AccountContentDeliveryInput {
                 }
             }
         }
+        for entry in frame.sidecar_windows.iter().flatten() {
+            entry
+                .validate()
+                .map_err(PersistenceError::wire_validation)?;
+            input
+                .committed_events
+                .extend(entry.committed_events.iter().cloned());
+        }
         if let Some(deliveries) = &frame.to_device {
             for delivery in &deliveries.deliveries {
                 if let arkret_models_collaboration::device_messages::RecipientDelivery::MlsWelcome { mls_welcome } = delivery {
-                    input.realms.push(mls_welcome.realm_id.clone());
+                    input.realms.extend(mls_welcome.effective_scope.realm_id().cloned());
                     input.future_materials.push(mls_welcome.clone());
                 }
             }
@@ -1883,7 +1896,7 @@ impl AccountContentDeliveryInput {
                     .validate_shape()
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
                 if let Some(content) = delta.ordinary_projection() {
-                    input.realms.push(content.realm_id.clone());
+                    input.realms.extend(content.scope_ref.realm_id().cloned());
                     input.notifications.push(delta.clone());
                 }
             }
@@ -1965,6 +1978,21 @@ pub struct NativeMessageReplyPreparation<'a> {
     pub strand: &'a arkret_wire::StrandId,
     pub input: &'a AccountContentDeliveryInput,
     pub deployment: arkret_models_collaboration::governance::agent_participation::ParticipationBits,
+}
+
+/// Admission material for one signed position in a private stream.
+/// The owner authorization and its signer fact are re-read under the write lock.
+pub struct PrivatePosition {
+    /// Holder station's validated targeted invitation for an answering leg.
+    pub invitation: Option<arkret_models_collaboration::call_invitation::CallInvitationEnvelope>,
+    pub mls_state: Option<MlsStateInstallation>,
+    pub welcomes: Vec<VerifiedMlsWelcome>,
+    pub recipient_queue_capacity: usize,
+    pub original: Option<crate::IdempotencyRecord>,
+    pub commit: arkret_wire::StreamCommit,
+    pub guard: SelfProducerCommitGuard,
+    pub fact:
+        Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
 }
 
 #[async_trait]
@@ -2164,7 +2192,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn account_device_signer_fact(
         &self,
         event: &Event,
-        commit: &RealmCommit,
+        commit: &StreamCommit,
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
     >;
@@ -2192,7 +2220,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn producer_signer_fact(
         &self,
         event: &Event,
-        commit: &RealmCommit,
+        commit: &StreamCommit,
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
     > {
@@ -2206,7 +2234,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &Event,
         carrier: &AppletControlCarrier,
         request_digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<Option<RealmCommit>> {
+    ) -> PersistenceResult<Option<StreamCommit>> {
         let _ = (event, carrier, request_digest);
         Err(PersistenceError::Conflict(
             "dependency_missing: private control replay unavailable".into(),
@@ -2473,13 +2501,13 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn queue_replicated_welcomes(
         &self,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         genesis_event_ref: Option<&EventId>,
         welcomes: &[VerifiedMlsWelcome],
         at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<CommittedReplicaOutcome>;
 
-    /// Store one verified withheld RealmCommit as a continuity-only chain node
+    /// Store one verified withheld StreamCommit as a continuity-only chain node
     /// that directly follows the anchored held head.
     async fn install_committed_chain_node(
         &self,
@@ -2494,10 +2522,10 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     async fn replica_anchor_for_stream(
         &self,
-        stream: &CommitStreamRef,
+        stream: &StreamRef,
     ) -> PersistenceResult<Option<ReplicaStreamAnchor>> {
         match stream {
-            CommitStreamRef::Realm { realm_id } => self.replica_stream_anchor(realm_id).await,
+            StreamRef::Realm { realm_id } => self.replica_stream_anchor(realm_id).await,
             _ => Ok(None),
         }
     }
@@ -2505,7 +2533,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// Check held coordinates and whether an own leave still requires replica installation.
     async fn can_confirm_own_membership_submission(
         &self,
-        _commit: &arkret_wire::RealmCommit,
+        _commit: &arkret_wire::StreamCommit,
         _actor: &arkret_wire::ActorId,
         _is_leave: bool,
     ) -> PersistenceResult<bool> {
@@ -2520,7 +2548,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn accepted_own_leave_bound_result(
         &self,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         account: &arkret_wire::AccountId,
         local_service: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<bool> {
@@ -2530,7 +2558,7 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     async fn replica_authorization_head(
         &self,
-        stream: &CommitStreamRef,
+        stream: &StreamRef,
     ) -> PersistenceResult<Option<CommitStreamHead>> {
         let _ = stream;
         Ok(None)
@@ -2540,19 +2568,19 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// verified bootstrap refresh. The original durable prefix stays intact.
     async fn replica_bootstrap_readers(
         &self,
-        stream: &CommitStreamRef,
+        stream: &StreamRef,
         local_service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<(arkret_wire::AccountId, arkret_wire::RealmCommit)>> {
+    ) -> PersistenceResult<Vec<(arkret_wire::AccountId, arkret_wire::StreamCommit)>> {
         let _ = (stream, local_service);
         Ok(Vec::new())
     }
 
-    async fn pending_replica_streams(&self) -> PersistenceResult<Vec<CommitStreamRef>> {
+    async fn pending_replica_streams(&self) -> PersistenceResult<Vec<StreamRef>> {
         Ok(self
             .pending_replica_stream_anchors()
             .await?
             .into_iter()
-            .map(|realm_id| CommitStreamRef::Realm { realm_id })
+            .map(|realm_id| StreamRef::Realm { realm_id })
             .collect())
     }
 
@@ -2573,8 +2601,8 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// full replica or a chain node.
     async fn held_stream_head_commit(
         &self,
-        stream_ref: &CommitStreamRef,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommit>>;
+        stream_ref: &StreamRef,
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>>;
 
     async fn current_authority(
         &self,
@@ -2601,7 +2629,7 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     /// Whether `member` is a current joined member of `realm_id` in this
     /// service's accepted state: the typed `member_state` current row, backed
-    /// by the Realm-stream RealmCommit that installed it, whether this service
+    /// by the Realm-stream StreamCommit that installed it, whether this service
     /// governs the Realm or holds its verified committed replica -- or, on a
     /// member Station, by the verified bootstrap snapshot its replica is
     /// anchored on.
@@ -2616,7 +2644,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// retained anchor alone never restores live authority after departure.
     async fn replica_stream_has_hosted_member(
         &self,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
         local_service_id: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<Option<bool>>;
 
@@ -2756,7 +2784,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     }
 
     /// CAS-retain a verified governing outcome against the queued original.
-    /// It is not chain continuity, disclosure, or an installed RealmCommit.
+    /// It is not chain continuity, disclosure, or an installed StreamCommit.
     async fn retain_forwarded_outcome(
         &self,
         event: &Event,
@@ -2859,7 +2887,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         submission: &arkret_models_collaboration::authority_commit::OrdinaryRealmBootstrapUnitSubmission,
         exact_request_body: &[u8],
-    ) -> PersistenceResult<Option<Vec<arkret_wire::RealmCommit>>>;
+    ) -> PersistenceResult<Option<Vec<arkret_wire::StreamCommit>>>;
 
     /// Install the entire registered ordinary Realm bootstrap in one DB
     /// transaction, including genesis authority, every Event/Commit and all
@@ -2976,7 +3004,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &arkret_wire::Event,
         digest: &arkret_wire::Hash,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
         let _ = (event, digest, governor);
         Err(PersistenceError::Conflict(
             "dependency_missing: creation replay unavailable".into(),
@@ -3000,7 +3028,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &arkret_wire::Event,
         digest: &arkret_wire::Hash,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
         let _ = (event, digest, governor);
         Err(PersistenceError::Conflict(
             "dependency_missing: recovery replay unavailable".into(),
@@ -3101,10 +3129,10 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     async fn stream_head(
         &self,
-        stream_ref: &CommitStreamRef,
+        stream_ref: &StreamRef,
     ) -> PersistenceResult<Option<CommitStreamHead>>;
 
-    /// Resolve the unique successful RealmCommit for one Event id.
+    /// Resolve the unique successful StreamCommit for one Event id.
     ///
     /// A missing row returns `None`; storage uniqueness guarantees that this
     /// method never chooses between two successful commits for the same Event.
@@ -3116,13 +3144,13 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn compensation_activation(
         &self,
         realm: &arkret_wire::RealmId,
-        join: &arkret_wire::RealmCommitId,
+        join: &arkret_wire::StreamCommitId,
     ) -> PersistenceResult<Option<MembershipCompensationActivation>>;
 
     async fn accepted_compensation(
         &self,
         unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommit>>;
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>>;
 
     async fn commit_compensation(
         &self,
@@ -3137,7 +3165,7 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     async fn committed_event_by_commit_id(
         &self,
-        commit_id: &arkret_wire::RealmCommitId,
+        commit_id: &arkret_wire::StreamCommitId,
     ) -> PersistenceResult<Option<CommittedEventRecord>>;
 
     async fn mimi_mapping_receipt(
@@ -3210,22 +3238,21 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm_id: &arkret_wire::RealmId,
     ) -> PersistenceResult<Option<crate::RealmStreamCut>>;
 
-    /// Freeze one controller-owned context's exact current for a signed attach draft.
-    async fn sidecar_context_prepare_current(
+    async fn commit_sidecar_control(
         &self,
-        _realm: &arkret_wire::RealmId,
-        _controller: &arkret_wire::AccountId,
-        _context: &arkret_models_collaboration::sidecar_operations::SidecarContextRef,
+        event: &Event,
+        position: &PrivatePosition,
+    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody>;
+
+    /// Persist both original private Events and the retry receipt together.
+    /// None means another create already owns the same controller/project pair.
+    async fn commit_sidecar_ensure(
+        &self,
+        request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureRequestBody,
+        positions: &[PrivatePosition; 2],
     ) -> PersistenceResult<
-        Option<(
-            arkret_wire::EventId,
-            Option<crate::AgentSidecarContextRecord>,
-        )>,
-    > {
-        Err(crate::PersistenceError::Internal(
-            "authoritative Sidecar context cut is unavailable".into(),
-        ))
-    }
+        Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
+    >;
 
     /// A Human PCR permits MLS claims only for its owner's exact personal group.
     /// None denotes an ordinary Realm whose own membership policy applies.
@@ -3245,7 +3272,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _sidecar_id: &arkret_wire::SidecarId,
         _controller: &arkret_wire::AccountId,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::agent_sidecar::SidecarParticipantAuthorityCut>,
+        Option<arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut>,
     > {
         Err(crate::PersistenceError::Internal(
             "durable Sidecar participant authority cut is unavailable".to_owned(),
@@ -3259,7 +3286,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _actors: &std::collections::BTreeSet<arkret_wire::ActorId>,
         _endpoints: &[(
             arkret_wire::AccountId,
-            arkret_wire::MlsWelcomeRecipientEndpoint,
+            arkret_wire::EndpointId,
             arkret_wire::EventId,
         )],
     ) -> PersistenceResult<bool> {
@@ -3274,8 +3301,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _controller: &arkret_wire::AccountId,
         _realm: Option<&arkret_wire::RealmId>,
         _device: &arkret_wire::DeviceId,
-    ) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::AgentSidecarView>>
-    {
+    ) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>> {
         Err(crate::PersistenceError::Internal(
             "Sidecar list cut is unavailable".into(),
         ))
@@ -3289,7 +3315,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _device: &arkret_wire::DeviceId,
     ) -> PersistenceResult<
         Option<(
-            arkret_models_collaboration::agent_sidecar::SidecarParticipantAuthorityCut,
+            arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
             Vec<arkret_wire::DidCoreId>,
             Option<arkret_wire::MlsGroupValue>,
             bool,
@@ -3430,7 +3456,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
-        membership_commit_id: &arkret_wire::RealmCommitId,
+        membership_commit_id: &arkret_wire::StreamCommitId,
     ) -> PersistenceResult<Option<RealmStateSnapshotMaterial>>;
 
     /// Prove the bootstrap floor of this exact current opening join from held
@@ -3440,7 +3466,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
-        membership_commit_id: &arkret_wire::RealmCommitId,
+        membership_commit_id: &arkret_wire::StreamCommitId,
     ) -> PersistenceResult<Option<u64>> {
         let _ = (realm_id, account, membership_commit_id);
         Ok(None)
@@ -3466,8 +3492,8 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
         issuer: &arkret_wire::DidCoreId,
-        stream: &arkret_wire::CommitStreamRef,
-        expected_membership: Option<&arkret_wire::RealmCommitId>,
+        stream: &arkret_wire::StreamRef,
+        expected_membership: Option<&arkret_wire::StreamCommitId>,
         sign: RealmStateSnapshotSigner<'_>,
     ) -> PersistenceResult<Option<RealmStateSnapshot>> {
         let _ = (realm_id, account, issuer, stream, expected_membership, sign);
@@ -3505,7 +3531,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn owner_sidecar_history_material(
         &self,
         _reader: &OwnerSidecarHistoryReader,
-        _stream: &arkret_wire::CommitStreamRef,
+        _stream: &arkret_wire::StreamRef,
         _issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<RealmStateSnapshotMaterial> {
         Err(crate::PersistenceError::Internal(
@@ -3666,7 +3692,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
         window_cursor: &str,
-        stream_ref: &CommitStreamRef,
+        stream_ref: &StreamRef,
         issuer: &arkret_wire::DidCoreId,
         now_ms: i64,
     ) -> PersistenceResult<
@@ -3675,8 +3701,8 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     /// Keyset page over one independent commit stream.
     ///
-    /// The only paging key is `realm_commits.stream_position` inside the
-    /// single `CommitStreamRef` named by the request: rows start at genesis
+    /// The only paging key is `stream_commits.stream_position` inside the
+    /// single `StreamRef` named by the request: rows start at genesis
     /// position 0 when `after_position` is `None` and otherwise at
     /// `after_position + 1`, run consecutively, and stop after `limit` rows.
     /// No opaque page token, no reverse direction, and no separate
@@ -3774,6 +3800,37 @@ pub trait AuthorityCommitStore: Send + Sync {
         ))
     }
 
+    async fn project_head_destination(
+        &self,
+        _realm: &arkret_wire::RealmId,
+        _actor: &arkret_wire::ActorId,
+    ) -> PersistenceResult<Option<arkret_wire::DidCoreId>> {
+        Ok(None)
+    }
+
+    async fn observe_project_heads(
+        &self,
+        _governor: &arkret_wire::DidCoreId,
+        _response: &arkret_models_collaboration::authority_commit::ProjectHeadFreshness,
+        _deadline: std::time::Instant,
+    ) -> PersistenceResult<()> {
+        Err(PersistenceError::Conflict(
+            "temporarily_unavailable: project heads cannot be stored".into(),
+        ))
+    }
+
+    /// One position or a restricted item per ordinary project at a single cut.
+    async fn project_heads(
+        &self,
+        _realms: &[arkret_wire::RealmId],
+        _peer: &arkret_wire::DidCoreId,
+        _issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<Vec<Option<(u64, arkret_wire::CommitStreamHead)>>> {
+        Err(PersistenceError::Conflict(
+            "temporarily_unavailable: project heads are unavailable".into(),
+        ))
+    }
+
     /// A live account delivery initiated by the authenticated owning Station.
     async fn scan_for_remote_owned_agent(
         &self,
@@ -3804,7 +3861,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<PeerStreamScan>;
 
-    /// The committed Event `event_id` with its RealmCommit when `peer` may
+    /// The committed Event `event_id` with its StreamCommit when `peer` may
     /// read it at one governing read cut of `issuer`: its Realm-stream
     /// position lies in one of the peer's replication intervals and the peer
     /// may hold its complete canonical bytes -- the rule a peer stream scan

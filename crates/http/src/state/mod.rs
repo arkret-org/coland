@@ -37,7 +37,7 @@ pub(crate) mod foreign_direct_mls;
 mod member_identity;
 mod notification;
 mod replica_anchor;
-pub(crate) use replica_anchor::ensure_historical_method_key;
+pub(crate) use replica_anchor::{activate_project_views, ensure_historical_method_key};
 mod service_route_fetcher;
 #[doc(hidden)]
 pub use account_authority_device_pairing::AccountAuthorityDevicePairingPort;

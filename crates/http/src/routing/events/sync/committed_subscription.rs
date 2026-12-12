@@ -5,7 +5,7 @@ use arkret_models_collaboration::sync_frames::committed_event_subscribe::{
     CommittedEventSubscribeFramePayload as Payload,
 };
 use arkret_wire::{
-    CommitStreamHead, CommitStreamRef, RealmStreamView, StreamScanDirection, StreamScanRequestBody,
+    CommitStreamHead, RealmStreamView, StreamRef, StreamScanDirection, StreamScanRequestBody,
 };
 use coland_http::error::AppError;
 
@@ -18,7 +18,7 @@ const WAIT: Duration = Duration::from_secs(30);
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StreamProgress {
-    stream_ref: CommitStreamRef,
+    stream_ref: StreamRef,
     head: CommitStreamHead,
     readable_floor: Option<arkret_wire::ReadableFloor>,
     history_digest: String,
@@ -43,7 +43,7 @@ impl std::ops::DerefMut for AuthorizedStream {
 
 #[derive(Clone, Debug)]
 pub(super) struct Selection {
-    realms: Vec<String>,
+    streams: Vec<StreamRef>,
     actors: BTreeSet<String>,
     after: Option<String>,
     catchup: bool,
@@ -63,7 +63,7 @@ fn render(res: &mut Response, error: AppError) {
 }
 
 fn selection(query: &str) -> Result<Selection, AppError> {
-    let mut realms = Vec::new();
+    let mut streams = Vec::new();
     let mut actors = Vec::new();
     let mut single = BTreeMap::new();
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
@@ -71,9 +71,16 @@ fn selection(query: &str) -> Result<Selection, AppError> {
         let name = super::subscribe::decode_account_query_component(name).map_err(invalid)?;
         let value = super::subscribe::decode_account_query_component(value).map_err(invalid)?;
         match name.as_str() {
-            "realm_ids" => {
-                arkret_wire::RealmId::new(&value).map_err(|error| invalid(error.to_string()))?;
-                realms.push(value);
+            "stream_refs" => {
+                let stream: StreamRef = serde_json::from_str(&value)
+                    .map_err(|_| invalid("invalid stream reference"))?;
+                if arkret_canonical::canonical_json_bytes(&stream)
+                    .map_err(|_| invalid("invalid stream reference"))?
+                    != value.as_bytes()
+                {
+                    return Err(invalid("stream reference requires canonical JSON"));
+                }
+                streams.push(stream);
             }
             "actor_ids" => actors.push(value),
             "after" | "catchup" if !single.contains_key(&name) => {
@@ -86,14 +93,16 @@ fn selection(query: &str) -> Result<Selection, AppError> {
             }
         }
     }
-    if realms.len() > 256 || realms.iter().collect::<BTreeSet<_>>().len() != realms.len() {
-        return Err(invalid("realm_ids must be unique and at most 256 entries"));
+    if streams.len() > 64 || streams.iter().collect::<BTreeSet<_>>().len() != streams.len() {
+        return Err(invalid(
+            "stream_refs must be unique and contain at most 64 entries",
+        ));
     }
     let actors = super::events_query::canonical_actor_selectors(&actors)?;
-    if realms.is_empty() && actors.is_empty() {
-        return Err(invalid("a Realm or Actor selector is required"));
+    if streams.is_empty() && actors.is_empty() {
+        return Err(invalid("a stream or Actor selector is required"));
     }
-    realms.sort();
+    streams.sort();
     let catchup = match single.remove("catchup").as_deref() {
         None | Some("false") => false,
         Some("true") => true,
@@ -104,10 +113,57 @@ fn selection(query: &str) -> Result<Selection, AppError> {
         return Err(invalid("catchup requires after"));
     }
     Ok(Selection {
-        realms,
+        streams,
         actors,
         after,
         catchup,
+    })
+}
+
+pub(super) async fn private_stream(
+    state: &AppState,
+    session: &SessionIdentityState,
+    account: &arkret_wire::AccountId,
+    stream: &StreamRef,
+) -> Result<RealmStreamView, AppError> {
+    let Some((reader, pcr)) =
+        crate::routing::events::pcr_history::private_reader(state, session, account).await?
+    else {
+        return Err(denied());
+    };
+    let heads = state
+        .authority_commits()
+        .owner_sidecar_visible_heads(&reader, &pcr, &state.service_core_id(), &[])
+        .await
+        .map_err(|_| denied())?;
+    let head = heads
+        .iter()
+        .find(|h| &h.stream_ref == stream)
+        .ok_or_else(denied)?;
+    let request = StreamScanRequestBody {
+        stream_ref: stream.clone(),
+        direction: StreamScanDirection::Before(None),
+        limit: 1,
+    };
+    let Ok(coland_storage::AccountStreamScan::Page(page)) = state
+        .authority()
+        .scan_stream_for_account(account, request)
+        .await
+    else {
+        return Err(denied());
+    };
+    if page
+        .committed_events
+        .first()
+        .is_none_or(|r| r.commit().commit_id != head.commit_id)
+    {
+        return Err(unavailable("private head changed"));
+    }
+    Ok(RealmStreamView {
+        stream_ref: stream.clone(),
+        head_commit_ref: head.commit_id.clone(),
+        next_position: head.stream_position.checked_add(1).ok_or_else(denied)?,
+        readable_floor: page.readable_floor,
     })
 }
 
@@ -122,24 +178,35 @@ async fn streams(
     let actor =
         crate::routing::identity::session_actor::validated_session_actor(state, session).await?;
     let account = actor.as_account_id().ok_or_else(denied)?;
-    let mut realms = selected.realms.clone();
-    if realms.is_empty() {
+    let mut targets = selected.streams.clone();
+    if targets.is_empty() {
         super::events_query::authorize_actor_only_selectors(state, Some(session), &selected.actors)
             .await?;
-        // An actor selector never grants the holder access to someone else's
-        // private stream. Enumerate only the holder's currently readable Realms.
-        realms = state
+        targets = state
             .authority_commits()
             .signal_recipient_realms(&actor)
             .await
             .map_err(|error| unavailable(error.to_string()))?
             .into_iter()
-            .map(|realm| realm.to_string())
+            .map(|realm_id| StreamRef::Realm { realm_id })
             .collect();
     }
     let mut result = Vec::new();
-    for realm in realms {
-        let realm = arkret_wire::RealmId::new(realm).map_err(|error| invalid(error.to_string()))?;
+    for stream in targets {
+        let StreamRef::Realm { realm_id: realm } = &stream else {
+            let row = private_stream(state, session, account, &stream).await?;
+            let history_digest = row
+                .readable_floor
+                .as_ref()
+                .ok_or_else(denied)?
+                .floor_commit_id
+                .to_string();
+            result.push(AuthorizedStream {
+                row,
+                history_digest,
+            });
+            continue;
+        };
         let cut = state
             .authority_commits()
             .realm_stream_subscription_cut(&realm, account, &state.service_core_id())
@@ -150,10 +217,14 @@ async fn streams(
                 let history_digest = cut
                     .history_digest
                     .ok_or_else(|| unavailable("history policy binding is missing"))?;
-                result.extend(rows.into_iter().map(|row| AuthorizedStream {
-                    row,
-                    history_digest: history_digest.clone(),
-                }));
+                result.extend(
+                    rows.into_iter()
+                        .filter(|r| r.stream_ref == stream)
+                        .map(|row| AuthorizedStream {
+                            row,
+                            history_digest: history_digest.clone(),
+                        }),
+                );
             }
             coland_storage::AccountRealmStreamList::NotVisible => return Err(denied()),
             coland_storage::AccountRealmStreamList::Unproved(reason) => {
@@ -239,7 +310,7 @@ async fn cursor(
 fn control(kind: Kind, cursor: Option<String>) -> Frame {
     Frame {
         kind,
-        realm_id: None,
+        stream_ref: None,
         cursor,
         payload: None,
         reconnect_after_ms: None,
@@ -250,7 +321,7 @@ fn drain_control(progress: &[StreamProgress], cursor: &str, reconnect_after_ms: 
     if let Some(first) = progress.first() {
         Frame {
             kind: Kind::Dropped,
-            realm_id: Some(first.stream_ref.realm_id().clone()),
+            stream_ref: Some(first.stream_ref.clone()),
             cursor: Some(cursor.to_owned()),
             payload: None,
             reconnect_after_ms: Some(reconnect_after_ms),
@@ -258,7 +329,7 @@ fn drain_control(progress: &[StreamProgress], cursor: &str, reconnect_after_ms: 
     } else {
         Frame {
             kind: Kind::ResyncRequired,
-            realm_id: None,
+            stream_ref: None,
             cursor: None,
             payload: None,
             reconnect_after_ms: Some(reconnect_after_ms),
@@ -298,15 +369,10 @@ pub(super) async fn websocket_response(
         render(res, invalid(error.to_string()));
         return;
     }
-    let mut realms = parameters
-        .realm_ids
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| r.to_string())
-        .collect::<Vec<_>>();
-    realms.sort();
+    let mut streams = parameters.stream_refs.unwrap_or_default();
+    streams.sort();
     let selected = Selection {
-        realms,
+        streams,
         actors: parameters
             .actor_ids
             .unwrap_or_default()
@@ -348,7 +414,7 @@ async fn response(
         }
     };
     let digest =
-        super::events_query::events_subscribe_filter_digest(&selected.realms, &selected.actors);
+        super::events_query::events_subscribe_filter_digest(&selected.streams, &selected.actors);
     let mut progress = if let Some(token) = selected.after.as_deref() {
         match super::cursor::parse_committed_stream_cursor(&state, &session, &digest, token)
             .await
@@ -389,6 +455,9 @@ async fn response(
     };
     let mut drain = state.subscribe_connection_drain();
     let body = async_stream::stream! {
+        let _views=crate::state::activate_project_views(&state,&session,selected.streams.iter().filter_map(|stream| match stream{
+            StreamRef::Realm{realm_id}=>Some(realm_id.clone()),_=>None
+        }));
         let mut token = initial_cursor;
         let mut current_rows = rows;
         let mut bytes = 0usize;
@@ -409,7 +478,7 @@ async fn response(
             let mut more = false;
             for index in 0..progress.len() {
                 if progress[index].head.stream_position + 1 >= current_rows[index].next_position { continue; }
-                let request = StreamScanRequestBody { realm_id:progress[index].stream_ref.realm_id().clone(),
+                let request = StreamScanRequestBody {
                     stream_ref:progress[index].stream_ref.clone(),direction:StreamScanDirection::After(Some(progress[index].head.stream_position)),limit:PAGE_ITEMS };
                 let page = match state.authority().scan_stream_for_account(account,request.clone()).await {
                     Ok(coland_storage::AccountStreamScan::Page(page)) if page.validate_for_request(&request).is_ok()
@@ -446,7 +515,7 @@ async fn response(
                     let next_token = match cursor(&state,&session,&digest,&next).await {
                         Ok(token) => token, Err(_) => {
                             yield Ok(super::events_query::ndjson_line(&Frame { kind:Kind::Dropped,
-                                realm_id:Some(progress[index].stream_ref.realm_id().clone()),cursor:Some(token.clone()),payload:None,
+                                stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(token.clone()),payload:None,
                                 reconnect_after_ms:Some(1) }));
                             failed=true; break;
                         }
@@ -455,14 +524,14 @@ async fn response(
                         arkret_wire::CommittedEventView::Full(full) => selected.actors.contains(&full.event.actor_id.to_string()),
                         _ => false,
                     };
-                    let frame = if visible { Frame { kind:Kind::CommittedEvent,realm_id:Some(commit.realm_id.clone()),cursor:Some(next_token.clone()),payload:Some(Payload::CommittedEvent(Box::new(row))),reconnect_after_ms:None } }
+                    let frame = if visible { Frame { kind:Kind::CommittedEvent,stream_ref:Some(commit.stream_ref.clone()),cursor:Some(next_token.clone()),payload:Some(Payload::CommittedEvent(Box::new(row))),reconnect_after_ms:None } }
                         else { control(Kind::Checkpoint,Some(next_token.clone())) };
                     let line = super::events_query::ndjson_line(&frame);
                     if bytes + line.len() > RESPONSE_BYTES {
                         // The last delivered cursor remains authoritative; no
                         // undelivered row is covered by this rollover.
                         yield Ok(super::events_query::ndjson_line(&Frame { kind:Kind::Dropped,
-                            realm_id:Some(progress[index].stream_ref.realm_id().clone()),cursor:Some(token.clone()),payload:None,
+                            stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(token.clone()),payload:None,
                             reconnect_after_ms:Some(1) }));
                         failed=true; break;
                     }
@@ -540,7 +609,7 @@ async fn response(
                 }
                 result = rx.recv() => match result {
                     Ok(notification) if !matches!(notification.kind,crate::state::EventNotificationKind::Signal { .. }) => {
-                        if !selected.realms.is_empty() && !selected.realms.contains(&notification.realm_id) { continue; }
+                        if !selected.streams.is_empty() && selected.streams.iter().all(|s|s.realm_id().is_some_and(|id|id.as_str()!=notification.realm_id)){continue;}
                         if !super::subscribe::stream_session_current(&state,&session,grant.as_deref()).await {
                             yield Ok(super::events_query::ndjson_line(&control(Kind::Unauthorized,None))); break;
                         }
@@ -647,7 +716,19 @@ mod tests {
     #[tokio::test]
     async fn accepted_stream_baseline_then_tail_returns_formal_commits_and_bound_cursors() {
         let (state, session, mut realm) = fixture_task().await.unwrap();
-        let selected = selection(&format!("realm_ids={}", realm.head.event.realm_id)).unwrap();
+        let selected = selection(
+            &url::form_urlencoded::Serializer::new(String::new())
+                .append_pair(
+                    "stream_refs",
+                    std::str::from_utf8(
+                        &arkret_canonical::canonical_json_bytes(&realm.head.commit.stream_ref)
+                            .unwrap(),
+                    )
+                    .unwrap(),
+                )
+                .finish(),
+        )
+        .unwrap();
         let mut baseline = Response::new();
         Box::pin(response(
             state.clone(),
@@ -705,7 +786,7 @@ mod tests {
         assert!(body.next().await.is_none());
 
         let digest = super::super::events_query::events_subscribe_filter_digest(
-            &selected.realms,
+            &selected.streams,
             &selected.actors,
         );
         let mut other_device = session.clone();
@@ -737,7 +818,19 @@ mod tests {
     #[tokio::test]
     async fn realm_refresh_wakeup_reads_the_actual_durable_commit() {
         let (state, session, mut realm) = fixture_task().await.unwrap();
-        let selected = selection(&format!("realm_ids={}", realm.head.event.realm_id)).unwrap();
+        let selected = selection(
+            &url::form_urlencoded::Serializer::new(String::new())
+                .append_pair(
+                    "stream_refs",
+                    std::str::from_utf8(
+                        &arkret_canonical::canonical_json_bytes(&realm.head.commit.stream_ref)
+                            .unwrap(),
+                    )
+                    .unwrap(),
+                )
+                .finish(),
+        )
+        .unwrap();
         let mut result = Response::new();
         Box::pin(response(
             state.clone(),
@@ -761,7 +854,11 @@ mod tests {
             "join",
         ))
         .await;
-        assert!(state.publish_realm_refresh_hint(realm.head.event.realm_id.to_string()));
+        assert!(
+            state.publish_realm_refresh_hint(
+                realm.head.event.require_realm_id().unwrap().to_string()
+            )
+        );
         // A refresh may publish the old checkpoint first; the durable Commit
         // follows from the next authorization-checked stream read.
         let first = next(&mut body).await;
@@ -780,7 +877,19 @@ mod tests {
     #[tokio::test]
     async fn realm_refresh_wakeup_rechecks_the_revoked_session_before_reading() {
         let (state, session, realm) = fixture_task().await.unwrap();
-        let selected = selection(&format!("realm_ids={}", realm.head.event.realm_id)).unwrap();
+        let selected = selection(
+            &url::form_urlencoded::Serializer::new(String::new())
+                .append_pair(
+                    "stream_refs",
+                    std::str::from_utf8(
+                        &arkret_canonical::canonical_json_bytes(&realm.head.commit.stream_ref)
+                            .unwrap(),
+                    )
+                    .unwrap(),
+                )
+                .finish(),
+        )
+        .unwrap();
         let mut result = Response::new();
         Box::pin(response(
             state.clone(),
@@ -800,7 +909,11 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert!(state.publish_realm_refresh_hint(realm.head.event.realm_id.to_string()));
+        assert!(
+            state.publish_realm_refresh_hint(
+                realm.head.event.require_realm_id().unwrap().to_string()
+            )
+        );
         let denied = next(&mut body).await;
         assert_eq!(denied.kind, Kind::Unauthorized);
         assert!(denied.cursor.is_none());
@@ -818,7 +931,19 @@ mod tests {
             .create_session(session.clone())
             .await
             .unwrap();
-        let selected = selection(&format!("realm_ids={}", realm.head.event.realm_id)).unwrap();
+        let selected = selection(
+            &url::form_urlencoded::Serializer::new(String::new())
+                .append_pair(
+                    "stream_refs",
+                    std::str::from_utf8(
+                        &arkret_canonical::canonical_json_bytes(&realm.head.commit.stream_ref)
+                            .unwrap(),
+                    )
+                    .unwrap(),
+                )
+                .finish(),
+        )
+        .unwrap();
         let mut result = Response::new();
         response(state, session, None, selected, &mut result).await;
         assert!(
@@ -854,12 +979,12 @@ mod tests {
             arkret_wire::RealmId::new("ak:realm:ATdMSXE70ijF1u9M9PvT4WFuWRgKpqVf-tiHDAD-_stf")
                 .unwrap();
         let row = RealmStreamView {
-            stream_ref: CommitStreamRef::Realm { realm_id: realm },
-            head_commit_ref: arkret_wire::RealmCommitId::from_digest([1; 32]),
+            stream_ref: StreamRef::Realm { realm_id: realm },
+            head_commit_ref: arkret_wire::StreamCommitId::from_digest([1; 32]),
             next_position: 5,
             readable_floor: Some(arkret_wire::ReadableFloor {
                 oldest_position: 0,
-                floor_commit_id: arkret_wire::RealmCommitId::from_digest([2; 32]),
+                floor_commit_id: arkret_wire::StreamCommitId::from_digest([2; 32]),
                 floor_reason: arkret_wire::ReadableFloorReason::StreamStart,
             }),
         };
@@ -871,7 +996,7 @@ mod tests {
         validate_progress(&progress, std::slice::from_ref(&row)).unwrap();
         let mut later = row.clone();
         later.next_position = 6;
-        later.head_commit_ref = arkret_wire::RealmCommitId::from_digest([3; 32]);
+        later.head_commit_ref = arkret_wire::StreamCommitId::from_digest([3; 32]);
         validate_progress(&progress, &[later]).unwrap();
         let mut changed_policy = row.clone();
         changed_policy.history_digest = "policy-cut-b".to_owned();
@@ -880,7 +1005,7 @@ mod tests {
         changed.readable_floor.as_mut().unwrap().oldest_position = 1;
         assert!(validate_progress(&progress, &[changed]).is_err());
         let mut fork = row;
-        fork.head_commit_ref = arkret_wire::RealmCommitId::from_digest([4; 32]);
+        fork.head_commit_ref = arkret_wire::StreamCommitId::from_digest([4; 32]);
         assert!(validate_progress(&progress, &[fork]).is_err());
         assert!(validate_progress(&progress, &[]).is_err());
     }

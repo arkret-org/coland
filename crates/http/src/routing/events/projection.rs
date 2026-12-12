@@ -1,7 +1,7 @@
 //! Projection writers + read-side helpers.
 //!
 //! This module owns read-side helpers, projection event views, and local
-//! reducer context helpers. Accepted Event/RealmCommit effects are installed
+//! reducer context helpers. Accepted Event/StreamCommit effects are installed
 //! through the authority transaction and durable hydration paths.
 //!
 //! Event-query and account-subscribe handlers consume committed projection

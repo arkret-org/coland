@@ -43,7 +43,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         &scope,
         &ActorId::account(actor.clone()),
         &ActorId::account(actor.clone()),
-        MlsWelcomeRecipientEndpoint::AgentRuntime {
+        EndpointId::AgentRuntime {
             verification_method: method.clone(),
         },
         &authorization,

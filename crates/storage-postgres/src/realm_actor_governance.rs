@@ -1,6 +1,6 @@
 //! Account Device governance commands on the private Realm control stream.
 use arkret_models_integration::*;
-use arkret_wire::{ActorId, CommittedEventRef, Event, EventKind, RealmCommit, ScopeRef};
+use arkret_wire::{ActorId, CommittedEventRef, Event, EventKind, ScopeRef, StreamCommit};
 use coland_storage::{EventApprovalCommit, PersistenceError};
 use serde_json::{Value, json};
 
@@ -24,7 +24,7 @@ pub(crate) fn is_command(event: &Event) -> bool {
 pub(crate) fn commit<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a Event,
-    commit: &'a RealmCommit,
+    commit: &'a StreamCommit,
     prepared: Option<&'a EventApprovalCommit>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
 {
@@ -37,13 +37,16 @@ pub(crate) fn commit<'a>(
 async fn commit_inner(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     prepared: Option<&EventApprovalCommit>,
 ) -> Result<(), PgTransactionError> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.executed_by.is_some()
         || event.scope_ref
             != (ScopeRef::RealmControl {
-                realm_id: event.realm_id.clone(),
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(invalid(
@@ -59,7 +62,7 @@ async fn commit_inner(
     )?;
     if actor
         .as_realm_actor_id()
-        .is_none_or(|a| a.realm_id != event.realm_id)
+        .is_none_or(|a| a.realm_id != event_realm_id)
     {
         return Err(invalid("governance target belongs to another Realm"));
     }

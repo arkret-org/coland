@@ -47,7 +47,7 @@ enum RealmSelection {
     /// Default bounded visible set.
     Default,
     /// Exact caller-selected streams for this Realm.
-    Explicit(Vec<arkret_wire::CommitStreamRef>),
+    Explicit(Vec<arkret_wire::StreamRef>),
     /// `stream_refs` selects none of this Realm's streams: nothing is owed.
     NotSelected,
 }
@@ -58,7 +58,7 @@ fn realm_selection(filter: &AccountFilter, realm: &RealmId) -> RealmSelection {
     };
     let selected = stream_refs
         .iter()
-        .filter(|stream_ref| stream_ref.realm_id() == realm)
+        .filter(|stream_ref| stream_ref.realm_id() == Some(realm))
         .cloned()
         .collect::<Vec<_>>();
     if selected.is_empty() {
@@ -68,19 +68,66 @@ fn realm_selection(filter: &AccountFilter, realm: &RealmId) -> RealmSelection {
     }
 }
 
-pub(super) fn agent_sidecar_selection(body: &AccountSubscribeParameters) -> bool {
+pub(super) fn sidecar_selection(body: &AccountSubscribeParameters) -> bool {
     let Some(filter) = &body.filter else {
         return false;
     };
-    let Some(realms) = filter.realm_ids.as_deref() else {
-        return false;
+    filter
+        .stream_refs
+        .iter()
+        .flatten()
+        .any(|stream| matches!(stream, arkret_wire::StreamRef::Sidecar { .. }))
+}
+
+fn private_streams(filter: &AccountFilter) -> Vec<arkret_wire::StreamRef> {
+    filter
+        .stream_refs
+        .iter()
+        .flatten()
+        .filter(|stream| matches!(stream, arkret_wire::StreamRef::Sidecar { .. }))
+        .cloned()
+        .collect()
+}
+
+async fn private_continuation(
+    state: &AppState,
+    session: Option<&SessionIdentityState>,
+    account: &arkret_wire::AccountId,
+    filter: &AccountFilter,
+    after: &SyncCursor,
+) -> coland_services::ServiceResult<bool> {
+    let mut minimum = Vec::new();
+    for stream in private_streams(filter) {
+        let arkret_wire::StreamRef::Sidecar { sidecar_id } = &stream else {
+            continue;
+        };
+        if let Some(progress) = after.detail_positions.get(sidecar_id.as_str()) {
+            if progress.stream_heads.len() != 1 || progress.stream_heads[0].stream_ref != stream {
+                return Ok(false);
+            }
+            minimum.extend(progress.stream_heads.iter().cloned());
+        }
+    }
+    if minimum.is_empty() {
+        return Ok(true);
+    }
+    let Some(session) = session else {
+        return Ok(false);
     };
-    let Some(streams) = filter.stream_refs.as_deref() else {
-        return false;
+    let Some((reader, pcr)) =
+        crate::routing::events::pcr_history::private_reader(state, session, account)
+            .await
+            .map_err(|_| {
+                coland_services::ServiceError::SchemaViolation("private reader unavailable".into())
+            })?
+    else {
+        return Ok(false);
     };
-    streams.iter().any(|stream| {
-        matches!(stream, arkret_wire::CommitStreamRef::Sidecar { realm_id, .. } if realms.contains(realm_id))
-    })
+    state
+        .authority_commits()
+        .owner_sidecar_visible_heads(&reader, &pcr, &state.service_core_id(), &minimum)
+        .await?;
+    Ok(true)
 }
 
 /// Only bindings still selected by this request owe minimum-head coverage.
@@ -101,25 +148,6 @@ pub(super) async fn continuation_heads_covered(
         let selection = realm_selection(filter, realm);
         let (heads, _) = selected_visible_heads(&progress.stream_heads, realm, &selection);
         if heads.is_empty() {
-            continue;
-        }
-        if heads
-            .iter()
-            .all(|h| matches!(h.stream_ref, arkret_wire::CommitStreamRef::Sidecar { .. }))
-            && let Some(session) = session
-            && let Some(reader) =
-                crate::routing::events::pcr_history::owner_reader(state, session, account, realm)
-                    .await
-                    .map_err(|_| {
-                        coland_services::ServiceError::SchemaViolation(
-                            "native history reader is unavailable".into(),
-                        )
-                    })?
-        {
-            state
-                .authority_commits()
-                .owner_sidecar_visible_heads(&reader, realm, &state.service_core_id(), &heads)
-                .await?;
             continue;
         }
         if !state
@@ -148,7 +176,7 @@ pub(super) async fn continuation_recoverable(
     let mut lag = false;
     let mut covered = Vec::new();
     let mut disclosures = Vec::new();
-    let mut owner_prefixes = Vec::new();
+
     for realm in filter.realm_ids.iter().flatten() {
         let Some(progress) = after.detail_positions.get(realm.as_str()) else {
             continue;
@@ -156,22 +184,6 @@ pub(super) async fn continuation_recoverable(
         let selection = realm_selection(filter, realm);
         let (heads, _) = selected_visible_heads(&progress.stream_heads, realm, &selection);
         if heads.is_empty() {
-            continue;
-        }
-        if heads
-            .iter()
-            .all(|h| matches!(h.stream_ref, arkret_wire::CommitStreamRef::Sidecar { .. }))
-            && let Some(reader) =
-                crate::routing::events::pcr_history::owner_reader(state, session, account, realm)
-                    .await
-                    .map_err(|e| e.to_string())?
-        {
-            state
-                .authority_commits()
-                .owner_sidecar_visible_heads(&reader, realm, &state.service_core_id(), &heads)
-                .await
-                .map_err(|e| e.to_string())?;
-            owner_prefixes.push((realm, heads));
             continue;
         }
         let material = state
@@ -218,17 +230,12 @@ pub(super) async fn continuation_recoverable(
             return Err("an Account disclosure changed during continuation verification".into());
         }
     }
-    for (realm, heads) in owner_prefixes {
-        let reader =
-            crate::routing::events::pcr_history::owner_reader(state, session, account, realm)
-                .await
-                .map_err(|e| e.to_string())?
-                .ok_or("owner binding changed during continuation verification")?;
-        state
-            .authority_commits()
-            .owner_sidecar_visible_heads(&reader, realm, &state.service_core_id(), &heads)
+    if sidecar_selection(body)
+        && !private_continuation(state, Some(session), account, filter, after)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| error.to_string())?
+    {
+        return Err("private continuation lost its authorized prefix".into());
     }
     Ok(lag)
 }
@@ -257,7 +264,7 @@ fn selected_visible_heads(
     });
     let limited = matches!(selection, RealmSelection::Default) && heads.len() > 64;
     if limited {
-        let realm_ref = arkret_wire::CommitStreamRef::Realm {
+        let realm_ref = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let realm_head = heads
@@ -377,7 +384,7 @@ async fn freeze(
     realm: &RealmId,
     max_window_event_count: u32,
     delivered_heads: Vec<arkret_wire::CommitStreamHead>,
-    selected_stream_refs: Option<Vec<arkret_wire::CommitStreamRef>>,
+    selected_stream_refs: Option<Vec<arkret_wire::StreamRef>>,
 ) -> Result<Freeze, String> {
     // Reserve the Account-summary cut first (0441): the reservation keeps
     // it readable until the cursor that carries `retained_revision` is saved.
@@ -534,7 +541,7 @@ pub(super) async fn frame(
         return Ok(None);
     };
     let realms = filter.realm_ids.clone().unwrap_or_default();
-    if realms.is_empty() {
+    if realms.is_empty() && !sidecar_selection(body) {
         return Ok(None);
     }
     let Some(session) = session else {
@@ -552,6 +559,105 @@ pub(super) async fn frame(
     let report_unavailable = after.detail_turn || body.after.is_none();
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut positions = after.detail_positions.clone();
+    if let Some(account) = &account
+        && sidecar_selection(body)
+    {
+        use arkret_models_collaboration::sync_frames::account_subscribe::SidecarSyncEntry;
+        let Some((reader, pcr)) =
+            crate::routing::events::pcr_history::private_reader(state, session, account)
+                .await
+                .map_err(|_| Box::new(continuation_unavailable()))?
+        else {
+            return Ok(Some(control("unauthorized")));
+        };
+        let visible = state
+            .authority_commits()
+            .owner_sidecar_visible_heads(&reader, &pcr, &state.service_core_id(), &[])
+            .await
+            .map_err(|_| Box::new(continuation_unavailable()))?;
+        let mut selected = private_streams(filter);
+        if selected
+            .iter()
+            .any(|stream| !visible.iter().any(|h| h.stream_ref == *stream))
+        {
+            return Err(Box::new(arkret_wire::Problem::from_code(
+                "capability_denied",
+                "private selection is unavailable",
+            )));
+        }
+        selected.sort();
+        for stream in selected {
+            let arkret_wire::StreamRef::Sidecar { sidecar_id } = &stream else {
+                continue;
+            };
+            let key = sidecar_id.to_string();
+            let prior = positions.get(&key);
+            let heads = visible
+                .iter()
+                .filter(|h| h.stream_ref == stream)
+                .cloned()
+                .collect::<Vec<_>>();
+            if !needs_new_window(prior, 0, &heads, false, now_ms) {
+                continue;
+            }
+            let delivered = prior.map_or_else(Vec::new, |p| p.stream_heads.clone());
+            let Ok(Freeze::Window(mut detail, progress, Some(publication))) = freeze(
+                state,
+                Some(&reader),
+                account,
+                &pcr,
+                max_window_event_count,
+                delivered,
+                Some(vec![stream.clone()]),
+            )
+            .await
+            else {
+                return Err(Box::new(continuation_unavailable()));
+            };
+            let mut windows = detail.streams.take().unwrap_or_default();
+            if windows.len() != 1 || windows[0].stream_ref != stream {
+                return Err(Box::new(continuation_unavailable()));
+            }
+            let entry = SidecarSyncEntry {
+                window: windows.remove(0),
+                committed_events: detail.committed_events.take().unwrap_or_default(),
+                event_states: detail.event_states.take(),
+            };
+            positions.insert(key, progress);
+            let filter_value = sync_filter_value(body.filter.as_ref());
+            let cursor = cursor::sync_token_for_account_positions(
+                state,
+                Some(session),
+                filter_value.as_ref(),
+                after.positions.clone(),
+                after.account_positions.clone(),
+                after.to_device_position,
+                after.account_summary_position,
+                after.account_data_change_position,
+                after.global_baseline.clone(),
+                positions,
+                false,
+                after.detail_next_realm.clone(),
+                &after.input_authorities,
+            )
+            .await
+            .map_err(cursor::issuance_problem)?;
+            let mut frame = account_checkpoint_frame(Some(cursor));
+            frame.kind = AccountSubscribeFrameKind::Delta;
+            frame.sidecar_windows = Some(vec![entry]);
+            if frame.validate().is_err()
+                || arkret_canonical::canonical_json_bytes(&frame)
+                    .map_or(true, |bytes| bytes.len() > ACCOUNT_SYNC_MAX_FRAME_BYTES)
+            {
+                return Err(Box::new(continuation_unavailable()));
+            }
+            *owner_publication = Some(*publication);
+            return Ok(Some(frame));
+        }
+    }
+    if session.agent_session().is_some() {
+        return Ok(None);
+    }
     let mut entries = BTreeMap::new();
     let mut last_realm = None;
     let mut delivered_window = false;
@@ -560,35 +666,7 @@ pub(super) async fn frame(
         if selection == RealmSelection::NotSelected {
             continue;
         }
-        let mut owner = match &account {
-            Some(account)
-                if session.agent_session().is_some()
-                    && !is_realm_deleted(state, realm.as_str()).await =>
-            {
-                crate::routing::events::pcr_history::owner_reader(state, session, account, &realm)
-                    .await
-                    .map_err(|_| Box::new(continuation_unavailable()))?
-            }
-            _ => None,
-        };
-        // Agent Account subscriptions retain the ordinary membership/list behavior
-        // whenever the selected Realm is outside its controller's native PCR.
-        if session.agent_session().is_some() {
-            if owner.is_none()
-                || !matches!(&selection, RealmSelection::Explicit(targets) if targets.iter().any(|s| matches!(s, arkret_wire::CommitStreamRef::Sidecar { .. })))
-            {
-                continue;
-            }
-            if matches!(&selection, RealmSelection::Explicit(targets) if targets.iter().any(|s| !matches!(s, arkret_wire::CommitStreamRef::Sidecar { .. })))
-            {
-                return Err(Box::new(arkret_wire::Problem::from_code(
-                    "capability_denied",
-                    "the complete private stream selection is unavailable",
-                )));
-            }
-        }
         let joined = match account.as_ref() {
-            _ if owner.is_some() => false,
             Some(account) if !is_realm_deleted(state, realm.as_str()).await => {
                 match crate::routing::realm_state_snapshot::account_is_joined_member(
                     state,
@@ -613,24 +691,12 @@ pub(super) async fn frame(
             }
             _ => false,
         };
-        if !joined
-            && owner.is_none()
-            && let Some(account) = &account
-            && !is_realm_deleted(state, realm.as_str()).await
-        {
-            owner =
-                crate::routing::events::pcr_history::owner_reader(state, session, account, &realm)
-                    .await
-                    .map_err(|_| Box::new(continuation_unavailable()))?;
-        }
         let code = match (selection, account.as_ref()) {
             (RealmSelection::NotSelected, _) => continue,
             (RealmSelection::Default | RealmSelection::Explicit(_), None) => {
                 Some(RealmDetailErrorCode::NotFound)
             }
-            (RealmSelection::Default | RealmSelection::Explicit(_), Some(_))
-                if !joined && owner.is_none() =>
-            {
+            (RealmSelection::Default | RealmSelection::Explicit(_), Some(_)) if !joined => {
                 Some(RealmDetailErrorCode::NotFound)
             }
             (selection, Some(account)) => {
@@ -638,18 +704,11 @@ pub(super) async fn frame(
                 // newly visible Sidecar can establish position 0 without moving
                 // the Realm head; unfiltered frontier activity may disclose
                 // private stream existence through timing.
-                let heads = match &owner {
-                    Some(reader) => state
-                        .authority_commits()
-                        .owner_sidecar_visible_heads(reader, &realm, &state.service_core_id(), &[])
-                        .await
-                        .map(|heads| (!heads.is_empty()).then_some((0, heads))),
-                    None => state
-                        .authority_commits()
-                        .realm_state_snapshot_material_for_account(&realm, account)
-                        .await
-                        .map(|cut| cut.map(|m| (m.governance_generation, m.visible_stream_heads))),
-                };
+                let heads = state
+                    .authority_commits()
+                    .realm_state_snapshot_material_for_account(&realm, account)
+                    .await
+                    .map(|cut| cut.map(|m| (m.governance_generation, m.visible_stream_heads)));
                 let (generation, visible_heads) = match heads {
                     Ok(Some(cut)) => cut,
                     Ok(None) => {
@@ -699,17 +758,11 @@ pub(super) async fn frame(
                     delivered.map_or_else(Vec::new, |progress| progress.stream_heads.clone());
                 let selected_stream_refs = match selection {
                     RealmSelection::Explicit(refs) => Some(refs),
-                    _ if owner.is_some() => Some(
-                        selected_heads
-                            .iter()
-                            .map(|head| head.stream_ref.clone())
-                            .collect(),
-                    ),
                     _ => None,
                 };
                 match freeze(
                     state,
-                    owner.as_ref(),
+                    None,
                     account,
                     &realm,
                     max_window_event_count,
@@ -718,16 +771,7 @@ pub(super) async fn frame(
                 )
                 .await
                 {
-                    Ok(Freeze::Window(mut entry, mut progress, publication)) => {
-                        if session.agent_session().is_some() {
-                            entry.current = None;
-                            entry.baseline = None;
-                        }
-                        *owner_publication = publication.map(|value| *value);
-                        if owner.is_some() && streams_limited {
-                            entry.streams_limited = Some(true);
-                            progress.streams_limited = true;
-                        }
+                    Ok(Freeze::Window(entry, progress, _)) => {
                         positions.insert(realm.to_string(), progress);
                         entries.insert(realm.to_string(), *entry);
                         last_realm = Some(realm.to_string());
@@ -785,6 +829,8 @@ pub(super) async fn frame(
         }
     };
     let frame = AccountSubscribeFrame {
+        sidecar_windows: None,
+        sidecar_admissions: None,
         kind: AccountSubscribeFrameKind::Delta,
         cursor: Some(cursor),
         realms: Some(AccountSubscribeRealms { entries }),
@@ -833,11 +879,11 @@ mod tests {
 
     fn head(realm: &RealmId, position: u64, seed: u8) -> arkret_wire::CommitStreamHead {
         arkret_wire::CommitStreamHead {
-            stream_ref: arkret_wire::CommitStreamRef::Realm {
+            stream_ref: arkret_wire::StreamRef::Realm {
                 realm_id: realm.clone(),
             },
             stream_position: position,
-            commit_id: arkret_wire::RealmCommitId::from_digest([seed; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([seed; 32]),
         }
     }
 
@@ -862,7 +908,7 @@ mod tests {
         }));
         assert_eq!(
             realm_selection(&only_a, &a),
-            RealmSelection::Explicit(vec![arkret_wire::CommitStreamRef::Realm {
+            RealmSelection::Explicit(vec![arkret_wire::StreamRef::Realm {
                 realm_id: a.clone()
             }])
         );
@@ -871,28 +917,22 @@ mod tests {
             "realm_ids": [a],
             "stream_refs": [
                 {"kind": "realm", "realm_id": a},
-                {"kind": "sidecar", "realm_id": a, "sidecar_id": sidecar},
+                {"kind": "sidecar", "sidecar_id": sidecar},
             ],
         }));
-        assert!(agent_sidecar_selection(&AccountSubscribeParameters {
+        assert!(sidecar_selection(&AccountSubscribeParameters {
             filter: Some(with_sidecar.clone()),
             ..Default::default()
         }));
-        assert!(!agent_sidecar_selection(&AccountSubscribeParameters {
+        assert!(!sidecar_selection(&AccountSubscribeParameters {
             filter: Some(only_a.clone()),
             ..Default::default()
         }));
         assert_eq!(
             realm_selection(&with_sidecar, &a),
-            RealmSelection::Explicit(vec![
-                arkret_wire::CommitStreamRef::Realm {
-                    realm_id: a.clone()
-                },
-                arkret_wire::CommitStreamRef::Sidecar {
-                    realm_id: a.clone(),
-                    sidecar_id: sidecar
-                },
-            ])
+            RealmSelection::Explicit(vec![arkret_wire::StreamRef::Realm {
+                realm_id: a.clone()
+            },])
         );
     }
 
@@ -924,12 +964,11 @@ mod tests {
             [9; 32],
         ));
         let sidecar_head = arkret_wire::CommitStreamHead {
-            stream_ref: arkret_wire::CommitStreamRef::Sidecar {
-                realm_id: a.clone(),
+            stream_ref: arkret_wire::StreamRef::Sidecar {
                 sidecar_id: sidecar,
             },
             stream_position: 0,
-            commit_id: arkret_wire::RealmCommitId::from_digest([10; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([10; 32]),
         };
         // A first Sidecar event establishes a new visible stream without moving
         // the already delivered Realm head. The account-visible cut wakes it.

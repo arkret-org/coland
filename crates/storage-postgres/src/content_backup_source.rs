@@ -4,7 +4,7 @@
 use arkret_event_draft::EventContentEnvelopesExt as _;
 use arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact;
 use arkret_models_crypto::{ContentBackupSourceDraft, ContentEndpoint};
-use arkret_wire::{CurrentState, DidCoreId, DidUrl, Event, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{CurrentState, DidCoreId, DidUrl, EndpointId, Event};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{Jsonb, Text};
@@ -37,7 +37,9 @@ async fn replica_direct_source(
 ) -> PersistenceResult<Option<(NativeContentGroup, ContentEndpoint)>> {
     let Some(input) = crate::replica_direct_mls::input_in_connection(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         event.actual_signer(),
     )
     .await?
@@ -116,7 +118,7 @@ async fn replica_endpoint(
             .count()
             == 1
     });
-    let expected = MlsWelcomeRecipientEndpoint::Device {
+    let expected = EndpointId::Device {
         device_id: producer.device_id.clone(),
     };
     let endpoint = current
@@ -144,7 +146,10 @@ async fn replica_public_source(
     producer: &AccountDeviceHistoricalSignerFact,
     evidence: &coland_storage::ContentBackupSourcePublicEvidence,
 ) -> Result<(NativeContentGroup, ContentEndpoint), PgTransactionError> {
-    let authority = crate::authority_commit::locked_authority(conn, &event.realm_id).await?;
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let authority = crate::authority_commit::locked_authority(conn, &event_realm_id).await?;
     if authority.as_ref() != Some(&evidence.expected_authority)
         || &evidence.expected_authority.service_id != destination
     {
@@ -170,7 +175,11 @@ async fn replica_public_source(
     coland_storage::decide_mls_send_gate(Some(&group), &event.scope_ref, Some(&envelopes))
         .map_err(coland_storage::MlsSendGateRefusal::into_conflict)?;
     let request = &evidence.request;
-    if request.realm_id != event.realm_id
+    if *request
+        .effective_scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != event_realm_id
         || request.effective_scope != event.scope_ref
         || &request.caller_actor_id != event.actual_signer()
         || request.epoch != group.epoch
@@ -186,7 +195,6 @@ async fn replica_public_source(
         return Err(unavailable("public material selectors differ from the original cut").into());
     }
     let selector = crate::mls_group_state_material_read::MemberMlsTargetSelector {
-        realm_id: request.realm_id.clone(),
         effective_scope: request.effective_scope.clone(),
         mls_group_id: request.mls_group_id.clone(),
         group_state_event_id: Some(request.group_state_event_id.clone()),
@@ -216,7 +224,12 @@ async fn replica_public_source(
     let original =
         crate::content_dependencies::original_event(conn, &group.current_mls_commit_event_ref)
             .await?;
-    if original.scope_ref != event.scope_ref || original.realm_id != event.realm_id {
+    if original.scope_ref != event.scope_ref
+        || original
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
+    {
         return Err(unavailable("public material has no exact scope original").into());
     }
     let material = evidence
@@ -251,11 +264,14 @@ async fn replica_public_source(
     let declaration = &evidence.realm_declaration;
     declaration
         .verify_event_id_matches_content_with_digest_suite(
-            event.realm_id.digest_suite_code().digest_suite(),
+            event_realm_id.digest_suite_code().digest_suite(),
         )
         .map_err(PersistenceError::database)?;
-    if declaration.realm_id != event.realm_id
-        || arkret_wire::RealmId::from_event_id(&declaration.event_id) != event.realm_id
+    if declaration
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != event_realm_id
+        || arkret_wire::RealmId::from_event_id(&declaration.event_id) != event_realm_id
         || declaration.kind != arkret_wire::EventKind::RealmCreate
     {
         return Err(unavailable("has no verified original Realm strategy").into());
@@ -279,6 +295,9 @@ pub(crate) async fn prepare(
     verification_method: &DidUrl,
     public_evidence: Option<&coland_storage::ContentBackupSourcePublicEvidence>,
 ) -> PersistenceResult<ContentBackupSourceDraft> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event
         .event_content_envelopes()
         .map_err(PersistenceError::database)?
@@ -304,7 +323,7 @@ pub(crate) async fn prepare(
     }
     let mut conn = crate::pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async |conn| {
-        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
         crate::managed_forward_source::lock_source(conn, event).await?;
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
         let producer =

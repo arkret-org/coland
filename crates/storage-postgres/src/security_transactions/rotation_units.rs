@@ -434,7 +434,11 @@ pub(super) async fn commit_rotation_pointer_switch_in_connection(
         ));
     }
     let realm_id = pcr_realm(conn, &resource.account_id).await?;
-    if event.realm_id != realm_id {
+    if event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != realm_id
+    {
         return Err(rejected(
             ConflictCode::SchemaViolation,
             "prepared active-series Event targets another Realm than the Account PCR",
@@ -442,7 +446,7 @@ pub(super) async fn commit_rotation_pointer_switch_in_connection(
     }
     lock_pcr(conn, &realm_id, true).await?;
     let head = sql_query(
-        "SELECT commit_id FROM realm_commits WHERE realm_id=$1 \
+        "SELECT commit_id FROM stream_commits WHERE realm_id=$1 \
          AND stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text) \
          ORDER BY stream_position DESC LIMIT 1",
     )

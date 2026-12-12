@@ -72,7 +72,7 @@ pub(crate) async fn ensure_realm_scope_target(
         "event" => {
             present(
                 conn,
-                "SELECT EXISTS (SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+                "SELECT EXISTS (SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
                  WHERE c.realm_id=$1 AND c.commit_json->>'event_ref'=$2 AND c.stream_position<$3 \
                    AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=c.realm_id \
                    AND e.state='committed' AND e.envelope->'scope_ref'->>'kind'='realm') AS present",
@@ -86,7 +86,7 @@ pub(crate) async fn ensure_realm_scope_target(
             present(
                 conn,
                 "SELECT EXISTS (SELECT 1 FROM message_revision_current_states m \
-                 JOIN realm_commits c ON c.commit_id=m.current_commit_id \
+                 JOIN stream_commits c ON c.commit_id=m.current_commit_id \
                  WHERE m.realm_id=$1 AND m.message_id=$2 AND c.stream_position<$3 \
                    AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
                    AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=m.realm_id) AS present",
@@ -99,7 +99,7 @@ pub(crate) async fn ensure_realm_scope_target(
         "strand" => {
             let strand = diesel::sql_query(
                 "SELECT s.value FROM strand_current_states s \
-                 JOIN realm_commits c ON c.commit_id=s.current_commit_id \
+                 JOIN stream_commits c ON c.commit_id=s.current_commit_id \
                  WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.stream_position<$3 \
                    AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position \
                    AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id \
@@ -130,10 +130,15 @@ pub(crate) async fn ensure_realm_scope_target(
 
 pub(crate) fn scoped_event_stream(
     event: &arkret_wire::Event,
-) -> PersistenceResult<arkret_wire::CommitStreamRef> {
+) -> PersistenceResult<arkret_wire::StreamRef> {
     match &event.scope_ref {
-        arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.realm_id => {
-            Ok(arkret_wire::CommitStreamRef::Realm {
+        arkret_wire::ScopeRef::Realm { realm_id }
+            if realm_id
+                == &event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)? =>
+        {
+            Ok(arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             })
         }
@@ -186,19 +191,13 @@ pub(crate) async fn scope_member_at_cut(
     actor: &arkret_wire::ActorId,
     lock_parent: bool,
 ) -> PersistenceResult<bool> {
-    if scope.realm_id_opt() != Some(realm) {
-        return Ok(false);
-    }
-    if let arkret_wire::ScopeRef::Sidecar {
-        realm_id,
-        sidecar_id,
-    } = scope
-    {
-        if realm_id != realm {
-            return Ok(false);
-        }
-        return crate::sidecar_access::participant_in_connection(conn, realm, sidecar_id, actor)
+    if let arkret_wire::ScopeRef::Sidecar { sidecar_id } = scope {
+        let source = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+        return crate::sidecar_access::participant_in_connection(conn, &source, sidecar_id, actor)
             .await;
+    }
+    if scope.realm_id() != Some(realm) {
+        return Ok(false);
     }
     let membership = if lock_parent {
         crate::member_state_admission::locked_membership(conn, realm, actor).await?

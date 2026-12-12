@@ -1,5 +1,5 @@
 //! Endpoint readiness consumes formal delivery/claim evidence at the read cut.
-use arkret_wire::{ActorId, EventId, MlsWelcomeDelivery, MlsWelcomeRecipientEndpoint, ScopeRef};
+use arkret_wire::{ActorId, EndpointId, EventId, MlsWelcomeDelivery, ScopeRef};
 use diesel::QueryableByName;
 use diesel::sql_types::{Binary, Jsonb, Text};
 use horme::{OptionalExtension, RunQueryDsl};
@@ -48,7 +48,6 @@ pub(crate) async fn tree_authorized_in_connection(
 ) -> coland_storage::PersistenceResult<bool> {
     use coland_storage::PersistenceError;
     let scope = ScopeRef::Sidecar {
-        realm_id: cut.realm_id.clone(),
         sidecar_id: cut.sidecar_id.clone(),
     };
     if current.effective_scope != scope {
@@ -67,7 +66,10 @@ pub(crate) async fn tree_authorized_in_connection(
         };
         if account != &cut.controller_account_id
             && (account.station_id != cut.controller_account_id.station_id
-                || !cut.desired_agent_ids.contains(&account.principal_id))
+                || !cut
+                    .desired_agents
+                    .iter()
+                    .any(|a| &a.agent_account_id == account))
         {
             return Ok(false);
         }
@@ -78,8 +80,7 @@ pub(crate) async fn tree_authorized_in_connection(
         };
         if !matches!(
             (&endpoint, account == &cut.controller_account_id),
-            (MlsWelcomeRecipientEndpoint::Device { .. }, true)
-                | (MlsWelcomeRecipientEndpoint::AgentRuntime { .. }, false)
+            (EndpointId::Device { .. }, true) | (EndpointId::AgentRuntime { .. }, false)
         ) {
             return Ok(false);
         }
@@ -93,13 +94,13 @@ pub(crate) async fn tree_authorized_in_connection(
 pub(crate) async fn endpoint_current_in_connection(
     conn: &mut crate::AsyncPgConnection,
     account: &arkret_wire::AccountId,
-    endpoint: &MlsWelcomeRecipientEndpoint,
+    endpoint: &EndpointId,
     authorization: &EventId,
 ) -> coland_storage::PersistenceResult<bool> {
     use coland_storage::PersistenceError;
     let actor = ActorId::account(account.clone());
     match endpoint.clone() {
-        MlsWelcomeRecipientEndpoint::Device { device_id } => {
+        EndpointId::Device { device_id } => {
             let Some(status) =
                 crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
                     conn,
@@ -122,7 +123,7 @@ pub(crate) async fn endpoint_current_in_connection(
                 return Ok(false);
             }
         }
-        MlsWelcomeRecipientEndpoint::AgentRuntime {
+        EndpointId::AgentRuntime {
             verification_method,
         } => {
             #[derive(QueryableByName)]
@@ -134,7 +135,7 @@ pub(crate) async fn endpoint_current_in_connection(
             }
             let keys = diesel::sql_query("SELECT k.value,k.agent_key_id FROM agent_key_current_states k \
                 JOIN agent_status_current_states s ON s.realm_id=k.realm_id AND s.agent_id=k.agent_id \
-                JOIN realm_commits c ON c.realm_id=k.realm_id AND c.commit_id=k.current_commit_id AND c.stream_position=k.current_stream_position \
+                JOIN stream_commits c ON c.realm_id=k.realm_id AND c.commit_id=k.current_commit_id AND c.stream_position=k.current_stream_position \
                 JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
                 WHERE k.agent_id=$1 AND s.actor_id=$2::jsonb AND s.value='\"active\"'::jsonb")
                 .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(actor.to_string())
@@ -176,7 +177,7 @@ pub(crate) async fn endpoint_current_in_connection(
                         payload: serde_json::Value,
                     }
                     let source = diesel::sql_query("SELECT e.envelope->'payload' AS payload FROM canonical_events e \
-                        JOIN realm_commits c ON c.event_pk=e.pk JOIN agent_status_current_states s ON s.realm_id=c.realm_id \
+                        JOIN stream_commits c ON c.event_pk=e.pk JOIN agent_status_current_states s ON s.realm_id=c.realm_id \
                         WHERE e.envelope->>'event_id'=$1 AND e.state='committed' AND e.kind=$3 \
                         AND e.envelope->'actor_id'=$2::jsonb AND s.actor_id=$2::jsonb")
                         .bind::<Text,_>(authorization.as_str()).bind::<Jsonb,_>(serde_json::to_value(&actor).map_err(PersistenceError::database)?)
@@ -199,7 +200,7 @@ async fn leaf_origin_in_connection(
     current: &arkret_wire::MlsGroupValue,
     leaf: &arkret_mls::MlsPublicEndpointLeaf,
     candidate: Option<&coland_storage::AuthorityCommitTransaction>,
-) -> coland_storage::PersistenceResult<Option<(MlsWelcomeRecipientEndpoint, EventId)>> {
+) -> coland_storage::PersistenceResult<Option<(EndpointId, EventId)>> {
     use coland_storage::PersistenceError;
     use diesel::sql_types::{BigInt, Jsonb};
     if let Some(candidate) = candidate {
@@ -250,7 +251,7 @@ async fn leaf_origin_in_connection(
                     &source.claim_issuer_resolution,
                 )
                 .is_ok()
-                    && a.effective_scope == current.effective_scope
+                    && a.intended_scope == current.effective_scope
                     && a.claim_id == welcome.delivery.keypackage_claim_ref
                     && a.mls_group_id
                         == current
@@ -283,7 +284,7 @@ async fn leaf_origin_in_connection(
     let origin = diesel::sql_query("SELECT a.claim_attestation, a.claim_issuer_resolution FROM mls_consumed_proposal_provenance p \
         JOIN mls_roster_add_claims a ON a.scope_key=p.scope_key AND a.commit_event_ref=p.commit_event_ref AND a.consumed_proposal_ordinal=p.consumed_proposal_ordinal \
         JOIN canonical_events e ON e.envelope->>'event_id'=p.commit_event_ref AND e.state='committed' \
-        JOIN realm_commits c ON c.event_pk=e.pk AND c.stream_position=p.commit_stream_position \
+        JOIN stream_commits c ON c.event_pk=e.pk AND c.stream_position=p.commit_stream_position \
         WHERE p.scope_key=$1 AND p.proposal_type=1 AND p.epoch<=$2 AND p.target_after_leaf_index=$3 \
         ORDER BY p.commit_stream_position DESC,p.consumed_proposal_ordinal DESC LIMIT 1")
         .bind::<Text,_>(&scope_key).bind::<BigInt,_>(i64::try_from(current.epoch).map_err(PersistenceError::database)?)
@@ -298,12 +299,12 @@ async fn leaf_origin_in_connection(
         };
         arkret::verify_keypackage_claim_attestation(&a, issuer, &resolution)
             .map_err(PersistenceError::database)?;
-        return Ok((a.effective_scope == current.effective_scope
+        return Ok((a.intended_scope == current.effective_scope
             && a.actor_id == leaf.actor_id
             && a.leaf_signature_key_base64url == leaf.signature_key)
             .then_some((a.endpoint, a.authorization_event_ref)));
     }
-    let genesis = diesel::sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+    let genesis = diesel::sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
         WHERE e.envelope->>'event_id'=$1 AND e.state='committed' AND e.kind='ak.mls.genesis' AND e.envelope->'scope_ref'=$2")
         .bind::<Text,_>(current.genesis_event_ref.as_str()).bind::<Jsonb,_>(serde_json::to_value(&current.effective_scope).map_err(PersistenceError::database)?)
         .get_result::<super::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -365,7 +366,6 @@ pub(crate) async fn controller_device_ready_in_connection(
         .map_err(PersistenceError::database)?;
     let actor = ActorId::account(cut.controller_account_id.clone());
     let scope = ScopeRef::Sidecar {
-        realm_id: cut.realm_id.clone(),
         sidecar_id: cut.sidecar_id.clone(),
     };
     if current.effective_scope != scope {
@@ -373,7 +373,7 @@ pub(crate) async fn controller_device_ready_in_connection(
     }
     let scope_key = crate::mls_group_current_states::scope_key(&scope)?;
     let group = diesel::sql_query("SELECT g.public_state,e.envelope,genesis.envelope AS genesis FROM mls_group_current_states g \
-        JOIN realm_commits c ON c.commit_id=g.current_commit_id AND c.realm_id=g.realm_id AND c.stream_position=g.current_stream_position \
+        JOIN stream_commits c ON c.commit_id=g.current_commit_id AND c.realm_id IS NULL AND c.stream_position=g.current_stream_position \
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
         JOIN canonical_events genesis ON genesis.envelope->>'event_id'=g.value->>'genesis_event_ref' AND genesis.state='committed' \
         WHERE g.scope_key=$1 AND (g.value->>'epoch')::bigint=$2")
@@ -444,7 +444,7 @@ pub(crate) async fn controller_device_ready_in_connection(
         &scope,
         &actor,
         &cut.controller_account_id,
-        &MlsWelcomeRecipientEndpoint::Device {
+        &EndpointId::Device {
             device_id: device.clone(),
         },
         &authorization.event_id,
@@ -463,7 +463,7 @@ pub(crate) async fn consumed_endpoint_in_connection(
     scope: &ScopeRef,
     actor: &ActorId,
     owner_account: &arkret_wire::AccountId,
-    endpoint: &MlsWelcomeRecipientEndpoint,
+    endpoint: &EndpointId,
     authorization_ref: &EventId,
     signature_key: &arkret_wire::Base64UrlString,
     current_epoch: u64,
@@ -507,14 +507,13 @@ pub(crate) async fn consumed_endpoint_in_connection(
     // Agent packages belong to their controller's local Account; device
     // packages belong to the recipient itself. Both keep the exact Station.
     if owner_account.station_id != account.station_id
-        || (matches!(endpoint, MlsWelcomeRecipientEndpoint::Device { .. })
-            && owner_account != account)
+        || (matches!(endpoint, EndpointId::Device { .. }) && owner_account != account)
     {
         return Ok(false);
     }
     let (device, method) = match endpoint {
-        MlsWelcomeRecipientEndpoint::Device { device_id } => (device_id.as_str(), ""),
-        MlsWelcomeRecipientEndpoint::AgentRuntime {
+        EndpointId::Device { device_id } => (device_id.as_str(), ""),
+        EndpointId::AgentRuntime {
             verification_method,
         } => ("", verification_method.as_str()),
     };
@@ -527,11 +526,11 @@ pub(crate) async fn consumed_endpoint_in_connection(
         JOIN mls_roster_add_claims a_claim ON a_claim.claim_id=w.claim_id \
             AND a_claim.scope_key=w.scope_key AND a_claim.commit_event_ref=w.commit_event_ref AND a_claim.claim_attestation->>'issuer_station_id'=w.recipient_station_id \
         JOIN canonical_events e ON e.envelope->>'event_id'=w.commit_event_ref AND e.state='committed' \
-        JOIN realm_commits c ON c.event_pk=e.pk \
+        JOIN stream_commits c ON c.event_pk=e.pk \
         JOIN mls_group_current_states g ON g.scope_key=w.scope_key \
         WHERE k.actor_id=$1 AND a.principal_id=$9 AND a.station_id=$3 AND w.scope_key=$2 AND w.recipient_station_id=$3 \
         AND p.state='consumed' AND p.consume_receipt IS NOT NULL \
-        AND b.welcome_digest=w.delivery_digest AND c.stream_ref=jsonb_build_object('kind','sidecar','realm_id',w.realm_id,'sidecar_id',$4) \
+        AND b.welcome_digest=w.delivery_digest AND c.stream_ref=jsonb_build_object('kind','sidecar','sidecar_id',$4) \
         AND c.stream_position<=g.current_stream_position \
         AND (($5<>'' AND k.device_id=$5 AND k.device_authorize_event_id=$7) \
           OR ($6<>'' AND k.endpoint_verification_method=$6 AND k.agent_key_authorize_event_id=$7)) \
@@ -575,7 +574,7 @@ pub(crate) async fn consumed_endpoint_in_connection(
                     recipient_device_id,
                     ..
                 },
-                MlsWelcomeRecipientEndpoint::Device { device_id },
+                EndpointId::Device { device_id },
             ) => recipient_account_id == account && recipient_device_id == device_id,
             (
                 RecipientMlsDurableSigner::Agent {
@@ -583,7 +582,7 @@ pub(crate) async fn consumed_endpoint_in_connection(
                     recipient_agent_verification_method,
                     agent_key_authorize_event_id,
                 },
-                MlsWelcomeRecipientEndpoint::AgentRuntime {
+                EndpointId::AgentRuntime {
                     verification_method,
                 },
             ) => {
@@ -606,7 +605,7 @@ pub(crate) async fn consumed_endpoint_in_connection(
             && evidence.consume_request_digest.as_deref() == Some(receipt.request_digest.as_str())
             && durable.keypackage_ref.as_str() == evidence.keypackage_ref
             && durable.recipient_id == account.station_id
-            && durable.realm_id == *scope.realm_id()
+            && durable.effective_scope == *scope
             && durable.mls_group_id == group
             && durable.mls_epoch <= current_epoch
             && signer_matches

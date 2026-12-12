@@ -99,7 +99,7 @@ pub(crate) async fn account_is_joined_member(
         .await
     {
         Ok(coland_storage::AccountRealmStreamList::Listed(streams)) => Ok(streams.iter().any(|row|
-            matches!(&row.stream_ref, arkret_wire::CommitStreamRef::Realm { realm_id: source } if source == &realm_id)
+            matches!(&row.stream_ref, arkret_wire::StreamRef::Realm { realm_id: source } if source == &realm_id)
         )),
         Ok(coland_storage::AccountRealmStreamList::NotVisible) => Ok(false),
         Ok(coland_storage::AccountRealmStreamList::Unproved(reason)) => Err(snapshot_unavailable(reason)),
@@ -210,7 +210,12 @@ pub(crate) async fn native_snapshot(
     };
     if device.operation.as_str() != operation
         || device.authority.governance_service_id != state.service_core_id()
-        || device.metadata.effective_scope.realm_id() != &realm_id
+        || device
+            .metadata
+            .effective_scope
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            != &realm_id
         || crate::routing::spaces::space::is_realm_deleted(state, realm_id.as_str()).await
     {
         return Err(hidden());

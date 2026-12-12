@@ -40,7 +40,7 @@ pub async fn import(config: &AppConfig, db: Db, path: &str) -> anyhow::Result<se
 struct TerminalRequest {
     realm_id: arkret_wire::RealmId,
     admission_id: String,
-    join_commit_ref: arkret_wire::RealmCommitId,
+    join_commit_ref: arkret_wire::StreamCommitId,
 }
 
 /// The original executor receives the output on the same private operator channel.

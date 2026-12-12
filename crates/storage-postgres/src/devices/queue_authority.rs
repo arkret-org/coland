@@ -1,7 +1,7 @@
 //! Queue reads, acknowledgements and writes retain the recipient's original
 //! authorization. No artifact can be relabelled by a later same-device login.
 use arkret_models_collaboration::device_messages::{DeviceMessageEnvelope, RecipientDelivery};
-use arkret_wire::{MlsWelcomeDelivery, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{EndpointId, MlsWelcomeDelivery};
 
 use super::*;
 
@@ -66,7 +66,7 @@ pub(crate) async fn lock_delivery_order_in_transaction(
 async fn welcome_capacity_used(
     conn: &mut AsyncPgConnection,
     actor: &arkret_wire::ActorId,
-    endpoint: &MlsWelcomeRecipientEndpoint,
+    endpoint: &EndpointId,
     authorization: &str,
     excluding_claim: Option<&str>,
 ) -> PersistenceResult<i64> {
@@ -155,15 +155,21 @@ pub(crate) async fn enqueue_mls_welcome_in_connection(
     // A replicated accepted Commit is retained even when its recipient has
     // become terminal. Its private delivery copy must not be recreated.
     if let Some(account) = welcome.recipient_actor_id.as_account_id()
+        && matches!(
+            welcome.recipient_endpoint,
+            arkret_wire::EndpointId::Device { .. }
+        )
         && !crate::pcr_private_authority::is_active_human_account(conn, account).await?
     {
         return Ok(());
     }
-    if welcome.recipient_actor_id.as_account_id().is_some() {
+    if welcome.recipient_actor_id.as_account_id().is_some()
+        && let Some(realm) = welcome.effective_scope.realm_id()
+    {
         let actor = serde_json::json!(welcome.recipient_actor_id);
         crate::authority_commit::replica::own_terminal::lock_recipient(
             conn,
-            &welcome.realm_id,
+            realm,
             &welcome.recipient_actor_id,
         )
         .await?;
@@ -196,7 +202,7 @@ pub(crate) async fn enqueue_mls_welcome_in_connection(
 
     let (endpoint_kind, device_id, verification_method, authorization_event_ref, device_gate) =
         match &welcome.recipient_endpoint {
-            MlsWelcomeRecipientEndpoint::Device { device_id }
+            EndpointId::Device { device_id }
                 if welcome.recipient_actor_id.as_realm_actor_id().is_some() =>
             {
                 let authority = crate::realm_actor_device_authority::current_in_connection(
@@ -225,7 +231,7 @@ pub(crate) async fn enqueue_mls_welcome_in_connection(
                     Some(realm_device_binding(&authority)?),
                 )
             }
-            MlsWelcomeRecipientEndpoint::Device { device_id } => {
+            EndpointId::Device { device_id } => {
                 let account = welcome.recipient_actor_id.as_account_id().ok_or_else(|| {
                     PersistenceError::SchemaViolation(
                         "a device Welcome recipient is an Account actor".into(),
@@ -256,7 +262,7 @@ pub(crate) async fn enqueue_mls_welcome_in_connection(
                     Some(gate),
                 )
             }
-            MlsWelcomeRecipientEndpoint::AgentRuntime {
+            EndpointId::AgentRuntime {
                 verification_method,
             } => {
                 let row = sql_query(
@@ -399,7 +405,7 @@ async fn insert_mls_welcome(
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'queued',$12, GREATEST(nextval('public.recipient_delivery_position_seq'), COALESCE((SELECT MAX(position)+1 FROM mls_welcome_deliveries WHERE recipient=$4),1)))",
     )
     .bind::<Text, _>(welcome.welcome_id.as_str())
-    .bind::<Text, _>(welcome.realm_id.as_str())
+    .bind::<diesel::sql_types::Nullable<Text>, _>(welcome.effective_scope.realm_id().map(|id|id.as_str()))
     .bind::<BigInt, _>(commit_event_pk)
     .bind::<Text, _>(queue_subject(&welcome.recipient_actor_id)?)
     .bind::<Text, _>(endpoint_kind)
@@ -625,7 +631,7 @@ fn decode_delivery(
                         recipient,
                         device_id,
                     },
-                    MlsWelcomeRecipientEndpoint::Device {
+                    EndpointId::Device {
                         device_id: welcome_device,
                     },
                 ) => {
@@ -642,7 +648,7 @@ fn decode_delivery(
                         verification_method,
                         ..
                     },
-                    MlsWelcomeRecipientEndpoint::AgentRuntime {
+                    EndpointId::AgentRuntime {
                         verification_method: welcome_method,
                     },
                 ) => {

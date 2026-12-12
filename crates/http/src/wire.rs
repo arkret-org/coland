@@ -203,7 +203,7 @@ pub struct LocalAccountView {
 // `{ok, authorized_event_ref}`; grant attach/detach outcomes are
 // `{ok, grant_id}` / `{ok, revoked_at}`; Sidecar ensure carries the typed
 // event-derived `sidecar_id` and native `source_context_ref`. Lifecycle Events
-// use the single-Event authority submit response and its covering RealmCommit.
+// use the single-Event authority submit response and its covering StreamCommit.
 // ── AKP-0010 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — media
 // token exchange wire shapes. Both the request body and the response types
 // come straight from the SDK (`CallMediaTokenExchangeRequestBody` carries
@@ -214,8 +214,8 @@ pub struct LocalAccountView {
 pub use arkret_models_collaboration::agent_operations::{
     AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
     AgentIssuerProjectionKind, AgentIssuerView, AgentKeyPairRequestBody, AgentKeyPairResponseBody,
-    AgentPage, AgentRuntimeSelfProjectionKind, AgentRuntimeSelfView, AgentSidecarPage,
-    AgentSidecarView, AgentVerifiedBirth, AgentView,
+    AgentPage, AgentRuntimeSelfProjectionKind, AgentRuntimeSelfView, AgentVerifiedBirth, AgentView,
+    SidecarPage, SidecarView,
 };
 pub use arkret_models_collaboration::objects::media::{
     CallMediaParticipantBinding, CallMediaTokenExchangeRequestBody,

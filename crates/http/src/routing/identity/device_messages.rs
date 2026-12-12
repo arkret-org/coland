@@ -220,7 +220,11 @@ async fn sending_endpoint(
             },
             device_revocation_gate: None,
             agent_guard: Some(coland_storage::AgentEndpointGuard {
-                pcr_realm_id: current.stream_ref.realm_id().clone(),
+                pcr_realm_id: current
+                    .stream_ref
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                    .clone(),
                 agent_id: agent_id.clone(),
                 authorization_ref: current,
                 verification_method: verification_method.clone(),
@@ -944,7 +948,7 @@ async fn get_device_messages(
     let input = coland_storage::AccountContentDeliveryInput {
         realms: future_materials
             .iter()
-            .map(|welcome| welcome.realm_id.clone())
+            .filter_map(|welcome| welcome.effective_scope.realm_id().cloned())
             .collect(),
         agent_welcome_queue_page: session.agent_session().is_some()
             && !future_materials.is_empty()

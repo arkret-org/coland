@@ -447,54 +447,14 @@ pub(super) fn projected_agent_lifecycle(
     })
 }
 
-/// Whether the record carries a live (unconsumed, unexpired) pairing handle for
-/// a non-terminal agent.
-pub(super) fn agent_pairing_handle_live(
-    record: &AgentPrincipalRecord,
-    now: chrono::DateTime<chrono::Utc>,
-) -> bool {
-    agent_lifecycle_from_record(record) != AgentLifecycleState::Deactivated
-        && agent_pairing_handle_is_open(record)
-        && record
-            .pairing_expires_at
-            .is_some_and(|expires_at| expires_at > now)
-}
-
-/// The sole derivation of the read-only runtime readiness axis for a persisted
-/// agent (key-management.md §3.6.1). `has_active_authorization` is whether the
-/// reducer projection currently holds an active accepted `ak.agent.key.authorize`
-/// for the agent; the open-handle fact comes from the record. Both server and
-/// clients route every projection through `AgentRuntimeState::derive`.
-pub(super) fn agent_runtime_state_from_record(
-    record: &AgentPrincipalRecord,
-    has_active_authorization: bool,
-    now: chrono::DateTime<chrono::Utc>,
-) -> AgentRuntimeState {
-    AgentRuntimeState::derive(
-        has_active_authorization,
-        agent_pairing_handle_live(record, now),
-    )
-}
-
 pub(super) fn agent_projection_from_record(
     record: &AgentPrincipalRecord,
     runtime_state: AgentRuntimeState,
 ) -> AgentProjection {
     let lifecycle = agent_lifecycle_from_record(record);
-    let (readiness_state, blockers) = match (lifecycle, runtime_state) {
-        (_, AgentRuntimeState::Ready) => (AgentReadinessState::Ready, Vec::new()),
-        (_, AgentRuntimeState::PendingRuntimeKey) => (
-            AgentReadinessState::NotReady,
-            vec![
-                AgentReadinessBlocker::RuntimeKeyMissing,
-                AgentReadinessBlocker::PairingOpen,
-            ],
-        ),
-        (_, AgentRuntimeState::Replacing) => (
-            AgentReadinessState::NotReady,
-            vec![AgentReadinessBlocker::PairingOpen],
-        ),
-        (_, AgentRuntimeState::PairingExpired) => (
+    let (readiness_state, blockers) = match runtime_state {
+        AgentRuntimeState::Ready => (AgentReadinessState::Ready, Vec::new()),
+        AgentRuntimeState::PendingRuntimeKey => (
             AgentReadinessState::NotReady,
             vec![AgentReadinessBlocker::RuntimeKeyMissing],
         ),
@@ -548,9 +508,21 @@ pub(super) async fn accepted_agent_projection(
         })?
     {
         if result.event.actor_id != arkret_wire::ActorId::account(account)
-            || result.event.realm_id.as_str() != record.principal_control_realm_id
+            || result
+                .event
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                .as_str()
+                != record.principal_control_realm_id
             || result.commit.event_ref != result.event.event_id
-            || result.commit.realm_id != result.event.realm_id
+            || *result
+                .commit
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                != result
+                    .event
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
             || result.profile.actor_kind != arkret_wire::ActorKind::Agent
         {
             return Err(AppError::internal(
@@ -589,7 +561,7 @@ pub(super) async fn agent_controller_view_from_record(
             .into_iter()
             .find(|head| {
                 head.stream_ref
-                    == arkret_wire::CommitStreamRef::Realm {
+                    == arkret_wire::StreamRef::Realm {
                         realm_id: realm_id.clone(),
                     }
             })
@@ -620,11 +592,7 @@ pub(super) async fn agent_controller_view_from_record(
     projected_record.state = projected_agent_lifecycle(record.state, lifecycle)?;
     let record = &projected_record;
     let active_authorizations = active_agent_key_authorizations(state, keys).await?;
-    let runtime_state = agent_runtime_state_from_record(
-        record,
-        !active_authorizations.is_empty(),
-        chrono::Utc::now(),
-    );
+    let runtime_state = AgentRuntimeState::derive(!active_authorizations.is_empty());
     let agent = accepted_agent_projection(state, record, runtime_state).await?;
     let controller_account_id =
         crate::routing::identity::agent_pcr::agent_controller_account(state, record).await?;
@@ -694,7 +662,7 @@ pub(super) fn agent_key_state_from_record(
         arkret_models_collaboration::governance::agent_artifacts::AgentKeyAuthorizationState,
     >,
     _runtime_state: AgentRuntimeState,
-    control_commit_id: arkret_wire::RealmCommitId,
+    control_commit_id: arkret_wire::StreamCommitId,
 ) -> Result<KeyState, AppError> {
     let runtime_bindings = record.runtime_bindings().map_err(|error| {
         AppError::internal(format!(

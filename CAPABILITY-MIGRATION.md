@@ -87,7 +87,7 @@ current-protocol surface that is declared and never implemented.
    Conversation founding and the identity anchor unit: three product paths, not
    protocol plumbing. Their successor has to be
    `AuthorityCommitStore::commit_transaction`, which needs someone to sign the
-   `RealmCommit` -- the same missing Station as above.
+   `StreamCommit` -- the same missing Station as above.
 
 Two contract tests are in a related state and were deliberately **not** deleted,
 because deleting them would be trading coverage for a green build:
@@ -149,9 +149,9 @@ because deleting them would be trading coverage for a green build:
 ### Recovery completion is two commits, never one
 
 `RecoveryTransaction` completion is **two consecutive `CommittedEventRef`s on
-the same PCR Realm stream**. Because one `RealmCommit` carries exactly one
+the same PCR Realm stream**. Because one `StreamCommit` carries exactly one
 `event_ref`, those two references necessarily name **two different commits**:
-same `stream_ref`, which must be `CommitStreamRef::Realm`; `stream_position`
+same `stream_ref`, which must be `StreamRef::Realm`; `stream_position`
 differing by exactly 1; `commit_id` different; `event_id` different. The
 authoritative implementation is `validate_recovery_commit_pair` in
 `../arkret-rust-sdk/crates/wire/src/recovery_authority.rs`. Any local code that
@@ -179,12 +179,12 @@ ordering is `timeline_order.rs` and the `realm_timeline_order` table above.
   `crates/domain/src/reducer.rs` projects `StreamRow` only;
   `crates/storage/src/authority_commit.rs::AuthorityCommitTransaction::validate`
   rejects a commit whose stream disagrees with the Event scope.
-- [x] Realm and Sidecar each use an independent `CommitStreamRef`.
-  `realm_commits.stream_key` is the serialized `CommitStreamRef`, and
-  `realm_commits_position_key UNIQUE (stream_key, stream_position)` makes a
+- [x] Realm and Sidecar each use an independent `StreamRef`.
+  `stream_commits.stream_key` is the serialized `StreamRef`, and
+  `stream_commits_position_key UNIQUE (stream_key, stream_position)` makes a
   global position unrepresentable
   (`crates/storage-postgres/migrations/00000000000000_initial/up.sql`).
-- [x] Only the current governance Station appends `RealmCommit`.
+- [x] Only the current governance Station appends `StreamCommit`.
   `crates/storage-postgres/src/authority_commit.rs::commit_transaction_in_connection`
   compares the commit signature's controller against `realm_authorities.service_id`
   under the same row lock.
@@ -213,7 +213,7 @@ Every item below needs its projection and storage code to consume accepted
 peer-merge graph.
 
 - [x] Accepted-Event durable boundary. `crates/storage-postgres/src/unit_of_work.rs`
-  installs the queued Event, its `RealmCommit`, device-pairing CAS,
+  installs the queued Event, its `StreamCommit`, device-pairing CAS,
   device-revocation gate and target, Contact and consent projections, Contact
   completion intent, projection rows, federation outbox rows, and the
   idempotency reservation in one `conn.transaction`. Batch-level Applet
@@ -249,8 +249,8 @@ peer-merge graph.
   `crates/storage-postgres/src/timeline_order.rs` ordered by producer causal
   depth and was deleted in `147630d33` together with the `realm_timeline_order`
   and `realm_timeline_pending_edges` tables. Message paging still has to be
-  rebuilt as a keyset over `realm_commits.stream_position` on one
-  `CommitStreamRef`; the storage half is gone, the trait and service halves are
+  rebuilt as a keyset over `stream_commits.stream_position` on one
+  `StreamRef`; the storage half is gone, the trait and service halves are
   not yet written.
 - [ ] Blob upload/download and object storage.
 - [ ] MLS key packages, commits, installed state, and Welcome delivery. The
@@ -352,7 +352,7 @@ peer-merge graph.
   `identity_anchor.rs`, `agent_membership_cascade.rs`, `state/app_state.rs` and
   `conformance/realm_fixture.rs` have no definition either. The receiver-minted
   Ack has no successor object: in the authority-commit protocol an admitted
-  Control Move is evidenced by the accepted Event plus its signed `RealmCommit`,
+  Control Move is evidenced by the accepted Event plus its signed `StreamCommit`,
   and nothing else is issued.
   This is marked `[~]` and not `[x]` because two of the fifteen files are held
   behind the open Seal-frontier ruling, so the lane cannot be closed in one
@@ -475,7 +475,7 @@ The two `seals/mls-*` read rows are historical as well: the current
 producer-signed Welcome recipient queue, retry, account delivery and ACK.
 The `seals/pending-control`, `seals/prepare`, `seals/prepare-fence-result` and
 `seals` command rows are likewise retired by `sync/service-http-binding.md`:
-device revocation pending state remains a durable proposal/RealmCommit result
+device revocation pending state remains a durable proposal/StreamCommit result
 fold, not a Seal or Notary query result.
 
 Meanwhile `routing/authority_commit.rs` — which declares `self/events`,
@@ -593,7 +593,7 @@ in `arkret-rust-sdk` today. Coland must not define local substitutes.
 - `governance::realm_join_intake::{RealmJoinBootstrapAssembly, RealmJoinBootstrapResponseBody,
   RealmJoinBootstrapRequestBody, RealmJoinGovernanceFacts}` — blocks
   `crates/services/src/sync.rs` and the join/bootstrap route.
-- `agent_operations::{AgentSidecarState, AgentSidecarEncryptionProfile}` — blocks
+- `agent_operations::{SidecarState, SidecarEncryptionProfile}` — blocks
   `crates/domain/src/reducer/apply_objects/sidecar.rs`.
 - `governance::agent_membership_cascade::AgentControllerMembershipBinding`,
   `AgentCleanupRecord`, `MAX_AGENT_MEMBERSHIP_CASCADE_TRANSITIONS` — the last two
@@ -724,8 +724,8 @@ timeline only), and the two `E0407` in the same file. It did **not** move
 - `sync.rs` / `persistence_operations.rs` -- `TimelineOrderPosition` /
   `TimelineWindowScan`. These types did not exist at the merge base
   `e309e0463` either; they are residue of the **earlier** large deletion, not
-  of this round. The replacement design (keyset on `realm_commits.stream_position`
-  over a single `CommitStreamRef`) cannot be implemented yet: the frame shape it
+  of this round. The replacement design (keyset on `stream_commits.stream_position`
+  over a single `StreamRef`) cannot be implemented yet: the frame shape it
   has to feed is undefined in the specification. See
   `arkret-work/tasks/spec-open/`.
 

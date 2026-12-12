@@ -1,7 +1,7 @@
 //! Native history requests and grants recheck independent same-cut authority.
 
 use arkret_event_draft::{EventContentEnvelopesExt as _, EventPayloadExt as _};
-use arkret_wire::{CommitStreamRef, EventKind, ScopeRef};
+use arkret_wire::{EventKind, ScopeRef, StreamRef};
 use coland_storage::{AuthorityCommitTransaction, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
@@ -69,9 +69,16 @@ async fn require_request_in_connection(
         || cut.commit.stream_ref != request.history_cut.stream_ref
         || cut.commit.stream_position != request.history_cut.stream_position
         || cut.commit.stream_ref
-            != CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
+            != event
+                .stream_ref()
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
-        || cut.event.realm_id != event.realm_id
+        || cut
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
     {
         return Err(refused(
             "history cut differs from the exact requested scope or original",
@@ -193,7 +200,13 @@ async fn require_grant_in_connection(
     .ok_or_else(|| refused("history grant has no accepted original request"))?;
     if original.event.kind != EventKind::MlsHistoryRequest
         || original.event.scope_ref != event.scope_ref
-        || original.event.realm_id != event.realm_id
+        || original
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || original.event.executed_by.is_some()
         || original.event.authorization_ref.is_some()
         || event.created_at < original.event.created_at
@@ -223,7 +236,8 @@ async fn require_grant_in_connection(
     .ok_or_else(|| refused("history grant cut has no accepted original"))?;
     if !exact_reference(&cut, &grant.history_cut)
         || cut.commit.stream_ref
-            != CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
+            != event
+                .stream_ref()
                 .map_err(|error| refused(error.to_string()))?
     {
         return Err(refused(
@@ -386,7 +400,14 @@ async fn require_closed_epoch(
     )
     .await?
     .ok_or_else(|| refused("history epoch backup strategy original is unavailable"))?;
-    if strategy.event.realm_id != *context.effective_scope.realm_id()
+    if strategy
+        .event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != *context
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
         || strategy
             .event
             .as_realm_create()
@@ -423,7 +444,7 @@ async fn require_closed_epoch(
     }
     // Read the complete retained interval, not a presentation page. A later
     // original still using this epoch prevents proving that it was closed.
-    let rows = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.stream_key=$1 AND c.stream_position >= $2 AND e.state='committed' ORDER BY c.stream_position")
+    let rows = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.stream_key=$1 AND c.stream_position >= $2 AND e.state='committed' ORDER BY c.stream_position")
         .bind::<Text,_>(crate::authority_commit::stream_key(&cut.stream_ref)?)
         .bind::<BigInt,_>(i64::try_from(base.commit.stream_position).map_err(PersistenceError::database)?)
         .get_results::<SourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;

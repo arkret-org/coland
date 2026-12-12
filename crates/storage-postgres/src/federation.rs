@@ -109,7 +109,7 @@ pub(crate) async fn insert_federation_outbox_row(
 /// Enqueue one outbox row on a caller-owned connection.
 ///
 /// The Event commit unit of work calls this so the delivery row becomes
-/// visible in the same transaction that appended the Event's `RealmCommit`:
+/// visible in the same transaction that appended the Event's `StreamCommit`:
 /// a rolled-back commit leaves nothing for a federation worker to pick up.
 pub(crate) async fn enqueue_federation_outbox_in_connection(
     conn: &mut AsyncPgConnection,
@@ -326,41 +326,62 @@ impl FederationOutboxStore for PgFederationOutboxStore {
         &self,
         claim: &FederationOutboxClaim,
     ) -> PersistenceResult<Vec<FederationOutboxRecord>> {
-        let mut conn = crate::pg_db(&self.pool);
-        // Select-and-own in one statement. `FOR UPDATE SKIP LOCKED` is what
-        // keeps two replicas off the same row; an expired `leased` row is
-        // reclaimable so a crashed worker never strands its batch.
-        let rows = sql_query(format!(
-            // The CTE aliases its key to `claim_id` so the `RETURNING` list can
-            // name the row's own columns unqualified without colliding with the
-            // joined CTE's `id`.
-            "WITH claimed AS ( \
-                 SELECT id AS claim_id FROM federation_outbox \
-                 WHERE next_attempt_at <= $1 \
-                   AND (state IN ('pending', 'pending_route') \
-                        OR (state = 'leased' AND COALESCE(lease_expires_at, 0) <= $1)) \
-                 ORDER BY next_attempt_at ASC, id ASC \
-                 LIMIT $2 \
-                 FOR UPDATE SKIP LOCKED \
-             ) \
-             UPDATE federation_outbox AS outbox SET \
-                 leased_from_state = CASE WHEN outbox.state = 'leased' THEN outbox.leased_from_state ELSE outbox.state END, \
-                 state = 'leased', \
-                 lease_owner = $3, \
-                 lease_token = $4, \
-                 lease_expires_at = $1 + $5 \
-             FROM claimed \
-             WHERE outbox.id = claimed.claim_id \
-             RETURNING {OUTBOX_COLUMNS}"
-        ))
-        .bind::<BigInt, _>(claim.now_unix_secs)
-        .bind::<BigInt, _>(claim.limit as i64)
-        .bind::<Text, _>(&claim.lease_owner)
-        .bind::<Text, _>(&claim.lease_token)
-        .bind::<BigInt, _>(claim.lease_duration_secs)
-        .load::<FederationOutboxRow>(&mut conn)
-        .await
-        .map_err(PersistenceError::database)?;
+        let mut conn = pg_conn(&self.pool).await?;
+        // Every destination of the same account shares the coalescing key.
+        // Take the lane locks before counting leases so READ COMMITTED observes
+        // the previous dispatcher's commit. Busy accounts yield to the next poll.
+        #[derive(QueryableByName)]
+        struct Lane {
+            #[diesel(sql_type=Text)]
+            lane: String,
+        }
+        let rows=conn.transaction::<_,PgTransactionError,_>(async move |conn| {
+            let lanes=sql_query(
+                "WITH due AS MATERIALIZED (
+                    SELECT DISTINCT coalescing_key AS lane FROM federation_outbox
+                    WHERE endpoint='/_arkret/peer/account-status' AND next_attempt_at <= $1
+                      AND (state IN ('pending','pending_route')
+                           OR (state='leased' AND COALESCE(lease_expires_at,0) <= $1))
+                 )
+                 SELECT lane FROM due WHERE pg_try_advisory_xact_lock(hashtextextended(lane, 0))"
+            ).bind::<BigInt,_>(claim.now_unix_secs)
+             .load::<Lane>(&mut *conn).await.map_err(PersistenceError::database)?
+             .into_iter().map(|l|l.lane).collect::<Vec<_>>();
+            let rows=sql_query(format!(
+                "WITH active AS (
+                    SELECT coalescing_key, count(*) AS occupied FROM federation_outbox
+                    WHERE endpoint='/_arkret/peer/account-status' AND coalescing_key=ANY($6)
+                      AND state='leased' AND lease_expires_at > $1
+                    GROUP BY coalescing_key
+                 ), due AS (
+                    SELECT id, row_number() OVER (PARTITION BY coalescing_key ORDER BY next_attempt_at,id)
+                       + COALESCE(occupied,0) AS slot
+                    FROM federation_outbox LEFT JOIN active USING(coalescing_key)
+                    WHERE endpoint='/_arkret/peer/account-status' AND coalescing_key=ANY($6)
+                      AND next_attempt_at <= $1 AND (state IN ('pending','pending_route')
+                      OR (state='leased' AND COALESCE(lease_expires_at,0) <= $1))
+                 ), claimed AS (
+                    SELECT id AS claim_id FROM federation_outbox
+                    WHERE next_attempt_at <= $1
+                      AND (state IN ('pending','pending_route')
+                           OR (state='leased' AND COALESCE(lease_expires_at,0) <= $1))
+                      AND (endpoint <> '/_arkret/peer/account-status' OR id IN (SELECT id FROM due WHERE slot <= 256))
+                    ORDER BY next_attempt_at,id LIMIT $2 FOR UPDATE SKIP LOCKED
+                 )
+                 UPDATE federation_outbox AS outbox SET
+                     leased_from_state=CASE WHEN outbox.state='leased' THEN outbox.leased_from_state ELSE outbox.state END,
+                     state='leased',lease_owner=$3,lease_token=$4,lease_expires_at=$1+$5
+                 FROM claimed WHERE outbox.id=claimed.claim_id RETURNING {OUTBOX_COLUMNS}"
+            ))
+            .bind::<BigInt,_>(claim.now_unix_secs)
+            .bind::<BigInt,_>(claim.limit as i64)
+            .bind::<Text,_>(&claim.lease_owner)
+            .bind::<Text,_>(&claim.lease_token)
+            .bind::<BigInt,_>(claim.lease_duration_secs)
+            .bind::<sql_types::Array<Text>,_>(lanes)
+            .load::<FederationOutboxRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+            Ok(rows)
+        }).await.map_err(PgTransactionError::into_persistence)?;
         let mut records = rows
             .into_iter()
             .map(FederationOutboxRecord::try_from)
@@ -691,6 +712,9 @@ pub struct PgFederationOperationsStore {
 #[async_trait]
 impl FederationOperationsStore for PgFederationOperationsStore {
     async fn append(&self, operation: ProjectedEventOperation) -> PersistenceResult<()> {
+        let operation_realm_id = operation
+            .require_realm_id()
+            .map_err(PersistenceError::database)?;
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -704,7 +728,7 @@ impl FederationOperationsStore for PgFederationOperationsStore {
             .unwrap_or_else(|| "create".to_owned());
         let operation_id_uuid =
             ids::typed_uuid_part_expect_internal(operation.operation_id.as_str());
-        crate::realm_identity::ensure_realm_pk(&mut conn, operation.realm_id.as_str()).await?;
+        crate::realm_identity::ensure_realm_pk(&mut conn, operation_realm_id.as_str()).await?;
         sql_query(
             "INSERT INTO federation_operations \
              (id, realm_id, object_kind, object_id, operation_kind, payload, created_at) \
@@ -712,7 +736,7 @@ impl FederationOperationsStore for PgFederationOperationsStore {
              ON CONFLICT (id) DO NOTHING",
         )
         .bind::<sql_types::Uuid, _>(operation_id_uuid)
-        .bind::<Text, _>(operation.realm_id.as_str())
+        .bind::<Text, _>(operation_realm_id.as_str())
         .bind::<Text, _>(operation.event_kind.as_str())
         .bind::<Nullable<Text>, _>(&object_id)
         .bind::<Text, _>(&operation_kind)

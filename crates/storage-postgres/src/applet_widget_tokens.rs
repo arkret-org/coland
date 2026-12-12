@@ -33,7 +33,7 @@ async fn current_permission(
         decode_row, grant_is_active_at,
     };
     let current=sql_query("SELECT value AS record FROM applet_registration_current_states WHERE realm_id=$1 AND applet_id=$2 AND instance_event_ref=(SELECT instance_event_ref FROM applet_registration_instances WHERE realm_id=$1 AND applet_id=$2 AND registration_event_ref=$3) FOR SHARE")
-        .bind::<Text,_>(install.effective_scope.realm_id().as_str()).bind::<Text,_>(install.applet_id.as_str()).bind::<Text,_>(install.registration_event_ref.as_str())
+        .bind::<Text,_>(install.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(install.applet_id.as_str()).bind::<Text,_>(install.registration_event_ref.as_str())
         .get_result::<RecordRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||denied("widget registration current is absent"))?;
     if current
         .record
@@ -44,7 +44,7 @@ async fn current_permission(
         return Err(denied("widget registration epoch is no longer current"));
     }
     let rows=sql_query("SELECT realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value FROM capability_grant_current_states WHERE realm_id=$1 ORDER BY grant_id FOR SHARE")
-        .bind::<Text,_>(install.effective_scope.realm_id().as_str()).load::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(install.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).load::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut grants = std::collections::BTreeMap::new();
     let mut revisions = std::collections::BTreeMap::new();
     for row in rows {
@@ -66,7 +66,7 @@ async fn current_permission(
         ));
     }
     let root=sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1 FOR SHARE")
-        .bind::<Text,_>(install.effective_scope.realm_id().as_str()).get_result::<RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(install.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let root = decode_authority_root(root)?;
     let authorization = coland_storage::ActorRealmAuthorization::from_source_cut(
         actor.clone(),
@@ -290,7 +290,12 @@ pub(crate) async fn check_event(
         || event.authorization_ref.as_ref().map(|id| id.as_str())
             != Some(gate.authorization_ref.as_str())
         || event.scope_ref != gate.install.effective_scope
-        || gate.target.realm_id.as_ref() != Some(&event.realm_id)
+        || gate.target.realm_id.as_ref()
+            != Some(
+                &event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
+            )
         || !arkret_schema::capability_actions_for_event_kind(event.kind.as_str()).any(|action| {
             action.action.as_str() == gate.action && action.required_evaluator_checks.is_empty()
         })

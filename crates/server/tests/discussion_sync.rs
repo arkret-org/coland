@@ -11,8 +11,8 @@ use committed_stream::scan;
 mod ordinary_realm;
 
 use arkret_wire::{
-    CommitStreamRef, CommittedEventView, EventKind, StrandId, StreamScanDirection,
-    StreamScanRequestBody, StreamScanResponseBody,
+    CommittedEventView, EventKind, StrandId, StreamRef, StreamScanDirection, StreamScanRequestBody,
+    StreamScanResponseBody,
 };
 use coland_http::config::AppConfig;
 use coland_test_support::AppStateTestExt as _;
@@ -85,7 +85,7 @@ async fn persisted_read_session(
     token
 }
 
-fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::RealmCommit) {
+fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::StreamCommit) {
     let identity = coland_test_support::fixture_service_identity(state.config());
     let key = ed25519_dalek::SigningKey::from_bytes(&coland_test_support::fixture_signing_seed(
         state.config(),
@@ -93,7 +93,7 @@ fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::R
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         arkret_wire::DidUrl::new(format!("{}#notary-key", state.service_did())).unwrap(),
         commit.committed_at,
         &key,
@@ -159,7 +159,7 @@ fn history_scenario<'a>(
             .await
             .unwrap();
         let initial = unit.transactions.last().unwrap();
-        let realm_id = initial.event.realm_id.clone();
+        let realm_id = initial.event.require_realm_id().expect("Realm fixture");
         let strand = next(
             &state,
             &pool,
@@ -260,8 +260,7 @@ fn history_scenario<'a>(
             after.authority_commit.event.created_at
         );
         let request = StreamScanRequestBody {
-            realm_id: realm_id.clone(),
-            stream_ref: CommitStreamRef::Realm { realm_id },
+            stream_ref: StreamRef::Realm { realm_id },
             direction: StreamScanDirection::After(None),
             limit: 100,
         };

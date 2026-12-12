@@ -110,7 +110,7 @@ pub(super) async fn acquire(
     }
     // The serving node is the current governor and holds its Realm lock. The
     // original Event and covering Commit must prove this exact current value.
-    let policy=sql_query("SELECT r.value FROM realm_bootstrap_current_states r JOIN realm_commits c ON c.commit_id=r.current_commit_id AND c.realm_id=r.realm_id AND c.stream_position=r.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.state_family='realm_asset_privacy_policy' AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',r.realm_id) AND e.state='committed' AND e.kind='ak.realm.asset_privacy_policy' AND e.envelope->'payload'->'value'=r.value")
+    let policy=sql_query("SELECT r.value FROM realm_bootstrap_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id AND c.realm_id=r.realm_id AND c.stream_position=r.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.state_family='realm_asset_privacy_policy' AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',r.realm_id) AND e.state='committed' AND e.kind='ak.realm.asset_privacy_policy' AND e.envelope->'payload'->'value'=r.value")
         .bind::<Text,_>(realm.as_str()).get_result::<JsonRow>(held.connection()).await.optional().map_err(PersistenceError::database)?.ok_or_else(unavailable)?;
     let policy: RealmAssetPrivacyPolicyValue =
         serde_json::from_value(policy.value).map_err(PersistenceError::database)?;
@@ -145,7 +145,11 @@ pub(super) async fn acquire(
     .await?
     .ok_or_else(unavailable)?;
     if binding_original.event.kind != EventKind::MimiRoomBinding
-        || binding_original.event.realm_id != realm
+        || binding_original
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
         || binding_original.commit.commit_id != current.current.revision.commit_id
         || serde_json::to_value(&binding_original.event.payload)
             .map_err(PersistenceError::database)?
@@ -164,7 +168,7 @@ pub(super) async fn acquire(
     {
         return Err(unavailable());
     }
-    let source=sql_query("SELECT e.envelope AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.message.create' AND e.envelope->'payload'->>'strand_id'=$2 AND e.envelope->'payload'->'blob_refs' ? $3 ORDER BY c.stream_position DESC,c.commit_id LIMIT 1")
+    let source=sql_query("SELECT e.envelope AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.message.create' AND e.envelope->'payload'->>'strand_id'=$2 AND e.envelope->'payload'->'blob_refs' ? $3 ORDER BY c.stream_position DESC,c.commit_id LIMIT 1")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(strand.as_str()).bind::<Text,_>(reference.as_str())
         .get_result::<JsonRow>(held.connection()).await.optional().map_err(PersistenceError::database)?.ok_or_else(unavailable)?;
     let event: arkret_wire::Event =
@@ -179,9 +183,12 @@ pub(super) async fn acquire(
         .typed_payload::<arkret_wire::event_spec::MessageCreate>()
         .map_err(PersistenceError::database)?;
     if event.kind != EventKind::MessageCreate
-        || event.realm_id != realm
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
         || event.scope_ref != scope
-        || payload.strand_id != *strand
+        || payload.strand_id.as_ref() != Some(strand)
         || !payload
             .blob_refs
             .iter()

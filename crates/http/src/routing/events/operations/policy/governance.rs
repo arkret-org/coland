@@ -14,6 +14,7 @@ pub(super) async fn validate_member_state_policy(
     operation: &Operation,
     agent_membership_cascade: bool,
 ) -> Result<(), &'static str> {
+    let operation_realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
     if kinds::canonical_kind_for_operation(operation) != Some(arkret_wire::EventKind::MemberState) {
         return Ok(());
     }
@@ -62,7 +63,7 @@ pub(super) async fn validate_member_state_policy(
                 AgentLifecycleState::Paused => return Err("agent_paused"),
                 AgentLifecycleState::Deactivated => return Err("agent_deactivated"),
             }
-            if !realm_member_is_joined(state, operation.realm_id.as_str(), actor).await {
+            if !realm_member_is_joined(state, operation_realm_id.as_str(), actor).await {
                 return Err("not_member");
             }
             let binding = operation
@@ -79,7 +80,7 @@ pub(super) async fn validate_member_state_policy(
             let projection = state.projections().snapshot();
             let actor_key = actor.to_string();
             let current_controller = projection
-                .member(operation.realm_id.as_str(), &actor_key)
+                .member(operation_realm_id.as_str(), &actor_key)
                 .ok_or("not_member")?;
             let current_authority = actor
                 .as_account_id()
@@ -99,13 +100,13 @@ pub(super) async fn validate_member_state_policy(
                 return Err(arkret_wire::ReasonCode::ACCOUNTABILITY_GRANT_MISSING);
             }
             let realm_scope = arkret_wire::ScopeRef::Realm {
-                realm_id: operation.realm_id.clone(),
+                realm_id: operation_realm_id.clone(),
             };
             if scope_has_accepted_mls_genesis(state, &realm_scope).await?
                 && !crate::routing::mls::has_claimable_realm_membership_keypackage(
                     state,
                     target.signing_principal_id().as_str(),
-                    operation.realm_id.as_str(),
+                    operation_realm_id.as_str(),
                 )
                 .await
             {
@@ -113,7 +114,7 @@ pub(super) async fn validate_member_state_policy(
             }
             return Ok(());
         }
-        let realm_id = operation.realm_id.as_str();
+        let realm_id = operation_realm_id.as_str();
         if actor_governs_realm(
             state,
             realm_id,
@@ -135,7 +136,7 @@ pub(super) async fn validate_member_state_policy(
         if actor == &target || agent_controlled_by(state, &target, actor, false).await {
             return Ok(());
         }
-        let realm_id = operation.realm_id.as_str();
+        let realm_id = operation_realm_id.as_str();
         if actor_governs_realm(
             state,
             realm_id,
@@ -157,7 +158,7 @@ pub(super) async fn validate_member_state_policy(
     // writes, and section 3.2 lets the Realm owner aggregate stand in for it.
     // Both legs are resolved by the shared governance predicate; the
     // discardable `realm_states[..].owner` mirror is never an allow.
-    let realm_id = operation.realm_id.as_str();
+    let realm_id = operation_realm_id.as_str();
     if actor_governs_realm(
         state,
         realm_id,
@@ -173,12 +174,15 @@ pub(super) async fn validate_member_state_policy(
 }
 
 fn controller_has_bound_agent_memberships(state: &AppState, operation: &Operation) -> bool {
+    let Ok(operation_realm_id) = operation.require_realm_id() else {
+        return false;
+    };
     let Some(controller_actor_id) = membership_target(operation) else {
         return false;
     };
     let projection = state.projections().snapshot();
     let controller_key = controller_actor_id.to_string();
-    let Some(controller) = projection.member(operation.realm_id.as_str(), &controller_key) else {
+    let Some(controller) = projection.member(operation_realm_id.as_str(), &controller_key) else {
         return false;
     };
     let Some(generation) = controller.membership_event_ref.as_deref() else {
@@ -191,7 +195,7 @@ fn controller_has_bound_agent_memberships(state: &AppState, operation: &Operatio
         .agent_membership_bindings
         .iter()
         .any(|((realm_id, agent_id), binding)| {
-            realm_id == operation.realm_id.as_str()
+            realm_id == operation_realm_id.as_str()
                 && &binding.controller_account_id == authority
                 && binding.controller_membership_generation_ref.as_str() == generation
                 && projection.effective_agent_membership_base(realm_id, agent_id)
@@ -281,7 +285,8 @@ pub(super) async fn validate_set_default_strand_policy(
         return Ok(());
     }
     let actor = &operation.context.sender;
-    let realm_id = operation.realm_id.as_str();
+    let operation_realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
+    let realm_id = operation_realm_id.as_str();
     // A grant of either the precise action or the broad realm-admin action
     // authorizes the write. `ak.realm.admin` aggregates Realm governance, so
     // an admin holder need not also hold the narrow set_default_strand action.
@@ -373,6 +378,7 @@ pub(super) async fn validate_realm_organization_policy(
     state: &AppState,
     operation: &Operation,
 ) -> Result<(), &'static str> {
+    let operation_realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
     if kinds::canonical_kind_for_operation(operation)
         != Some(arkret_wire::EventKind::RealmOrganization)
     {
@@ -384,7 +390,7 @@ pub(super) async fn validate_realm_organization_policy(
         .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
     arkret_policy::verify_realm_organization_statement(
         &payload,
-        &operation.realm_id,
+        &operation_realm_id,
         chrono::Utc::now(),
         &arkret_policy::NoDelegationResolver,
     )
@@ -399,7 +405,7 @@ pub(super) async fn validate_realm_organization_policy(
     // the envelope sender / authorization.executed_by; a bare OIDC session is
     // not sufficient on its own.
     let actor = &operation.context.sender;
-    let realm_id = operation.realm_id.as_str();
+    let realm_id = operation_realm_id.as_str();
     if crate::authz::actor_may(
         state,
         realm_id,
@@ -451,7 +457,8 @@ pub(super) async fn validate_moderation_event_policy(
         return Ok(());
     };
 
-    let realm_id = operation.realm_id.as_str();
+    let operation_realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
+    let realm_id = operation_realm_id.as_str();
     if crate::authz::actor_may(
         state,
         realm_id,
@@ -477,7 +484,8 @@ pub(super) async fn validate_call_recording_start_policy(
     let payload = call_recording_start_payload(operation)?;
     let action = call_recording_start_required_action(&payload);
     let actor = &operation.context.sender;
-    let realm_id = operation.realm_id.as_str();
+    let operation_realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
+    let realm_id = operation_realm_id.as_str();
     if crate::authz::actor_may(
         state,
         realm_id,

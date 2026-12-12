@@ -67,7 +67,7 @@ fn packet_and_qualified_cut() -> (KeyBackup, AppletManagedDeviceAuthority) {
         applet_id: original.applet_id.clone().unwrap(),
         source_service_id: serde_json::from_value(manager_id).unwrap(),
         native_did,
-        realm_id: original.realm_id.clone(),
+        realm_id: original.require_realm_id().unwrap().clone(),
         current_device_generation_ref: payload["authorized_generation_ref"].as_u64().unwrap(),
         public_key: arkret_canonical::decode_ed25519_multibase(fingerprint).unwrap(),
         // This helper does not consume scopes. The fixture's signed scope list

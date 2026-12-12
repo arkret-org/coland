@@ -2,7 +2,7 @@ name: Multisig Drill
 
 # Production-grade backup / restore / rotate drill harness.
 #
-# Exercises accepted RealmCommits and ApprovalSignature audit durability,
+# Exercises accepted StreamCommits and ApprovalSignature audit durability,
 # plus the service signing-key export/import path, on every push to main,
 # weekly via cron, and on demand via workflow_dispatch.
 
@@ -194,7 +194,7 @@ jobs:
             exit 1
           fi
           psql -v ON_ERROR_STOP=1 "$DATABASE_URL" \
-            -c "\d realm_commits" -c "\d event_approval_private_audit"
+            -c "\d stream_commits" -c "\d event_approval_private_audit"
           kill "$COLAND_PID" || true
           wait "$COLAND_PID" 2>/dev/null || true
           mapfile -d '' BUNDLES < <(find "$COLAND_SERVICE_IDENTITY_BUNDLE_DIR" -maxdepth 1 -type f -name '*.json' -print0)
@@ -234,18 +234,18 @@ jobs:
               RAISE EXCEPTION 'expected two genuinely admitted approval signatures';
             END IF;
             IF (SELECT count(*) FROM event_approval_private_audit a
-                JOIN realm_commits c ON c.commit_id = a.accepted_commit_id
+                JOIN stream_commits c ON c.commit_id = a.accepted_commit_id
                 JOIN canonical_events e ON e.pk = c.event_pk
                 WHERE a.event_id = e.envelope->>'event_id'
                   AND a.realm_id = c.realm_id
                   AND a.evidence->'input'->>'nonce' = a.nonce
                   AND a.evidence->'input'->>'approver_did' = a.approver_did
                   AND a.evidence->'input'->>'request_canonical_digest' = a.event_digest) <> 2 THEN
-              RAISE EXCEPTION 'approval evidence must name the actual accepted Event and RealmCommit';
+              RAISE EXCEPTION 'approval evidence must name the actual accepted Event and StreamCommit';
             END IF;
           END $$;
           SQL
-          for TABLE in canonical_events realm_commits event_approval_private_audit; do
+          for TABLE in canonical_events stream_commits event_approval_private_audit; do
             psql -v ON_ERROR_STOP=1 "$FIXTURE_URL" -tA -c \
               "SELECT row_to_json(t) FROM public.${TABLE} t ORDER BY row_to_json(t)::text" \
               > "$GITHUB_WORKSPACE/_drill/${TABLE}.before.jsonl"
@@ -281,8 +281,8 @@ jobs:
         run: |
           set -euxo pipefail
           psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -c \
-            "TRUNCATE TABLE event_approval_private_audit, realm_commits, canonical_events RESTART IDENTITY CASCADE;"
-          for TABLE in canonical_events realm_commits event_approval_private_audit; do
+            "TRUNCATE TABLE event_approval_private_audit, stream_commits, canonical_events RESTART IDENTITY CASCADE;"
+          for TABLE in canonical_events stream_commits event_approval_private_audit; do
             psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -tA -c "SELECT count(*) FROM public.${TABLE}" \
               | grep -Fxq "0" \
               || { echo "TRUNCATE did not zero out $TABLE" >&2; exit 1; }
@@ -299,7 +299,7 @@ jobs:
       - name: Verify complete accepted Events, Commits and approvals after restore
         run: |
           set -euxo pipefail
-          for TABLE in canonical_events realm_commits event_approval_private_audit; do
+          for TABLE in canonical_events stream_commits event_approval_private_audit; do
             psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -tA -c \
               "SELECT row_to_json(t) FROM public.${TABLE} t ORDER BY row_to_json(t)::text" \
               > "$GITHUB_WORKSPACE/_drill/${TABLE}.after.jsonl"

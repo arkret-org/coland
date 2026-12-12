@@ -49,7 +49,12 @@ async fn require_private_originals(
         .ok_or_else(|| invalid("missing original membership Commit"))?;
     let original = state
         .authority_commits()
-        .compensation_activation(&event.realm_id, join)
+        .compensation_activation(
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+            join,
+        )
         .await?
         .filter(|source| source.delegation == *delegation && &source.join.commit.commit_id == join)
         .ok_or_else(|| invalid("compensation has no matching activated delegation"))?;
@@ -59,7 +64,11 @@ async fn require_private_originals(
         .producer_signer_fact(&source.event, &source.commit)
         .await?
         .ok_or_else(|| invalid("original membership signer unavailable"))?;
-    let suite = event.realm_id.digest_suite_code().digest_suite();
+    let suite = event
+        .require_realm_id()
+        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+        .digest_suite_code()
+        .digest_suite();
     fact.validate_commit_binding(
         &arkret_wire::CommittedEventFullView {
             event: source.event.clone(),
@@ -176,9 +185,16 @@ pub(super) async fn peer(
     let unit = &request.atomic_submission;
     let core = &unit.membership_compensation_evidence.delegation.core;
     if core.executor_service_id != peer.source_service_id
-        || super::authority_locator::verified_governor(state, &unit.event_submission.event.realm_id)
-            .await?
-            .service_id
+        || super::authority_locator::verified_governor(
+            state,
+            &unit
+                .event_submission
+                .event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        )
+        .await?
+        .service_id
             != state.service_core_id()
     {
         return Err(invalid("compensation origin or current governor differs"));
@@ -215,7 +231,13 @@ pub(super) async fn submit_self(
     {
         return Err(invalid("compensation requires the designated executor"));
     }
-    let governor = super::authority_locator::verified_governor(state, &event.realm_id).await?;
+    let governor = super::authority_locator::verified_governor(
+        state,
+        &event
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+    )
+    .await?;
     if governor.service_id == state.service_core_id()
         && let Some(result) = existing(state, &unit).await?
     {

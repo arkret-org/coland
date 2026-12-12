@@ -15,32 +15,37 @@ pub(crate) async fn read(
     method: &DidUrl,
     sign: &ClaimSigner,
 ) -> PersistenceResult<Response> {
+    let original_realm_id = original
+        .intended_scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        .clone();
     let pending = Response::Pending {
         pending: ClaimFinalityPending,
     };
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_,PgTransactionError,_>(async |conn|{
         let Some(tenure)=sql_query("SELECT to_jsonb(generation) AS payload FROM realm_authorities WHERE realm_id=$1 AND service_id=$2 FOR SHARE")
-            .bind::<Text,_>(original.intended_realm_id.as_str()).bind::<Text,_>(governor.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional()? else {return Ok(pending)};
-        if crate::realm_management_archive::is_frozen(conn,&original.intended_realm_id).await? {return Ok(pending)}
-        let scope=crate::mls_group_current_states::scope_key(&original.effective_scope)?;
+            .bind::<Text,_>(original_realm_id.as_str()).bind::<Text,_>(governor.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional()? else {return Ok(pending)};
+        if crate::realm_management_archive::is_frozen(conn,&original_realm_id).await? {return Ok(pending)}
+        let scope=crate::mls_group_current_states::scope_key(&original.intended_scope)?;
         let winner=sql_query("SELECT jsonb_build_object('claim',claim_attestation,'event',commit_event_ref) AS payload FROM mls_roster_add_claims
             WHERE scope_key=$1 AND claim_id=$2").bind::<Text,_>(&scope).bind::<Text,_>(original.claim_id.as_str())
             .get_result::<JsonPayloadRow>(&mut *conn).await.optional()?;
         let generation:u64=serde_json::from_value(tenure.payload).map_err(PersistenceError::database)?;
         let Some(clock)=sql_query("SELECT to_jsonb(floor_at) AS payload FROM mls_admission_clocks
             WHERE realm_id=$1 AND governance_generation=$2")
-            .bind::<Text,_>(original.intended_realm_id.as_str()).bind::<BigInt,_>(i64::try_from(generation).map_err(PersistenceError::database)?)
+            .bind::<Text,_>(original_realm_id.as_str()).bind::<BigInt,_>(i64::try_from(generation).map_err(PersistenceError::database)?)
             .get_result::<JsonPayloadRow>(&mut *conn).await.optional()? else {return Ok(pending)};
         let floor:chrono::DateTime<Utc>=serde_json::from_value(clock.payload).map_err(PersistenceError::database)?;
         let reference=if let Some(winner)=winner {
             if winner.payload["claim"]!=serde_json::json!(original) {return Ok(pending)}
             Some(serde_json::from_value(winner.payload["event"].clone()).map_err(PersistenceError::database)?)
         } else {
-            if floor<original.expires_at || !matches!(original.effective_scope,arkret_wire::ScopeRef::Realm{..}) {return Ok(pending)}
+            if floor<original.expires_at || !matches!(original.intended_scope,arkret_wire::ScopeRef::Realm{..}) {return Ok(pending)}
             let account = original.actor_id.as_account_id();
             let realm_recipient = original.actor_id.as_realm_actor_id()
-                .is_some_and(|actor| actor.realm_id == original.intended_realm_id && original.claim_authority_ref.is_some());
+                .is_some_and(|actor| actor.realm_id == original_realm_id && original.claim_authority_ref.is_some());
             if !realm_recipient && !account.is_some_and(|a| a.station_id == original.issuer_station_id) {
                 return Ok(pending);
             }
@@ -105,7 +110,7 @@ pub(crate) async fn advance(pool: &PgPool, governor: &DidCoreId) -> PersistenceR
     sql_query("WITH ready AS MATERIALIZED (
         SELECT a.realm_id,a.generation FROM realm_authorities a JOIN mls_admission_clocks f USING(realm_id)
         WHERE a.service_id=$1 AND a.generation=f.governance_generation AND f.floor_at<clock_timestamp()-interval '10 seconds'
-        AND NOT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
+        AND NOT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
             WHERE c.realm_id=a.realm_id AND c.governance_generation=a.generation AND e.kind='ak.realm.governance_station.change')
         ORDER BY f.floor_at,a.realm_id LIMIT 128 FOR UPDATE OF a SKIP LOCKED)
         UPDATE mls_admission_clocks f SET floor_at=GREATEST(f.floor_at,date_trunc('milliseconds',clock_timestamp()))

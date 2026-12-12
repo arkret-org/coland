@@ -124,7 +124,7 @@ pub async fn active_device_revocation_gate_selector(
         .committed_event(&target_device_authorize_event_id)
         .await?
         .ok_or_else(|| {
-            ServiceError::Conflict("device authorization has no accepted RealmCommit".to_owned())
+            ServiceError::Conflict("device authorization has no accepted StreamCommit".to_owned())
         })?;
     Ok(coland_storage::DeviceRevocationGateSelector {
         principal_id,

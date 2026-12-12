@@ -122,14 +122,18 @@ pub(crate) async fn retain(
     arkret::verify_peer_keypackage_claim_receipt_signature(receipt, resolution).map_err(invalid)?;
     crate::realm_management_history::require_issuer(
         conn,
-        &admission.request.intended_realm_id,
+        admission
+            .request
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &receipt.destination_id,
         Some(authority),
         receipt.claimed_at,
     )
     .await?;
     sql_query("INSERT INTO realm_claim_issuer_histories(realm_id,source_id,claim_request_id,resolution) VALUES($1,$2,$3,$4)")
-        .bind::<Text,_>(admission.request.intended_realm_id.as_str())
+        .bind::<Text,_>(admission.request.intended_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Text,_>(&attempt.ledger.source_id)
         .bind::<Text,_>(&attempt.ledger.claim_request_id)
         .bind::<Jsonb,_>(serde_json::to_value(resolution).map_err(invalid)?)
@@ -162,7 +166,11 @@ pub(crate) async fn read(
         .map_err(invalid)?;
     crate::realm_management_history::require_issuer(
         conn,
-        &receipt.request.intended_realm_id,
+        receipt
+            .request
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &receipt.destination_id,
         Some(
             receipt

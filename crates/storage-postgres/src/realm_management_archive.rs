@@ -34,7 +34,7 @@ const TABLES: &[(&str, &str)] = &[
         "EXISTS(SELECT 1 FROM canonical_events e WHERE e.pk=t.source_event_pk AND e.realm_id=$1 AND e.scope_ref->>'kind'<>'sidecar' AND e.kind='ak.mls.commit')",
     ),
     (
-        "realm_commits",
+        "stream_commits",
         "t.realm_id=$1 AND t.stream_ref->>'kind'='realm_control'",
     ),
     (
@@ -55,15 +55,15 @@ const TABLES: &[(&str, &str)] = &[
     ),
     (
         "agent_producer_signer_keys",
-        "EXISTS(SELECT 1 FROM realm_commits c WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm_control' AND c.commit_id=t.commit_id)",
+        "EXISTS(SELECT 1 FROM stream_commits c WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm_control' AND c.commit_id=t.commit_id)",
     ),
     (
         "realm_account_device_evidence",
-        "EXISTS(SELECT 1 FROM realm_commits c WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm_control' AND c.commit_id=t.commit_id)",
+        "EXISTS(SELECT 1 FROM stream_commits c WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm_control' AND c.commit_id=t.commit_id)",
     ),
     (
         "forwarded_producer_device_evidence",
-        "EXISTS(SELECT 1 FROM realm_commits c WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm_control' AND c.commit_id=t.commit_id)",
+        "EXISTS(SELECT 1 FROM stream_commits c WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm_control' AND c.commit_id=t.commit_id)",
     ),
     (
         "applet_managed_creation_service_sources",
@@ -115,7 +115,7 @@ const TABLES: &[(&str, &str)] = &[
     ),
     (
         "applet_namespace_claims",
-        "EXISTS(SELECT 1 FROM applet_registration_instances r JOIN realm_commits c ON c.commit_id=r.accepted_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.applet_id=t.applet_id AND e.envelope#>>'{payload,service_id}'=t.service_id)",
+        "EXISTS(SELECT 1 FROM applet_registration_instances r JOIN stream_commits c ON c.commit_id=r.accepted_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.applet_id=t.applet_id AND e.envelope#>>'{payload,service_id}'=t.service_id)",
     ),
     (
         "applet_installations",
@@ -206,7 +206,7 @@ const TABLES: &[(&str, &str)] = &[
 
 fn original_event_column(table: &str) -> Option<&'static str> {
     match table {
-        "realm_commits" | "content_originals" | "membership_compensation_evidence" => {
+        "stream_commits" | "content_originals" | "membership_compensation_evidence" => {
             Some("event_pk")
         }
         "mls_welcome_deliveries" => Some("commit_event_pk"),
@@ -285,7 +285,7 @@ pub(crate) async fn is_frozen(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
 ) -> PersistenceResult<bool> {
-    let row = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM realm_authorities a JOIN realm_commits c ON c.realm_id=a.realm_id AND c.governance_generation=a.generation JOIN canonical_events e ON e.pk=c.event_pk WHERE a.realm_id=$1 AND e.kind='ak.realm.governance_station.change')) AS value")
+    let row = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM realm_authorities a JOIN stream_commits c ON c.realm_id=a.realm_id AND c.governance_generation=a.generation JOIN canonical_events e ON e.pk=c.event_pk WHERE a.realm_id=$1 AND e.kind='ak.realm.governance_station.change')) AS value")
         .bind::<Text,_>(realm.as_str()).get_result::<JsonRow>(conn).await.map_err(PersistenceError::database)?;
     Ok(row.value != json!(false))
 }
@@ -303,9 +303,9 @@ async fn frozen_cut(
             .map_err(PersistenceError::database)?
             .ok_or_else(|| invalid("the governing authority has not been imported"))?;
     crate::pcr_private_authority::require_transferable(conn, realm).await?;
-    let row = sql_query("SELECT c.commit_json AS value FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm' ORDER BY c.stream_position DESC LIMIT 1")
+    let row = sql_query("SELECT c.commit_json AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm' ORDER BY c.stream_position DESC LIMIT 1")
         .bind::<Text, _>(realm.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let commit: arkret_wire::RealmCommit = serde_json::from_value(row.value).map_err(invalid)?;
+    let commit: arkret_wire::StreamCommit = serde_json::from_value(row.value).map_err(invalid)?;
     let change = sql_query("SELECT envelope AS value FROM canonical_events WHERE envelope->>'event_id'=$1 AND kind='ak.realm.governance_station.change' AND state='committed'")
         .bind::<Text, _>(commit.event_ref.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let generation = u64::try_from(authority.generation).map_err(invalid)?;
@@ -314,7 +314,7 @@ async fn frozen_cut(
             "export requires the actual outgoing terminal change",
         ));
     }
-    let rows = sql_query("SELECT DISTINCT ON (stream_key) jsonb_build_object('stream_ref',stream_ref,'stream_position',stream_position,'commit_id',commit_id) AS value FROM realm_commits WHERE realm_id=$1 ORDER BY stream_key,stream_position DESC")
+    let rows = sql_query("SELECT DISTINCT ON (stream_key) jsonb_build_object('stream_ref',stream_ref,'stream_position',stream_position,'commit_id',commit_id) AS value FROM stream_commits WHERE realm_id=$1 ORDER BY stream_key,stream_position DESC")
         .bind::<Text, _>(realm.as_str()).get_results::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut heads = rows
         .into_iter()
@@ -475,7 +475,7 @@ async fn validate_blob_uploads(
 ) -> PersistenceResult<()> {
     use arkret_models_integration::RealmActorDeviceAuthorizationValue;
     use arkret_wire::{ActorId, CommittedEventFullView, CommittedEventRef, ScopeRef};
-    let rows = sql_query("SELECT jsonb_build_object('binding',to_jsonb(u),'blob',to_jsonb(b),'event',e.envelope,'commit',c.commit_json) AS value FROM realm_actor_blob_uploads u LEFT JOIN blobs b ON b.id=u.blob_ref LEFT JOIN realm_commits c ON c.commit_id=u.authorization_ref->>'commit_id' LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE u.effective_scope->>'realm_id'=$1")
+    let rows = sql_query("SELECT jsonb_build_object('binding',to_jsonb(u),'blob',to_jsonb(b),'event',e.envelope,'commit',c.commit_json) AS value FROM realm_actor_blob_uploads u LEFT JOIN blobs b ON b.id=u.blob_ref LEFT JOIN stream_commits c ON c.commit_id=u.authorization_ref->>'commit_id' LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE u.effective_scope->>'realm_id'=$1")
         .bind::<Text,_>(realm.as_str()).get_results::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for row in rows {
         let binding = &row.value["binding"];
@@ -505,7 +505,10 @@ async fn validate_blob_uploads(
         if actor
             .as_realm_actor_id()
             .is_none_or(|id| &id.realm_id != realm)
-            || scope.realm_id() != realm
+            || scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != realm
             || !matches!(scope, ScopeRef::Realm { .. })
             || actual != reference
             || original.event.actor_id != actor
@@ -549,7 +552,7 @@ async fn validate_mls_retry_source(
     let pk = row["source_event_pk"]
         .as_i64()
         .ok_or_else(|| invalid("MLS retry lacks its actual source Event"))?;
-    let source = sql_query("SELECT jsonb_build_object('event',e.envelope,'state',e.state,'reason',e.rejection_reason,'commit',(SELECT c.commit_json FROM realm_commits c WHERE c.event_pk=e.pk)) AS value FROM canonical_events e WHERE e.pk=$1 AND e.realm_id=$2 AND e.kind='ak.mls.commit'")
+    let source = sql_query("SELECT jsonb_build_object('event',e.envelope,'state',e.state,'reason',e.rejection_reason,'commit',(SELECT c.commit_json FROM stream_commits c WHERE c.event_pk=e.pk)) AS value FROM canonical_events e WHERE e.pk=$1 AND e.realm_id=$2 AND e.kind='ak.mls.commit'")
         .bind::<BigInt,_>(pk).bind::<Text,_>(realm.as_str())
         .get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?.value;
     let event: Event = serde_json::from_value(source["event"].clone()).map_err(invalid)?;
@@ -559,7 +562,10 @@ async fn validate_mls_retry_source(
     let _: arkret_wire::UuidV7 =
         serde_json::from_value(row["idempotency_key"].clone()).map_err(invalid)?;
     if event.kind != EventKind::MlsCommit
-        || &event.realm_id != realm
+        || &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
         || &actor != event.actual_signer()
         || row["actor_key"] != json!(actor.canonical_key().map_err(invalid)?)
         || row["operation_id"]
@@ -580,7 +586,10 @@ async fn validate_mls_retry_source(
         }) if source["state"] == json!("committed")
             && source["commit"] == serde_json::to_value(&commit).map_err(invalid)?
             && commit.event_ref == event.event_id
-            && commit.realm_id == *realm => {}
+            && *commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                == *realm => {}
         SelfAuthoritySubmitResponseBody::Ordinary(AuthoritySubmitResponseBody::Rejected {
             status: arkret_wire::AuthorityRejectionStatus::Rejected,
             reason_code,

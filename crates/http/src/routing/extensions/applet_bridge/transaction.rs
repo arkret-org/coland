@@ -60,7 +60,10 @@ pub(super) async fn process_verified_transaction(
         let event_id = event.event_id.to_string();
         if let Some(native) = &verified.native_maintenance
             && (event.kind != arkret_wire::EventKind::KeyBackupActiveSeries
-                || event.realm_id != native.realm_id
+                || event
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                    != native.realm_id
                 || event.applet_id.as_ref() != Some(&native.applet_id)
                 || event.actor_id != arkret_wire::ActorId::service(native.service_id.clone())
                 || native.service_id.as_str() != source_id)

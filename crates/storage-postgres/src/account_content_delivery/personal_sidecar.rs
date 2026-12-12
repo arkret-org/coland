@@ -1,5 +1,5 @@
 //! Native Agent handoff of exact private originals and endpoint-bound Welcomes.
-use arkret_wire::{CommitStreamRef, MlsWelcomeRecipientEndpoint, ScopeRef};
+use arkret_wire::{EndpointId, ScopeRef, StreamRef};
 use coland_storage::AccountContentDeliveryInput;
 
 use super::*;
@@ -8,11 +8,11 @@ pub(super) fn requested(input: &AccountContentDeliveryInput) -> bool {
     input
         .stream_scans
         .iter()
-        .any(|(r, _)| matches!(r.stream_ref, CommitStreamRef::Sidecar { .. }))
+        .any(|(r, _)| matches!(r.stream_ref, StreamRef::Sidecar { .. }))
         || input
             .committed_events
             .iter()
-            .any(|r| matches!(r.commit().stream_ref, CommitStreamRef::Sidecar { .. }))
+            .any(|r| matches!(r.commit().stream_ref, StreamRef::Sidecar { .. }))
         || input
             .future_materials
             .iter()
@@ -83,24 +83,18 @@ pub(super) async fn acquire(
                 .map(|w| w.effective_scope.clone()),
         )
     {
-        let ScopeRef::Sidecar {
-            realm_id,
-            sidecar_id,
-        } = scope
-        else {
+        let ScopeRef::Sidecar { sidecar_id } = scope else {
             return Err(denied());
         };
-        if realm_id != home {
-            return Err(denied());
-        }
         scopes.insert(sidecar_id);
     }
     crate::realm_authorization_cut::lock_realm_authorization_cut(guard.connection(), &home).await?;
     let mut ready = std::collections::BTreeSet::new();
     for id in scopes {
+        let project = crate::sidecar_authority_cut::source_project(guard.connection(), &id).await?;
         let cut = crate::sidecar_authority_cut::locked_in_connection(
             guard.connection(),
-            &home,
+            &project,
             &id,
             owner,
         )
@@ -137,11 +131,11 @@ pub(super) async fn acquire(
         expiry,
     )
     .await?;
-    let physical = MlsWelcomeRecipientEndpoint::AgentRuntime {
+    let physical = EndpointId::AgentRuntime {
         verification_method: endpoint.verification_method.clone(),
     };
     for (request, page) in &input.stream_scans {
-        if !matches!(&request.stream_ref, CommitStreamRef::Sidecar { sidecar_id, .. } if ready.contains(sidecar_id))
+        if !matches!(&request.stream_ref, StreamRef::Sidecar { sidecar_id, .. } if ready.contains(sidecar_id))
         {
             return Err(denied());
         }
@@ -164,7 +158,7 @@ pub(super) async fn acquire(
             .iter()
             .flat_map(|(_, page)| page.committed_events.iter()),
     ) {
-        let CommitStreamRef::Sidecar { sidecar_id, .. } = &row.commit().stream_ref else {
+        let StreamRef::Sidecar { sidecar_id, .. } = &row.commit().stream_ref else {
             return Err(denied());
         };
         let live = crate::account_stream_scan::committed_event_for_member_in_connection(

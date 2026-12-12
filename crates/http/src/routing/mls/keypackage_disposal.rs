@@ -1,7 +1,6 @@
 //! Only the authenticated original endpoint can recover its package disposal proof.
 use arkret_wire::{
-    KeyPackageDisposalRequestBody, KeyPackageDisposalResponseBody, MlsJoinSigner,
-    MlsWelcomeRecipientEndpoint,
+    EndpointId, KeyPackageDisposalRequestBody, KeyPackageDisposalResponseBody, MlsJoinSigner,
 };
 
 use super::*;
@@ -20,7 +19,7 @@ pub(super) async fn read(req: &mut Request, depot: &mut Depot) -> JsonResult<ser
         let method = arkret_wire::DidUrl::new(format!("{}#{}",authority.native_did,authority.device_id))
             .map_err(|error| AppError::internal(error.to_string()))?;
         let owner = MlsJoinSigner {actor_id:authority.actor_id.clone(),
-            endpoint:MlsWelcomeRecipientEndpoint::Device{device_id:authority.device_id.clone()},
+            endpoint:EndpointId::Device{device_id:authority.device_id.clone()},
             authorization_event_ref:authority.authorization_ref.event_id.clone(), verification_method:method};
         let guard = crate::routing::identity::applet_managed_device::scope_guard(state, verified).await?;
         (owner, verified.transport_expires_at, Some(guard))
@@ -36,13 +35,13 @@ pub(super) async fn read(req: &mut Request, depot: &mut Depot) -> JsonResult<ser
                 let binding=current_keypackage_trust_binding(state,&account.principal_id,&device_id).await?;
                 let Some(original)=binding.device_authorize_event_id else {return json_ok(pending())};
                 let method=arkret_wire::DidUrl::new(format!("{}#{}",principal.projection.did,device_id)).map_err(|error| AppError::internal(error.to_string()))?;
-                MlsJoinSigner{actor_id:actor,endpoint:MlsWelcomeRecipientEndpoint::Device{device_id:arkret_wire::DeviceId::new(device_id).map_err(|error| AppError::internal(error.to_string()))?},
+                MlsJoinSigner{actor_id:actor,endpoint:EndpointId::Device{device_id:arkret_wire::DeviceId::new(device_id).map_err(|error| AppError::internal(error.to_string()))?},
                     authorization_event_ref:arkret_wire::EventId::new(original).map_err(|error| AppError::internal(error.to_string()))?,verification_method:method}
             }
             ClaimReader::Agent{agent_id,verification_method,authorize_event_id}=>{
                 if actor.signing_principal_id().as_str()!=agent_id{return json_ok(pending())}
                 let method=arkret_wire::DidUrl::new(verification_method).map_err(|error| AppError::internal(error.to_string()))?;
-                MlsJoinSigner{actor_id:actor, endpoint:MlsWelcomeRecipientEndpoint::AgentRuntime{verification_method:method.clone()},
+                MlsJoinSigner{actor_id:actor, endpoint:EndpointId::AgentRuntime{verification_method:method.clone()},
                     authorization_event_ref:arkret_wire::EventId::new(authorize_event_id).map_err(|error| AppError::internal(error.to_string()))?,verification_method:method}
             }
         };

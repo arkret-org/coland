@@ -1,7 +1,7 @@
 //! Holder-private PCR Consent current, never a process-local authority cache.
 
 use arkret_models_collaboration::consent_operations::{ConsentValue, ConsentView};
-use arkret_wire::{AccountId, CommitStreamHead, CurrentRevision, DidCoreId, Event, RealmCommit};
+use arkret_wire::{AccountId, CommitStreamHead, CurrentRevision, DidCoreId, Event, StreamCommit};
 use async_trait::async_trait;
 
 use crate::{CurrentRealmAuthority, PersistenceResult};
@@ -12,7 +12,7 @@ pub type ConsentCommitSigner<'a> = &'a (
     &CurrentRealmAuthority,
     &CommitStreamHead,
     chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<RealmCommit>
+) -> PersistenceResult<StreamCommit>
             + Send
             + Sync
     );
@@ -30,7 +30,7 @@ pub struct ConsentCurrentRecord {
     pub peer: arkret_models_collaboration::events_payloads::consent::ConsentPeer,
     pub value: ConsentValue,
     pub event: Event,
-    pub commit: RealmCommit,
+    pub commit: StreamCommit,
     /// Successful invalidation CAS; absent on reads and exact retries.
     pub quarantine_update: Option<crate::AccountDataRecord>,
 }
@@ -285,7 +285,8 @@ impl PreparedPrivateInviteDelivery {
                 &full,
                 delivery
                     .invite_event
-                    .realm_id
+                    .require_realm_id()
+                    .map_err(crate::PersistenceError::wire_validation)?
                     .digest_suite_code()
                     .digest_suite(),
             )

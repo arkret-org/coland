@@ -29,12 +29,16 @@ fn original_transaction() -> AuthorityCommitTransaction {
     assert_eq!(
         original.event.scope_ref,
         arkret_wire::ScopeRef::RealmControl {
-            realm_id: original.event.realm_id.clone(),
+            realm_id: original.event.require_realm_id().unwrap().clone(),
         }
     );
     AuthorityCommitTransaction {
         expected_authority: CurrentRealmAuthority {
-            realm_id: original.commit.realm_id.clone(),
+            realm_id: original
+                .commit
+                .require_realm_id()
+                .expect("Realm fixture")
+                .clone(),
             generation: original.commit.governance_generation,
             service_id: arkret_wire::detached_signature_service_id(&original.commit.signature)
                 .unwrap(),
@@ -93,36 +97,20 @@ async fn native_series_marker_rejects_other_units_kinds_and_scopes_without_write
         "pcr_pointer",
         "kind",
         "event_scope",
-        "event_realm",
         "commit_stream",
-        "commit_realm",
     ] {
         let mut transaction = original.clone();
         match case {
             "kind" => transaction.event.kind = arkret_wire::EventKind::MessageCreate,
             "event_scope" => {
                 transaction.event.scope_ref = arkret_wire::ScopeRef::Realm {
-                    realm_id: transaction.event.realm_id.clone(),
+                    realm_id: transaction.event.require_realm_id().expect("Realm fixture"),
                 }
-            }
-            "event_realm" => {
-                transaction.event.realm_id =
-                    arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-                        arkret_canonical::DigestSuite::Sha256,
-                        [99; 32],
-                    ))
             }
             "commit_stream" => {
-                transaction.commit.stream_ref = arkret_wire::CommitStreamRef::Realm {
-                    realm_id: transaction.event.realm_id.clone(),
+                transaction.commit.stream_ref = arkret_wire::StreamRef::Realm {
+                    realm_id: transaction.event.require_realm_id().expect("Realm fixture"),
                 }
-            }
-            "commit_realm" => {
-                transaction.commit.realm_id =
-                    arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-                        arkret_canonical::DigestSuite::Sha256,
-                        [99; 32],
-                    ))
             }
             _ => {}
         }

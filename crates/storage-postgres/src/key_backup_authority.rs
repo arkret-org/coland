@@ -30,7 +30,7 @@ pub(crate) struct BackupWriterAdmission {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     custody_provision: Option<arkret_wire::EventId>,
     authorization_event_ref: arkret_wire::EventId,
-    source_head: arkret_wire::RealmCommitId,
+    source_head: arkret_wire::StreamCommitId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generation: Option<u64>,
     public_key_did: String,
@@ -294,15 +294,15 @@ pub(crate) async fn verify_human_backup_signature(
         }
         let checkpoint = sql_query(
             "SELECT \
-               (SELECT c.stream_position FROM realm_commits c WHERE c.commit_id=$2 AND c.realm_id=$1 \
+               (SELECT c.stream_position FROM stream_commits c WHERE c.commit_id=$2 AND c.realm_id=$1 \
                   AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text)) AS source_position, \
                (SELECT g.current_stream_position FROM pcr_device_generation_current_states g \
                   WHERE g.realm_id=$1) AS generation_position, \
-               (SELECT c.stream_position FROM realm_commits c WHERE c.commit_id=$3 AND c.realm_id=$1) \
+               (SELECT c.stream_position FROM stream_commits c WHERE c.commit_id=$3 AND c.realm_id=$1) \
                   AS authorization_position",
         )
         .bind::<Text, _>(cut.authority.realm_id.as_str())
-        .bind::<Text, _>(source.realm_commit_id.as_str())
+        .bind::<Text, _>(source.stream_commit_id.as_str())
         .bind::<Text, _>(authorization.source_commit_id.as_str())
         .get_result::<SourceCheckpointRow>(&mut *conn)
         .await?;

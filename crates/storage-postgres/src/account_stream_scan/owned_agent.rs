@@ -5,9 +5,7 @@ use arkret_models_collaboration::governance::operation_wire::{
     AgentPolicyOperation, Policy, PolicyResourceKind, PolicyResourceSelector,
 };
 use arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentAction;
-use arkret_wire::{
-    ActorId, CapabilityActionId, CommitStreamRef, DidCoreId, StreamScanResponseBody,
-};
+use arkret_wire::{ActorId, CapabilityActionId, DidCoreId, StreamRef, StreamScanResponseBody};
 use coland_storage::{AccountContentDeliveryGuard, PersistenceError, PersistenceResult};
 use diesel::sql_types::Text;
 use horme::RunQueryDsl;
@@ -40,8 +38,12 @@ impl ProjectReadAuthority {
         request: &OwnedAgentStreamScanRequestBody,
         pair: &crate::agent_interaction_current_states::GovernedJoinPair,
     ) -> PersistenceResult<Self> {
-        let realm = &request.scan.realm_id;
-        if !matches!(request.scan.stream_ref, CommitStreamRef::Realm { .. }) {
+        let realm = request
+            .scan
+            .stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
+        if !matches!(request.scan.stream_ref, StreamRef::Realm { .. }) {
             return Err(denied());
         }
         let agent_actor = ActorId::account(request.member_account_id.clone());
@@ -110,7 +112,11 @@ impl ProjectReadAuthority {
             for operation in [AgentPolicyOperation::Read, AgentPolicyOperation::Deliver] {
                 crate::agent_management_admission::require_content_policy(
                     &self.policies,
-                    &self.request.scan.realm_id,
+                    self.request
+                        .scan
+                        .stream_ref
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
                     &intent.controller_account_id,
                     &self.request.member_account_id,
                     operation,
@@ -153,8 +159,12 @@ pub(crate) async fn acquire(
     request
         .validate_binding()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
-    let realm = &request.scan.realm_id;
-    if !matches!(request.scan.stream_ref, CommitStreamRef::Realm { .. }) {
+    let realm = request
+        .scan
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    if !matches!(request.scan.stream_ref, StreamRef::Realm { .. }) {
         return Err(denied());
     }
     let intent = &request.content_intent;
@@ -174,7 +184,7 @@ pub(crate) async fn acquire(
     let active = diesel::sql_query(
         "SELECT EXISTS(SELECT 1 FROM realm_authorities a
         WHERE a.realm_id=$1 AND a.service_id=$2 AND a.service_id=current_device_inventory_station()
-        AND NOT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
+        AND NOT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
           WHERE c.realm_id=a.realm_id AND c.governance_generation=a.generation
           AND e.kind='ak.realm.governance_station.change')) AS present",
     )
@@ -205,7 +215,7 @@ pub(crate) async fn acquire(
     let agent_actor = ActorId::account(request.member_account_id.clone());
     let controller_actor = ActorId::account(pair.controller.clone());
     let floor = match &request.scan.stream_ref {
-        CommitStreamRef::Realm { .. } => {
+        StreamRef::Realm { .. } => {
             crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm, &agent_actor)
                 .await?
         }

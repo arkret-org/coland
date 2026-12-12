@@ -145,7 +145,9 @@ async fn locate(
     state: &AppState,
     scope: &arkret_wire::ScopeRef,
 ) -> Result<LocatedRealmAuthority, AppError> {
-    let realm = scope.realm_id();
+    let realm = scope
+        .require_realm_id()
+        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?;
     let cached = state
         .authority_commits()
         .current_authority(realm)
@@ -408,7 +410,8 @@ pub(super) async fn reconcile_peer(
             .attestation
             .inventory_entry
             .effective_scope
-            .realm_id(),
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
         &local,
     )
     .await?;

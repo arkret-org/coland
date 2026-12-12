@@ -18,7 +18,7 @@ pub(super) async fn authorize_allocation(
         .actor_id
         .as_account_id()
         .ok_or_else(peer_claim_failed)?;
-    let arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } = &signer.endpoint else {
+    let arkret_wire::EndpointId::Device { device_id } = &signer.endpoint else {
         return Err(peer_claim_failed());
     };
     if account.station_id != state.service_core_id()
@@ -153,7 +153,7 @@ pub(super) async fn issue_receipt(
     let denied = || AppError::capability_denied("join receipt unavailable to this endpoint");
     if session.agent_session().is_some()
         || r.committer.actor_id.as_account_id() != Some(&account)
-        || !matches!(&r.committer.endpoint, arkret_wire::MlsWelcomeRecipientEndpoint::Device {device_id} if Some(device_id.as_str()) == session.human_device_id().map(String::as_str))
+        || !matches!(&r.committer.endpoint, arkret_wire::EndpointId::Device {device_id} if Some(device_id.as_str()) == session.human_device_id().map(String::as_str))
         || r.issuer_station_id != state.service_core_id()
         || r.post_join_claim_max_count != Some(1)
         || r.effective_scope.canonical_mls_group_id().ok().as_ref() != Some(&r.mls_group_id)
@@ -181,7 +181,7 @@ pub(super) async fn issue_receipt(
         return json_ok(saved);
     }
     let target = r.target.actor_id.as_account_id().ok_or_else(denied)?;
-    let arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } = &r.target.endpoint else {
+    let arkret_wire::EndpointId::Device { device_id } = &r.target.endpoint else {
         return Err(denied());
     };
     let query = arkret_models_crypto::PeerKeysQueryRequestBody {

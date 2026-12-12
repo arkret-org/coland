@@ -1,5 +1,5 @@
 use arkret_models_collaboration::objects::relation::{Relation, RelationPrimaryConflictDomain};
-use arkret_wire::{CurrentRevision, RealmCommitId, RelationState};
+use arkret_wire::{CurrentRevision, RelationState, StreamCommitId};
 
 use super::{
     AsyncPgConnection, BigInt, Jsonb, OptionalExtension, PersistenceError, PersistenceResult,
@@ -76,7 +76,7 @@ fn decode_row(row: RelationCurrentStateReadRow) -> PersistenceResult<RelationCur
         .map_err(|_| corrupt("stored Relation stream position is negative"))?;
     let commit_id = row
         .current_commit_id
-        .parse::<RealmCommitId>()
+        .parse::<StreamCommitId>()
         .map_err(|error| corrupt(format!("stored Relation Commit id is invalid: {error}")))?;
     Ok(RelationCurrentStateRecord {
         realm_id,
@@ -104,7 +104,7 @@ pub(crate) async fn snapshot_rows_in_connection(
 ) -> PersistenceResult<Vec<arkret_wire::CurrentState>> {
     let rows = sql_query(
         "SELECT result.*, covering.stream_ref AS source_stream_ref \
-         FROM relation_current_states result LEFT JOIN realm_commits covering \
+         FROM relation_current_states result LEFT JOIN stream_commits covering \
            ON covering.realm_id=result.realm_id \
           AND covering.commit_id=result.current_commit_id \
           AND covering.stream_position=result.current_stream_position \
@@ -117,12 +117,12 @@ pub(crate) async fn snapshot_rows_in_connection(
     rows.into_iter()
         .map(|row| {
             let record = decode_row(row.current)?;
-            let source_stream_ref = serde_json::from_value::<arkret_wire::CommitStreamRef>(
+            let source_stream_ref = serde_json::from_value::<arkret_wire::StreamRef>(
                 row.source_stream_ref
                     .ok_or_else(|| corrupt("Relation current has no exact covering Commit"))?,
             )
             .map_err(PersistenceError::database)?;
-            let expected = arkret_wire::CommitStreamRef::Realm {
+            let expected = arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             };
             if source_stream_ref != expected {
@@ -159,14 +159,17 @@ fn precondition(detail: &str) -> PersistenceError {
 pub(crate) async fn authorize_relation_write_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
-    if event.scope_ref != arkret_wire::ScopeRef::realm(event.realm_id.clone())
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    if event.scope_ref != arkret_wire::ScopeRef::realm(event_realm_id.clone())
         || commit.event_ref != event.event_id
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(precondition(
@@ -209,13 +212,16 @@ async fn endpoint_home(
 pub(crate) async fn require_relation_value_scope_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     before: Option<&Relation>,
     after: &Relation,
     created: bool,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     for value in before.into_iter().chain(std::iter::once(after)) {
-        if value.realm_id != event.realm_id
+        if value.realm_id != event_realm_id
             || value
                 .effective_scope
                 .as_ref()
@@ -241,7 +247,7 @@ pub(crate) async fn require_relation_value_scope_in_connection(
         let home = endpoint_home(conn, endpoint).await?;
         if home
             .as_ref()
-            .is_none_or(|home| home.realm_id != event.realm_id.as_str())
+            .is_none_or(|home| home.realm_id != event_realm_id.as_str())
         {
             return Err(PersistenceError::Conflict(format!(
                 "{}: structural Relation endpoint {endpoint} is not an object of this Realm",
@@ -301,7 +307,7 @@ mod tests {
             }),
             relation_id: "ak:relation:AcFfzgdHkT6eFkto1gjLaKniVuMXx9sD0GKQwk8BXykz".to_owned(),
             state: "active".to_owned(),
-            current_commit_id: "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4"
+            current_commit_id: "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4"
                 .to_owned(),
             current_stream_position: 4,
             value: serde_json::json!({

@@ -1,7 +1,7 @@
-use arkret_models_collaboration::agent_sidecar::AgentSidecarState;
 use arkret_models_collaboration::events_payloads::sidecar::{
-    AgentSidecarExchangeControlPayload, SidecarContextAttachPayload, SidecarCreatePayload,
+    SidecarContextAttachPayload, SidecarCreatePayload, SidecarExchangeControlPayload,
 };
+use arkret_models_collaboration::sidecar::SidecarState;
 use arkret_models_collaboration::sidecar_operations::SidecarContextRef;
 
 use super::*;
@@ -20,7 +20,12 @@ fn context_key(context_ref: &SidecarContextRef) -> String {
 
 impl ProjectionState {
     pub(crate) fn apply_sidecar_create(&mut self, operation: &Operation) -> ProjectionEffect {
-        let event_ref = operation.context.event_id.as_str();
+        if operation.context.accepted_scope_ref != arkret_wire::ScopeRef::SidecarGenesis {
+            return ProjectionEffect::Rejected {
+                reason: "sidecar_genesis_required".to_owned(),
+            };
+        }
+        let event_ref = operation.context.accepted_event_id.as_str();
         let Some(sidecar_id) = event_derived_sidecar_id(event_ref) else {
             return ProjectionEffect::Rejected {
                 reason: "sidecar_create_invalid".to_owned(),
@@ -40,7 +45,7 @@ impl ProjectionState {
         if let Some(existing) = self.sidecars.values().find(|existing| {
             existing.source_realm_id == payload.source_realm_id.as_str()
                 && existing.controller_account_id == *controller_account_id
-                && existing.state != AgentSidecarState::Tombstoned
+                && existing.state != SidecarState::Tombstoned
         }) {
             return if existing.sidecar_id == sidecar_id {
                 ProjectionEffect::Ignored
@@ -54,10 +59,9 @@ impl ProjectionState {
             sidecar_id.clone(),
             SidecarProjection {
                 sidecar_id: sidecar_id.clone(),
-                realm_id: operation.realm_id.to_string(),
                 source_realm_id: payload.source_realm_id.to_string(),
                 controller_account_id: controller_account_id.clone(),
-                state: AgentSidecarState::Active,
+                state: SidecarState::Active,
                 state_changed_at: None,
                 created_at: operation.created_at,
                 updated_at: None,
@@ -92,14 +96,18 @@ impl ProjectionState {
                 reason: "sidecar_context_attach_invalid".to_owned(),
             };
         }
-        let Some(sidecar) = self.sidecars.get(payload.sidecar_id.as_str()) else {
+        let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &operation.context.accepted_scope_ref
+        else {
+            return ProjectionEffect::Rejected {
+                reason: "sidecar_scope_required".to_owned(),
+            };
+        };
+        let Some(sidecar) = self.sidecars.get(sidecar_id.as_str()) else {
             return ProjectionEffect::Rejected {
                 reason: "sidecar_context_attach_invalid".to_owned(),
             };
         };
-        if sidecar.realm_id != operation.realm_id.as_str()
-            || operation.context.sender.as_account_id() != Some(&sidecar.controller_account_id)
-        {
+        if operation.context.sender.as_account_id() != Some(&sidecar.controller_account_id) {
             return ProjectionEffect::Rejected {
                 reason: "sidecar_context_attach_invalid".to_owned(),
             };
@@ -123,7 +131,7 @@ impl ProjectionState {
         }
 
         let key = (
-            payload.sidecar_id.to_string(),
+            sidecar_id.to_string(),
             context_key(&payload.source_context_ref),
         );
         match self.sidecar_contexts.get(&key) {
@@ -151,7 +159,7 @@ impl ProjectionState {
         self.sidecar_contexts.insert(
             key,
             SidecarContextProjection {
-                sidecar_id: payload.sidecar_id.to_string(),
+                sidecar_id: sidecar_id.to_string(),
                 normalized_context_ref,
                 version: payload.version,
                 predecessor_event_ref: payload.predecessor_event_ref.map(|id| id.to_string()),
@@ -171,22 +179,27 @@ impl ProjectionState {
     ) -> ProjectionEffect {
         const REASON: &str = "sidecar_exchange_control_forbidden";
         let Ok(payload) =
-            serde_json::from_value::<AgentSidecarExchangeControlPayload>(operation.payload.clone())
+            serde_json::from_value::<SidecarExchangeControlPayload>(operation.payload.clone())
         else {
             return ProjectionEffect::Rejected {
                 reason: REASON.to_owned(),
             };
         };
-        let Some(sidecar) = self.sidecars.get(payload.sidecar_id.as_str()) else {
+        let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &operation.context.accepted_scope_ref
+        else {
+            return ProjectionEffect::Rejected {
+                reason: "sidecar_scope_required".to_owned(),
+            };
+        };
+        let Some(sidecar) = self.sidecars.get(sidecar_id.as_str()) else {
             return ProjectionEffect::Rejected {
                 reason: REASON.to_owned(),
             };
         };
-        if sidecar.realm_id != operation.realm_id.as_str()
-            || operation.context.sender.as_account_id() != Some(&sidecar.controller_account_id)
-            || payload.encrypted_payload.validate().is_err()
+        if operation.context.sender.as_account_id() != Some(&sidecar.controller_account_id)
+            || payload.validate().is_err()
             || !self.sidecar_contexts.contains_key(&(
-                payload.sidecar_id.to_string(),
+                sidecar_id.to_string(),
                 context_key(&payload.source_context_ref),
             ))
         {
@@ -203,7 +216,7 @@ mod tests {
     use super::*;
 
     fn create(event_suffix: &str) -> Operation {
-        arkret_event_draft::test_support::raw_projected_operation(
+        let mut op = arkret_event_draft::test_support::raw_projected_operation(
             arkret_identifiers::OperationId::new(
                 "ak:operation:01964137-0000-7000-8000-000000000040",
             )
@@ -216,9 +229,11 @@ mod tests {
             serde_json::json!({
                 "event_id": format!("ak:event:{event_suffix}"),
                 "sender": "ak:did_core:web:example.com:users:alice",
-                "source_realm_id": "ak:realm:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw"
+                "encryption_mode":"plaintext_allowed", "source_realm_id": "ak:realm:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw"
             }),
-        )
+        );
+        op.context.accepted_scope_ref = arkret_wire::ScopeRef::SidecarGenesis;
+        op
     }
 
     #[test]

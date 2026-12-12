@@ -251,7 +251,7 @@ pub(super) async fn put_key_backup(
             if backup.actor_id != account_actor {
                 return Err(AppError::capability_denied("Agent backup subject differs"));
             }
-            input = super::agent_sidecar::writer(state, &session).await?;
+            input = super::sidecar::writer(state, &session).await?;
             coland_storage::AgentRootBackupWriter::Runtime(&input)
         } else {
             if backup.actor_id == account_actor

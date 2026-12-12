@@ -5,8 +5,8 @@
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody;
 use arkret_wire::{
-    ActorId, CommitStreamRef, CommittedEventFullView, CommittedEventView, DidCoreId, EventId,
-    EventKind, MlsGroupId, MlsGroupValue, RealmId, ScopeRef,
+    ActorId, CommittedEventFullView, CommittedEventView, DidCoreId, EventId, EventKind, MlsGroupId,
+    MlsGroupValue, RealmId, ScopeRef, StreamRef,
 };
 use coland_storage::MlsMemberGroupStateMaterialRead as Read;
 use diesel::sql_types::{Binary, Jsonb, Nullable};
@@ -59,7 +59,6 @@ struct GroupRow {
 /// reads. In particular it has no Genesis Blob refs: a newly joined member
 /// must be able to authorize the roster before learning those refs.
 pub(crate) struct MemberMlsTargetSelector {
-    pub realm_id: RealmId,
     pub effective_scope: ScopeRef,
     pub mls_group_id: MlsGroupId,
     pub group_state_event_id: Option<EventId>,
@@ -78,7 +77,7 @@ async fn accepted_row(
     };
     let full = sql_query(
         "SELECT c.commit_json,e.envelope FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk \
+         JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.state='committed'",
     )
     .bind::<Binary, _>(token.to_vec())
@@ -90,7 +89,7 @@ async fn accepted_row(
         return Ok(full);
     }
     sql_query(
-        "SELECT commit_json,NULL::jsonb AS envelope FROM realm_commits \
+        "SELECT commit_json,NULL::jsonb AS envelope FROM stream_commits \
          WHERE event_pk IS NULL AND commit_json->>'event_ref'=$1",
     )
     .bind::<Text, _>(event_ref.as_str())
@@ -100,7 +99,7 @@ async fn accepted_row(
     .map_err(PersistenceError::database)
 }
 
-fn decode_commit(row: &CommitRow) -> PersistenceResult<arkret_wire::RealmCommit> {
+fn decode_commit(row: &CommitRow) -> PersistenceResult<arkret_wire::StreamCommit> {
     serde_json::from_value(row.commit_json.clone()).map_err(|error| {
         PersistenceError::Internal(format!("stored MLS material Commit is invalid: {error}"))
     })
@@ -164,9 +163,14 @@ pub(crate) async fn read_current_human_pcr_in_connection(
     reader: &coland_storage::HumanPcrHistoryReader,
     issuer: &DidCoreId,
 ) -> PersistenceResult<(Read, chrono::DateTime<chrono::Utc>)> {
+    let request_realm_id = request
+        .effective_scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        .clone();
     if request.effective_scope
         != (ScopeRef::Realm {
-            realm_id: request.realm_id.clone(),
+            realm_id: request_realm_id.clone(),
         })
         || request.caller_actor_id.as_ref() != Some(&ActorId::account(reader.account_id.clone()))
     {
@@ -174,7 +178,7 @@ pub(crate) async fn read_current_human_pcr_in_connection(
             "own PCR material reader scope differs".into(),
         ));
     }
-    let expiry = crate::pcr_history_read::qualify(conn, reader, &request.realm_id, issuer).await?;
+    let expiry = crate::pcr_history_read::qualify(conn, reader, &request_realm_id, issuer).await?;
     let (Some(caller_actor_id), Some(target_commit_event_ref), Some(target_epoch)) = (
         request.caller_actor_id.clone(),
         request.target_commit_event_ref.clone(),
@@ -183,7 +187,6 @@ pub(crate) async fn read_current_human_pcr_in_connection(
         return Ok((Read::NotFound, expiry));
     };
     let selector = MemberMlsTargetSelector {
-        realm_id: request.realm_id.clone(),
         effective_scope: request.effective_scope.clone(),
         mls_group_id: request.mls_group_id.clone(),
         group_state_event_id: Some(request.group_state_event_id.clone()),
@@ -221,36 +224,20 @@ async fn read_with_authority(
     }
     let target_ref = &request.target_commit_event_ref;
     let target_epoch = request.target_epoch;
-    let (realm_id, expected_stream) = match &request.effective_scope {
-        ScopeRef::Realm { realm_id } => (
-            realm_id,
-            CommitStreamRef::Realm {
-                realm_id: realm_id.clone(),
-            },
-        ),
-        ScopeRef::Sidecar {
-            realm_id,
-            sidecar_id,
-        } => (
-            realm_id,
-            CommitStreamRef::Sidecar {
-                realm_id: realm_id.clone(),
-                sidecar_id: sidecar_id.clone(),
-            },
-        ),
+    let realm_id = match &request.effective_scope {
+        ScopeRef::Realm { realm_id } => realm_id,
+        ScopeRef::Sidecar { sidecar_id } => {
+            &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?
+        }
         _ => return Ok(Read::NotFound),
     };
-    if realm_id != &request.realm_id {
-        return Ok(Read::NotFound);
-    }
+    let expected_stream = StreamRef::from_scope(&request.effective_scope, None)
+        .map_err(PersistenceError::wire_validation)?;
     let Some(target_row) = accepted_row(conn, target_ref).await? else {
         return Ok(Read::NotFound);
     };
     let target = decode_commit(&target_row)?;
-    if target.stream_ref != expected_stream
-        || target.realm_id != *realm_id
-        || target.event_ref != *target_ref
-    {
+    if target.stream_ref != expected_stream || target.event_ref != *target_ref {
         return Ok(Read::NotFound);
     }
     let Some(tenure) = sql_query("SELECT service_id FROM realm_authorities WHERE realm_id=$1")
@@ -268,7 +255,9 @@ async fn read_with_authority(
     {
         return Ok(Read::NotFound);
     }
-    if tenure.service_id != issuer.as_str() {
+    if tenure.service_id != issuer.as_str()
+        && !matches!(request.effective_scope, ScopeRef::Sidecar { .. })
+    {
         // The Account Station may hold a verified anchored replica. A
         // governing peer read must run on the exact current authority.
         if source_peer.is_some() {
@@ -360,10 +349,7 @@ async fn read_with_authority(
     let Some(target_event) = decode_event(&target_row)? else {
         return Ok(Read::RevisionUnavailable);
     };
-    if target_event.scope_ref != request.effective_scope
-        || target_event.realm_id != *realm_id
-        || target_event.event_id != *target_ref
-    {
+    if target_event.scope_ref != request.effective_scope || target_event.event_id != *target_ref {
         return Ok(Read::NotFound);
     }
     let target_group = match target_event.kind {
@@ -480,7 +466,6 @@ async fn read_with_authority(
         || &published_event.event_id != selected_ref
         || published_commit.stream_position > target.stream_position
         || published_event.scope_ref != request.effective_scope
-        || published_event.realm_id != *realm_id
     {
         return Ok(Read::NotFound);
     }
@@ -542,7 +527,6 @@ pub(crate) async fn read(
         return Ok(Read::NotFound);
     };
     let selector = MemberMlsTargetSelector {
-        realm_id: request.realm_id.clone(),
         effective_scope: request.effective_scope.clone(),
         mls_group_id: request.mls_group_id.clone(),
         group_state_event_id: Some(request.group_state_event_id.clone()),

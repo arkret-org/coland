@@ -177,7 +177,12 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
         service: &home,
         generation: persistence
             .authority_commits()
-            .current_authority(request.effective_scope.realm_id())
+            .current_authority(
+                request
+                    .effective_scope
+                    .require_realm_id()
+                    .expect("Realm fixture"),
+            )
             .await
             .unwrap()
             .unwrap()

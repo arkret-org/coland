@@ -32,7 +32,12 @@ pub fn agent_message_content_target(
         ..Default::default()
     };
     Ok((
-        WireResourceSelector::strand(event.realm_id.clone(), strand),
+        WireResourceSelector::strand(
+            event
+                .require_realm_id()
+                .map_err(crate::PersistenceError::wire_validation)?,
+            strand,
+        ),
         facts,
     ))
 }

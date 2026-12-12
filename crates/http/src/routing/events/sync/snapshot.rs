@@ -40,7 +40,7 @@ pub(crate) async fn build_publishable_sync_snapshot(
                 "Agent account subscription is unavailable",
             ))
         })?;
-        if current_details::agent_sidecar_selection(body)
+        if current_details::sidecar_selection(body)
             && let Some(frame) =
                 current_details::frame(state, Some(session), body, after_cursor, owner_publication)
                     .await?
@@ -308,7 +308,7 @@ async fn build_global_sync_snapshot(
         }
     };
     let response = arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
-        realm_list: summary_delta.as_ref().and_then(|delta| delta.page.clone()),
+        sidecar_windows:None,sidecar_admissions:None,realm_list: summary_delta.as_ref().and_then(|delta| delta.page.clone()),
         realm_list_changes: summary_delta.as_ref().and_then(|delta| delta.changes.clone()),
         realm_invalidations: summary_delta.and_then(|delta| delta.invalidations),
         baseline: global.baseline,
@@ -368,7 +368,7 @@ pub(crate) async fn projection_record_visible_to_session(
             .strip_prefix("ak:event:")
             .map(|event_token| format!("ak:sidecar:{event_token}")),
         arkret_wire::EventKind::SidecarContextAttach
-        | arkret_wire::EventKind::AgentSidecarExchangeControl => event
+        | arkret_wire::EventKind::SidecarExchangeControl => event
             .payload
             .get("sidecar_id")
             .and_then(Value::as_str)

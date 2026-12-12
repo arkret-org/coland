@@ -111,7 +111,7 @@ pub(super) async fn submit_signal(
             ));
             outcomes.push(SignalBatchItemOutcome::Rejected {
                 accepted: false,
-                realm_id: envelope.realm_id.clone(),
+                scope_ref: envelope.scope_ref.clone(),
                 envelope_digest: digest,
                 error_code: err.code.as_str().to_owned(),
                 reason_code: err.reason_code.as_deref().map(str::to_owned),
@@ -128,13 +128,13 @@ pub(super) async fn submit_signal(
         match item_result {
             Ok(accepted) => outcomes.push(SignalBatchItemOutcome::Accepted {
                 accepted: accepted.accepted,
-                realm_id: accepted.realm_id,
+                scope_ref: accepted.scope_ref,
                 envelope_digest: accepted.envelope_digest,
                 dispatched_recipient_count: accepted.dispatched_recipient_count,
             }),
             Err(err) => outcomes.push(SignalBatchItemOutcome::Rejected {
                 accepted: false,
-                realm_id: envelope.realm_id.clone(),
+                scope_ref: envelope.scope_ref.clone(),
                 envelope_digest: digest,
                 error_code: err.code.as_str().to_owned(),
                 reason_code: err.reason_code.as_deref().map(str::to_owned),
@@ -143,7 +143,7 @@ pub(super) async fn submit_signal(
     }
 
     coland_http::result::json_ok(SignalBatchSubmitResponseBody {
-        outcomes,
+        results: outcomes,
         server_received_at: chrono::Utc::now(),
     })
 }
@@ -197,7 +197,10 @@ async fn publish_admitted_signal(
         .map_err(|error| signal_invalid(format!("signal envelope digest: {error}")))?
         .as_str()
         .to_owned();
-    let realm_id = envelope.realm_id.clone();
+    let relay_key = match &envelope.scope_ref {
+        arkret_wire::ScopeRef::Sidecar { sidecar_id } => sidecar_id.as_str(),
+        scope => scope.require_realm_id().map_err(structural_error)?.as_str(),
+    };
 
     // §2 — the server does short-term replay suppression on the complete
     // envelope digest only. A repeat inside the retention window is answered
@@ -205,7 +208,7 @@ async fn publish_admitted_signal(
     // receipt to reissue, so the only observable difference must be that it is
     // not delivered twice.
     let record = coland_storage::SignalRelayRecord {
-        realm_id: realm_id.as_str().to_owned(),
+        realm_id: relay_key.to_owned(),
         scope_ref: envelope.scope_ref.clone(),
         sender_actor_id: sender_actor.to_string(),
         sender_device_id: envelope.sender_device_id.as_ref().map(ToString::to_string),
@@ -234,7 +237,7 @@ async fn publish_admitted_signal(
                 .count() as u64,
         );
         let _ = state.publish_event_notification(EventNotification::signal(
-            realm_id.as_str().to_owned(),
+            relay_key.to_owned(),
             envelope.signal_class,
         ));
         if sender_actor
@@ -248,7 +251,7 @@ async fn publish_admitted_signal(
 
     Ok(SignalSubmitResponseBody {
         accepted: true,
-        realm_id,
+        scope_ref: envelope.scope_ref.clone(),
         envelope_digest: arkret_wire::Hash::new(envelope_digest)
             .map_err(|error| signal_invalid(format!("signal envelope digest: {error}")))?,
         dispatched_recipient_count,
@@ -267,13 +270,16 @@ async fn relay_signal_to_remote_services(
     envelope: &SignalEnvelope,
     recipients: &[arkret_wire::ActorId],
 ) {
+    let Some(realm_id) = envelope.scope_ref.realm_id() else {
+        return;
+    };
     let Ok(destinations) = remote_recipient_services(state, recipients).await else {
         return;
     };
     for destination_id in destinations {
         let state = state.clone();
         let request = SignalRelayRequestBody {
-            realm_id: envelope.realm_id.clone(),
+            realm_id: realm_id.clone(),
             signals: vec![envelope.clone()],
         };
         tokio::spawn(async move {
@@ -314,11 +320,13 @@ pub(crate) async fn admit_signal(
     session: &SessionIdentityState,
     envelope: &SignalEnvelope,
 ) -> Result<(), AppError> {
-    // (1) + (4, partly) — `scope_ref.realm_id == realm_id`, the E2EE profile
+    // (1) + (4, partly) — signed scope, the E2EE profile
     // constants, the AAD binding, the signed outer `sent_at`, the envelope
     // digest and the per-class TTL ceilings.
     envelope.validate_structural().map_err(structural_error)?;
-    require_signal_content_mapping(state, session, &envelope.realm_id).await?;
+    if let Some(realm) = envelope.scope_ref.realm_id() {
+        require_signal_content_mapping(state, session, realm).await?;
+    }
     if envelope.expires_at <= chrono::Utc::now() {
         return Err(signal_invalid("signal envelope is already expired"));
     }
@@ -337,7 +345,7 @@ pub(crate) async fn admit_signal(
         crate::routing::identity::session_actor::session_actor_from_credential(state, session)?;
 
     // The source-selected basis must resolve to an accepted Event and its exact
-    // covering RealmCommit before any live eligibility decision is made.
+    // covering StreamCommit before any live eligibility decision is made.
 
     // (2, continued) + (3) — require authority-committed membership and
     // class action at both the declared Commit and the current accepted head.
@@ -444,15 +452,16 @@ async fn resolve_local_signal_device_key(
     require_local_signal_device_account(actor, state.service_id())?;
     // Account shape alone does not distinguish an Agent. Accepted local
     // provisioning must never be downgraded into an ordinary device lookup.
-    if state
-        .projections()
-        .snapshot()
-        .agent_membership_binding(envelope.realm_id.as_str(), &actor.to_string())
-        .is_some()
-        || crate::routing::identity::agent_pcr::agent_record_for_actor(state, actor)
-            .await
-            .map_err(|_| signal_rail_unavailable("resolve the Signal sender provisioning"))?
+    if envelope.scope_ref.realm_id().is_some_and(|realm| {
+        state
+            .projections()
+            .snapshot()
+            .agent_membership_binding(realm.as_str(), &actor.to_string())
             .is_some()
+    }) || crate::routing::identity::agent_pcr::agent_record_for_actor(state, actor)
+        .await
+        .map_err(|_| signal_rail_unavailable("resolve the Signal sender provisioning"))?
+        .is_some()
     {
         return Err(signal_proof_invalid(
             "Signal has no registered Agent sender carrier",
@@ -569,7 +578,10 @@ pub(crate) async fn resolve_signal_delivery_device_key(
     let record = crate::routing::identity::keys::current_device_projection_for_signer(
         state,
         recipient,
-        &envelope.realm_id,
+        envelope
+            .scope_ref
+            .require_realm_id()
+            .map_err(structural_error)?,
         account,
         device,
     )
@@ -691,44 +703,48 @@ async fn verify_signal_agent_current_authority(
     .await?;
     let controller_account =
         crate::routing::identity::agent_pcr::agent_controller_account(state, &agent_record).await?;
-    let owner_direct = if let Some(account) = actor.as_account_id() {
-        state
-            .authority_commits()
-            .agent_owner_direct_scope(&envelope.realm_id, account, &controller_account)
-            .await
-            .map_err(|_| signal_rail_unavailable("resolve Signal private scope"))?
-    } else {
-        false
-    };
-    if !matches!(envelope.scope_ref, arkret_wire::ScopeRef::Sidecar { .. }) && !owner_direct {
-        let account = actor
-            .as_account_id()
-            .ok_or_else(|| signal_proof_invalid("Signal authority is unavailable"))?;
-        let mode = state
-            .authority_commits()
-            .current_agent_result(
-                &envelope.realm_id,
-                &arkret_wire::CurrentSelector::AgentInteraction {
-                    agent_account_id: account.clone(),
-                },
-            )
-            .await
-            .map_err(|_| signal_rail_unavailable("resolve Signal authority"))?;
-        if !matches!(mode, Some(arkret_wire::CurrentState::Value { value, .. }) if serde_json::from_value::<arkret_models_collaboration::agent_interaction::AgentInteractionCurrentValue>(value.clone()).is_ok_and(|v| v.controller_account_id == controller_account && v.interaction_mode == arkret_models_collaboration::agent_interaction::AgentInteractionMode::Public))
-        {
-            return Err(signal_proof_invalid("Signal authority is unavailable"));
+    if let Some(realm) = envelope.scope_ref.realm_id() {
+        let owner_direct = if let Some(account) = actor.as_account_id() {
+            state
+                .authority_commits()
+                .agent_owner_direct_scope(realm, account, &controller_account)
+                .await
+                .map_err(|_| signal_rail_unavailable("resolve Signal private scope"))?
+        } else {
+            false
+        };
+        if !owner_direct {
+            let account = actor
+                .as_account_id()
+                .ok_or_else(|| signal_proof_invalid("Signal authority is unavailable"))?;
+            let mode = state
+                .authority_commits()
+                .current_agent_result(
+                    realm,
+                    &arkret_wire::CurrentSelector::AgentInteraction {
+                        agent_account_id: account.clone(),
+                    },
+                )
+                .await
+                .map_err(|_| signal_rail_unavailable("resolve Signal authority"))?;
+            if !matches!(mode, Some(arkret_wire::CurrentState::Value { value, .. }) if serde_json::from_value::<arkret_models_collaboration::agent_interaction::AgentInteractionCurrentValue>(value.clone()).is_ok_and(|v| v.controller_account_id == controller_account && v.interaction_mode == arkret_models_collaboration::agent_interaction::AgentInteractionMode::Public))
+            {
+                return Err(signal_proof_invalid("Signal authority is unavailable"));
+            }
         }
-    }
-    let controller_actor = arkret_wire::ActorId::account(controller_account);
-    let controller_realms = state
-        .authority_commits()
-        .signal_recipient_realms(&controller_actor)
-        .await
-        .map_err(|_| signal_rail_unavailable("resolve the Signal Agent controller membership"))?;
-    if !controller_realms.contains(&envelope.realm_id) {
-        return Err(signal_proof_invalid(
-            "Signal Agent controller is not a current Realm member",
-        ));
+        let controller_actor = arkret_wire::ActorId::account(controller_account);
+        let controller_realms = state
+            .authority_commits()
+            .signal_recipient_realms(&controller_actor)
+            .await
+            .map_err(|_| {
+                signal_rail_unavailable("resolve the Signal Agent controller membership")
+            })?;
+        if !controller_realms.contains(realm) {
+            return Err(signal_proof_invalid(
+                "Signal Agent controller is not a current Realm member",
+            ));
+        }
     }
     let runtime = agent_record
         .runtime_bindings()
@@ -877,7 +893,12 @@ pub(crate) async fn accept_peer_signal(
     let appended = state
         .deliveries()
         .append_signal(coland_storage::SignalRelayRecord {
-            realm_id: envelope.realm_id.as_str().to_owned(),
+            realm_id: envelope
+                .scope_ref
+                .require_realm_id()
+                .map_err(structural_error)?
+                .as_str()
+                .to_owned(),
             scope_ref: envelope.scope_ref.clone(),
             sender_actor_id: sender_actor.to_string(),
             sender_device_id: envelope.sender_device_id.as_ref().map(ToString::to_string),
@@ -892,7 +913,12 @@ pub(crate) async fn accept_peer_signal(
         .map_err(|_| signal_rail_unavailable("append peer signal to the live relay"))?;
     if appended {
         let _ = state.publish_event_notification(EventNotification::signal(
-            envelope.realm_id.as_str().to_owned(),
+            envelope
+                .scope_ref
+                .require_realm_id()
+                .map_err(structural_error)?
+                .as_str()
+                .to_owned(),
             envelope.signal_class,
         ));
     }
@@ -1212,7 +1238,8 @@ pub(crate) async fn admitted_signal_frame(
             request_id: arkret_wire::RequestId::new_v7_at(
                 chrono::Utc::now().timestamp_millis() as u64
             ),
-            realm_id: envelope.realm_id.clone(),
+            stream_ref: arkret_wire::StreamRef::from_scope(&envelope.scope_ref, None)
+                .map_err(structural_error)?,
             recipient_account_id: Some(recipient.clone()),
             recipient_actor_id: None,
             queries: vec![selector],
@@ -1263,7 +1290,9 @@ pub(crate) async fn admitted_signal_frame(
     // would repeat the same signed remote directory read before this fence.
     #[cfg(feature = "conformance-harness")]
     let probe = emission_probe::pause(state, &envelope, &recipient).await?;
-    require_signal_content_mapping(state, session, &envelope.realm_id).await?;
+    if let Some(realm) = envelope.scope_ref.realm_id() {
+        require_signal_content_mapping(state, session, realm).await?;
+    }
     let decision = async {
         let current_actor =
             crate::routing::identity::session_actor::validated_session_actor(state, session)
@@ -1410,6 +1439,9 @@ async fn signal_product_agent(
                 | arkret_wire::CapabilityActionId::TYPING_BROADCAST
         )
     });
+    let Some(realm_id) = envelope.scope_ref.realm_id() else {
+        return Ok(Some((controller, scope)));
+    };
     let mut projected = Vec::new();
     let mut has_content_selector = false;
     for mut resource in scope.resources {
@@ -1422,7 +1454,7 @@ async fn signal_product_agent(
         if selector
             .realm_id
             .as_ref()
-            .is_some_and(|realm| realm != &envelope.realm_id)
+            .is_some_and(|realm| realm != realm_id)
         {
             continue;
         }
@@ -1432,13 +1464,13 @@ async fn signal_product_agent(
         ) {
             continue;
         }
-        resource.realm_id = Some(envelope.realm_id.clone());
+        resource.realm_id = Some(realm_id.clone());
         projected.push(resource);
     }
     if !has_content_selector && !scope.actions.is_empty() {
         projected.push(arkret_models_collaboration::events_payloads::agent::AgentKeyScopeResource {
             kind: arkret_models_collaboration::events_payloads::agent::AgentKeyScopeResourceKind::Realm,
-            realm_id: Some(envelope.realm_id.clone()), resource_ref: None, schema_ref: None, operation: None, service_id: None,
+            realm_id: Some(realm_id.clone()), resource_ref: None, schema_ref: None, operation: None, service_id: None,
         });
     }
     scope.resources = projected;

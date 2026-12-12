@@ -82,7 +82,10 @@ pub(crate) fn space_create_current_values(
         .validate()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if object.id.is_some()
-        || object.realm_id != event.realm_id
+        || object.realm_id
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || object.created_by != event.actor_id
         || object.created_at != event.created_at
         || object
@@ -130,24 +133,30 @@ pub(crate) async fn require_parent_in_connection(
                 p.current_stream_position AS parent_position,p.value AS parent \
          FROM space_current_states s \
          JOIN space_parent_current_states p ON p.space_id=s.space_id AND p.realm_id=s.realm_id \
-         JOIN realm_commits rc ON rc.commit_id=s.current_commit_id \
+         JOIN stream_commits rc ON rc.commit_id=s.current_commit_id \
            AND rc.realm_id=s.realm_id \
            AND rc.stream_position=s.current_stream_position \
            AND rc.stream_ref->>'kind'='realm' \
            AND rc.stream_ref->>'realm_id'=s.realm_id \
-         JOIN realm_commits pc ON pc.commit_id=p.current_commit_id AND pc.realm_id=p.realm_id AND pc.stream_position=p.current_stream_position AND pc.stream_ref=rc.stream_ref \
+         JOIN stream_commits pc ON pc.commit_id=p.current_commit_id AND pc.realm_id=p.realm_id AND pc.stream_position=p.current_stream_position AND pc.stream_ref=rc.stream_ref \
          WHERE s.space_id=$1 AND s.realm_id=$2 AND s.current_stream_position<$3 \
          FOR SHARE OF s,p",
     )
     .bind::<Text, _>(parent_id)
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
     .bind::<BigInt, _>(position)
     .get_result::<ParentCurrentRow>(&mut *conn)
     .await
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(|| reject("space_parent_unreadable"))?;
-    debug_assert_eq!(parent.realm_id, event.realm_id.as_str());
+    debug_assert_eq!(
+        parent.realm_id,
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str()
+    );
     if parent.parent_position >= position {
         return Err(reject("space_parent_unreadable"));
     }
@@ -170,15 +179,18 @@ pub(crate) async fn require_parent_in_connection(
 pub(crate) async fn commit_space_create_current_states_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::SpaceCreate {
         return Ok(());
     }
     if commit.stream_ref
-        != (arkret_wire::CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        != (arkret_wire::StreamRef::Realm {
+            realm_id: event_realm_id.clone(),
         })
     {
         return Err(reject("Space create requires the Realm commit stream"));
@@ -207,7 +219,7 @@ pub(crate) async fn commit_space_create_current_states_in_connection(
              VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING"
         );
         let inserted = diesel::sql_query(query)
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .bind::<Text, _>(values.space_id.as_str())
             .bind::<Text, _>(commit.commit_id.as_str())
             .bind::<BigInt, _>(position)
@@ -238,10 +250,13 @@ pub(crate) async fn commit_space_create_current_states_in_connection(
 pub(crate) async fn commit_space_transition_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     authorize: bool,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_wire::{EventKind, SpaceState};
     if !matches!(
         event.kind,
@@ -252,10 +267,10 @@ pub(crate) async fn commit_space_transition_in_connection(
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let realm_scope = arkret_wire::ScopeRef::Realm {
-        realm_id: event.realm_id.clone(),
+        realm_id: event_realm_id.clone(),
     };
-    let realm_stream = arkret_wire::CommitStreamRef::Realm {
-        realm_id: event.realm_id.clone(),
+    let realm_stream = arkret_wire::StreamRef::Realm {
+        realm_id: event_realm_id.clone(),
     };
     if event.scope_ref != realm_scope
         || commit.stream_ref != realm_stream
@@ -289,7 +304,7 @@ pub(crate) async fn commit_space_transition_in_connection(
         "SELECT current_commit_id,current_stream_position,value FROM space_current_states \
          WHERE realm_id=$1 AND space_id=$2 FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(space_id.as_str())
     .get_result::<SpaceCurrentRow>(&mut *conn)
     .await
@@ -304,11 +319,11 @@ pub(crate) async fn commit_space_transition_in_connection(
     }
     let current: arkret_models_collaboration::objects::space::Space =
         serde_json::from_value(row.value.clone()).map_err(PersistenceError::database)?;
-    if current.id.as_ref() != Some(&space_id) || current.realm_id != event.realm_id {
+    if current.id.as_ref() != Some(&space_id) || current.realm_id != event_realm_id {
         return Err(reject("Space lifecycle target identity differs"));
     }
     if authorize && event.kind == EventKind::SpaceTombstone {
-        require_no_live_dependents_in_connection(conn, &event.realm_id, &space_id).await?;
+        require_no_live_dependents_in_connection(conn, &event_realm_id, &space_id).await?;
     }
     let next = match (&event.kind, current.state.unwrap_or(SpaceState::Active)) {
         (_, SpaceState::Tombstoned) => {
@@ -348,7 +363,7 @@ pub(crate) async fn commit_space_transition_in_connection(
         "UPDATE space_current_states SET current_commit_id=$3,current_stream_position=$4,\
          value=$5,updated_at=$6 WHERE realm_id=$1 AND space_id=$2 AND current_commit_id=$7",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(space_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
@@ -367,10 +382,13 @@ pub(crate) async fn commit_space_transition_in_connection(
 pub(crate) async fn commit_space_update_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     authorize: bool,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::events_payloads::space::SpacePatchPayload;
     use arkret_models_collaboration::objects::space::Space;
     if event.kind != arkret_wire::EventKind::SpaceUpdate {
@@ -384,11 +402,11 @@ pub(crate) async fn commit_space_update_in_connection(
     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
-            realm_id: event.realm_id.clone(),
+            realm_id: event_realm_id.clone(),
         })
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
         || commit.event_ref != event.event_id
     {
@@ -401,7 +419,7 @@ pub(crate) async fn commit_space_update_in_connection(
         .await?;
     }
     let row = diesel::sql_query("SELECT current_commit_id,current_stream_position,value FROM space_current_states WHERE realm_id=$1 AND space_id=$2 FOR UPDATE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.space_id.as_str())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.space_id.as_str())
         .get_result::<SpaceCurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| reject("Space update target is absent"))?;
     let current: Space =
@@ -409,7 +427,7 @@ pub(crate) async fn commit_space_update_in_connection(
     let position = i64::try_from(commit.stream_position)
         .map_err(|_| reject("invalid Space stream position"))?;
     if current.id.as_ref() != Some(&payload.space_id)
-        || current.realm_id != event.realm_id
+        || current.realm_id != event_realm_id
         || row.current_stream_position >= position
     {
         return Err(reject(
@@ -445,7 +463,7 @@ pub(crate) async fn commit_space_update_in_connection(
     next.validate()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let changed = diesel::sql_query("UPDATE space_current_states SET current_commit_id=$3,current_stream_position=$4,value=$5,updated_at=$6 WHERE realm_id=$1 AND space_id=$2 AND current_commit_id=$7")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.space_id.as_str())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.space_id.as_str())
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(position)
         .bind::<Jsonb,_>(&post).bind::<Timestamptz,_>(commit.committed_at)
         .bind::<Text,_>(&row.current_commit_id).execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -479,8 +497,8 @@ async fn foreign_parent_is_readable(
         #[diesel(sql_type = diesel::sql_types::Bool)]
         covered: bool,
     }
-    let candidate = diesel::sql_query("SELECT s.realm_id,s.value AS space,p.value AS parent,jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position) AS space_revision,jsonb_build_object('commit_id',p.current_commit_id,'stream_position',p.current_stream_position) AS parent_revision,(se.pk IS NOT NULL AND pe.pk IS NOT NULL) AS covered FROM space_current_states s JOIN realm_authorities a ON a.realm_id=s.realm_id AND a.generation=0 JOIN space_parent_current_states p ON p.realm_id=s.realm_id AND p.space_id=s.space_id LEFT JOIN realm_commits sc ON sc.realm_id=s.realm_id AND sc.commit_id=s.current_commit_id AND sc.stream_position=s.current_stream_position AND sc.stream_ref->>'kind'='realm' AND sc.stream_ref->>'realm_id'=s.realm_id LEFT JOIN canonical_events se ON se.pk=sc.event_pk AND se.state='committed' LEFT JOIN realm_commits pc ON pc.realm_id=p.realm_id AND pc.commit_id=p.current_commit_id AND pc.stream_position=p.current_stream_position AND pc.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) LEFT JOIN canonical_events pe ON pe.pk=pc.event_pk AND pe.state='committed' WHERE s.space_id=$1 AND s.realm_id<>$2")
-        .bind::<Text,_>(parent_id.as_str()).bind::<Text,_>(event.realm_id.as_str())
+    let candidate = diesel::sql_query("SELECT s.realm_id,s.value AS space,p.value AS parent,jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position) AS space_revision,jsonb_build_object('commit_id',p.current_commit_id,'stream_position',p.current_stream_position) AS parent_revision,(se.pk IS NOT NULL AND pe.pk IS NOT NULL) AS covered FROM space_current_states s JOIN realm_authorities a ON a.realm_id=s.realm_id AND a.generation=0 JOIN space_parent_current_states p ON p.realm_id=s.realm_id AND p.space_id=s.space_id LEFT JOIN stream_commits sc ON sc.realm_id=s.realm_id AND sc.commit_id=s.current_commit_id AND sc.stream_position=s.current_stream_position AND sc.stream_ref->>'kind'='realm' AND sc.stream_ref->>'realm_id'=s.realm_id LEFT JOIN canonical_events se ON se.pk=sc.event_pk AND se.state='committed' LEFT JOIN stream_commits pc ON pc.realm_id=p.realm_id AND pc.commit_id=p.current_commit_id AND pc.stream_position=p.current_stream_position AND pc.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) LEFT JOIN canonical_events pe ON pe.pk=pc.event_pk AND pe.state='committed' WHERE s.space_id=$1 AND s.realm_id<>$2")
+        .bind::<Text,_>(parent_id.as_str()).bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .get_result::<Candidate>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(candidate) = candidate else {
         return Ok(false);
@@ -504,7 +522,7 @@ async fn foreign_parent_is_readable(
         return Ok(false);
     }
     if !candidate.covered {
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: space.realm_id.clone(),
         };
         let selectors = [
@@ -563,9 +581,12 @@ async fn foreign_parent_is_readable(
 pub(crate) async fn commit_space_parent_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::events_payloads::space::SpaceParentPayload;
     use arkret_models_collaboration::objects::space::Space;
     if event.kind != arkret_wire::EventKind::SpaceParent {
@@ -579,11 +600,11 @@ pub(crate) async fn commit_space_parent_in_connection(
     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
-            realm_id: event.realm_id.clone(),
+            realm_id: event_realm_id.clone(),
         })
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
         || commit.event_ref != event.event_id
     {
@@ -594,19 +615,19 @@ pub(crate) async fn commit_space_parent_in_connection(
     )
     .await?;
     let metadata = diesel::sql_query("SELECT current_commit_id,current_stream_position,value FROM space_current_states WHERE realm_id=$1 AND space_id=$2 FOR UPDATE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.space_id.as_str())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.space_id.as_str())
         .get_result::<SpaceCurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| reject("space_parent_unreadable"))?;
     let child: Space =
         serde_json::from_value(metadata.value.clone()).map_err(PersistenceError::database)?;
-    if child.id.as_ref() != Some(&payload.space_id) || child.realm_id != event.realm_id {
+    if child.id.as_ref() != Some(&payload.space_id) || child.realm_id != event_realm_id {
         return Err(reject("space_parent_unreadable"));
     }
     if child.state.unwrap_or(arkret_wire::SpaceState::Active) != arkret_wire::SpaceState::Active {
         return Err(reject("space_not_active"));
     }
     let row = diesel::sql_query("SELECT current_commit_id,current_stream_position,value FROM space_parent_current_states WHERE realm_id=$1 AND space_id=$2 FOR UPDATE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.space_id.as_str())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.space_id.as_str())
         .get_result::<SpaceCurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| reject("space_parent_unreadable"))?;
     let position = i64::try_from(commit.stream_position)
@@ -639,19 +660,19 @@ pub(crate) async fn commit_space_parent_in_connection(
         if id == payload.space_id || !seen.insert(id.clone()) {
             return Err(reject("space_parent_cycle"));
         }
-        let ancestor = diesel::sql_query("SELECT s.realm_id,s.value AS space,p.current_stream_position AS parent_position,p.value AS parent FROM space_current_states s JOIN space_parent_current_states p ON p.realm_id=s.realm_id AND p.space_id=s.space_id JOIN realm_commits sc ON sc.realm_id=s.realm_id AND sc.commit_id=s.current_commit_id AND sc.stream_position=s.current_stream_position AND sc.stream_ref->>'kind'='realm' AND sc.stream_ref->>'realm_id'=s.realm_id JOIN realm_commits pc ON pc.realm_id=p.realm_id AND pc.commit_id=p.current_commit_id AND pc.stream_position=p.current_stream_position AND pc.stream_ref=sc.stream_ref WHERE s.space_id=$1 AND s.current_stream_position<$2 FOR SHARE OF s,p")
+        let ancestor = diesel::sql_query("SELECT s.realm_id,s.value AS space,p.current_stream_position AS parent_position,p.value AS parent FROM space_current_states s JOIN space_parent_current_states p ON p.realm_id=s.realm_id AND p.space_id=s.space_id JOIN stream_commits sc ON sc.realm_id=s.realm_id AND sc.commit_id=s.current_commit_id AND sc.stream_position=s.current_stream_position AND sc.stream_ref->>'kind'='realm' AND sc.stream_ref->>'realm_id'=s.realm_id JOIN stream_commits pc ON pc.realm_id=p.realm_id AND pc.commit_id=p.current_commit_id AND pc.stream_position=p.current_stream_position AND pc.stream_ref=sc.stream_ref WHERE s.space_id=$1 AND s.current_stream_position<$2 FOR SHARE OF s,p")
             .bind::<Text,_>(id.as_str()).bind::<BigInt,_>(position)
             .get_result::<ParentCurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
             .ok_or_else(|| reject("space_parent_unreadable"))?;
         let ancestor_space: Space =
             serde_json::from_value(ancestor.space).map_err(PersistenceError::database)?;
         if ancestor_space.id.as_ref() != Some(&id)
-            || ancestor_space.realm_id != event.realm_id
+            || ancestor_space.realm_id != event_realm_id
             || ancestor.parent_position >= position
         {
             return Err(reject("space_parent_unreadable"));
         }
-        if ancestor.realm_id != event.realm_id.as_str() {
+        if ancestor.realm_id != event_realm_id.as_str() {
             return Err(reject("space_realm_mismatch"));
         }
         if ancestor
@@ -665,7 +686,7 @@ pub(crate) async fn commit_space_parent_in_connection(
             .map_err(PersistenceError::database)?;
     }
     let changed = diesel::sql_query("UPDATE space_parent_current_states SET current_commit_id=$3,current_stream_position=$4,value=$5,updated_at=$6 WHERE realm_id=$1 AND space_id=$2 AND current_commit_id=$7")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.space_id.as_str())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.space_id.as_str())
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(position)
         .bind::<Jsonb,_>(&values.parent).bind::<Timestamptz,_>(commit.committed_at)
         .bind::<Text,_>(&row.current_commit_id).execute(&mut *conn).await.map_err(PersistenceError::database)?;

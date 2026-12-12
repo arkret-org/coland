@@ -250,6 +250,7 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
             .execute(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
+            Box::pin(crate::member_disposition::apply_account_status(conn,&record)).await?;
             if record.status == arkret_models_collaboration::objects::account_status::AccountStatus::ErasurePending {
                 erasure::retain_reject_only_account_projection(conn,&record,&receipt).await?;
             }
@@ -351,13 +352,7 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         &self,
         account_id: &arkret_wire::AccountId,
         observations: &[AccountStatusAffectedServiceObservation],
-        max_services: usize,
     ) -> PersistenceResult<Vec<arkret_wire::DidCoreId>> {
-        if max_services == 0 {
-            return Err(PersistenceError::SchemaViolation(
-                "account-status affected-service limit must be positive".to_owned(),
-            ));
-        }
         let mut conn = pg_conn(&self.pool).await?;
         let account = encode_account_id(account_id)?;
         let observations = observations.to_vec();
@@ -385,12 +380,6 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
                     .iter()
                     .map(|observation| observation.service_id.as_str().to_owned()),
             );
-            if services.len() > max_services {
-                return Err(PersistenceError::SchemaViolation(format!(
-                    "account-status affected-service set exceeds {max_services}"
-                ))
-                .into());
-            }
             for observation in &observations {
                 sql_query(
                     "INSERT INTO account_status_affected_services \
@@ -459,7 +448,7 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         let governance = sql_query(
             "SELECT DISTINCT 'realm_membership'::text AS source, a.service_id AS candidate \
              FROM member_state_current_states m JOIN realm_authorities a ON a.realm_id=m.realm_id \
-             LEFT JOIN realm_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
+             LEFT JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
              WHERE m.member_id=$1 AND m.membership='join' AND (c.commit_id IS NOT NULL OR EXISTS( \
                  SELECT 1 FROM replica_authorization_rows r WHERE r.realm_id=m.realm_id \
                  AND r.selector=jsonb_build_object('kind','member_state','actor_id',$2::jsonb) \
@@ -560,11 +549,6 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
             .iter()
             .map(ToString::to_string)
             .collect::<std::collections::BTreeSet<_>>();
-        if destinations.len() > 256 {
-            return Err(PersistenceError::SchemaViolation(
-                "account-status propagation target set exceeds 256".to_owned(),
-            ));
-        }
         let mut conn = pg_conn(&self.pool).await?;
         let account = encode_account_id(&record.account_id)?;
         let record = record.clone();
@@ -909,7 +893,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_affected_service_index_is_durable_bounded_and_source_deduplicated() {
+    async fn postgres_affected_service_index_is_durable_across_dispatch_windows_and_source_deduplicated()
+     {
         let pool = test_pool().await;
         let namespace = unique_namespace();
         let account_id = arkret_wire::AccountId::new(
@@ -942,36 +927,34 @@ mod tests {
                         observed_at,
                     },
                 ],
-                2,
             )
             .await
-            .expect("two distinct services fit the configured ceiling");
+            .expect("merge distinct observed services");
         assert_eq!(services, vec![service_a.clone(), service_b.clone()]);
-
-        let error = store
-            .merge_affected_services(
-                &account_id,
-                &[AccountStatusAffectedServiceObservation {
-                    service_id: service_c,
-                    source: AccountStatusAffectedServiceSource::PushRoute,
-                    observed_at,
-                }],
-                2,
-            )
+        let mut observations = vec![AccountStatusAffectedServiceObservation {
+            service_id: service_c.clone(),
+            source: AccountStatusAffectedServiceSource::PushRoute,
+            observed_at,
+        }];
+        for i in 0..254 {
+            observations.push(AccountStatusAffectedServiceObservation {
+                service_id: arkret_wire::DidCoreId::new(format!(
+                    "ak:did_core:web:remote-{i}.example"
+                ))
+                .unwrap(),
+                source: AccountStatusAffectedServiceSource::Session,
+                observed_at,
+            });
+        }
+        let targets = store
+            .merge_affected_services(&account_id, &observations)
             .await
-            .expect_err("a third distinct service must fail closed");
-        assert!(matches!(error, PersistenceError::SchemaViolation(_)));
-
-        // A new adapter instance models process restart: durable targets remain,
-        // while the rejected over-limit observation left no partial row behind.
+            .unwrap();
+        assert_eq!(targets.len(), 257);
         let restarted = PgAccountStatusReplicaStore { pool };
-        assert_eq!(
-            restarted
-                .affected_services(&account_id, 3)
-                .await
-                .expect("durable index is readable after restart"),
-            vec![service_a, service_b]
-        );
+        let persisted = restarted.affected_services(&account_id, 257).await.unwrap();
+        assert_eq!(persisted, targets);
+        assert!(persisted.contains(&service_c));
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 //! Deterministic product projection over authority-ordered Events.
 //!
 //! Producers do not declare predecessors. Ordering is supplied exclusively by
-//! the current governance Station's [`arkret_wire::RealmCommit`]: the Realm,
+//! the current governance Station's [`arkret_wire::StreamCommit`]: the Realm,
 //! each Sidecar carry independent linear streams, and this
 //! module never derives order from a producer Event or from a peer-merge
 //! graph. [`CommitStreamProjection`] owns the per-stream succession check;
@@ -59,8 +59,8 @@ pub(crate) use message_helpers::*;
 pub use message_helpers::{
     message_id_from_event_id, message_id_from_payload_or_event_id, message_redaction_target_ref,
 };
+pub use patch_helpers::validate_patch_semantic_safety;
 pub(crate) use patch_helpers::*;
-pub use patch_helpers::{REALM_DESTROY_FANOUT_WINDOW_DAYS, validate_patch_semantic_safety};
 pub(crate) use policy_validation::*;
 pub use policy_validation::{
     PrincipalAdmissionSubjectClass, challenge_response_gate_allows, claim_required_gate_has_proof,

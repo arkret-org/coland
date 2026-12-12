@@ -8,7 +8,7 @@ use arkret_models_integration::{
     RealmActorControlResetPayload, RealmActorControlUpdatePayload, RealmActorControlValue,
     RealmActorCreatePayload, RealmActorManagerChangePayload, RealmActorRecoveryBeginPayload,
 };
-use arkret_wire::{ActorId, CommittedEventRef, Event, EventKind, RealmCommit};
+use arkret_wire::{ActorId, CommittedEventRef, Event, EventKind, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
@@ -33,11 +33,11 @@ pub(crate) struct AcceptedControl {
 pub(crate) async fn original(
     conn: &mut AsyncPgConnection,
     source: &CommittedEventRef,
-) -> PersistenceResult<(Event, RealmCommit)> {
-    let row = sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND e.state='committed'")
+) -> PersistenceResult<(Event, StreamCommit)> {
+    let row = sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND e.state='committed'")
         .bind::<Text,_>(source.commit_id.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let event: Event = serde_json::from_value(row.value["event"].clone()).map_err(invalid)?;
-    let commit: RealmCommit =
+    let commit: StreamCommit =
         serde_json::from_value(row.value["commit"].clone()).map_err(invalid)?;
     arkret_wire::CommittedEventFullView {
         event: event.clone(),
@@ -137,7 +137,10 @@ async fn qualify_current_original(
                 serde_json::from_value(json!(begin.payload)).map_err(invalid)?;
             if begin.kind != EventKind::RealmActorRecoveryBegin
                 || intent.target_actor_id != *actor
-                || begin.realm_id != subject.realm_id
+                || begin
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    != subject.realm_id
             {
                 return Err(invalid(
                     "control reset has no exact accepted recovery target",
@@ -157,7 +160,12 @@ async fn qualify_current_original(
         },
         control_method_kid: method,
     };
-    if value != expected || event.realm_id != subject.realm_id {
+    if value != expected
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != subject.realm_id
+    {
         return Err(invalid(
             "Realm control current differs from its original writer",
         ));
@@ -279,7 +287,11 @@ pub(crate) async fn signer_fact(
     arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
         event,
         &fact,
-        event.realm_id.digest_suite_code().digest_suite(),
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .digest_suite_code()
+            .digest_suite(),
     )
     .map_err(invalid)?;
     Ok(fact)

@@ -168,7 +168,13 @@ impl PgIssuedRealmSnapshotArchive {
         account: &arkret_wire::AccountId,
         snapshot: &arkret_wire::RealmStateSnapshot,
     ) -> PersistenceResult<()> {
-        let mut conn = SnapshotIssuanceConnection::acquire(&self.pool, &snapshot.realm_id).await?;
+        let mut conn = SnapshotIssuanceConnection::acquire(
+            &self.pool,
+            snapshot.realm_id.as_ref().ok_or_else(|| {
+                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+            })?,
+        )
+        .await?;
         let result = conn
             .transaction::<_, PgTransactionError, _>(async move |conn| {
                 issue_in_connection(conn, account, snapshot)
@@ -214,7 +220,7 @@ impl PgIssuedRealmSnapshotArchive {
             let snapshot: arkret_wire::RealmStateSnapshot =
                 serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
             if snapshot.snapshot_id != *snapshot_id
-                || snapshot.realm_id != *realm_id
+                || snapshot.realm_id != Some(realm_id.clone())
                 || derived_snapshot_id(&snapshot)? != *snapshot_id
             {
                 return Err(PersistenceError::Internal(
@@ -260,7 +266,7 @@ impl PgIssuedRealmSnapshotArchive {
             let snapshot: arkret_wire::RealmStateSnapshot =
                 serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
             if snapshot.snapshot_id != *snapshot_id
-                || snapshot.realm_id != *realm_id
+                || snapshot.realm_id != Some(realm_id.clone())
                 || derived_snapshot_id(&snapshot)? != *snapshot_id
             {
                 return Err(PersistenceError::Internal(
@@ -308,7 +314,7 @@ pub(crate) async fn retained_project_history_candidate(
     snapshot
         .validate_purpose()
         .map_err(PersistenceError::database)?;
-    if snapshot.realm_id != *realm
+    if snapshot.realm_id != Some(realm.clone())
         || snapshot.snapshot_id != *id
         || derived_snapshot_id(&snapshot)? != *id
         || snapshot
@@ -362,7 +368,15 @@ pub(crate) async fn issue_actor_in_connection(
          VALUES ($1,$2,$3,$4,$5) ON CONFLICT (snapshot_id) DO NOTHING",
     )
     .bind::<Text, _>(snapshot.snapshot_id.as_str())
-    .bind::<Text, _>(snapshot.realm_id.as_str())
+    .bind::<Text, _>(
+        snapshot
+            .realm_id
+            .as_ref()
+            .ok_or_else(|| {
+                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+            })?
+            .as_str(),
+    )
     .bind::<super::BigInt, _>(generation)
     .bind::<Jsonb, _>(&body)
     .bind::<Timestamptz, _>(snapshot.created_at)
@@ -374,7 +388,15 @@ pub(crate) async fn issue_actor_in_connection(
          WHERE snapshot_id = $1 AND realm_id = $2 FOR SHARE",
     )
     .bind::<Text, _>(snapshot.snapshot_id.as_str())
-    .bind::<Text, _>(snapshot.realm_id.as_str())
+    .bind::<Text, _>(
+        snapshot
+            .realm_id
+            .as_ref()
+            .ok_or_else(|| {
+                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+            })?
+            .as_str(),
+    )
     .get_result::<SnapshotJsonRow>(&mut *conn)
     .await
     .optional()
@@ -677,16 +699,24 @@ async fn guard_account_pin_originals(
          FROM realm_state_snapshot_issuances i JOIN realm_state_snapshots s ON s.snapshot_id=i.snapshot_id \
          WHERE i.account_id=$1 AND s.realm_id=$2 AND s.governance_generation=$3 \
          AND s.snapshot_json->>'purpose'='full_recovery' AND s.snapshot_json->'current_state_entries' @> '[{\"selector\":{\"kind\":\"pin\"}}]'::jsonb"
-    ).bind::<Text,_>(account_key(account)?).bind::<Text,_>(snapshot.realm_id.as_str())
+    ).bind::<Text,_>(account_key(account)?).bind::<Text,_>(snapshot.realm_id.as_ref().ok_or_else(|| coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into()))?.as_str())
      .bind::<super::BigInt,_>(i64::try_from(snapshot.governance_generation).map_err(PersistenceError::database)?)
      .load::<PriorPins>(conn).await.map_err(PersistenceError::database)?;
     let incoming = indexed_cut_rows(&snapshot.current_state_entries)?;
-    let cut = DisclosureCut::from_snapshot(account, snapshot);
+    let cut = DisclosureCut::from_snapshot(account, snapshot)?;
     for observed in observations {
         let material = coland_storage::RealmStateSnapshotMaterial {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
-            realm_id: snapshot.realm_id.clone(),
+            realm_id: snapshot
+                .realm_id
+                .as_ref()
+                .ok_or_else(|| {
+                    coland_storage::PersistenceError::SchemaViolation(
+                        "Realm snapshot required".into(),
+                    )
+                })?
+                .clone(),
             governance_generation: snapshot.governance_generation,
             visible_stream_heads: serde_json::from_value(observed.heads)
                 .map_err(PersistenceError::database)?,
@@ -756,7 +786,7 @@ pub(crate) fn require_observed_cut(
                 actor_id: arkret_wire::ActorId::account(basis.account_id.clone()),
             };
             let parent = match &basis.stream_ref {
-                arkret_wire::CommitStreamRef::Sidecar { sidecar_id, .. } => {
+                arkret_wire::StreamRef::Sidecar { sidecar_id, .. } => {
                     Some(arkret_wire::CurrentSelector::Sidecar {
                         sidecar_id: sidecar_id.clone(),
                     })
@@ -796,7 +826,7 @@ pub(crate) fn require_observed_cut(
     let projected_current = project(current);
     let (minimum, current) = (&projected_minimum, &projected_current);
 
-    if minimum.realm_id != snapshot.realm_id
+    if Some(&minimum.realm_id) != snapshot.realm_id.as_ref()
         || minimum.governance_generation != snapshot.governance_generation
     {
         return Err(undisclosable("the request's known Realm or tenure changed"));
@@ -830,7 +860,7 @@ pub(crate) fn require_observed_cut(
         && snapshot.history_basis.is_none()
         && minimum.history_basis.is_none()
         && current.history_basis.is_none();
-    let signed_cut = DisclosureCut::from_snapshot(account, snapshot);
+    let signed_cut = DisclosureCut::from_snapshot(account, snapshot)?;
     let minimum_cut = DisclosureCut::from_material(account, minimum);
     let current_cut = DisclosureCut::from_material(account, current);
     let signed_rows = indexed_cut_rows(&snapshot.current_state_entries)?;
@@ -919,12 +949,10 @@ fn require_fresh_sidecar_join(
     account: &arkret_wire::AccountId,
 ) -> PersistenceResult<()> {
     if snapshot.purpose != arkret_wire::RealmSnapshotPurpose::StreamHistory
-        || !snapshot.history_basis.as_ref().is_some_and(|basis| {
-            matches!(
-                basis.stream_ref,
-                arkret_wire::CommitStreamRef::Sidecar { .. }
-            )
-        })
+        || !snapshot
+            .history_basis
+            .as_ref()
+            .is_some_and(|basis| matches!(basis.stream_ref, arkret_wire::StreamRef::Sidecar { .. }))
     {
         return Ok(());
     }
@@ -932,7 +960,7 @@ fn require_fresh_sidecar_join(
     let join = current
         .current_state_entries
         .iter()
-        .find_map(|row| row.active_realm_member_revision(&snapshot.realm_id, &actor));
+        .find_map(|row| row.active_realm_member_revision(snapshot.realm_id.as_ref()?, &actor));
     if join.is_none() || snapshot.active_realm_member_revision(&actor) != join {
         return Err(undisclosable(
             "fresh Sidecar bootstrap parent join changed during request",
@@ -955,7 +983,13 @@ pub(crate) async fn install_verified_account_snapshot(
         Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
     )>,
 ) -> PersistenceResult<arkret_wire::RealmStateSnapshot> {
-    let mut conn = SnapshotIssuanceConnection::acquire(pool, &snapshot.realm_id).await?;
+    let mut conn = SnapshotIssuanceConnection::acquire(
+        pool,
+        snapshot.realm_id.as_ref().ok_or_else(|| {
+            coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+        })?,
+    )
+    .await?;
     let result = conn
         .transaction::<_, PgTransactionError, _>(async move |conn| {
             sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -965,7 +999,17 @@ pub(crate) async fn install_verified_account_snapshot(
             let tenure = sql_query(
                 "SELECT service_id, generation FROM realm_authorities WHERE realm_id=$1 FOR SHARE",
             )
-            .bind::<Text, _>(snapshot.realm_id.as_str())
+            .bind::<Text, _>(
+                snapshot
+                    .realm_id
+                    .as_ref()
+                    .ok_or_else(|| {
+                        coland_storage::PersistenceError::SchemaViolation(
+                            "Realm snapshot required".into(),
+                        )
+                    })?
+                    .as_str(),
+            )
             .get_result::<ReadTenureRow>(&mut *conn)
             .await
             .optional()?
@@ -973,7 +1017,11 @@ pub(crate) async fn install_verified_account_snapshot(
             let material =
                 crate::snapshot_disclosure_gate::account_snapshot_material_in_connection(
                     conn,
-                    &snapshot.realm_id,
+                    snapshot.realm_id.as_ref().ok_or_else(|| {
+                        coland_storage::PersistenceError::SchemaViolation(
+                            "Realm snapshot required".into(),
+                        )
+                    })?,
                     account,
                 )
                 .await?
@@ -991,9 +1039,15 @@ pub(crate) async fn install_verified_account_snapshot(
             if genesis_original.is_some() {
                 require_fresh_sidecar_join(snapshot, &material, account)?;
             }
-            let local_pin_reader =
-                crate::replica_current::pin_disclosure::previous_cut(conn, &snapshot.realm_id)
-                    .await?;
+            let local_pin_reader = crate::replica_current::pin_disclosure::previous_cut(
+                conn,
+                snapshot.realm_id.as_ref().ok_or_else(|| {
+                    coland_storage::PersistenceError::SchemaViolation(
+                        "Realm snapshot required".into(),
+                    )
+                })?,
+            )
+            .await?;
             let shared_pin_observed_by_reader = local_pin_reader
                 .as_ref()
                 .is_none_or(|cut| cut.belongs_to(account));
@@ -1022,11 +1076,15 @@ pub(crate) async fn install_verified_account_snapshot(
             coland_storage::enforce_inline_realm_state_snapshot_capacity(snapshot)?;
             if snapshot.purpose == arkret_wire::RealmSnapshotPurpose::FullRecovery {
                 use crate::replica_current::pin_disclosure::{DisclosureCut, guard_observed_rows};
-                let cut = DisclosureCut::from_snapshot(account, snapshot);
+                let cut = DisclosureCut::from_snapshot(account, snapshot)?;
                 if shared_pin_observed_by_reader {
                     guard_observed_rows(
                         conn,
-                        &snapshot.realm_id,
+                        snapshot.realm_id.as_ref().ok_or_else(|| {
+                            coland_storage::PersistenceError::SchemaViolation(
+                                "Realm snapshot required".into(),
+                            )
+                        })?,
                         &snapshot.current_state_entries,
                         &cut,
                     )
@@ -1040,7 +1098,11 @@ pub(crate) async fn install_verified_account_snapshot(
                         .collect();
                     crate::replica_authorization::guard_current_rows(
                         conn,
-                        &snapshot.realm_id,
+                        snapshot.realm_id.as_ref().ok_or_else(|| {
+                            coland_storage::PersistenceError::SchemaViolation(
+                                "Realm snapshot required".into(),
+                            )
+                        })?,
                         &shared,
                     )
                     .await?;
@@ -1049,7 +1111,11 @@ pub(crate) async fn install_verified_account_snapshot(
             } else {
                 crate::replica_authorization::guard_current_rows(
                     conn,
-                    &snapshot.realm_id,
+                    snapshot.realm_id.as_ref().ok_or_else(|| {
+                        coland_storage::PersistenceError::SchemaViolation(
+                            "Realm snapshot required".into(),
+                        )
+                    })?,
                     &snapshot.current_state_entries,
                 )
                 .await?;
@@ -1058,7 +1124,11 @@ pub(crate) async fn install_verified_account_snapshot(
             if let Some((genesis, fact)) = genesis_original {
                 crate::authority_commit::replica::retain_bootstrap_genesis_in_connection(
                     conn,
-                    &snapshot.realm_id,
+                    snapshot.realm_id.as_ref().ok_or_else(|| {
+                        coland_storage::PersistenceError::SchemaViolation(
+                            "Realm snapshot required".into(),
+                        )
+                    })?,
                     genesis,
                     fact.as_ref(),
                 )
@@ -1067,7 +1137,15 @@ pub(crate) async fn install_verified_account_snapshot(
             let original = coland_storage::RealmStateSnapshotMaterial {
                 purpose: snapshot.purpose,
                 history_basis: snapshot.history_basis.clone(),
-                realm_id: snapshot.realm_id.clone(),
+                realm_id: snapshot
+                    .realm_id
+                    .as_ref()
+                    .ok_or_else(|| {
+                        coland_storage::PersistenceError::SchemaViolation(
+                            "Realm snapshot required".into(),
+                        )
+                    })?
+                    .clone(),
                 governance_generation: snapshot.governance_generation,
                 visible_stream_heads: snapshot.visible_stream_heads.clone(),
                 current_state_entries: snapshot.current_state_entries.clone(),
@@ -1160,7 +1238,7 @@ pub(crate) async fn served_current_snapshot(
         // The archived original belongs to this Account. Another hosted
         // reader's Pin rows cannot replace it, even at an identical cut.
         let same_account_cut = shared_pin_incomplete
-            && snapshot.realm_id == material.realm_id
+            && snapshot.realm_id == Some(material.realm_id.clone())
             && snapshot.purpose == material.purpose
             && snapshot.history_basis == material.history_basis
             && snapshot.governance_generation == material.governance_generation
@@ -1228,15 +1306,29 @@ pub(crate) async fn recheck_actor_disclosure_in_connection(
     }
     let tenure =
         sql_query("SELECT service_id, generation FROM realm_authorities WHERE realm_id=$1")
-            .bind::<Text, _>(snapshot.realm_id.as_str())
+            .bind::<Text, _>(
+                snapshot
+                    .realm_id
+                    .as_ref()
+                    .ok_or_else(|| {
+                        coland_storage::PersistenceError::SchemaViolation(
+                            "Realm snapshot required".into(),
+                        )
+                    })?
+                    .as_str(),
+            )
             .get_result::<ReadTenureRow>(&mut *conn)
             .await
             .optional()
             .map_err(PersistenceError::database)?
             .ok_or_else(|| undisclosable("the Realm has no governing authority"))?;
-    let governance =
-        crate::pcr_private_authority::validate_installed_governance(conn, &snapshot.realm_id)
-            .await?;
+    let governance = crate::pcr_private_authority::validate_installed_governance(
+        conn,
+        snapshot.realm_id.as_ref().ok_or_else(|| {
+            coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+        })?,
+    )
+    .await?;
     let snapshot_generation =
         i64::try_from(snapshot.governance_generation).map_err(PersistenceError::database)?;
     if snapshot_generation > tenure.generation {
@@ -1248,7 +1340,7 @@ pub(crate) async fn recheck_actor_disclosure_in_connection(
         tenure.service_id.clone()
     } else {
         sql_query("SELECT from_service_id AS service_id,from_generation AS generation FROM realm_authority_handoffs WHERE realm_id=$1 AND from_generation=$2")
-            .bind::<Text,_>(snapshot.realm_id.as_str())
+            .bind::<Text,_>(snapshot.realm_id.as_ref().ok_or_else(|| coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into()))?.as_str())
             .bind::<super::BigInt,_>(snapshot_generation)
             .get_result::<ReadTenureRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
             .ok_or_else(|| undisclosable("the historical Snapshot tenure is not in the installed handoff chain"))?
@@ -1268,7 +1360,13 @@ pub(crate) async fn recheck_actor_disclosure_in_connection(
     let original = coland_storage::RealmStateSnapshotMaterial {
         purpose: snapshot.purpose,
         history_basis: snapshot.history_basis.clone(),
-        realm_id: snapshot.realm_id.clone(),
+        realm_id: snapshot
+            .realm_id
+            .as_ref()
+            .ok_or_else(|| {
+                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+            })?
+            .clone(),
         governance_generation: snapshot.governance_generation,
         visible_stream_heads: snapshot.visible_stream_heads.clone(),
         current_state_entries: snapshot.current_state_entries.clone(),
@@ -1280,7 +1378,9 @@ pub(crate) async fn recheck_actor_disclosure_in_connection(
     let candidate = if snapshot.history_basis.is_some() {
         let mut context = crate::authority_commit::realm_state_snapshot_material_in_connection(
             conn,
-            &snapshot.realm_id,
+            snapshot.realm_id.as_ref().ok_or_else(|| {
+                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+            })?,
         )
         .await?
         .ok_or_else(|| undisclosable("missing current context"))?;
@@ -1298,13 +1398,16 @@ pub(crate) async fn recheck_actor_disclosure_in_connection(
     } else {
         original
     };
-    let materials = crate::boxed_future(|| {
+    let materials = crate::boxed_future(|| async {
         crate::snapshot_disclosure_gate::actor_snapshot_candidates_in_connection(
             conn,
-            &snapshot.realm_id,
+            snapshot.realm_id.as_ref().ok_or_else(|| {
+                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+            })?,
             actor,
             vec![None, Some(candidate)],
         )
+        .await
     })
     .await?
     .ok_or_else(|| undisclosable("the Account has no current disclosed cut"))?;
@@ -1378,10 +1481,20 @@ pub(crate) async fn recheck_actor_disclosure_in_connection(
     }
     for head in &snapshot.visible_stream_heads {
         let present = sql_query(
-            "SELECT count(*) AS present FROM realm_commits \
+            "SELECT count(*) AS present FROM stream_commits \
              WHERE realm_id=$1 AND commit_id=$2 AND stream_position=$3 AND stream_ref=$4",
         )
-        .bind::<Text, _>(snapshot.realm_id.as_str())
+        .bind::<Text, _>(
+            snapshot
+                .realm_id
+                .as_ref()
+                .ok_or_else(|| {
+                    coland_storage::PersistenceError::SchemaViolation(
+                        "Realm snapshot required".into(),
+                    )
+                })?
+                .as_str(),
+        )
         .bind::<Text, _>(head.commit_id.as_str())
         .bind::<super::BigInt, _>(i64::try_from(head.stream_position).map_err(|_| {
             PersistenceError::SchemaViolation("snapshot head position exceeds storage".to_owned())
@@ -1462,9 +1575,9 @@ fn window_rejected(reason: &str) -> PersistenceError {
 fn select_window_heads(
     realm_id: &arkret_wire::RealmId,
     visible_heads: &[arkret_wire::CommitStreamHead],
-    selected_refs: Option<&[arkret_wire::CommitStreamRef]>,
+    selected_refs: Option<&[arkret_wire::StreamRef]>,
 ) -> PersistenceResult<(Vec<arkret_wire::CommitStreamHead>, bool)> {
-    let realm_stream = arkret_wire::CommitStreamRef::Realm {
+    let realm_stream = arkret_wire::StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     let mut selected = match selected_refs {
@@ -1525,7 +1638,7 @@ fn select_window_heads(
 /// but this stream's head and readable floor must match the exact anchor.
 fn basis_from_snapshot(
     snapshot: &arkret_wire::RealmStateSnapshot,
-    stream_ref: &arkret_wire::CommitStreamRef,
+    stream_ref: &arkret_wire::StreamRef,
     anchor: &arkret_wire::CommitStreamHead,
     floor: u64,
 ) -> Option<arkret_models_collaboration::sync_frames::account_sync::StreamWindowStartBasis> {
@@ -1561,20 +1674,20 @@ pub(crate) async fn disclosed_basis_from_snapshot(
     conn: &mut AsyncPgConnection,
     account: &arkret_wire::AccountId,
     snapshot: &arkret_wire::RealmStateSnapshot,
-    stream_ref: &arkret_wire::CommitStreamRef,
+    stream_ref: &arkret_wire::StreamRef,
     anchor: &arkret_wire::CommitStreamHead,
     floor: u64,
 ) -> PersistenceResult<
     Option<arkret_models_collaboration::sync_frames::account_sync::StreamWindowStartBasis>,
 > {
-    use arkret_wire::{CommitStreamRef, CurrentSelector, CurrentState};
+    use arkret_wire::{CurrentSelector, CurrentState, StreamRef};
 
     let Some(mut basis) = basis_from_snapshot(snapshot, stream_ref, anchor, floor) else {
         return Ok(None);
     };
     let caller = arkret_wire::ActorId::account(account.clone());
     let mut selectors = match stream_ref {
-        CommitStreamRef::Realm { .. } => {
+        StreamRef::Realm { .. } => {
             if snapshot.history_basis.as_ref().is_some_and(|signed| {
                 signed.account_id != *account
                     || signed.stream_ref != *stream_ref
@@ -1586,7 +1699,7 @@ pub(crate) async fn disclosed_basis_from_snapshot(
             }
             return Ok(Some(basis));
         }
-        CommitStreamRef::Sidecar { sidecar_id, .. } => vec![CurrentSelector::Sidecar {
+        StreamRef::Sidecar { sidecar_id, .. } => vec![CurrentSelector::Sidecar {
             sidecar_id: sidecar_id.clone(),
         }],
         _ => return Ok(None),
@@ -1594,15 +1707,24 @@ pub(crate) async fn disclosed_basis_from_snapshot(
     selectors.push(CurrentSelector::MemberState {
         actor_id: caller.clone(),
     });
-    let realm_stream = CommitStreamRef::Realm {
-        realm_id: snapshot.realm_id.clone(),
+    let realm_stream = StreamRef::Realm {
+        realm_id: snapshot
+            .realm_id
+            .as_ref()
+            .ok_or_else(|| {
+                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+            })?
+            .clone(),
     };
-    let Some(readable) = crate::boxed_future(|| {
+    let Some(readable) = crate::boxed_future(|| async {
         crate::account_stream_scan::snapshot_realm_floor_in_connection(
             conn,
-            &snapshot.realm_id,
+            snapshot.realm_id.as_ref().ok_or_else(|| {
+                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+            })?,
             &caller,
         )
+        .await
     })
     .await?
     else {
@@ -1635,11 +1757,21 @@ pub(crate) async fn disclosed_basis_from_snapshot(
             return Ok(None);
         }
         let Some(row) = sql_query(
-            "SELECT c.commit_json,e.envelope FROM realm_commits c \
+            "SELECT c.commit_json,e.envelope FROM stream_commits c \
              JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
              WHERE c.realm_id=$1 AND c.commit_id=$2 AND c.stream_ref=$3 AND c.stream_position=$4",
         )
-        .bind::<Text, _>(snapshot.realm_id.as_str())
+        .bind::<Text, _>(
+            snapshot
+                .realm_id
+                .as_ref()
+                .ok_or_else(|| {
+                    coland_storage::PersistenceError::SchemaViolation(
+                        "Realm snapshot required".into(),
+                    )
+                })?
+                .as_str(),
+        )
         .bind::<Text, _>(revision.commit_id.as_str())
         .bind::<Jsonb, _>(serde_json::to_value(&realm_stream).map_err(PersistenceError::database)?)
         .bind::<super::BigInt, _>(
@@ -1660,7 +1792,7 @@ pub(crate) async fn disclosed_basis_from_snapshot(
             commit: serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?,
             event: serde_json::from_value(envelope).map_err(PersistenceError::database)?,
         };
-        if full.commit.realm_id != snapshot.realm_id
+        if full.commit.realm_id() != snapshot.realm_id.as_ref()
             || full.commit.stream_ref != *source_stream_ref
             || full.commit.commit_id != revision.commit_id
             || full.commit.stream_position != revision.stream_position
@@ -1709,11 +1841,15 @@ pub(crate) async fn issue_stream_history_snapshot(
     realm: &arkret_wire::RealmId,
     account: &arkret_wire::AccountId,
     issuer: &arkret_wire::DidCoreId,
-    stream: &arkret_wire::CommitStreamRef,
-    expected_membership: Option<&arkret_wire::RealmCommitId>,
+    stream: &arkret_wire::StreamRef,
+    expected_membership: Option<&arkret_wire::StreamCommitId>,
     sign: coland_storage::RealmStateSnapshotSigner<'_>,
 ) -> PersistenceResult<Option<arkret_wire::RealmStateSnapshot>> {
-    if stream.realm_id() != realm {
+    if stream
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != realm
+    {
         return Err(window_rejected("history target belongs to another Realm"));
     }
     let mut conn = SnapshotIssuanceConnection::acquire(pool, realm).await?;
@@ -1723,7 +1859,7 @@ pub(crate) async fn issue_stream_history_snapshot(
                 .execute(&mut *conn)
                 .await?;
             crate::sync_cursor::retention::lock(conn, false).await?;
-            if matches!(stream, arkret_wire::CommitStreamRef::Sidecar { .. })
+            if matches!(stream, arkret_wire::StreamRef::Sidecar { .. })
                 && account.station_id != *issuer {
                 return Ok(None);
             }
@@ -1806,7 +1942,7 @@ async fn stream_history_original(
     issuer: &arkret_wire::DidCoreId,
     governing_service: &str,
     snapshot: &arkret_wire::RealmStateSnapshot,
-    stream: &arkret_wire::CommitStreamRef,
+    stream: &arkret_wire::StreamRef,
     anchor: &arkret_wire::CommitStreamHead,
     floor: u64,
     sign: coland_storage::RealmStateSnapshotSigner<'_>,
@@ -1839,11 +1975,9 @@ async fn stream_history_original(
         actor_id: arkret_wire::ActorId::account(account.clone()),
     };
     let parent = match stream {
-        arkret_wire::CommitStreamRef::Sidecar { sidecar_id, .. } => {
-            Some(CurrentSelector::Sidecar {
-                sidecar_id: sidecar_id.clone(),
-            })
-        }
+        arkret_wire::StreamRef::Sidecar { sidecar_id, .. } => Some(CurrentSelector::Sidecar {
+            sidecar_id: sidecar_id.clone(),
+        }),
         _ => None,
     };
     let entries: Vec<_> = snapshot
@@ -1868,7 +2002,13 @@ async fn stream_history_original(
         sources.insert(source_stream_ref.clone());
     }
     let material = coland_storage::RealmStateSnapshotMaterial {
-        realm_id: snapshot.realm_id.clone(),
+        realm_id: snapshot
+            .realm_id
+            .as_ref()
+            .ok_or_else(|| {
+                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+            })?
+            .clone(),
         governance_generation: snapshot.governance_generation,
         purpose: RealmSnapshotPurpose::StreamHistory,
         history_basis: Some(RealmSnapshotHistoryBasis {
@@ -2175,10 +2315,10 @@ pub(crate) async fn freeze_window(
                             && delivered.stream_position + 1 >= tail_start =>
                     {
                         sql_query(
-                            "SELECT commit_id AS present FROM realm_commits \
-                     WHERE realm_id=$1 AND stream_key=$2 AND stream_position=$3",
+                            "SELECT commit_id AS present FROM stream_commits \
+                     WHERE realm_id IS NOT DISTINCT FROM $1 AND stream_key=$2 AND stream_position=$3",
                         )
-                        .bind::<Text, _>(request.realm_id.as_str())
+                        .bind::<diesel::sql_types::Nullable<Text>,_>(stream_ref.realm_id().map(|id|id.as_str()))
                         .bind::<Text, _>(&stream_key)
                         .bind::<super::BigInt, _>(position(delivered.stream_position)?)
                         .get_result::<CommitIdRow>(&mut *conn)
@@ -2201,20 +2341,20 @@ pub(crate) async fn freeze_window(
                 let lowest = start.saturating_sub(1).max(floor);
                 let rows = sql_query(
                     "SELECT commit_row.commit_json, event_row.envelope \
-             FROM realm_commits commit_row \
+             FROM stream_commits commit_row \
              LEFT JOIN canonical_events event_row ON event_row.pk=commit_row.event_pk \
-             WHERE commit_row.realm_id=$1 AND commit_row.stream_key=$2 \
+             WHERE commit_row.realm_id IS NOT DISTINCT FROM $1 AND commit_row.stream_key=$2 \
                AND commit_row.stream_position >= $3 \
              ORDER BY commit_row.stream_position",
                 )
-                .bind::<Text, _>(request.realm_id.as_str())
+                .bind::<diesel::sql_types::Nullable<Text>,_>(stream_ref.realm_id().map(|id|id.as_str()))
                 .bind::<Text, _>(&stream_key)
                 .bind::<super::BigInt, _>(position(lowest)?)
                 .load::<WindowCommitRow>(&mut *conn)
                 .await?;
                 let mut chain = Vec::with_capacity(rows.len());
                 for row in rows {
-                    let commit: arkret_wire::RealmCommit = serde_json::from_value(row.commit_json)
+                    let commit: arkret_wire::StreamCommit = serde_json::from_value(row.commit_json)
                         .map_err(PersistenceError::database)?;
                     chain.push(match row.envelope {
                         Some(envelope) => arkret_wire::CommittedEventView::Full(
@@ -2454,7 +2594,7 @@ pub(crate) async fn account_window_basis(
     realm_id: &arkret_wire::RealmId,
     account: &arkret_wire::AccountId,
     window_cursor: &str,
-    stream_ref: &arkret_wire::CommitStreamRef,
+    stream_ref: &arkret_wire::StreamRef,
     issuer: &arkret_wire::DidCoreId,
     now_ms: i64,
 ) -> PersistenceResult<
@@ -2601,8 +2741,8 @@ fn actor_key(actor: &arkret_wire::ActorId) -> PersistenceResult<String> {
 #[cfg(test)]
 mod tests {
     use arkret_wire::{
-        AccountId, CommitStreamHead, CommitStreamRef, DidCoreId, DidUrl, EventId, HistoryAccess,
-        RealmCommitId, RealmId, RealmSnapshotId, RetentionAndHistoryFloor, StreamHistoryFloor,
+        AccountId, CommitStreamHead, DidCoreId, DidUrl, EventId, HistoryAccess, RealmId,
+        RealmSnapshotId, RetentionAndHistoryFloor, StreamCommitId, StreamHistoryFloor, StreamRef,
     };
 
     use super::*;
@@ -2619,7 +2759,7 @@ mod tests {
             arkret_canonical::DigestSuite::Sha256,
             [0x51; 32],
         ));
-        let stream_ref = CommitStreamRef::Realm {
+        let stream_ref = StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
         let material = coland_storage::RealmStateSnapshotMaterial {
@@ -2630,7 +2770,7 @@ mod tests {
             visible_stream_heads: vec![CommitStreamHead {
                 stream_ref: stream_ref.clone(),
                 stream_position: 0,
-                commit_id: RealmCommitId::from_digest([0x52; 32]),
+                commit_id: StreamCommitId::from_digest([0x52; 32]),
             }],
             current_state_entries: Vec::new(),
             retention_and_history_floor: RetentionAndHistoryFloor {
@@ -2663,7 +2803,7 @@ mod tests {
         let prior_row = CurrentState::Value {
             selector: CurrentSelector::Pin {
                 pin_scope: PinScope::Realm {
-                    id: snapshot.realm_id.clone(),
+                    id: snapshot.realm_id.clone().unwrap(),
                 },
             },
             source_stream_ref: source.stream_ref.clone(),
@@ -2676,7 +2816,7 @@ mod tests {
         let minimum = coland_storage::RealmStateSnapshotMaterial {
             purpose: snapshot.purpose,
             history_basis: snapshot.history_basis.clone(),
-            realm_id: snapshot.realm_id.clone(),
+            realm_id: snapshot.realm_id.clone().unwrap(),
             governance_generation: snapshot.governance_generation,
             visible_stream_heads: snapshot.visible_stream_heads.clone(),
             current_state_entries: vec![prior_row.clone()],
@@ -2689,7 +2829,7 @@ mod tests {
         assert!(require_observed_cut(&alice, &snapshot, &minimum, &minimum, true).is_err());
 
         snapshot.visible_stream_heads[0].stream_position += 1;
-        snapshot.visible_stream_heads[0].commit_id = RealmCommitId::from_digest([0x57; 32]);
+        snapshot.visible_stream_heads[0].commit_id = StreamCommitId::from_digest([0x57; 32]);
         let mut current = minimum.clone();
         current.visible_stream_heads = snapshot.visible_stream_heads.clone();
         current.current_state_entries = vec![filtered];
@@ -2717,14 +2857,14 @@ mod tests {
             let material = coland_storage::RealmStateSnapshotMaterial {
                 purpose: base.purpose,
                 history_basis: None,
-                realm_id: base.realm_id.clone(),
+                realm_id: base.realm_id.clone().unwrap(),
                 governance_generation: base.governance_generation,
                 visible_stream_heads: base.visible_stream_heads.clone(),
                 retention_and_history_floor: base.retention_and_history_floor.clone(),
                 current_state_entries: vec![CurrentState::Value {
                     selector: CurrentSelector::Pin {
                         pin_scope: PinScope::Realm {
-                            id: base.realm_id.clone(),
+                            id: base.realm_id.clone().unwrap(),
                         },
                     },
                     source_stream_ref: head.stream_ref.clone(),
@@ -2786,25 +2926,24 @@ mod tests {
             arkret_canonical::DigestSuite::Sha256,
             [0x51; 32],
         ));
-        let realm_ref = CommitStreamRef::Realm {
+        let realm_ref = StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
         let mut heads = vec![CommitStreamHead {
             stream_ref: realm_ref.clone(),
             stream_position: 0,
-            commit_id: RealmCommitId::from_digest([0x52; 32]),
+            commit_id: StreamCommitId::from_digest([0x52; 32]),
         }];
         for i in 0..65u8 {
             heads.push(CommitStreamHead {
-                stream_ref: CommitStreamRef::Sidecar {
-                    realm_id: realm_id.clone(),
+                stream_ref: StreamRef::Sidecar {
                     sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(
                         arkret_canonical::DigestSuite::Sha256,
                         [i; 32],
                     )),
                 },
                 stream_position: 0,
-                commit_id: RealmCommitId::from_digest([i; 32]),
+                commit_id: StreamCommitId::from_digest([i; 32]),
             });
         }
         let (at_limit, limited) = select_window_heads(&realm_id, &heads[..64], None).unwrap();
@@ -2846,7 +2985,7 @@ mod tests {
             let material = coland_storage::RealmStateSnapshotMaterial {
                 purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
                 history_basis: None,
-                realm_id: base.realm_id.clone(),
+                realm_id: base.realm_id.clone().unwrap(),
                 governance_generation: 0,
                 visible_stream_heads: base.visible_stream_heads.clone(),
                 current_state_entries: vec![arkret_wire::CurrentState::Value {
@@ -2920,7 +3059,7 @@ mod tests {
         let material = coland_storage::RealmStateSnapshotMaterial {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
-            realm_id: snapshot.realm_id.clone(),
+            realm_id: snapshot.realm_id.clone().unwrap(),
             governance_generation: snapshot.governance_generation,
             visible_stream_heads: snapshot.visible_stream_heads.clone(),
             current_state_entries: snapshot.current_state_entries.clone(),
@@ -2930,9 +3069,10 @@ mod tests {
             .issue(&alice, &snapshot)
             .await
             .unwrap();
-        let mut first = SnapshotIssuanceConnection::acquire(&pool, &snapshot.realm_id)
-            .await
-            .unwrap();
+        let mut first =
+            SnapshotIssuanceConnection::acquire(&pool, snapshot.realm_id.as_ref().unwrap())
+                .await
+                .unwrap();
         let key = first.realm_lock.clone();
         let second = tokio::spawn({
             let (pool, alice, snapshot, material) = (
@@ -2942,9 +3082,10 @@ mod tests {
                 material.clone(),
             );
             async move {
-                let mut conn = SnapshotIssuanceConnection::acquire(&pool, &snapshot.realm_id)
-                    .await
-                    .unwrap();
+                let mut conn =
+                    SnapshotIssuanceConnection::acquire(&pool, snapshot.realm_id.as_ref().unwrap())
+                        .await
+                        .unwrap();
                 let result = conn
                     .transaction::<_, PgTransactionError, _>(async |conn| {
                         sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -2991,7 +3132,7 @@ mod tests {
     async fn cancelled_issuance_lock_wait_discards_the_pooled_session() {
         let database = crate::test_database::TestDatabase::lease().await;
         let pool = database.pool();
-        let realm = signed_snapshot().realm_id;
+        let realm = signed_snapshot().realm_id.unwrap();
         let held = SnapshotIssuanceConnection::acquire(&pool, &realm)
             .await
             .unwrap();
@@ -3027,7 +3168,7 @@ mod tests {
     async fn cancelled_issuance_transaction_rolls_back_and_releases_session_locks() {
         let database = crate::test_database::TestDatabase::lease().await;
         let pool = database.pool();
-        let realm = signed_snapshot().realm_id;
+        let realm = signed_snapshot().realm_id.unwrap();
         let (started, ready) = tokio::sync::oneshot::channel();
         let pending = tokio::spawn({
             let (pool, realm) = (pool.clone(), realm.clone());
@@ -3084,7 +3225,7 @@ mod tests {
         let material = coland_storage::RealmStateSnapshotMaterial {
             purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
-            realm_id: snapshot.realm_id.clone(),
+            realm_id: snapshot.realm_id.clone().unwrap(),
             governance_generation: snapshot.governance_generation,
             visible_stream_heads: snapshot.visible_stream_heads.clone(),
             current_state_entries: snapshot.current_state_entries.clone(),
@@ -3199,10 +3340,14 @@ mod tests {
         };
 
         assert!(
-            read(&alice, &snapshot.realm_id, &snapshot.snapshot_id)
-                .await
-                .unwrap()
-                .is_none()
+            read(
+                &alice,
+                snapshot.realm_id.as_ref().unwrap(),
+                &snapshot.snapshot_id
+            )
+            .await
+            .unwrap()
+            .is_none()
         );
         archive.issue(&alice, &snapshot).await.unwrap();
         archive.issue(&alice, &snapshot).await.unwrap();
@@ -3210,13 +3355,22 @@ mod tests {
         // authority or Account join row at the read cut, so the exact
         // issued object is withheld rather than returned.
         assert!(matches!(
-            read(&alice, &snapshot.realm_id, &snapshot.snapshot_id).await,
+            read(
+                &alice,
+                snapshot.realm_id.as_ref().unwrap(),
+                &snapshot.snapshot_id
+            )
+            .await,
             Err(PersistenceError::SchemaViolation(_)),
         ));
         for (account, realm, id) in [
-            (&bob, &snapshot.realm_id, &snapshot.snapshot_id),
+            (
+                &bob,
+                snapshot.realm_id.as_ref().unwrap(),
+                &snapshot.snapshot_id,
+            ),
             (&alice, &wrong_realm, &snapshot.snapshot_id),
-            (&alice, &snapshot.realm_id, &wrong_ref),
+            (&alice, snapshot.realm_id.as_ref().unwrap(), &wrong_ref),
         ] {
             assert!(read(account, realm, id).await.unwrap().is_none());
         }
@@ -3234,7 +3388,7 @@ mod tests {
             let material = coland_storage::RealmStateSnapshotMaterial {
                 purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
                 history_basis: None,
-                realm_id: other.realm_id.clone(),
+                realm_id: other.realm_id.clone().unwrap(),
                 governance_generation: other.governance_generation,
                 visible_stream_heads: other.visible_stream_heads.clone(),
                 current_state_entries: other.current_state_entries.clone(),
@@ -3255,26 +3409,33 @@ mod tests {
              VALUES ($1,$2,0,$3,$4)",
         )
         .bind::<Text, _>(handoff.snapshot_id.as_str())
-        .bind::<Text, _>(handoff.realm_id.as_str())
+        .bind::<Text, _>(handoff.realm_id.as_ref().unwrap().as_str())
         .bind::<Jsonb, _>(serde_json::to_value(&handoff).unwrap())
         .bind::<Timestamptz, _>(handoff.created_at)
         .execute(&mut conn)
         .await
         .unwrap();
         assert!(
-            read(&alice, &handoff.realm_id, &handoff.snapshot_id)
-                .await
-                .unwrap()
-                .is_none()
+            read(
+                &alice,
+                handoff.realm_id.as_ref().unwrap(),
+                &handoff.snapshot_id
+            )
+            .await
+            .unwrap()
+            .is_none()
         );
         // The newer Account-issued object never becomes the Realm-wide anchor.
         let store = crate::PgAuthorityCommitStore {
             pool: database.pool(),
         };
         assert_eq!(
-            coland_storage::AuthorityCommitStore::latest_snapshot(&store, &snapshot.realm_id)
-                .await
-                .unwrap(),
+            coland_storage::AuthorityCommitStore::latest_snapshot(
+                &store,
+                snapshot.realm_id.as_ref().unwrap()
+            )
+            .await
+            .unwrap(),
             Some(handoff),
         );
     }

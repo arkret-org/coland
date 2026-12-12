@@ -9,7 +9,7 @@ use arkret_models_crypto::{
     BackupObjectRef, BackupRotationBinding, BackupRotationKind, BackupSeriesEraseConfirmation,
     security_rotation_erase_confirmation_digest,
 };
-use arkret_wire::{BackupSeriesId, Hash, RealmCommitId, ReasonCode, TransactionId};
+use arkret_wire::{BackupSeriesId, Hash, ReasonCode, StreamCommitId, TransactionId};
 use serde::{Deserialize, Serialize};
 
 use crate::{PersistenceError, PersistenceResult};
@@ -43,7 +43,7 @@ pub struct BackupSeriesEraseWorkerRequest {
     pub prepared_plan_digest: Hash,
     pub erase_confirmation_digest: Hash,
     pub series: Vec<BackupRotationBinding>,
-    pub authority_commit_id: RealmCommitId,
+    pub authority_commit_id: StreamCommitId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,7 +269,7 @@ mod tests {
             )
             .unwrap(),
             series: vec![binding.clone()],
-            authority_commit_id: RealmCommitId::from_digest([9; 32]),
+            authority_commit_id: StreamCommitId::from_digest([9; 32]),
         };
         let canonical_request = arkret_canonical::canonical_json_bytes(&request).unwrap();
         let progress = crate::BackupSeriesEraseProgressRecord {

@@ -9,6 +9,12 @@ use super::*;
 impl ProjectionState {
     /// Cache an already accepted preview policy without using it for admission.
     pub(crate) fn apply_realm_preview_policy(&mut self, operation: &Operation) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let policy = match serde_json::from_value::<
             arkret_models_collaboration::events_payloads::preview::PreviewPolicyPayload,
         >(operation.payload.clone())
@@ -20,7 +26,7 @@ impl ProjectionState {
                 };
             }
         };
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         self.set_realm_facet(
             &realm_id,
             facet::REALM_PREVIEW_POLICY,
@@ -34,6 +40,12 @@ impl ProjectionState {
         &mut self,
         operation: &Operation,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let policy = match serde_json::from_value::<
             arkret_models_collaboration::governance::realm_lifecycle::RealmAssetPrivacyPolicyPayload,
         >(operation.payload.clone())
@@ -45,7 +57,7 @@ impl ProjectionState {
                 };
             }
         };
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         self.set_realm_facet(
             &realm_id,
             facet::REALM_ASSET_PRIVACY_POLICY,
@@ -61,6 +73,12 @@ impl ProjectionState {
     /// bootstrap sequence declares the Realm's opening policy and a second
     /// accepted Event of the same kind would be a silent redefinition.
     pub fn apply_realm_bootstrap_facet(&mut self, operation: &Operation) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let kind = operation.event_kind.clone();
         if kind == arkret_wire::EventKind::RealmPolicyBundle {
             return self.apply_realm_policy_bundle(operation);
@@ -78,7 +96,7 @@ impl ProjectionState {
                 };
             }
         };
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         let target = FacetRef::singleton(name);
         if self.facet_value(&realm_id, &target).is_some() {
             return ProjectionEffect::Rejected {
@@ -120,7 +138,13 @@ impl ProjectionState {
     /// `additionalProperties:false` on that def makes the wrapper
     /// unrepresentable on the wire.
     pub(crate) fn apply_realm_policy_bundle(&mut self, operation: &Operation) -> ProjectionEffect {
-        let realm_id = operation.realm_id.to_string();
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
+        let realm_id = operation_realm.to_string();
         let value = operation.payload.clone();
         let Ok(bundle) = operation.typed_payload::<arkret_wire::event_spec::RealmPolicyBundle>()
         else {
@@ -183,7 +207,13 @@ impl ProjectionState {
     }
 
     pub(crate) fn apply_realm_search_policy(&mut self, operation: &Operation) -> ProjectionEffect {
-        let realm_id = operation.realm_id.to_string();
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
+        let realm_id = operation_realm.to_string();
         let value = state_payload_value(&operation.payload).clone();
         if let Err(reason) = validate_realm_search_policy_payload(&value) {
             return ProjectionEffect::Rejected {
@@ -199,9 +229,15 @@ impl ProjectionState {
         &mut self,
         operation: &Operation,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let scope = &operation.context.accepted_scope_ref;
         if !matches!(scope, arkret_wire::ScopeRef::Realm { .. })
-            || scope.realm_id_opt() != Some(&operation.realm_id)
+            || scope.realm_id() != Some(&operation_realm)
             || serde_json::from_value::<
                 arkret_models_collaboration::events_payloads::ReadReceiptPolicyPayload,
             >(operation.payload.clone())
@@ -214,7 +250,7 @@ impl ProjectionState {
         }
 
         self.set_facet(
-            operation.realm_id.as_ref(),
+            operation_realm.as_ref(),
             FacetRef::singleton(facet::SCOPE_READ_RECEIPT_POLICY),
             operation.payload.clone(),
         );
@@ -228,7 +264,13 @@ impl ProjectionState {
     /// SDK's exact payload type validates the closed descriptor before its
     /// `value` is projected.
     pub(crate) fn apply_realm_media_service(&mut self, operation: &Operation) -> ProjectionEffect {
-        let realm_id = operation.realm_id.to_string();
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
+        let realm_id = operation_realm.to_string();
         let payload = match serde_json::from_value::<
             arkret_models_collaboration::events_payloads::realm::RealmMediaServicePayload,
         >(operation.payload.clone())
@@ -257,6 +299,12 @@ impl ProjectionState {
     /// Project a validated `ak.call.create` Event. The CallId is the accepted
     /// Event identity with a typed prefix; it is never supplied by the author.
     pub(crate) fn apply_call_create(&mut self, operation: &Operation) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let payload = match serde_json::from_value::<CallCreatePayload>(operation.payload.clone()) {
             Ok(payload) => payload,
             Err(_) => {
@@ -268,7 +316,7 @@ impl ProjectionState {
         let event_id = operation.context.event_id.clone();
         let call_id = arkret_identifiers::CallId::from_event_id(&event_id).to_string();
         let initial_state = call_lifecycle_wire(payload.initial_state.into());
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         let state_facet = FacetRef::new(facet::CALL_STATE, &call_id);
         match self
             .facet_value(&realm_id, &state_facet)
@@ -297,6 +345,12 @@ impl ProjectionState {
     /// whole Event is rejected; a partially applied call Event would leave the
     /// roster and the lifecycle disagreeing.
     pub(crate) fn apply_call_state(&mut self, operation: &Operation) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let payload = match serde_json::from_value::<CallStatePayload>(
             state_payload_value(&operation.payload).clone(),
         ) {
@@ -312,7 +366,7 @@ impl ProjectionState {
                 reason: reason.to_owned(),
             };
         }
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         let call_id = payload.call_id.to_string();
         let state_facet = FacetRef::new(facet::CALL_STATE, &call_id);
         if payload.state_transition.is_none() && self.facet_value(&realm_id, &state_facet).is_none()
@@ -440,15 +494,13 @@ impl ProjectionState {
                     };
                     upsert_call_entry(
                         &mut entries,
-                        &["actor_id", "device_id"],
+                        &["actor_id", "endpoint"],
                         entry,
                         operation.context.event_id.as_str(),
                     );
                 }
                 CallRosterDelta::Leave {
-                    actor_id,
-                    device_id,
-                    ..
+                    actor_id, endpoint, ..
                 } => {
                     // The covering Commit already decided the whole-axis CAS.
                     // This cache only restores its accepted effective roster.
@@ -456,11 +508,8 @@ impl ProjectionState {
                         serde_json::to_value(actor_id).expect("typed roster actor serializes");
                     entries.retain(|entry| {
                         entry.get("value").and_then(|value| value.get("actor_id")) != Some(&actor)
-                            || entry
-                                .get("value")
-                                .and_then(|value| value.get("device_id"))
-                                .and_then(Value::as_str)
-                                != Some(device_id.as_str())
+                            || entry.get("value").and_then(|value| value.get("endpoint"))
+                                != Some(&serde_json::json!(endpoint))
                     });
                 }
             }
@@ -492,7 +541,7 @@ impl ProjectionState {
                     };
                     upsert_call_entry(
                         &mut entries,
-                        &["actor_id", "device_id", "media"],
+                        &["actor_id", "endpoint", "media"],
                         entry,
                         operation.context.event_id.as_str(),
                     );
@@ -524,6 +573,12 @@ impl ProjectionState {
     /// `ak.call.recording.start`. Consent and visible notice are checked before
     /// either facet changes.
     pub(crate) fn apply_call_recording_start(&mut self, operation: &Operation) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let payload = match serde_json::from_value::<CallRecordingStartPayload>(
             state_payload_value(&operation.payload).clone(),
         ) {
@@ -539,7 +594,7 @@ impl ProjectionState {
                 reason: arkret_wire::ReasonCode::RECORDING_CONSENT_REQUIRED.to_owned(),
             };
         }
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         let call_id = payload.call_id.to_string();
         let subject = [call_id.as_str(), payload.recording_id.as_str()];
         let (capture, result, opening) = match payload.capture_kind {
@@ -645,7 +700,13 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
-        let realm_id = operation.realm_id.to_string();
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
+        let realm_id = operation_realm.to_string();
         let Some(target_realm_id) = operation
             .payload
             .get("target_realm_id")

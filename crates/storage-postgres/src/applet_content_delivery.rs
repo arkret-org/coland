@@ -44,6 +44,7 @@ struct ReadOperation {
     facts: OperationFacts,
 }
 struct ReadContext {
+    realm: arkret_wire::RealmId,
     checked_at: chrono::DateTime<chrono::Utc>,
     credential_expiry: chrono::DateTime<chrono::Utc>,
     endpoint: AppletManagedDeviceScopeGuard,
@@ -64,7 +65,7 @@ pub(crate) struct ReadProof {
 impl ReadContext {
     fn root_current(&self, source: &IssuerAuthorityRef) -> bool {
         matches!(source,IssuerAuthorityRef::RealmRoot{realm_id,authority_event_ref,authority_generation}
-            if realm_id==self.endpoint.effective_scope.realm_id() && authority_event_ref==&self.root.authority_event_ref
+            if Some(realm_id)==self.endpoint.effective_scope.realm_id() && authority_event_ref==&self.root.authority_event_ref
                 && authority_generation==&self.root.authority_generation)
     }
 }
@@ -128,7 +129,12 @@ impl ReadProof {
                 Some(&self.context.policies),
                 &arkret_policy::applet_management::AppletManagementContext {
                     device_control: None,
-                    realm_id: self.context.endpoint.effective_scope.realm_id(),
+                    realm_id: self
+                        .context
+                        .endpoint
+                        .effective_scope
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
                     requester_actor_id: &service,
                     applet_id: &self.context.registration.applet_id,
                     service_id: &self.context.registration.service_id,
@@ -365,7 +371,7 @@ pub(crate) async fn acquire(
         || input
             .realms
             .iter()
-            .any(|r| r != endpoint.effective_scope.realm_id())
+            .any(|r| Some(r) != endpoint.effective_scope.realm_id())
     {
         return Err(refused(
             "native delivery has no consumer for these exact inputs",
@@ -377,7 +383,11 @@ pub(crate) async fn acquire(
     let mut held = crate::account_content_delivery::DeliveryGuard::begin(pool).await?;
     let mut realms = vec![
         endpoint.authority.realm_id.clone(),
-        endpoint.effective_scope.realm_id().clone(),
+        endpoint
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .clone(),
     ];
     let counterparts = if let Some(claim) = input.keypackage_claims.as_slice().first() {
         crate::boxed_future(|| {
@@ -404,7 +414,13 @@ pub(crate) async fn acquire(
                 return Err(refused("native claim lacks local current authority"));
             }
             realms.push(endpoint.authority.realm_id.clone());
-            realms.push(endpoint.effective_scope.realm_id().clone());
+            realms.push(
+                endpoint
+                    .effective_scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .clone(),
+            );
         }
     }
     realms.sort();
@@ -542,9 +558,17 @@ pub(crate) async fn acquire(
         .await?;
         let mut proofs = Vec::new();
         for endpoint in endpoints {
-            if endpoint.effective_scope != outcome.claim_receipt.request.effective_scope
-                || endpoint.effective_scope.realm_id()
-                    != &outcome.claim_receipt.request.intended_realm_id
+            if endpoint.effective_scope != outcome.claim_receipt.request.intended_scope
+                || endpoint
+                    .effective_scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    != outcome
+                        .claim_receipt
+                        .request
+                        .intended_scope
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
                 || endpoint
                     .effective_scope
                     .canonical_mls_group_id()
@@ -690,8 +714,8 @@ async fn operation_context(
 ) -> PersistenceResult<ReadContext> {
     let actor = endpoint.authority.actor_id.clone();
     let scope = &endpoint.effective_scope;
-    let encrypted=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND e.kind='ak.mls.genesis' AND c.realm_id=$1 AND e.envelope->'scope_ref'=$2)) AS value")
-        .bind::<Text,_>(scope.realm_id().as_str()).bind::<Jsonb,_>(serde_json::json!(scope)).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let encrypted=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND e.kind='ak.mls.genesis' AND c.realm_id=$1 AND e.envelope->'scope_ref'=$2)) AS value")
+        .bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(serde_json::json!(scope)).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let encrypted = encrypted.value.as_bool().ok_or_else(|| {
         PersistenceError::SchemaViolation("native encryption source is not a boolean".into())
     })?;
@@ -725,9 +749,9 @@ async fn operation_context(
         arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => ManagedActorRole::Bot,
     };
     let root=sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1 FOR SHARE")
-        .bind::<Text,_>(scope.realm_id().as_str()).get_result::<RealmAuthorityRootReadRow>(conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<RealmAuthorityRootReadRow>(conn).await.map_err(PersistenceError::database)?;
     let rows=sql_query("SELECT realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value FROM capability_grant_current_states WHERE realm_id=$1 ORDER BY grant_id FOR SHARE")
-        .bind::<Text,_>(scope.realm_id().as_str()).get_results::<CapabilityGrantCurrentStateReadRow>(conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_results::<CapabilityGrantCurrentStateReadRow>(conn).await.map_err(PersistenceError::database)?;
     let mut grants = BTreeMap::new();
     for row in rows {
         if row.retired() {
@@ -736,18 +760,24 @@ async fn operation_context(
         let row = decode_row(row)?;
         grants.insert(row.grant_id, row.value);
     }
+    let realm = scope
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
     let cut = crate::boxed_future(|| {
-        crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, scope.realm_id(), &actor)
+        crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, realm, &actor)
     })
     .await?;
     cut.require_open_content_read()?;
     let policies =
         crate::policy_current_states::read_scoped_applet_management_policies_for_delivery(
             conn,
-            scope.realm_id(),
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
         )
         .await?;
     Ok(ReadContext {
+        realm: realm.clone(),
         checked_at: at,
         credential_expiry,
         endpoint: endpoint.clone(),
@@ -764,15 +794,14 @@ async fn operation_context(
 fn scope_resources(scope: &ScopeRef) -> Vec<PolicyResourceSelector> {
     let resources = vec![PolicyResourceSelector {
         kind: PolicyResourceKind::Realm,
-        realm_id: Some(scope.realm_id().clone()),
-        resource_ref: Some(scope.realm_id().to_string()),
+        realm_id: scope.realm_id().cloned(),
+        resource_ref: scope.realm_id().map(ToString::to_string),
     }];
 
     resources
 }
 fn scope_operation(context: &ReadContext) -> ReadOperation {
-    let scope = &context.endpoint.effective_scope;
-    let target = WireResourceSelector::realm(scope.realm_id().clone());
+    let target = WireResourceSelector::realm(context.realm.clone());
     ReadOperation {
         action: CapabilityActionId::EventRead,
         targets: vec![target],
@@ -842,7 +871,12 @@ async fn event_proof(
         // The held member reader proves this opaque chain node, not any
         // missing payload or narrower resource facts.
         let mut operation = scope_operation(&context);
-        let mut target = WireResourceSelector::realm(scope.realm_id().clone());
+        let mut target = WireResourceSelector::realm(
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .clone(),
+        );
         target.kind = arkret_wire::ResourceSelectorKind::Event;
         target.event_id = Some(original.commit().event_ref.clone());
         operation.targets.push(target);
@@ -889,7 +923,9 @@ fn source_read_proof(
         facts.applet_id = Some(context.registration.applet_id.to_string());
         facts.registration_epoch = Some(context.registration.registration_epoch.to_string());
         let mut targets = crate::agent_management_admission::content_capability_targets(
-            scope.realm_id(),
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             &resources,
         );
         if !targets.contains(&target) {
@@ -945,7 +981,10 @@ pub(crate) async fn mls_scope_read_proof(
     if let Some(strand) = strand {
         let actual = crate::strand_current_states::locked_active_strand_scope(
             conn,
-            endpoint.effective_scope.realm_id(),
+            endpoint
+                .effective_scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             strand,
         )
         .await?;
@@ -954,10 +993,20 @@ pub(crate) async fn mls_scope_read_proof(
         }
         proof.resources.push(PolicyResourceSelector {
             kind: PolicyResourceKind::Strand,
-            realm_id: Some(actual.realm_id().clone()),
+            realm_id: Some(
+                actual
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .clone(),
+            ),
             resource_ref: Some(strand.to_string()),
         });
-        let mut target = WireResourceSelector::realm(actual.realm_id().clone());
+        let mut target = WireResourceSelector::realm(
+            actual
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .clone(),
+        );
         target.kind = arkret_wire::ResourceSelectorKind::Strand;
         target.strand_id = Some(strand.clone());
         proof.operations[0].targets.push(target);
@@ -1002,7 +1051,11 @@ pub(crate) async fn lock_snapshot_device_authorities(
     }
     let mut realms = vec![
         endpoint.authority.realm_id.clone(),
-        endpoint.effective_scope.realm_id().clone(),
+        endpoint
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .clone(),
     ];
     realms.sort();
     realms.dedup();

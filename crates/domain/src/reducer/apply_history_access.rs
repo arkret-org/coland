@@ -13,6 +13,12 @@ fn valid_ratchet(from: &str, to: &str) -> bool {
 
 impl ProjectionState {
     pub(crate) fn apply_realm_history_access(&mut self, operation: &Operation) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let from = operation.payload.get("from").and_then(Value::as_str);
         let Some(to) = operation.payload.get("to").and_then(Value::as_str) else {
             return ProjectionEffect::Rejected {
@@ -25,7 +31,7 @@ impl ProjectionState {
             };
         }
 
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         let key = FacetRef::singleton(facet::REALM_HISTORY_ACCESS);
         let current = self.facet_value(&realm_id, &key).and_then(Value::as_str);
         match current {

@@ -38,8 +38,8 @@ use arkret_models_crypto::{
     KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody, MlsCommitPayload,
 };
 use arkret_wire::{
-    AuthoritySubmitResponseBody, Base64UrlString, DetachedSignatureContext, Event,
-    EventAdmissionSubmission, EventKind, MlsWelcomeDelivery, MlsWelcomeRecipientEndpoint, ScopeRef,
+    AuthoritySubmitResponseBody, Base64UrlString, DetachedSignatureContext, EndpointId, Event,
+    EventAdmissionSubmission, EventKind, MlsWelcomeDelivery, ScopeRef,
 };
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::{
@@ -135,6 +135,81 @@ pub(super) fn admit_native_mls_event<'a>(
     })
 }
 
+/// The private group has its own H, without a governance forward or a
+/// Realm recovery ledger. Its MLS retry is still a complete signed unit.
+pub(super) async fn admit_private_commit(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    request: &arkret_wire::MlsCommitSubmission,
+    retry: &super::authority_managed_device::mls::MlsRequest,
+) -> ServiceResult<AuthoritySubmitResponseBody> {
+    let event = &request.commit_event;
+    let (guard, key) =
+        super::authority_producer_validation::verify_self_event_producer_key(state, session, event)
+            .await?;
+    let payload: MlsCommitPayload = payload(event)?;
+    if request.approval_signatures.is_some()
+        || request.recovery_source.is_some()
+        || payload.recovery_binding().is_some()
+        || session.agent_session().is_some() && !matches!(event.scope_ref, ScopeRef::Call { .. })
+    {
+        return Err(failed_precondition(
+            "private group reconciliation requires its controller device",
+        ));
+    }
+    let PreparedCommit::Ready(installation, adds) = prepare_commit(
+        state,
+        event,
+        request.mls_group_state_material.as_ref(),
+        None,
+    )
+    .await?
+    else {
+        return Err(binding_mismatch("private key-access revision changed"));
+    };
+    require_own_sidecar_authoring(
+        state,
+        event,
+        &installation.member_principals,
+        &request.welcomes,
+    )
+    .await?;
+    let welcomes = verify_welcomes(state, event, &request.welcomes, &adds, &key, None).await?;
+    let method = arkret_wire::DidUrl::new(
+        crate::routing::federation::federation_service_signature_key_id(
+            state.service_did().as_str(),
+        ),
+    )
+    .map_err(schema)?;
+    let record = |commit: &arkret_wire::StreamCommit| {
+        let response = retry.accepted_response(commit)?;
+        Ok(coland_storage::IdempotencyRecord {
+            authenticated_actor: response.authenticated_actor,
+            operation_id: response.operation_id,
+            idempotency_key: response.key,
+            request_hash: response.request_hash,
+            response_status: response.status,
+            response_body: response.body,
+            created_at: response.created_at,
+            expires_at: response.expires_at,
+        })
+    };
+    state
+        .authority_commits()
+        .commit_sidecar_control(
+            event,
+            None,
+            Some(*installation),
+            welcomes,
+            Some(&record),
+            guard,
+            method,
+            state.notary_signing_key().as_ref(),
+            chrono::Utc::now(),
+        )
+        .await
+}
+
 async fn admit_mls_event_inner(
     state: &AppState,
     event: &Event,
@@ -164,8 +239,10 @@ async fn admit_mls_event_inner(
             None => Ok(outcome),
         };
     }
-    if !matches!(&event.scope_ref, ScopeRef::Realm { realm_id } | ScopeRef::Sidecar { realm_id, .. } if realm_id == &event.realm_id)
-    {
+    if !matches!(
+        &event.scope_ref,
+        ScopeRef::Realm { .. } | ScopeRef::Call { .. }
+    ) {
         return Err(ServiceError::Internal(
             "the MLS effective scope has no supported authority cut".to_owned(),
         ));
@@ -190,7 +267,11 @@ async fn admit_mls_event_inner(
     let refusal_authority = if event.kind == EventKind::MlsCommit {
         state
             .authority_commits()
-            .current_authority(&event.realm_id)
+            .current_authority(
+                &event
+                    .require_realm_id()
+                    .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+            )
             .await?
     } else {
         None
@@ -210,13 +291,11 @@ async fn admit_mls_event_inner(
             let recovery_source = if let Some(source) = forwarded_recovery {
                 let endpoint_matches = matches!(
                     (&producer, &source.attestation.replacement.endpoint),
-                    (
-                        AdmittedProducer::Forwarded(_),
-                        MlsWelcomeRecipientEndpoint::Device { .. }
-                    ) | (
-                        AdmittedProducer::ForwardedAgent(_),
-                        MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
-                    )
+                    (AdmittedProducer::Forwarded(_), EndpointId::Device { .. })
+                        | (
+                            AdmittedProducer::ForwardedAgent(_),
+                            EndpointId::AgentRuntime { .. }
+                        )
                 );
                 if !endpoint_matches
                     || !welcomes.is_empty()
@@ -240,7 +319,7 @@ async fn admit_mls_event_inner(
                     .ok_or_else(|| schema("missing Account"))?;
                 let bound = match (&recovery.replacement.endpoint, guard.as_ref()) {
                     (
-                        MlsWelcomeRecipientEndpoint::AgentRuntime {
+                        EndpointId::AgentRuntime {
                             verification_method,
                         },
                         coland_storage::SelfProducerCommitGuard::Agent {
@@ -254,7 +333,7 @@ async fn admit_mls_event_inner(
                             && method == verification_method
                             && authorization_ref.event_id == recovery.authorization_event_ref
                     }
-                    (MlsWelcomeRecipientEndpoint::Device { device_id }, guard) => {
+                    (EndpointId::Device { device_id }, guard) => {
                         guard.human_device_selector().is_some_and(|selector| {
                             selector.principal_id == account.principal_id
                                 && selector.station_id == account.station_id
@@ -442,8 +521,8 @@ pub(super) async fn require_own_sidecar_authoring(
             .min(claim.expires_at.timestamp_millis());
         selected_deadline = Some(selected_deadline.map_or(deadline, |known| known.min(deadline)));
         let authorization = match &welcome.recipient_endpoint {
-            MlsWelcomeRecipientEndpoint::Device { .. } => claim.device_authorize_event_id,
-            MlsWelcomeRecipientEndpoint::AgentRuntime { .. } => claim.agent_key_authorize_event_id,
+            EndpointId::Device { .. } => claim.device_authorize_event_id,
+            EndpointId::AgentRuntime { .. } => claim.agent_key_authorize_event_id,
         }
         .ok_or_else(|| {
             failed_precondition("the selected Sidecar claim has no native authorization original")
@@ -480,7 +559,7 @@ fn ordinary_retry_outcome(
 /// Sign the original local claim's Add proof after the covering Commit has
 /// received its exact stream position, but before the accepting transaction.
 /// The transaction rechecks all selectors against its locked accepted cut.
-async fn verify_genesis(
+pub(super) async fn verify_genesis(
     state: &AppState,
     event: &Event,
     genesis_material: Option<&MlsGroupStateMaterial>,
@@ -493,11 +572,14 @@ async fn verify_genesis(
             "the Genesis binding names another effective scope",
         ));
     }
-    if state
-        .mls_groups()
-        .current(&event.scope_ref)
-        .await?
-        .is_some()
+    // H checks duplicates against the original signed Event before
+    // rejecting a second private Genesis under the locked stream head.
+    if event.scope_ref.sidecar_id().is_none()
+        && state
+            .mls_groups()
+            .current(&event.scope_ref)
+            .await?
+            .is_some()
     {
         return Err(refused(
             ConflictCode::MlsActivationIrreversible,
@@ -586,6 +668,9 @@ pub(super) async fn verify_agent_pcr_genesis_controller(
     event: &Event,
     controller: &arkret_wire::ActorId,
 ) -> ServiceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
     let agent = event
         .actor_id
         .as_account_id()
@@ -605,9 +690,9 @@ pub(super) async fn verify_agent_pcr_genesis_controller(
         || owner.station_id != agent.station_id
         || event.scope_ref
             != (ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event_realm_id.clone(),
             })
-        || record.principal_control_realm_id != event.realm_id.as_str()
+        || record.principal_control_realm_id != event_realm_id.as_str()
         || record.controller_principal_id != owner.principal_id.as_str()
         || event.authorization_ref.as_ref().map(|r| r.as_str())
             != Some(record.controller_authorization_ref.as_str())
@@ -962,9 +1047,7 @@ async fn verify_welcomes(
     let mut verified = Vec::with_capacity(welcomes.len());
     for welcome in welcomes {
         verify_welcome_proof(welcome, producer_method, producer_key)?;
-        if welcome.realm_id != event.realm_id
-            || welcome.effective_scope != event.scope_ref
-            || welcome.commit_event_ref != event.event_id
+        if welcome.effective_scope != event.scope_ref || welcome.commit_event_ref != event.event_id
         {
             return Err(failed_precondition(
                 "Welcome does not name its Commit and scope",
@@ -994,7 +1077,7 @@ async fn verify_welcomes(
                     && grant.target.authorization_event_ref == proof.authorization_event_ref
                     && Some(&grant.target_membership_commit_id)
                         == proof.target_membership_commit_id.as_ref()
-                    && grant.effective_scope == proof.effective_scope
+                    && grant.effective_scope == proof.intended_scope
                     && grant.mls_group_id == proof.mls_group_id
                     && grant.committer.actor_id == event.actor_id
                     && grant.committer.verification_method.as_str() == producer_method.as_str()
@@ -1010,8 +1093,7 @@ async fn verify_welcomes(
             || proof.actor_id != welcome.recipient_actor_id
             || proof.endpoint != welcome.recipient_endpoint
             || proof.requester_actor_id != event.actor_id
-            || proof.effective_scope != event.scope_ref
-            || proof.intended_realm_id != event.realm_id
+            || proof.intended_scope != event.scope_ref
             || forward.is_some_and(|(origin, _)| &proof.source_station_id != origin)
         {
             return Err(failed_precondition(
@@ -1167,7 +1249,7 @@ pub(super) async fn resolve_claim(
         return Err(failed_precondition("the recipient is not governed here"));
     }
     let resolution = if let Some(actor) = welcome.recipient_actor_id.as_realm_actor_id() {
-        if actor.realm_id != event.realm_id {
+        if Some(&actor.realm_id) != event.scope_ref.realm_id() {
             return Err(failed_precondition(
                 "Realm recipient belongs to another Realm",
             ));
@@ -1213,13 +1295,13 @@ pub(super) async fn resolve_claim(
         &request.target_actor_id,
         &request.target_agent_id,
     ) {
-        (MlsWelcomeRecipientEndpoint::Device { .. }, Some(account), None, None) => {
+        (EndpointId::Device { .. }, Some(account), None, None) => {
             welcome.recipient_actor_id.as_account_id() == Some(account)
         }
-        (MlsWelcomeRecipientEndpoint::Device { .. }, None, Some(actor), None) => {
+        (EndpointId::Device { .. }, None, Some(actor), None) => {
             actor == &welcome.recipient_actor_id
         }
-        (MlsWelcomeRecipientEndpoint::AgentRuntime { .. }, None, None, Some(agent_id)) => welcome
+        (EndpointId::AgentRuntime { .. }, None, None, Some(agent_id)) => welcome
             .recipient_actor_id
             .as_account_id()
             .is_some_and(|account| {
@@ -1243,8 +1325,7 @@ pub(super) async fn resolve_claim(
             original.service_binding.source_id.clone(),
         ))),
     };
-    if request.effective_scope != event.scope_ref
-        || request.intended_realm_id != event.realm_id
+    if request.intended_scope != event.scope_ref
         || request.mls_group_id != group_id
         || requester.as_ref() != Some(&event.actor_id)
         || !target_matches
@@ -1259,11 +1340,11 @@ pub(super) async fn resolve_claim(
         .find(|record| record.claim_id == welcome.keypackage_claim_ref.as_str())
         .ok_or_else(|| failed_precondition("the claim outcome does not hold the claim id"))?;
     let endpoint_matches = match &welcome.recipient_endpoint {
-        MlsWelcomeRecipientEndpoint::Device { device_id } => {
+        EndpointId::Device { device_id } => {
             record.device_id.as_ref() == Some(device_id)
                 && record.agent_verification_method.is_none()
         }
-        MlsWelcomeRecipientEndpoint::AgentRuntime {
+        EndpointId::AgentRuntime {
             verification_method,
         } => {
             record.agent_verification_method.as_ref() == Some(verification_method)
@@ -1320,7 +1401,7 @@ pub(super) async fn native_welcome_target(
     state: &AppState,
     welcome: &MlsWelcomeDelivery,
 ) -> ServiceResult<Option<coland_storage::AppletManagedDeviceScopeGuard>> {
-    let MlsWelcomeRecipientEndpoint::Device { device_id } = &welcome.recipient_endpoint else {
+    let EndpointId::Device { device_id } = &welcome.recipient_endpoint else {
         return Ok(None);
     };
     if welcome.recipient_actor_id.as_realm_actor_id().is_none() {
@@ -1421,7 +1502,6 @@ mod tests {
         state
             .mls_groups()
             .seed_test_current(&MlsGroupCurrentRecord {
-                realm_id: RealmId::new(REALM).unwrap(),
                 value: MlsGroupValue {
                     effective_scope: scope,
                     genesis_event_ref: genesis.clone(),
@@ -1439,7 +1519,7 @@ mod tests {
                     ))
                     .unwrap(),
                 },
-                current_commit_id: arkret_wire::RealmCommitId::from_digest([0x72; 32]),
+                current_commit_id: arkret_wire::StreamCommitId::from_digest([0x72; 32]),
                 current_stream_position: 9,
                 public_state: tracker.export_state().unwrap(),
             })
@@ -1456,7 +1536,7 @@ mod tests {
         Event {
             event_id: event_ref(0x73),
             kind: EventKind::MlsCommit,
-            realm_id: RealmId::new(REALM).unwrap(),
+
             scope_ref: scope,
             actor_id: actor,
             executed_by: None,
@@ -1573,12 +1653,10 @@ mod tests {
             arkret_wire::SidecarId::new("ak:sidecar:ASZ1iAvlGxgLC_-P6WHoR9vfijpaxbI5hoSwBx8zWTcT")
                 .unwrap();
         let scope = ScopeRef::Sidecar {
-            realm_id: RealmId::new(REALM).unwrap(),
             sidecar_id: sidecar_id.clone(),
         };
         let binding_for = |base, previous, next| {
             MlsGovernanceBindingPayload::sidecar(
-                RealmId::new(REALM).unwrap(),
                 sidecar_id.clone(),
                 base,
                 previous,
@@ -1698,11 +1776,11 @@ mod tests {
                 "ak:mls_welcome_delivery:01904100-0000-7000-8000-000000000084".to_owned(),
             )
             .unwrap(),
-            realm_id: RealmId::new(REALM).unwrap(),
+
             effective_scope: realm_scope(),
             commit_event_ref: event_ref(0x73),
             recipient_actor_id: actor(MEMBER),
-            recipient_endpoint: MlsWelcomeRecipientEndpoint::Device {
+            recipient_endpoint: EndpointId::Device {
                 device_id: DeviceId::new("ak:device:01904100-0000-7000-8000-000000000082").unwrap(),
             },
             keypackage_claim_ref: arkret_wire::KeypackageClaimId::new(

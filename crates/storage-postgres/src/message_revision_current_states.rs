@@ -1,4 +1,4 @@
-//! The bounded `message_revision` writers at the accepting RealmCommit cut.
+//! The bounded `message_revision` writers at the accepting StreamCommit cut.
 //!
 //! Supported create carriers are plaintext or MLS ciphertext Messages under
 //! the same-cut send gate, in an active discussion Strand of the exact Realm
@@ -197,7 +197,7 @@ fn supported_plain_text_revision(payload: &Value) -> bool {
 pub(crate) fn commit_message_create_current_state_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    commit: &'a arkret_wire::RealmCommit,
+    commit: &'a arkret_wire::StreamCommit,
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
     forwarded: Option<&'a arkret_identity::agent_authority_evidence::VerifiedAgentProducer>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
@@ -214,7 +214,7 @@ pub(crate) fn commit_message_create_current_state_in_connection<'a>(
 async fn commit_message_create_current_state_in_connection_inner(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
     forwarded: Option<&arkret_identity::agent_authority_evidence::VerifiedAgentProducer>,
 ) -> PersistenceResult<()> {
@@ -226,12 +226,15 @@ async fn commit_message_create_current_state_in_connection_inner(
         let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
         return insert_message_create_current(conn, event, commit, &payload).await;
     }
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let ordinary = diesel::sql_query(
-        "SELECT EXISTS (SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+        "SELECT EXISTS (SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE c.realm_id=$1 AND c.stream_position=0 AND e.kind='ak.realm.create' \
            AND e.state='committed' AND e.envelope->'payload'->'object'->>'purpose' IN ('collaboration','direct_conversation')) AS present",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .get_result::<PresentRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
@@ -274,13 +277,13 @@ async fn commit_message_create_current_state_in_connection_inner(
     let admitted_actor = &event.actor_id;
     let root = diesel::sql_query(
         "SELECT r.controller_actor_id,r.authority_event_ref FROM realm_authority_root_current_states r \
-         JOIN realm_commits c ON c.commit_id=r.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=r.current_commit_id \
          WHERE r.realm_id=$1 AND c.realm_id=r.realm_id \
            AND c.stream_position=r.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=r.realm_id \
          FOR SHARE OF r",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .get_result::<RootRow>(&mut *conn)
     .await
     .optional()
@@ -314,12 +317,12 @@ async fn commit_message_create_current_state_in_connection_inner(
     }
     let member = diesel::sql_query(
         "SELECT EXISTS (SELECT 1 FROM member_state_current_states m \
-         JOIN realm_commits c ON c.commit_id=m.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=m.current_commit_id \
          WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' \
            AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=m.realm_id) AS present",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(admitted_actor.to_string())
     .get_result::<PresentRow>(&mut *conn)
     .await
@@ -329,13 +332,21 @@ async fn commit_message_create_current_state_in_connection_inner(
     }
     crate::scope_access::ensure_scope_member(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &event.scope_ref,
         admitted_actor,
     )
     .await?;
-    require_active_discussion_strand(conn, &event.realm_id, &typed.strand_id, &event.scope_ref)
-        .await?;
+    require_active_discussion_strand(
+        conn,
+        &event_realm_id,
+        typed
+            .strand_id
+            .as_ref()
+            .ok_or_else(|| conflict("missing discussion Strand"))?,
+        &event.scope_ref,
+    )
+    .await?;
     crate::message_interactions::require_message_actor(conn, event, commit.committed_at).await?;
     crate::message_interactions::require_poll_content_in_connection(conn, event, commit, &typed)
         .await?;
@@ -344,7 +355,7 @@ async fn commit_message_create_current_state_in_connection_inner(
     )
     .await?;
     if !mls_carrier {
-        require_plaintext_message_service(conn, &event.realm_id, commit).await?;
+        require_plaintext_message_service(conn, &event_realm_id, commit).await?;
     }
     let response = if let Some(poll) = poll
         && crate::poll_state::admit_poll_in_connection(
@@ -373,7 +384,7 @@ async fn commit_message_create_current_state_in_connection_inner(
 async fn insert_message_create_current(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     payload: &Value,
 ) -> PersistenceResult<()> {
     let message_id = arkret_wire::MessageId::from_event_id(&event.event_id);
@@ -382,7 +393,7 @@ async fn insert_message_create_current(
          (realm_id,message_id,current_commit_id,current_stream_position,value,updated_at) \
          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<diesel::sql_types::Nullable<Text>, _>(event.scope_ref.realm_id().map(|id| id.as_str()))
     .bind::<Text, _>(message_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(
@@ -406,7 +417,7 @@ async fn insert_message_create_current(
 async fn admit_sidecar_message(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     use arkret_models_collaboration::events_payloads::message::{
         MESSAGE_CONTENT_BLOCK_MLS_CONTENT_TYPE, MESSAGE_METADATA_MLS_CONTENT_TYPE,
@@ -415,12 +426,12 @@ async fn admit_sidecar_message(
     let arkret_wire::ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref else {
         return Err(conflict("private Message requires a native Sidecar scope"));
     };
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    let event_realm_id = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
     crate::message_interactions::require_message_actor(conn, event, commit.committed_at).await?;
     if event.applet_id.is_some()
         || !crate::sidecar_access::participant_in_connection(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             sidecar_id,
             &event.actor_id,
         )
@@ -429,32 +440,6 @@ async fn admit_sidecar_message(
         return Err(conflict(
             "private Message actor is outside the effective Sidecar access set",
         ));
-    }
-    let owner =
-        crate::sidecar_access::controller_account_in_connection(conn, &event.realm_id, sidecar_id)
-            .await?
-            .ok_or_else(|| conflict("private controller unavailable"))?;
-    if event.actor_id.as_account_id() != Some(&owner) {
-        let agent = event
-            .actor_id
-            .as_account_id()
-            .ok_or_else(|| conflict("private Agent account required"))?;
-        let proof = event
-            .producer_proof
-            .as_ref()
-            .ok_or_else(|| conflict("signed private reply required"))?;
-        if !crate::sidecar_access::can_reply_in_connection(
-            conn,
-            &event.realm_id,
-            sidecar_id,
-            agent,
-            &proof.verification_method,
-            None,
-        )
-        .await?
-        {
-            return Err(conflict("private reply permission is unavailable"));
-        }
     }
     let payload: MessageCreatePayload = serde_json::from_value(
         serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
@@ -475,25 +460,9 @@ async fn admit_sidecar_message(
             "private Message requires the registered encrypted carriers",
         ));
     }
-    let context = arkret_wire::SidecarContextRef::Strand {
-        strand_id: payload.strand_id.clone(),
-    };
-    let digest =
-        arkret_canonical::canonical_sha256(&context).map_err(PersistenceError::database)?;
-    let attached = diesel::sql_query(
-        "SELECT EXISTS (SELECT 1 FROM sidecar_context_current_states \
-         WHERE realm_id=$1 AND sidecar_id=$2 AND context_ref_digest=$3 AND context_ref=$4) AS present",
-    )
-    .bind::<Text, _>(event.realm_id.as_str())
-    .bind::<Text, _>(sidecar_id.as_str())
-    .bind::<Text, _>(&digest)
-    .bind::<Jsonb, _>(serde_json::to_value(context).map_err(PersistenceError::database)?)
-    .get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    if !attached.present {
-        return Err(conflict("private Message source context is not attached"));
+    if payload.strand_id.is_some() || payload.track_name.is_some() {
+        return Err(conflict("private Messages have no Strand or track"));
     }
-    // The private attachment identifies this conversation's context. Source
-    // Strand lifecycle and tracks govern publications to the project only.
     crate::message_interactions::require_reply_and_mentions_in_connection(
         conn, event, commit, &payload,
     )
@@ -534,10 +503,10 @@ async fn require_active_strand_track(
     let strand = diesel::sql_query(
         "SELECT s.value,s.current_stream_position,created.envelope->>'event_id' AS created_event_id \
          FROM strand_current_states s \
-         JOIN realm_commits c ON c.commit_id=s.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=s.current_commit_id \
          JOIN canonical_events e ON e.pk=c.event_pk \
          JOIN canonical_events created ON created.id=$3 AND created.realm_id=s.realm_id \
-         JOIN realm_commits creation ON creation.event_pk=created.pk AND creation.realm_id=s.realm_id \
+         JOIN stream_commits creation ON creation.event_pk=created.pk AND creation.realm_id=s.realm_id \
          WHERE s.realm_id=$1 AND s.strand_id=$2 \
            AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position \
            AND c.stream_ref=$4 \
@@ -606,7 +575,7 @@ async fn require_active_strand_track(
     // Unsupported structural or terminal writes still invalidate the proof.
     // Already materialized kinds, including watches on other Strands, do not.
     let changed = diesel::sql_query(
-        "SELECT EXISTS (SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+        "SELECT EXISTS (SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.realm_id=$1 AND e.state='committed' AND c.stream_position>$2 \
            AND c.stream_ref=$3 \
            AND ((e.kind LIKE 'ak.strand.%' AND e.kind NOT IN ('ak.strand.create','ak.strand.update','ak.strand.archive','ak.strand.restore','ak.strand.stage.set','ak.strand.tracks.update','ak.strand.watch.set','ak.strand.move','ak.strand.reorder')) OR e.kind='ak.redaction')) AS present",
@@ -626,18 +595,14 @@ async fn require_active_strand_track(
 fn message_scope_stream(
     realm: &arkret_wire::RealmId,
     scope: &arkret_wire::ScopeRef,
-) -> PersistenceResult<arkret_wire::CommitStreamRef> {
+) -> PersistenceResult<arkret_wire::StreamRef> {
     match scope {
         arkret_wire::ScopeRef::Realm { realm_id } if realm_id == realm => {
-            Ok(arkret_wire::CommitStreamRef::Realm {
+            Ok(arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             })
         }
-        arkret_wire::ScopeRef::Sidecar {
-            realm_id,
-            sidecar_id,
-        } if realm_id == realm => Ok(arkret_wire::CommitStreamRef::Sidecar {
-            realm_id: realm_id.clone(),
+        arkret_wire::ScopeRef::Sidecar { sidecar_id } => Ok(arkret_wire::StreamRef::Sidecar {
             sidecar_id: sidecar_id.clone(),
         }),
         _ => Err(conflict("Message has no admitted effective scope")),
@@ -646,9 +611,12 @@ fn message_scope_stream(
 
 fn require_message_source_stream(
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
-    if message_scope_stream(&event.realm_id, &event.scope_ref)? != commit.stream_ref
+    if event
+        .stream_ref()
+        .map_err(PersistenceError::wire_validation)?
+        != commit.stream_ref
         || event.event_id != commit.event_ref
     {
         return Err(conflict("Message differs from its accepting source stream"));
@@ -661,11 +629,11 @@ fn require_message_source_stream(
 async fn require_plaintext_message_service(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     let plaintext = diesel::sql_query(
         "SELECT b.value FROM realm_bootstrap_current_states b \
-         JOIN realm_commits c ON c.commit_id=b.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=b.current_commit_id \
          WHERE b.realm_id=$1 AND b.state_family='realm_plaintext_visible_services' \
            AND c.realm_id=b.realm_id AND c.stream_position=b.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=b.realm_id",
@@ -763,7 +731,7 @@ pub(crate) async fn locked_message_target(
     let create_event_id = message_id.event_id();
     let token = crate::ids::parse_event_id(create_event_id.as_str()).ok_or_else(not_found)?;
     let creation = diesel::sql_query(
-        "SELECT e.envelope FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+        "SELECT e.envelope FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.realm_id=$2 AND e.kind='ak.message.create' AND e.state='committed' \
            AND c.realm_id=e.realm_id",
     )
@@ -796,7 +764,9 @@ pub(crate) async fn locked_message_target(
         current_commit_id: revision.current_commit_id,
         author: created.actor_id,
         created_at: created.created_at,
-        strand_id: payload.strand_id,
+        strand_id: payload
+            .strand_id
+            .ok_or_else(|| conflict("missing discussion Strand"))?,
         scope_ref: created.scope_ref,
     })
 }
@@ -823,7 +793,7 @@ pub(crate) async fn message_is_redacted(
 /// authored Realm-scope Event on the Realm stream.
 pub(crate) fn require_message_write_carrier(
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
@@ -842,7 +812,7 @@ pub(crate) fn require_message_write_carrier(
     Ok(())
 }
 
-/// `ak.message.revise` at the accepting RealmCommit cut
+/// `ak.message.revise` at the accepting StreamCommit cut
 /// (`strand-and-message.md` §9.5.1, registry `state_writes`).
 ///
 /// Under the Realm authority lock the target's `message_revision` row is
@@ -857,7 +827,7 @@ pub(crate) fn require_message_write_carrier(
 pub(crate) fn commit_message_revise_current_state_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    commit: &'a arkret_wire::RealmCommit,
+    commit: &'a arkret_wire::StreamCommit,
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
     if event.kind != arkret_wire::EventKind::MessageRevise {
@@ -871,9 +841,12 @@ pub(crate) fn commit_message_revise_current_state_in_connection<'a>(
 async fn commit_message_revise_current_state_in_connection_inner(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     require_message_write_carrier(event, commit)?;
     let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
     let encrypted = payload.get("encrypted_content").is_some()
@@ -895,17 +868,17 @@ async fn commit_message_revise_current_state_in_connection_inner(
     let typed: arkret_models_collaboration::events_payloads::message::MessageRevisePayload =
         serde_json::from_value(payload.clone())
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let cut =
         crate::realm_authorization_cut::RealmAuthorizationCut::read_for_event(conn, event).await?;
     cut.require_governed_member(&event.kind)?;
-    let target = locked_message_target(conn, &event.realm_id, &typed.message_id).await?;
+    let target = locked_message_target(conn, &event_realm_id, &typed.message_id).await?;
     if target.scope_ref != event.scope_ref {
         return Err(PersistenceError::NotFound("message not found".to_owned()));
     }
     crate::scope_access::ensure_scope_member(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &event.scope_ref,
         &event.actor_id,
     )
@@ -923,25 +896,25 @@ async fn commit_message_revise_current_state_in_connection_inner(
     )
     .await?;
     crate::message_interactions::require_message_actor(conn, event, commit.committed_at).await?;
-    if message_is_redacted(conn, &event.realm_id, &target.message_id).await? {
+    if message_is_redacted(conn, &event_realm_id, &target.message_id).await? {
         return Err(PersistenceError::Conflict(format!(
             "{}: a redacted Message cannot be revised",
             coland_storage::ConflictCode::FailedPrecondition
         )));
     }
-    require_active_discussion_strand(conn, &event.realm_id, &target.strand_id, &event.scope_ref)
+    require_active_discussion_strand(conn, &event_realm_id, &target.strand_id, &event.scope_ref)
         .await?;
     if encrypted {
         crate::mls_group_current_states::require_mls_send_gate_in_connection(conn, event).await?;
     } else {
-        require_plaintext_message_service(conn, &event.realm_id, commit).await?;
+        require_plaintext_message_service(conn, &event_realm_id, commit).await?;
     }
     let replaced = diesel::sql_query(
         "UPDATE message_revision_current_states SET current_commit_id=$3, \
          current_stream_position=$4, value=$5, updated_at=$6 \
          WHERE realm_id=$1 AND message_id=$2 AND current_commit_id=$7",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(target.message_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(

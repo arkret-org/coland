@@ -583,7 +583,7 @@ pub(super) async fn admin_list_capabilities(
         .map(capability_summary)
         .collect();
     if let Some(realm) = &realm_filter {
-        rows.retain(|summary| summary.source_stream_ref.realm_id() == realm);
+        rows.retain(|summary| summary.source_stream_ref.realm_id()==Some(realm));
     }
     if let Some(subject) = &subject_filter {
         rows.retain(|summary| capability_subject_matches(summary, subject));

@@ -12,7 +12,7 @@
 
 use arkret_models_collaboration::events_payloads::agent::AgentProvisionPayload;
 use arkret_models_collaboration::governance::accountability::AccountabilityProjection;
-use arkret_wire::{EventKind, RealmCommit};
+use arkret_wire::{EventKind, StreamCommit};
 use coland_storage::{
     AgentProvisionAdmissionOutcome, AgentProvisionAdmissionWrite, AgentProvisionRecord,
     AuthorityCommitWriteOutcome, ConflictCode, PersistenceError,
@@ -30,7 +30,7 @@ const WHAT: &str = "Agent provision";
 fn record(
     event: &arkret_wire::Event,
     payload: &AgentProvisionPayload,
-    commit: RealmCommit,
+    commit: StreamCommit,
 ) -> Result<AgentProvisionRecord, PgTransactionError> {
     let schema =
         |error: arkret_wire::WireError| rejected(ConflictCode::SchemaViolation, &error.to_string());
@@ -45,7 +45,7 @@ fn record(
     })
 }
 
-fn position(commit: &RealmCommit) -> Result<i64, PgTransactionError> {
+fn position(commit: &StreamCommit) -> Result<i64, PgTransactionError> {
     i64::try_from(commit.stream_position)
         .map_err(|_| corrupt("Commit stream position is out of range"))
 }
@@ -82,7 +82,11 @@ pub(crate) async fn admit_agent_provision_in_connection(
             event, &payload, *stored,
         )?));
     }
-    if payload.principal_control_realm_id == event.realm_id {
+    if payload.principal_control_realm_id
+        == event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+    {
         return Err(rejected(
             ConflictCode::AgentPcrGenesisDeclarationConflict,
             "an Agent PCR id cannot be its controller's own PCR",
@@ -95,7 +99,12 @@ pub(crate) async fn admit_agent_provision_in_connection(
         "SELECT TRUE AS present FROM agent_provisioning_current_states \
          WHERE realm_id=$1 AND agent_id=$2 FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Text, _>(payload.agent_id.as_str())
     .get_result::<crate::ExistsRow>(&mut *conn)
     .await
@@ -134,13 +143,13 @@ pub(crate) async fn admit_agent_provision_in_connection(
         .await?;
     let reserved = sql_query(
         "SELECT EXISTS(SELECT 1 FROM agent_provisioning_current_states p \
-         JOIN realm_commits c ON c.commit_id=p.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=p.current_commit_id \
            AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position \
          JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
          WHERE p.value->>'controller_principal_id'=$1 \
            AND e.envelope->'payload'->>'agent_slug'=$2 \
            AND NOT EXISTS(SELECT 1 FROM agent_status_current_states s \
-             JOIN realm_commits sc ON sc.commit_id=s.current_commit_id \
+             JOIN stream_commits sc ON sc.commit_id=s.current_commit_id \
                AND sc.realm_id=s.realm_id AND sc.stream_position=s.current_stream_position \
              WHERE s.realm_id=p.value->>'principal_control_realm_id' \
                AND s.agent_id=p.agent_id AND s.value='\"deactivated\"'::jsonb)) AS present",
@@ -188,7 +197,12 @@ pub(crate) async fn admit_agent_provision_in_connection(
          (realm_id,agent_id,current_commit_id,current_stream_position,value,updated_at) \
          VALUES ($1,$2,$3,$4,$5,$6)",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Text, _>(payload.agent_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
@@ -200,7 +214,9 @@ pub(crate) async fn admit_agent_provision_in_connection(
     .await?;
     crate::actor_profiles::write_identity_accountability_in_connection(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         commit,
         &values.accountability,
     )
@@ -217,7 +233,12 @@ pub(crate) async fn admit_agent_provision_in_connection(
          WHERE agent_selector_claim_current_states.current_stream_position\
                <EXCLUDED.current_stream_position",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Text, _>(payload.controller_principal_id.as_str())
     .bind::<Text, _>(&payload.agent_slug)
     .bind::<Text, _>(commit.commit_id.as_str())
@@ -239,7 +260,12 @@ pub(crate) async fn admit_agent_provision_in_connection(
           value,updated_at) \
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Text, _>(payload.principal_control_realm_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
@@ -320,7 +346,7 @@ async fn read_declared_agent_provision(
     let row = sql_query(format!(
         "SELECT d.realm_id,e.envelope,c.commit_json,c.commit_id,c.stream_position \
          FROM agent_pcr_genesis_declaration_current_states d \
-         JOIN realm_commits c ON c.commit_id=d.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=d.current_commit_id \
          JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE d.principal_control_realm_id=$1 AND c.realm_id=d.realm_id AND c.stream_position=d.current_stream_position AND e.state='committed'{}",
         if lock { " FOR SHARE OF d" } else { "" },
@@ -333,17 +359,29 @@ async fn read_declared_agent_provision(
         let event: arkret_wire::Event = serde_json::from_value(row.envelope).map_err(corrupt)?;
         let payload = AgentProvisionPayload::try_from(&event).map_err(corrupt)?;
         let realm_id = arkret_wire::RealmId::new(row.realm_id).map_err(corrupt)?;
-        if event.realm_id != realm_id || payload.principal_control_realm_id != *agent_pcr_id {
+        if event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm_id
+            || payload.principal_control_realm_id != *agent_pcr_id
+        {
             return Err(corrupt(
                 "agent_pcr_genesis_declaration row differs from its provision Event",
             ));
         }
-        let commit: RealmCommit = serde_json::from_value(row.commit_json).map_err(corrupt)?;
+        let commit: StreamCommit = serde_json::from_value(row.commit_json).map_err(corrupt)?;
         if commit.commit_id.as_str() != row.commit_id
             || i64::try_from(commit.stream_position).map_err(corrupt)? != row.stream_position
             || commit.event_ref != event.event_id
-            || commit.realm_id != realm_id
-            || commit.stream_ref.realm_id() != &realm_id
+            || *commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != realm_id
+            || commit
+                .stream_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != &realm_id
         {
             return Err(corrupt("declared provision Commit differs"));
         }

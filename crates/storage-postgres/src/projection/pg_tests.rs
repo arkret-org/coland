@@ -114,7 +114,7 @@ async fn submicrosecond_receipt_roundtrip_preserves_exact_projection_retry() {
         + chrono::TimeDelta::nanoseconds(123_456);
     let record = ProjectionEventRecord {
         event_id: event.event_id.to_string(),
-        realm_id: event.realm_id.to_string(),
+        realm_id: event.require_realm_id().expect("Realm fixture").to_string(),
         event_kind: event.kind.as_str().to_owned(),
         operation_kind: "create".to_owned(),
         operation_id: None,

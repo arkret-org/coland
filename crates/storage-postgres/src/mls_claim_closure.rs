@@ -86,7 +86,7 @@ async fn permanently_invalidated(
         "SELECT EXISTS(SELECT 1 FROM mls_recipient_claim_winners w
         JOIN canonical_events e ON e.envelope->>'event_id'=w.commit_event_ref
         WHERE w.claim_id=$1 AND own_terminal_covers_commit(e.pk,$2)
-        UNION ALL SELECT 1 FROM realm_commits j WHERE j.commit_id=$3 AND j.realm_id=$4
+        UNION ALL SELECT 1 FROM stream_commits j WHERE j.commit_id=$3 AND j.realm_id=$4
         AND own_terminal_covers_commit(j.event_pk,$2)) AS present",
     )
     .bind::<Text, _>(proof.claim_id.as_str())
@@ -97,7 +97,13 @@ async fn permanently_invalidated(
             .as_ref()
             .map(|j| j.as_str()),
     )
-    .bind::<Text, _>(proof.intended_realm_id.as_str())
+    .bind::<Text, _>(
+        proof
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .get_result::<Presence>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
@@ -107,25 +113,25 @@ async fn permanently_invalidated(
     // A later, accepted departure on this same authoritative stream ends exactly J.
     // A missing current row or incomplete replica supplies no such fact.
     if let Some(join) = &proof.target_membership_commit_id {
-        let ended = sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits j JOIN canonical_events je ON je.pk=j.event_pk
-            JOIN realm_commits d ON d.stream_key=j.stream_key AND d.stream_position>j.stream_position
+        let ended = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits j JOIN canonical_events je ON je.pk=j.event_pk
+            JOIN stream_commits d ON d.stream_key=j.stream_key AND d.stream_position>j.stream_position
             JOIN canonical_events de ON de.pk=d.event_pk
             WHERE j.commit_id=$1 AND je.realm_id=$2 AND je.kind='ak.member.state' AND je.state='committed'
             AND je.envelope#>'{payload,member_id}'=$3 AND je.envelope#>>'{payload,membership}'='join'
             AND de.kind='ak.member.state' AND de.state='committed' AND de.envelope#>'{payload,member_id}'=$3
             AND de.envelope#>>'{payload,membership}' IN ('leave','ban')) AS present")
-            .bind::<Text,_>(join.as_str()).bind::<Text,_>(proof.intended_realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(proof.actor_id))
+            .bind::<Text,_>(join.as_str()).bind::<Text,_>(proof.intended_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(serde_json::json!(proof.actor_id))
             .get_result::<Presence>(&mut *conn).await.map_err(PersistenceError::database)?;
         if ended.present {
             return Ok(true);
         }
     }
-    if let arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime {
+    if let arkret_wire::EndpointId::AgentRuntime {
         verification_method,
     } = &proof.endpoint
     {
-        let ended = sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events a JOIN realm_commits ca ON ca.event_pk=a.pk
-            JOIN realm_commits cb ON cb.stream_key=ca.stream_key AND cb.stream_position>ca.stream_position
+        let ended = sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events a JOIN stream_commits ca ON ca.event_pk=a.pk
+            JOIN stream_commits cb ON cb.stream_key=ca.stream_key AND cb.stream_position>ca.stream_position
             JOIN canonical_events b ON b.pk=cb.event_pk WHERE a.id=$1 AND a.kind='ak.agent.key.authorize' AND a.state='committed'
             AND a.envelope#>>'{payload,agent_id}'=$2 AND a.envelope#>>'{payload,verification_method}'=$3
             AND b.state='committed' AND b.envelope#>>'{payload,agent_id}'=$2 AND
@@ -141,7 +147,7 @@ async fn permanently_invalidated(
     }
     // An accepted Realm Device revoke records the precise authorization it ended.
     // A pending or rejected proposal can still leave this same instance usable.
-    if let (Some(subject), arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id }) =
+    if let (Some(subject), arkret_wire::EndpointId::Device { device_id }) =
         (proof.actor_id.as_realm_actor_id(), &proof.endpoint)
     {
         let revoked = sql_query("SELECT EXISTS(SELECT 1 FROM realm_actor_device_revoke_results
@@ -156,7 +162,7 @@ async fn permanently_invalidated(
     }
     // A signed, committed revocation of this exact authorization instance is
     // conclusive even if G's Add decision has not been replicated to H.
-    if let (Some(account), arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id }) =
+    if let (Some(account), arkret_wire::EndpointId::Device { device_id }) =
         (proof.actor_id.as_account_id(), &proof.endpoint)
     {
         let revoked = sql_query(

@@ -38,7 +38,9 @@ async fn prepare_policy(
         fixture.pcr.history.raw_event(
             arkret_wire::EventKind::PolicySet,
             json!({"policy_id":policy.policy_id,"value":policy}),
-            &fixture.pcr.history.events[0].realm_id,
+            &fixture.pcr.history.events[0]
+                .require_realm_id()
+                .expect("fixture Realm"),
         ),
         method.clone(),
         *seed,
@@ -217,7 +219,7 @@ pub(super) async fn exercise(
     );
     replacement.signature_proof.verification_method = method.clone();
     replacement.source_commit_ref = Some(KeyBackupSourceCommitRef {
-        realm_commit_id: fixture
+        stream_commit_id: fixture
             .pcr
             .history
             .commits

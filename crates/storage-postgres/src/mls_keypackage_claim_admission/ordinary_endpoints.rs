@@ -108,7 +108,7 @@ async fn require_allocation_basis(
     // allocation. Only an independently established Realm profile can use
     // its own contract instead of the winning join receipt or leaf grant.
     if request.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
-        && matches!(request.effective_scope, arkret_wire::ScopeRef::Realm { .. })
+        && matches!(request.intended_scope, arkret_wire::ScopeRef::Realm { .. })
         && matches!(
             request.requester_authorization,
             PeerKeyPackageRequesterAuthorization::Device { .. }
@@ -117,7 +117,15 @@ async fn require_allocation_basis(
         && request.target_account_id.is_some()
         && admission.post_join.is_none()
     {
-        match crate::account_stream_scan::realm_purpose(conn, &request.intended_realm_id).await? {
+        match crate::account_stream_scan::realm_purpose(
+            conn,
+            request
+                .intended_scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+        .await?
+        {
             Some(RealmPurpose::Collaboration) => {
                 return Err(super::denied(
                     "ordinary Human allocation requires the winning receipt or a leaf authorization",
@@ -180,7 +188,7 @@ mod tests {
                 (realm_id,state_family,current_commit_id,current_stream_position,value,updated_at)
                 VALUES ($1,'realm_genesis','test-genesis',0,jsonb_build_object('purpose',$2::text),now())
                 ON CONFLICT (realm_id,state_family) DO UPDATE SET value=EXCLUDED.value")
-                .bind::<Text,_>(admission.request.intended_realm_id.as_str())
+                .bind::<Text,_>(admission.request.intended_scope.require_realm_id().unwrap().as_str())
                 .bind::<Text,_>(purpose).execute(&mut *conn).await.unwrap();
             assert_eq!(
                 require_allocation_basis(&mut conn, &admission)

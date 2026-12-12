@@ -7,7 +7,7 @@ use arkret_models_crypto::{
     KeyBackupUnlockAuthority, KeyBackupUnlockProof, KeysBackupsUnlockChallenge,
     KeysBackupsUnlockRequestBody, RecoveryMethod, RecoveryPolicy, RecoveryPolicyRef,
 };
-use arkret_wire::{ActorId, CommitStreamRef};
+use arkret_wire::{ActorId, StreamRef};
 use coland_storage::{
     AccountContentDeliveryGuard, HumanPcrHistoryReader, PersistenceError, PersistenceResult,
 };
@@ -141,10 +141,14 @@ pub(crate) async fn qualify(
     history: &ContentHistoryBackupAccess,
     backup_id: &arkret_wire::BackupId,
 ) -> PersistenceResult<(KeyBackup, chrono::DateTime<chrono::Utc>)> {
-    let realm = history.source.stream_ref.realm_id();
+    let realm = history
+        .source
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if !matches!(
         &history.source.stream_ref,
-        CommitStreamRef::Realm { .. } | CommitStreamRef::Sidecar { .. }
+        StreamRef::Realm { .. } | StreamRef::Sidecar { .. }
     ) || history.root_refs.is_empty()
     {
         return Err(denied("source or selection"));
@@ -154,7 +158,7 @@ pub(crate) async fn qualify(
     let agent_custody = if realm == &owned_realm {
         None
     } else {
-        if !matches!(history.source.stream_ref, CommitStreamRef::Realm { .. }) {
+        if !matches!(history.source.stream_ref, StreamRef::Realm { .. }) {
             return Err(denied("source is outside the original Account PCR"));
         }
         let custody = crate::pcr_history_read::custody::resolve(conn, &reader.account_id, realm)
@@ -167,7 +171,7 @@ pub(crate) async fn qualify(
     let pcr_subject = agent_custody
         .as_ref()
         .map_or_else(|| actor.clone(), |c| ActorId::account(c.agent.clone()));
-    if let CommitStreamRef::Sidecar { sidecar_id, .. } = &history.source.stream_ref {
+    if let StreamRef::Sidecar { sidecar_id, .. } = &history.source.stream_ref {
         let floor = crate::sidecar_authority_cut::controller_floor_in_connection(
             conn,
             realm,
@@ -190,7 +194,7 @@ pub(crate) async fn qualify(
         || original.commit.stream_ref != history.source.stream_ref
         || original.commit.stream_position != history.source.stream_position
         || original.event.scope_ref != history.source.stream_ref.scope_ref()
-        || (matches!(history.source.stream_ref, CommitStreamRef::Realm { .. })
+        || (matches!(history.source.stream_ref, StreamRef::Realm { .. })
             && original.event.actor_id != pcr_subject)
     {
         return Err(denied("original coordinates or subject"));
@@ -233,8 +237,7 @@ pub(crate) async fn qualify(
     let packet = crate::content_root_packages::read_in_connection(conn, backup_id, &wanted)
         .await
         .map_err(crate::PgTransactionError::into_persistence)?;
-    if (matches!(history.source.stream_ref, CommitStreamRef::Realm { .. })
-        && packet.actor != pcr_subject)
+    if (matches!(history.source.stream_ref, StreamRef::Realm { .. }) && packet.actor != pcr_subject)
         || packet.recipient_subject != actor
         || history.root_refs.iter().any(|root| {
             !packet.roots.iter().any(|(r, context)| {
@@ -324,7 +327,7 @@ pub(crate) async fn qualify(
             return Err(denied("custody requires a single root"));
         };
         if controller != &actor
-            || !matches!(history.source.stream_ref, CommitStreamRef::Sidecar { .. })
+            || !matches!(history.source.stream_ref, StreamRef::Sidecar { .. })
             || item
                 .root_context
                 .as_ref()

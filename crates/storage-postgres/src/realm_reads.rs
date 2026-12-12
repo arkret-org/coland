@@ -198,7 +198,7 @@ pub(crate) async fn ordinary_delivery_guard(
         cut.require_realm_projection_read(at)?;
         let events = sources
             .iter()
-            .filter(|full| full.event.realm_id == realm)
+            .filter(|full| full.event.realm_id() == Some(realm.clone()))
             .map(|full| full.event.clone())
             .collect::<Vec<_>>();
         for event in &events {

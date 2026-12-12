@@ -52,7 +52,7 @@ impl PreparedClaim {
         let request = &mut admission.request;
         let account = request.requester_account_id.take().unwrap();
         request.requester_actor_id = Some(ActorId::realm(RealmActorId::new(
-            request.intended_realm_id.clone(),
+            request.intended_scope.require_realm_id().unwrap().clone(),
             account.principal_id,
         )));
         let PeerKeyPackageRequesterAuthorization::Device {
@@ -170,12 +170,11 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
     ));
     for coherent in [false, true] {
         let mut redirected = request.clone();
-        redirected.effective_scope = ScopeRef::Realm {
+        redirected.intended_scope = ScopeRef::Realm {
             realm_id: redirected_realm.clone(),
         };
         if coherent {
-            redirected.intended_realm_id = redirected_realm.clone();
-            redirected.mls_group_id = redirected.effective_scope.canonical_mls_group_id().unwrap();
+            redirected.mls_group_id = redirected.intended_scope.canonical_mls_group_id().unwrap();
             redirected.validate_shape().unwrap();
         } else {
             assert!(redirected.validate_shape().is_err());
@@ -268,10 +267,10 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(archived.effective_scope, request.effective_scope);
+    assert_eq!(archived.intended_scope, request.intended_scope);
     assert_eq!(
         serde_json::to_value(&archived).unwrap()["effective_scope"],
-        serde_json::to_value(&request.effective_scope).unwrap()
+        serde_json::to_value(&request.intended_scope).unwrap()
     );
     assert_eq!(
         arkret_canonical::canonical_json_bytes(&archived).unwrap(),
@@ -301,7 +300,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
         payload: serde_json::Value,
     }
     let mut conn = pool.get().await.unwrap();
-    let row = diesel::sql_query("SELECT jsonb_build_object('actor',s.actor_id,'authorization',e.envelope->>'event_id','authorization_state',e.state,'commit',c.commit_json->>'event_ref','counter_count',(SELECT count(*) FROM keypackage_claim_attempts t WHERE t.source_id=s.source_id AND t.claim_request_id=s.claim_request_id)) AS payload FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk JOIN realm_commits c ON c.commit_id=s.authorization_commit_id WHERE s.source_id=$1 AND s.claim_request_id=$2")
+    let row = diesel::sql_query("SELECT jsonb_build_object('actor',s.actor_id,'authorization',e.envelope->>'event_id','authorization_state',e.state,'commit',c.commit_json->>'event_ref','counter_count',(SELECT count(*) FROM keypackage_claim_attempts t WHERE t.source_id=s.source_id AND t.claim_request_id=s.claim_request_id)) AS payload FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk JOIN stream_commits c ON c.commit_id=s.authorization_commit_id WHERE s.source_id=$1 AND s.claim_request_id=$2")
         .bind::<diesel::sql_types::Text, _>(request.service_binding.source_id.as_str())
         .bind::<diesel::sql_types::Text, _>(request.claim_request_id.as_str())
         .get_result::<NativeRow>(&mut *conn).await.unwrap();
@@ -363,7 +362,10 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
     let device = history.founding_device_id.clone();
     let authorize = history.events[1].event_id.clone();
     let scope = ScopeRef::Realm {
-        realm_id: history.events[0].realm_id.clone(),
+        realm_id: history.events[0]
+            .require_realm_id()
+            .expect("fixture Realm")
+            .clone(),
     };
     let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
         actor.clone(),
@@ -411,8 +413,7 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
         target_actor_id: None,
         requester_account_id: Some(account.clone()),
         requester_actor_id: None,
-        intended_realm_id: scope.realm_id().clone(),
-        effective_scope: scope.clone(),
+        intended_scope: scope.clone(),
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         claim_purpose: PeerKeyPackageClaimPurpose::RealmMembership,
         required_capabilities: package
@@ -469,13 +470,12 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
         claim_request_id: request.claim_request_id.clone(),
         request_digest: digest.clone(),
         claim_id: KeypackageClaimId::new(claim_id.clone()).unwrap(),
-        intended_realm_id: request.intended_realm_id.clone(),
-        effective_scope: scope.clone(),
+        intended_scope: scope.clone(),
         mls_group_id: request.mls_group_id.clone(),
         target_membership_commit_id: None,
         requester_actor_id: actor.clone(),
         actor_id: actor.clone(),
-        endpoint: MlsWelcomeRecipientEndpoint::Device {
+        endpoint: EndpointId::Device {
             device_id: device.clone(),
         },
         authorization_event_ref: authorize.clone(),

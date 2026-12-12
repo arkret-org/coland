@@ -117,7 +117,7 @@ async fn absent_foreign_requester_annotation_and_real_terminal_append_share_one_
     let status = PgAccountStatusReplicaStore {
         pool: receiver.pool.clone(),
     };
-    let pcr = &foreign_pcr.history.events[0].realm_id;
+    let pcr = &foreign_pcr.history.events[0].require_realm_id().unwrap();
     let active = signed_status(&source, &foreign, None, AccountStatus::Active, pcr);
     append(&status, &receiver, &active, &receiver.station).await;
     assert!(

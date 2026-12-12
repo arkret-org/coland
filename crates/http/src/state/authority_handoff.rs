@@ -47,7 +47,10 @@ fn require_transferable_genesis(
         .verify_event_id_matches_content_with_digest_suite(realm.digest_suite_code().digest_suite())
         .map_err(refused)?;
     if genesis.scope_ref != arkret_wire::ScopeRef::RealmGenesis
-        || &genesis.realm_id != realm
+        || &genesis
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+            != realm
         || arkret_wire::RealmId::from_event_id(&genesis.event_id) != *realm
     {
         return Err(refused(
@@ -93,7 +96,12 @@ fn validate_handoff_admission(
         .validate_shape()
         .map_err(refused)?;
     if request.authority_bundle.realm_id != request.handoff.realm_id
-        || request.authority_bundle.genesis_commit.realm_id != request.handoff.realm_id
+        || *request
+            .authority_bundle
+            .genesis_commit
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+            != request.handoff.realm_id
         || request.authority_bundle.genesis_commit.event_ref != genesis.event_id
         || request.authority_bundle.genesis_commit.stream_position != 0
         || request
@@ -102,11 +110,11 @@ fn validate_handoff_admission(
             .governance_generation
             != 0
         || request.authority_bundle.genesis_commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
+            != (arkret_wire::StreamRef::Realm {
                 realm_id: request.handoff.realm_id.clone(),
             })
         || request.authority_bundle.genesis_commit.authority_ref
-            != arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis.event_id.clone())
+            != arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis.event_id.clone())
     {
         return Err(refused("handoff genesis original and first Commit differ"));
     }
@@ -259,7 +267,6 @@ async fn require_imported_mls_public_material(
                 .map_err(refused)?;
         payload.validate().map_err(refused)?;
         let request = MlsGroupStateMaterialRequestBody {
-            realm_id: event.realm_id.clone(),
             effective_scope: payload.effective_scope().clone(),
             mls_group_id: payload.mls_group_id().map_err(refused)?,
             epoch: 0,
@@ -330,7 +337,12 @@ async fn verify_uninventoried_producer(
         let selector = SignerKeyQuerySelector::HistoricalEvent { sender };
         let outcome = state
             .authority_commits()
-            .historical_producer_signer_key(&event.realm_id, &selector)
+            .historical_producer_signer_key(
+                &event
+                    .require_realm_id()
+                    .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+                &selector,
+            )
             .await?;
         let Some(SignerKeyResolution::HistoricalResolved {
             selector: actual,
@@ -386,10 +398,7 @@ async fn native_genesis_key(
         DeviceAuthorizePayload, RealmCreatePayload, RealmPurpose,
     };
     if full.commit.stream_position > 1
-        || !matches!(
-            full.commit.stream_ref,
-            arkret_wire::CommitStreamRef::Realm { .. }
-        )
+        || !matches!(full.commit.stream_ref, arkret_wire::StreamRef::Realm { .. })
     {
         return Ok(None);
     }
@@ -543,7 +552,8 @@ mod tests {
     fn direct_handoff_eligibility_is_failed_precondition_without_mutating_original() {
         let genesis = governance_genesis("direct_conversation");
         let original = genesis.clone();
-        let error = require_transferable_genesis(&genesis, &genesis.realm_id).unwrap_err();
+        let error = require_transferable_genesis(&genesis, &genesis.require_realm_id().unwrap())
+            .unwrap_err();
         assert_eq!(
             error.conflict_code(),
             Some(coland_storage::ConflictCode::FailedPrecondition)
@@ -551,7 +561,8 @@ mod tests {
         assert!(error.to_string().contains("Direct Conversation"));
         assert_eq!(genesis, original);
         let collaboration = governance_genesis("collaboration");
-        require_transferable_genesis(&collaboration, &collaboration.realm_id).unwrap();
+        require_transferable_genesis(&collaboration, &collaboration.require_realm_id().unwrap())
+            .unwrap();
     }
 
     #[test]
@@ -577,7 +588,8 @@ mod tests {
         genesis
             .refresh_content_bound_identity_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
             .unwrap();
-        let error = require_transferable_genesis(&genesis, &genesis.realm_id).unwrap_err();
+        let error = require_transferable_genesis(&genesis, &genesis.require_realm_id().unwrap())
+            .unwrap_err();
         assert_eq!(
             error.conflict_code(),
             Some(coland_storage::ConflictCode::FailedPrecondition),
@@ -592,14 +604,14 @@ mod tests {
         let mut malformed = genesis.clone();
         malformed.payload.remove("object");
         assert!(matches!(
-            require_transferable_genesis(&malformed, &genesis.realm_id),
+            require_transferable_genesis(&malformed, &genesis.require_realm_id().unwrap()),
             Err(ServiceError::SchemaViolation(_))
         ));
         let mut wrong_identity = genesis.clone();
         wrong_identity.event_id =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0xca; 32]);
         assert!(matches!(
-            require_transferable_genesis(&wrong_identity, &genesis.realm_id),
+            require_transferable_genesis(&wrong_identity, &genesis.require_realm_id().unwrap()),
             Err(ServiceError::SchemaViolation(_))
         ));
         let wrong_realm = arkret_wire::RealmId::from_event_id(&wrong_identity.event_id);
@@ -637,7 +649,7 @@ mod tests {
             let commit = &mut transaction.commit;
             commit.previous_commit_ref = previous;
             commit.commit_id =
-                arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+                arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
                     arkret_canonical::canonical_json_bytes(
                         &arkret_canonical::unsigned_value(commit, &["commit_id", "signature"])
                             .unwrap(),
@@ -646,7 +658,7 @@ mod tests {
                 ));
             commit.signature = arkret_signatures::detached_object::sign_detached_object(
                 &arkret_canonical::unsigned_value(commit, &["signature"]).unwrap(),
-                DetachedSignatureContext::RealmCommit,
+                DetachedSignatureContext::StreamCommit,
                 commit.signature.verification_method.clone(),
                 commit.committed_at,
                 &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
@@ -661,7 +673,13 @@ mod tests {
             .expect("real PCR admission");
         let originals = state
             .authority_commits()
-            .handoff_originals(&fixture.unit.transactions[0].event.realm_id, 0)
+            .handoff_originals(
+                &fixture.unit.transactions[0]
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture"),
+                0,
+            )
             .await
             .unwrap();
         assert!(!originals.is_empty());
@@ -679,7 +697,7 @@ mod tests {
                 matches!(error, ServiceError::Conflict(detail) if detail.starts_with("signature_invalid:"))
             );
             let mut missing = full.clone();
-            missing.commit.commit_id = arkret_wire::RealmCommitId::from_digest([249; 32]);
+            missing.commit.commit_id = arkret_wire::StreamCommitId::from_digest([249; 32]);
             let error = verify_uninventoried_producer(&state, &missing, &originals)
                 .await
                 .unwrap_err();
@@ -708,7 +726,10 @@ mod tests {
         let raw = arkret_wire::test_support::raw_event_for_actor_at(
             arkret_wire::EventKind::RealmProfile.as_str(),
             arkret_wire::ScopeRef::Realm {
-                realm_id: originals[0].event.realm_id.clone(),
+                realm_id: originals[0]
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture"),
             },
             actor,
             serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Wrong producer"}),

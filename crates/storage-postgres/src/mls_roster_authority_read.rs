@@ -9,7 +9,7 @@ use arkret_models_collaboration::mls_roster_authority::{
 };
 use arkret_models_crypto::MlsCommitPayload;
 use arkret_wire::{
-    ActorId, Base64UrlString, CommitStreamRef, DidCoreId, EventId, EventKind, MlsGroupValue,
+    ActorId, Base64UrlString, DidCoreId, EventId, EventKind, MlsGroupValue, StreamRef,
 };
 use coland_storage::{
     MlsMemberGroupStateMaterialRead, MlsRosterAuthorityFacts, MlsRosterAuthorityRead,
@@ -71,13 +71,14 @@ pub(crate) async fn member_selector_in_connection(
     request: &arkret_models_collaboration::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
     issuer: &DidCoreId,
 ) -> PersistenceResult<coland_storage::MlsMemberRosterSelectorRead> {
+    let request_realm_id = request.effective_scope.realm_id();
     use coland_storage::MlsMemberRosterSelectorRead as Selected;
 
     use crate::mls_group_state_material_read::MemberMlsTargetSelector;
     if request
         .caller_actor_id
         .as_realm_actor_id()
-        .is_some_and(|actor| actor.realm_id != request.realm_id)
+        .is_some_and(|actor| Some(&actor.realm_id) != request_realm_id)
         || request
             .caller_actor_id
             .fixed_route_service_id()
@@ -86,7 +87,6 @@ pub(crate) async fn member_selector_in_connection(
         return Ok(Selected::NotFound);
     }
     let selector = MemberMlsTargetSelector {
-        realm_id: request.realm_id.clone(),
         effective_scope: request.effective_scope.clone(),
         mls_group_id: request.mls_group_id.clone(),
         group_state_event_id: None,
@@ -134,7 +134,7 @@ pub(crate) async fn member_selector_in_connection(
         let Ok(reference) = EventId::new(row.genesis_event_ref) else {
             return Ok(Selected::RevisionUnavailable);
         };
-        if row.realm_id != request.realm_id.as_str()
+        if Some(row.realm_id.as_str()) != request_realm_id.map(|id| id.as_str())
             || row.mls_group_id != request.mls_group_id.as_str()
             || genesis.as_ref().is_some_and(|value| value != &reference)
         {
@@ -149,8 +149,20 @@ pub(crate) async fn member_selector_in_connection(
     if peer.validate().is_err() {
         return Ok(Selected::RevisionUnavailable);
     }
+    if matches!(
+        request.effective_scope,
+        arkret_wire::ScopeRef::Sidecar { .. }
+    ) {
+        return Ok(Selected::Authorized {
+            request: Box::new(peer),
+            governance_station_id: issuer.clone(),
+        });
+    }
+    let Some(request_realm_id) = request_realm_id else {
+        return Ok(Selected::NotFound);
+    };
     let Some(authority) = sql_query("SELECT service_id FROM realm_authorities WHERE realm_id=$1")
-        .bind::<Text, _>(request.realm_id.as_str())
+        .bind::<Text, _>(request_realm_id.as_str())
         .get_result::<AuthorityRow>(&mut *conn)
         .await
         .optional()
@@ -204,13 +216,13 @@ fn unavailable() -> MlsRosterAuthorityRead {
 async fn accepted(
     conn: &mut AsyncPgConnection,
     reference: &EventId,
-) -> PersistenceResult<Option<(arkret_wire::Event, arkret_wire::RealmCommit)>> {
+) -> PersistenceResult<Option<(arkret_wire::Event, arkret_wire::StreamCommit)>> {
     let Some(token) = crate::ids::parse_event_id(reference.as_str()) else {
         return Ok(None);
     };
     let row = sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk \
+         JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.state='committed'",
     )
     .bind::<Binary, _>(token.to_vec())
@@ -239,7 +251,6 @@ pub(crate) async fn read_in_connection(
     use crate::mls_group_state_material_read::{MemberMlsTargetSelector, read_in_connection};
 
     let selector = MemberMlsTargetSelector {
-        realm_id: request.realm_id.clone(),
         effective_scope: request.effective_scope.clone(),
         mls_group_id: request.mls_group_id.clone(),
         group_state_event_id: Some(request.genesis_event_ref.clone()),
@@ -273,7 +284,6 @@ pub(crate) async fn original_facts(
     if genesis.kind != EventKind::MlsGenesis
         || genesis.event_id != request.genesis_event_ref
         || genesis.scope_ref != request.effective_scope
-        || genesis.realm_id != request.realm_id
     {
         return Ok(unavailable());
     }
@@ -320,14 +330,10 @@ pub(crate) async fn original_facts(
         return Ok(unavailable());
     };
     let expected_stream = match &request.effective_scope {
-        arkret_wire::ScopeRef::Realm { realm_id } => CommitStreamRef::Realm {
+        arkret_wire::ScopeRef::Realm { realm_id } => StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
-        arkret_wire::ScopeRef::Sidecar {
-            realm_id,
-            sidecar_id,
-        } => CommitStreamRef::Sidecar {
-            realm_id: realm_id.clone(),
+        arkret_wire::ScopeRef::Sidecar { sidecar_id } => StreamRef::Sidecar {
             sidecar_id: sidecar_id.clone(),
         },
         _ => return Ok(MlsRosterAuthorityRead::NotFound),
@@ -338,8 +344,6 @@ pub(crate) async fn original_facts(
         || head_commit.event_ref != head_event.event_id
         || target_event.event_id != request.target_commit_event_ref
         || head_event.event_id != current.current_mls_commit_event_ref
-        || target_event.realm_id != request.realm_id
-        || head_event.realm_id != request.realm_id
         || target_event.scope_ref != request.effective_scope
         || head_event.scope_ref != request.effective_scope
         || head_commit.stream_position < target_commit.stream_position
@@ -411,7 +415,6 @@ pub(crate) async fn original_facts(
             return Ok(unavailable());
         };
         if event.kind != EventKind::MlsCommit
-            || event.realm_id != request.realm_id
             || event.scope_ref != request.effective_scope
             || event.event_id != commit_ref
             || commit.event_ref != commit_ref
@@ -461,7 +464,7 @@ pub(crate) async fn original_facts(
         )
         .is_err()
             || commit.committed_at >= claim.expires_at
-            || claim.effective_scope != request.effective_scope
+            || claim.intended_scope != request.effective_scope
             || claim.actor_id != parsed.actor_id
             || claim.requester_actor_id != sender_actor
             || claim.leaf_signature_key_base64url != parsed.leaf_signature_key
@@ -492,22 +495,27 @@ pub(crate) async fn original_facts(
     }
     Ok(MlsRosterAuthorityRead::Authorized {
         facts: Some(MlsRosterAuthorityFacts {
-            sidecar_backup_strategy: if matches!(
-                &request.effective_scope,
-                arkret_wire::ScopeRef::Sidecar { .. }
-            ) {
+            sidecar_backup_strategy: if let arkret_wire::ScopeRef::Sidecar { sidecar_id } =
+                &request.effective_scope
+            {
                 use arkret_event_draft::EventPayloadExt as _;
-                let genesis =
-                    crate::content_dependencies::original_event(conn, &request.realm_id.event_id())
-                        .await?;
-                let create = genesis
-                    .as_realm_create()
-                    .map_err(PersistenceError::database)?;
-                if genesis.realm_id != request.realm_id || genesis.scope_ref != arkret_wire::ScopeRef::RealmGenesis
-                    || create.object.purpose != arkret_models_collaboration::events_payloads::realm::RealmPurpose::PrincipalControl {
+                let Some((create, commit)) = accepted(conn, &sidecar_id.event_id()).await? else {
+                    return Ok(unavailable());
+                };
+                if create.scope_ref != arkret_wire::ScopeRef::SidecarGenesis
+                    || commit.stream_ref != expected_stream
+                    || commit.stream_position != 0
+                {
                     return Ok(unavailable());
                 }
-                Some(create.object.initial_encryption_backup_strategy)
+                let strategy = create
+                    .as_sidecar_create()
+                    .map_err(PersistenceError::database)?
+                    .encryption_backup_strategy;
+                match (strategy, payload.encryption_backup_strategy) {
+                    (Some(strategy), None) | (None, Some(strategy)) => Some(strategy),
+                    _ => return Ok(unavailable()),
+                }
             } else {
                 None
             },

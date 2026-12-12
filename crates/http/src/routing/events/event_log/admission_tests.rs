@@ -9,7 +9,7 @@ fn event_admission_rejects_bare_and_legacy_batch_carriers() {
         json!({"unit_kind": "direct_conversation_founding", "events": []}),
         json!({
             "event": {"kind": "ak.agent.key.authorize"},
-            "expected_commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4"
+            "expected_commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4"
         }),
     ] {
         assert!(serde_json::from_value::<arkret_wire::EventAdmissionSubmission>(body).is_err());
@@ -32,14 +32,6 @@ fn frozen_realm_blocks_ordinary_write_but_allows_lifecycle_escape() {
         frozen_realm_check(
             true,
             arkret_wire::EventKind::RealmFreeze.as_str(),
-            &json!({})
-        )
-        .is_none()
-    );
-    assert!(
-        frozen_realm_check(
-            true,
-            arkret_wire::EventKind::RealmDestroy.as_str(),
             &json!({})
         )
         .is_none()

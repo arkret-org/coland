@@ -1,7 +1,7 @@
 use arkret_wire::{
     AcceptedDevicePossessionProof, AccountDeviceRevocationAdmissionDecision,
     AccountDeviceRevocationAdmissionInput, AccountId, CommittedEventRef, DeviceId,
-    DeviceRevocationDeniedAction, EventId, Hash, RealmCommitId,
+    DeviceRevocationDeniedAction, EventId, Hash, StreamCommitId,
 };
 use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
@@ -182,7 +182,7 @@ pub(super) struct CurrentDeviceCheckOutcome {
     linearization_seq: u64,
     linearized_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
-    accepted_commit_id: Option<RealmCommitId>,
+    accepted_commit_id: Option<StreamCommitId>,
 }
 
 fn require_account_authority_request(request: &CurrentDeviceCheckRequest) -> Result<(), AppError> {
@@ -431,7 +431,7 @@ pub(super) async fn check_private_current_device(
     };
     if decision == AccountDeviceRevocationAdmissionDecision::Allow && accepted_commit_id.is_none() {
         return Err(AppError::internal(
-            "allowed current-device binding has no accepted RealmCommit",
+            "allowed current-device binding has no accepted StreamCommit",
         ));
     }
 
@@ -471,10 +471,10 @@ mod tests {
             station_id: arkret_wire::DidCoreId::new(STATION).unwrap(),
             device_id: DEVICE.to_owned(),
             authorization_ref: arkret_wire::CommittedEventRef {
-                commit_id: RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+                commit_id: StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
                     event_id.as_str().as_bytes(),
                 )),
-                stream_ref: arkret_wire::CommitStreamRef::Realm {
+                stream_ref: arkret_wire::StreamRef::Realm {
                     realm_id: arkret_wire::RealmId::from_event_id(
                         &arkret_wire::EventId::from_digest(
                             arkret_canonical::DigestSuite::Sha256,
@@ -750,7 +750,7 @@ mod tests {
             linearization_seq: 9,
             linearized_at: now,
             expires_at: now + chrono::Duration::seconds(30),
-            accepted_commit_id: Some(RealmCommitId::from_digest([0xee; 32])),
+            accepted_commit_id: Some(StreamCommitId::from_digest([0xee; 32])),
         }
     }
 

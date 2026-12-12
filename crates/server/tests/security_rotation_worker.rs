@@ -325,7 +325,7 @@ async fn propose_authorizer_revocation(fixture: &mut EraseFixture) -> SecurityTr
                     .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                 "reason": "security_rotation"
             }),
-            &fixture.pcr.history.events[0].realm_id,
+            &fixture.pcr.history.events[0].require_realm_id().unwrap(),
         ),
         fixture.revoker_verification_method.clone(),
         fixture.revoker_signing_seed,
@@ -381,7 +381,7 @@ async fn propose_authorizer_revocation(fixture: &mut EraseFixture) -> SecurityTr
         fixture.pcr.history.raw_event(
             EventKind::KeyBackupActiveSeries,
             serde_json::to_value(replacement_pointer).unwrap(),
-            &fixture.pcr.history.events[0].realm_id,
+            &fixture.pcr.history.events[0].require_realm_id().unwrap(),
         ),
         fixture.revoker_verification_method.clone(),
         fixture.revoker_signing_seed,
@@ -623,7 +623,7 @@ async fn assert_forward_refused_before_effects(fixture: &EraseFixture, expected:
     assert!(
         store
             .authority_commits()
-            .stream_head(&arkret_wire::CommitStreamRef::Realm { realm_id })
+            .stream_head(&arkret_wire::StreamRef::Realm { realm_id })
             .await
             .unwrap()
             .is_none()

@@ -1,7 +1,7 @@
 //! Read one original publication at H under the same row lock as allocation.
 use arkret_wire::{
-    ClaimFinalityPending, KeyOperationSignature, KeyPackageDisposalProof,
-    KeyPackageDisposalResponseBody as Response, MlsWelcomeRecipientEndpoint, NonEmptyString,
+    ClaimFinalityPending, EndpointId, KeyOperationSignature, KeyPackageDisposalProof,
+    KeyPackageDisposalResponseBody as Response, NonEmptyString,
 };
 
 use crate::*;
@@ -23,16 +23,16 @@ pub(crate) async fn read(
     conn.transaction::<_,PgTransactionError,_>(async |conn| {
         let pending = Response::Pending {pending: ClaimFinalityPending};
         let (device, agent_method) = match &owner.endpoint {
-            MlsWelcomeRecipientEndpoint::Device {device_id} => (Some(device_id.as_str()), None),
-            MlsWelcomeRecipientEndpoint::AgentRuntime {verification_method} => (None, Some(verification_method.as_str())),
+            EndpointId::Device {device_id} => (Some(device_id.as_str()), None),
+            EndpointId::AgentRuntime {verification_method} => (None, Some(verification_method.as_str())),
         };
         if let Some(native) = native {
             crate::applet_content_delivery::require_mls_scope_read(conn, native, expires_at, None).await?;
         } else {
             let authority = match (&owner.endpoint, owner.actor_id.as_account_id()) {
-                (MlsWelcomeRecipientEndpoint::Device {device_id}, Some(account)) =>
+                (EndpointId::Device {device_id}, Some(account)) =>
                     crate::mls_keypackage_claim_endpoints::device(conn,account,device_id,&owner.authorization_event_ref).await?,
-                (MlsWelcomeRecipientEndpoint::AgentRuntime {verification_method}, _) =>
+                (EndpointId::AgentRuntime {verification_method}, _) =>
                     crate::mls_keypackage_claim_endpoints::agent(conn,owner.actor_id.signing_principal_id(),verification_method,&owner.authorization_event_ref).await?,
                 _ => return Ok(pending),
             };

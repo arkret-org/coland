@@ -1,7 +1,7 @@
 //! `ak.self.actor_private_events.command.submit.v1` storage
 //! (actor-private-effects.md §2.1): the three caller-signed actor-private
 //! kinds without a dedicated operation are admitted into their owner's
-//! account-private store in one private transaction. No RealmCommit covers
+//! account-private store in one private transaction. No StreamCommit covers
 //! them and nothing here reads or writes a Realm stream.
 
 use arkret_models_collaboration::events_payloads::agent::{

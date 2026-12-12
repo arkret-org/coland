@@ -10,7 +10,7 @@ fn fixture() -> Value {
         .clone()
 }
 
-fn row(fixture: &Value, index: usize) -> (Event, RealmCommit) {
+fn row(fixture: &Value, index: usize) -> (Event, StreamCommit) {
     (
         serde_json::from_value(fixture["original_rows"][index]["event"].clone()).unwrap(),
         serde_json::from_value(fixture["original_rows"][index]["commit"].clone()).unwrap(),
@@ -24,17 +24,17 @@ async fn seed_sources(conn: &mut AsyncPgConnection, fixture: &Value) {
         .chain(fixture["original_rows"].as_array().unwrap().iter())
     {
         let event: Event = serde_json::from_value(source["event"].clone()).unwrap();
-        let commit: RealmCommit = serde_json::from_value(source["commit"].clone()).unwrap();
+        let commit: StreamCommit = serde_json::from_value(source["commit"].clone()).unwrap();
         let token = crate::ids::event_token_part_expect_internal(event.event_id.as_str(), "event");
         sql_query("INSERT INTO canonical_events(id,digest_suite,digest,actor_id,realm_id,scope_ref,kind,canonical_bytes,envelope,state,received_at,committed_at) VALUES($1,1,$2,$3,$4,$5,$6,$7,$8,'committed',$9,$9)")
             .bind::<Binary,_>(token.to_vec()).bind::<Binary,_>(token[1..].to_vec())
-            .bind::<Text,_>(event.actor_id.to_string()).bind::<Text,_>(event.realm_id.as_str())
+            .bind::<Text,_>(event.actor_id.to_string()).bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str())
             .bind::<Jsonb,_>(json!(event.scope_ref)).bind::<Text,_>(event.kind.as_str())
             .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(&event).unwrap())
             .bind::<Jsonb,_>(json!(event)).bind::<Timestamptz,_>(commit.committed_at)
             .execute(&mut *conn).await.unwrap();
-        sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,1,$7,$8 FROM canonical_events WHERE id=$9")
-            .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(commit.realm_id.as_str())
+        sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,1,$7,$8 FROM canonical_events WHERE id=$9")
+            .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(commit.require_realm_id().expect("Realm fixture").as_str())
             .bind::<Text,_>(crate::authority_commit::stream_key(&commit.stream_ref).unwrap())
             .bind::<Jsonb,_>(json!(commit.stream_ref)).bind::<BigInt,_>(commit.stream_position as i64)
             .bind::<diesel::sql_types::Nullable<Text>,_>(commit.previous_commit_ref.as_ref().map(|id| id.as_str()))
@@ -49,9 +49,9 @@ async fn seed_checkpoint(conn: &mut AsyncPgConnection, fixture: &Value, index: u
         .as_array()
         .unwrap()
     {
-        let commit_id: arkret_wire::RealmCommitId =
+        let commit_id: arkret_wire::StreamCommitId =
             serde_json::from_value(entry["revision"]["commit_id"].clone()).unwrap();
-        let commit: RealmCommit = fixture["original_rows"]
+        let commit: StreamCommit = fixture["original_rows"]
             .as_array()
             .unwrap()
             .iter()
@@ -73,10 +73,10 @@ async fn seed_checkpoint(conn: &mut AsyncPgConnection, fixture: &Value, index: u
     }
 }
 
-fn current(_payload: &CallStatePayload, commit: &RealmCommit) -> coland_storage::CallCurrentCut {
+fn current(_payload: &CallStatePayload, commit: &StreamCommit) -> coland_storage::CallCurrentCut {
     coland_storage::CallCurrentCut {
         scope_ref: ScopeRef::Realm {
-            realm_id: commit.realm_id.clone(),
+            realm_id: commit.require_realm_id().expect("Realm fixture").clone(),
         },
         head: arkret_wire::CommitStreamHead {
             stream_ref: commit.stream_ref.clone(),
@@ -146,7 +146,7 @@ async fn native_stop_and_result_cas_are_separate_and_failed_does_not_reopen_capt
     .unwrap();
     let state = axis(
         &mut conn,
-        &event.realm_id,
+        &event.require_realm_id().expect("Realm fixture"),
         &selector(
             RecordingCaptureKind::Recording,
             false,
@@ -204,7 +204,7 @@ async fn a_stop_from_another_kind_cannot_authorize_a_recording_result() {
     let transition = payload.recording_transition.as_ref().unwrap();
     let mut state = axis(
         &mut conn,
-        &event.realm_id,
+        &event.require_realm_id().expect("Realm fixture"),
         &selector(
             RecordingCaptureKind::Recording,
             false,
@@ -220,7 +220,7 @@ async fn a_stop_from_another_kind_cannot_authorize_a_recording_result() {
     assert!(
         stop_source(
             &mut conn,
-            &event.realm_id,
+            &event.require_realm_id().unwrap(),
             &state,
             &payload.call_id,
             &transition.recording_id,
@@ -230,11 +230,11 @@ async fn a_stop_from_another_kind_cannot_authorize_a_recording_result() {
         .await
         .is_err()
     );
-    state.current_commit_id = arkret_wire::RealmCommitId::from_digest([99; 32]).to_string();
+    state.current_commit_id = arkret_wire::StreamCommitId::from_digest([99; 32]).to_string();
     assert!(
         stop_source(
             &mut conn,
-            &event.realm_id,
+            &event.require_realm_id().unwrap(),
             &state,
             &payload.call_id,
             &transition.recording_id,
@@ -260,7 +260,7 @@ async fn complete_capture_snapshot_installs_both_axes_and_refuses_partial_replac
     for _ in 0..2 {
         crate::replica_current::install_snapshot_in_connection(
             &mut conn,
-            head.stream_ref.realm_id(),
+            head.stream_ref.require_realm_id().expect("Realm fixture"),
             &head,
             &entries,
             chrono::Utc::now(),
@@ -274,7 +274,7 @@ async fn complete_capture_snapshot_installs_both_axes_and_refuses_partial_replac
     assert!(
         crate::replica_current::install_snapshot_in_connection(
             &mut conn,
-            head.stream_ref.realm_id(),
+            head.stream_ref.require_realm_id().unwrap(),
             &head,
             &partial,
             chrono::Utc::now()
@@ -290,10 +290,14 @@ async fn complete_capture_snapshot_installs_both_axes_and_refuses_partial_replac
             value,
             ..
         } = entry;
-        let retained = axis(&mut conn, head.stream_ref.realm_id(), &selector)
-            .await
-            .unwrap()
-            .unwrap();
+        let retained = axis(
+            &mut conn,
+            head.stream_ref.require_realm_id().expect("Realm fixture"),
+            &selector,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(retained.value, value);
         assert_eq!(retained.current_commit_id, revision.commit_id.as_str());
     }
@@ -419,33 +423,33 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
         .as_ref()
         .unwrap();
     let grant = &fixture["initiator_grant_source"]["current"];
-    let grant_commit: RealmCommit =
+    let grant_commit: StreamCommit =
         serde_json::from_value(fixture["initiator_grant_source"]["commit"].clone()).unwrap();
     let root = &grant["authority_root_ref"];
     // Accepted authorization/media inputs of this materializer test. Their
     // independent signature/admission paths are not replaced by this seed.
     sql_query("INSERT INTO realm_authority_root_current_states(realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref,current_commit_id,current_stream_position,updated_at) VALUES($1,$2,0,1,$3,$4,19,$5)")
-        .bind::<Text,_>(start.realm_id.as_str()).bind::<Jsonb,_>(json!(start.actor_id))
+        .bind::<Text,_>(start.require_realm_id().unwrap().as_str()).bind::<Jsonb,_>(json!(start.actor_id))
         .bind::<Text,_>(root["authority_event_ref"].as_str().unwrap()).bind::<Text,_>(grant_commit.commit_id.as_str())
         .bind::<Timestamptz,_>(grant_commit.committed_at).execute(&mut *conn).await.unwrap();
     sql_query("INSERT INTO capability_grant_current_states(realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value,updated_at) VALUES($1,$2,'active',$3,$4,$5,19,$6,$7)")
-        .bind::<Text,_>(start.realm_id.as_str()).bind::<Text,_>(artifact.recording_initiator_capability_ref.as_str())
+        .bind::<Text,_>(start.require_realm_id().unwrap().as_str()).bind::<Text,_>(artifact.recording_initiator_capability_ref.as_str())
         .bind::<Text,_>(grant_commit.event_ref.as_str()).bind::<Text,_>(grant_commit.commit_id.as_str())
         .bind::<Jsonb,_>(json!(grant_commit.stream_ref)).bind::<Jsonb,_>(grant)
         .bind::<Timestamptz,_>(grant_commit.committed_at).execute(&mut *conn).await.unwrap();
     sql_query("INSERT INTO realm_media_service_current_states(realm_id,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,19,$4,$5)")
-        .bind::<Text,_>(start.realm_id.as_str()).bind::<Jsonb,_>(json!(commit.stream_ref))
+        .bind::<Text,_>(start.require_realm_id().unwrap().as_str()).bind::<Jsonb,_>(json!(commit.stream_ref))
         .bind::<Text,_>(grant_commit.commit_id.as_str())
         .bind::<Jsonb,_>(json!({"service_id":"ak:did_core:web:media.example","recording_supported":true,"foci":[{"focus_id":"fra-1","focus_kind":"livekit","token_endpoint":"https://media.example/token","connect_url":"wss://media.example/connect"}]}))
         .bind::<Timestamptz,_>(grant_commit.committed_at).execute(&mut *conn).await.unwrap();
     let record = coland_storage::BlobRecord {
         sha256: artifact.blob_ref.as_str().strip_prefix("ak:blob:sha256:").unwrap().to_owned(),
         size_bytes: artifact.size_bytes as i64, storage_backend: "test-private".into(), storage_key: "ciphertext".into(),
-        media_type: "application/octet-stream".into(), filename: None, realm_id: Some(start.realm_id.to_string()),
+        media_type: "application/octet-stream".into(), filename: None, realm_id: Some(start.require_realm_id().unwrap().to_string()),
         encryption: Some(arkret_models_collaboration::objects::blob::BlobStorageEncryption { scheme: arkret_models_collaboration::objects::blob::BlobStorageEncryptionScheme::StreamV1 }),
         legal_hold: false, redacted: false,
         visibility: arkret_models_collaboration::objects::blob::BlobVisibility::RealmBound,
-        uploaded_by: opening.recording_agent_id.to_string(), created_at: commit.committed_at,
+        uploaded_by: ready.actor_id.signing_principal_id().to_string(), created_at: commit.committed_at,
     };
     crate::blobs::put_blob_if_absent_in_connection(&mut conn, artifact.blob_ref.as_str(), &record)
         .await
@@ -466,7 +470,6 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
         "wrong_call",
         "wrong_start",
         "wrong_label",
-        "wrong_focus",
         "wrong_size",
         "wrong_prefix_width",
     ] {
@@ -475,7 +478,6 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
             "wrong_call" => changed.call_id = CallId::from_event_id(&row(&fixture, 1).0.event_id),
             "wrong_start" => changed.recording_start_event_id = row(&fixture, 1).0.event_id,
             "wrong_label" => changed.encryption.exporter_label = "ak.rtc-transcript-key/v1".into(),
-            "wrong_focus" => changed.encryption.context.focus_id = "other-focus".into(),
             "wrong_size" => changed.size_bytes += 1,
             _ => {
                 changed.encryption.nonce_prefix =
@@ -499,7 +501,7 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
         );
     }
     assert!(
-        require_ready_service_producer(&mut conn, &ready, &commit, &opening, &artifact.produced_by)
+        require_ready_producer(&mut conn, &ready, &commit, &opening, &artifact.produced_by)
             .await
             .is_err(),
         "public ciphertext metadata is not a real Service producer fact"

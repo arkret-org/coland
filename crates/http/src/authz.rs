@@ -4,7 +4,7 @@
 //! `capability_grant` typed current results of one Realm in one snapshot and
 //! evaluates them with the same evaluator that admits capability-gated Events
 //! (`authz/capabilities.md` §18). A grant exists only once the accepting
-//! RealmCommit wrote its current result; there is no process-local index.
+//! StreamCommit wrote its current result; there is no process-local index.
 //! Membership is never an authorization source.
 
 use arkret_wire::{ActorId, RealmId, WireResourceSelector};

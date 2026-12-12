@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_wire::{
-    AccountId, CommitStreamRef, CurrentSelector, CurrentState, RealmId, RealmStateSnapshot,
+    AccountId, CurrentSelector, CurrentState, RealmId, RealmStateSnapshot, StreamRef,
 };
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Bool, Jsonb, Nullable, Text};
@@ -71,7 +71,7 @@ pub(super) async fn require_policy_history(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     reader: &AccountId,
-    source: &CommitStreamRef,
+    source: &StreamRef,
 ) -> PersistenceResult<()> {
     let governing = sql_query(
         "SELECT EXISTS(SELECT 1 FROM realm_authorities WHERE realm_id=$1
@@ -104,7 +104,7 @@ async fn covers_policy_history(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     reader: &AccountId,
-    source: &CommitStreamRef,
+    source: &StreamRef,
 ) -> PersistenceResult<bool> {
     let source_json = serde_json::to_value(source).map_err(PersistenceError::database)?;
     let selected = sql_query(
@@ -124,7 +124,7 @@ async fn covers_policy_history(
          AND a.anchor_stream_position=cut.snapshot_stream_position AND a.anchor_commit_id IS NOT NULL
          AND (cut.snapshot_stream_position<cut.head_stream_position OR
              (cut.snapshot_stream_position=cut.head_stream_position AND a.anchor_commit_id=cut.head_commit_id))
-         AND (SELECT c.commit_id FROM realm_commits c WHERE c.realm_id=$1 AND c.stream_ref=$2
+         AND (SELECT c.commit_id FROM stream_commits c WHERE c.realm_id=$1 AND c.stream_ref=$2
               ORDER BY c.stream_position DESC LIMIT 1)=cut.head_commit_id",
     )
     .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(&source_json)
@@ -140,7 +140,7 @@ async fn covers_policy_history(
     let head = u64::try_from(selected.head_pos).map_err(PersistenceError::database)?;
     let snapshot_pos = u64::try_from(selected.snapshot_pos).map_err(PersistenceError::database)?;
     if snapshot.require_full_recovery().is_err()
-        || snapshot.realm_id != *realm
+        || snapshot.realm_id != Some(realm.clone())
         || snapshot.snapshot_id.as_str() != selected.snapshot_id
         || crate::issued_realm_snapshots::derived_snapshot_id(&snapshot)? != snapshot.snapshot_id
         || snapshot.signature.context != arkret_wire::DetachedSignatureContext::RealmSnapshot
@@ -198,7 +198,7 @@ async fn covers_policy_history(
          AND e.envelope->>'kind'=e.kind AND ((c.stream_position=0 AND c.previous_commit_ref IS NULL
          AND e.kind='ak.realm.create' AND NOT(e.envelope ? 'realm_id') AND e.envelope->'scope_ref'=jsonb_build_object('kind','realm_genesis'))
          OR (c.stream_position>0 AND c.previous_commit_ref IS NOT NULL AND e.envelope->>'realm_id'=$1 AND e.envelope->'scope_ref'=$2)),false) AS valid
-         FROM realm_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk
+         FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk
          WHERE c.realm_id=$1 AND c.stream_ref=$2 ORDER BY c.stream_position DESC",
     ).bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(&source_json)
     .load::<Original>(&mut *conn)

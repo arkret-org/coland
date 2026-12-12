@@ -42,7 +42,6 @@ pub(super) async fn verify_inline_transition(
         _ => return Err(schema("recovery base is not an MLS group publication")),
     };
     let request = MlsGroupStateMaterialRequestBody {
-        realm_id: base.realm_id.clone(),
         effective_scope: base.scope_ref.clone(),
         mls_group_id: base
             .scope_ref

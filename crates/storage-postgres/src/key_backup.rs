@@ -132,22 +132,16 @@ async fn require_personal_root_writer(
         let Some(context) = &item.root_context else {
             continue;
         };
-        let arkret_wire::ScopeRef::Sidecar {
-            realm_id,
-            sidecar_id,
-        } = &context.effective_scope
-        else {
+        let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &context.effective_scope else {
             continue;
         };
+        let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
         let subject = backup.actor_id.as_account_id().ok_or_else(denied)?;
         let owner =
             crate::sidecar_access::controller_account_in_connection(conn, realm_id, sidecar_id)
                 .await?
                 .ok_or_else(denied)?;
-        if !crate::sidecar_access::is_owning_station_in_connection(conn, &owner).await?
-            || crate::human_account_identity::human_realm_in_connection(conn, &owner).await?
-                != *realm_id
-        {
+        if !crate::sidecar_access::is_owning_station_in_connection(conn, &owner).await? {
             return Err(denied());
         }
         crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm_id).await?;
@@ -181,7 +175,11 @@ async fn require_personal_root_writer(
         )
         .await?
         .ok_or_else(denied)?;
-        if strategy.event.realm_id != *realm_id
+        if strategy
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm_id
             || strategy
                 .event
                 .as_realm_create()
@@ -535,7 +533,7 @@ impl KeyBackupStore for PgKeyBackupStore {
                 .min(custody.expires);
         agent_catalog_page(held, agent, &realm, &custody.provision, until, query).await
     }
-    async fn prepare_agent_sidecar_backup(
+    async fn prepare_sidecar_backup(
         &self,
         input: &coland_storage::AccountContentDeliveryInput,
         sidecar: &arkret_wire::SidecarId,
@@ -604,7 +602,7 @@ impl KeyBackupStore for PgKeyBackupStore {
     async fn native_inventory_commits(
         &self,
         reader: &coland_storage::RealmActorBackupManagerReader,
-    ) -> PersistenceResult<Vec<arkret_wire::RealmCommit>> {
+    ) -> PersistenceResult<Vec<arkret_wire::StreamCommit>> {
         crate::realm_actor_content_backup::native_inventory_commits(&self.pool, reader).await
     }
     async fn native_inventory(

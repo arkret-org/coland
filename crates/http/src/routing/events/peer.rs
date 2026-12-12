@@ -714,11 +714,6 @@ async fn enqueue_account_status_fanout(
     let targets = crate::routing::identity::account::lifecycle::
         durable_deactivation_peer_service_targets_for_account(state, &record.account_id)
         .await?;
-    if targets.len() > 256 {
-        return Err(AppError::internal(
-            "account-status affected Station set exceeds 256",
-        ));
-    }
     let target_ids = targets
         .iter()
         .map(|target| {
@@ -2149,7 +2144,7 @@ mod account_status_refresh_http_pg_tests {
         AccountStatusReceipt, AccountStatusRecord, UnsignedAccountStatusRecord,
     };
     use arkret_models_collaboration::objects::account_status::AccountStatus;
-    use arkret_wire::{DidUrl, RealmCommit, SchemaId};
+    use arkret_wire::{DidUrl, SchemaId, StreamCommit};
     use coland_storage_postgres::{Db, PgPersistenceStore};
     use coland_test_support::pcr_genesis::PcrGenesisFixture;
     use ed25519_dalek::SigningKey;
@@ -2179,17 +2174,21 @@ mod account_status_refresh_http_pg_tests {
         _database_lease: Box<dyn Send + Sync>,
     }
 
-    fn seal(commit: &mut RealmCommit, method: &DidUrl) {
-        commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
-            arkret_canonical::canonical_json_bytes(
-                &arkret_canonical::canonical::unsigned_value(commit, &["commit_id", "signature"])
+    fn seal(commit: &mut StreamCommit, method: &DidUrl) {
+        commit.commit_id =
+            arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
+                arkret_canonical::canonical_json_bytes(
+                    &arkret_canonical::canonical::unsigned_value(
+                        commit,
+                        &["commit_id", "signature"],
+                    )
                     .unwrap(),
-            )
-            .unwrap(),
-        ));
+                )
+                .unwrap(),
+            ));
         commit.signature = arkret_signatures::detached_object::sign_detached_object(
             &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-            arkret_wire::DetachedSignatureContext::RealmCommit,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
             method.clone(),
             commit.committed_at,
             &SigningKey::from_bytes(&SEED),

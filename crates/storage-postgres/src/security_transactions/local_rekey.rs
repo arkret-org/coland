@@ -1,7 +1,7 @@
 //! Atomic admission of a native replacement's two RFC transitions.
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::ContentRecoveryInventory;
-use arkret_wire::{MlsWelcomeRecipientEndpoint, ScopeRef};
+use arkret_wire::{EndpointId, ScopeRef};
 use coland_storage::{
     AuthorityCommitTransaction, MlsStateInstallation, PersistenceError, PersistenceResult,
 };
@@ -34,7 +34,7 @@ pub(super) async fn native_inventory(
 ) -> PersistenceResult<(
     ContentRecoveryInventory,
     arkret_wire::RealmId,
-    arkret_wire::RealmCommit,
+    arkret_wire::StreamCommit,
 )> {
     if r.authorization_event_ref != r.replacement.authorization_event_ref {
         return Err(invalid("binding has a different replacement authorization"));
@@ -50,7 +50,7 @@ pub(super) async fn replacement_inventory(
 ) -> PersistenceResult<(
     ContentRecoveryInventory,
     arkret_wire::RealmId,
-    arkret_wire::RealmCommit,
+    arkret_wire::StreamCommit,
 )> {
     let account = event
         .actor_id
@@ -58,11 +58,11 @@ pub(super) async fn replacement_inventory(
         .ok_or_else(|| invalid("requires a native Account"))?;
     let producer = event.account_device_producer().map_err(invalid)?;
     let bound = match (&replacement.endpoint, producer) {
-        (MlsWelcomeRecipientEndpoint::Device { device_id }, Some(producer)) => {
+        (EndpointId::Device { device_id }, Some(producer)) => {
             &producer.account_id == account && &producer.device_id == device_id
         }
         (
-            MlsWelcomeRecipientEndpoint::AgentRuntime {
+            EndpointId::AgentRuntime {
                 verification_method,
             },
             None,
@@ -127,12 +127,17 @@ pub(super) async fn replacement_inventory(
         return Err(invalid("private inventory original differs"));
     }
     inv.validate().map_err(invalid)?;
-    let pcr = inv.pcr_cut.stream_ref.realm_id().clone();
+    let pcr = inv
+        .pcr_cut
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        .clone();
     let (original, authorization_commit) =
         content_recovery_source::original_in_scope(conn, auth, &ScopeRef::realm(pcr.clone()))
             .await?;
     match &replacement.endpoint {
-        MlsWelcomeRecipientEndpoint::AgentRuntime { .. } => {
+        EndpointId::AgentRuntime { .. } => {
             if super::agent_recovery_episode::current(conn, auth, &inv.pcr_cut, replacement)
                 .await?
                 .is_none()
@@ -140,7 +145,7 @@ pub(super) async fn replacement_inventory(
                 return Err(invalid("replacement native pairing is no longer active"));
             }
         }
-        MlsWelcomeRecipientEndpoint::Device { device_id } => {
+        EndpointId::Device { device_id } => {
             let cut =
                 crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
                     conn,
@@ -200,7 +205,11 @@ pub(crate) async fn accept(
     arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
         event,
         fact,
-        event.realm_id.digest_suite_code().digest_suite(),
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .digest_suite_code()
+            .digest_suite(),
     )
     .map_err(invalid)?;
     let account = event
@@ -231,14 +240,20 @@ pub(crate) async fn accept(
         if !authentic || a.attested_at < authorization.committed_at {
             return Err(invalid("changed authorization time"));
         }
-        if event.realm_id == pcr {
+        if event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            == pcr
+        {
             if fact.as_account_device().is_some() {
                 crate::content_endpoint_bindings::home_human_device_producer(conn, tx, None)
                     .await?;
             }
         } else if !crate::scope_access::scope_member_in_connection(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             &event.scope_ref,
             &event.actor_id,
         )
@@ -401,7 +416,7 @@ pub(crate) async fn require_sendable(
          SELECT to_jsonb(o.authorization_event_ref) AS payload FROM obligations o
          WHERE NOT EXISTS (
              SELECT 1 FROM content_recovery_group_commits r
-             JOIN realm_commits c ON c.commit_id=r.isolation_commit_id
+             JOIN stream_commits c ON c.commit_id=r.isolation_commit_id
              JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.mls.commit'
              WHERE r.scope_key=$1 AND r.authorization_event_ref=o.authorization_event_ref AND r.step='external'
          ) LIMIT 1",
@@ -425,11 +440,14 @@ pub(crate) async fn prepared_pcr_signer(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<bool> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_event_draft::EventPayloadExt as _;
     if event.kind != arkret_wire::EventKind::MlsCommit
         || event.executed_by.is_some()
         || event.authorization_ref.is_some()
-        || event.scope_ref != ScopeRef::realm(event.realm_id.clone())
+        || event.scope_ref != ScopeRef::realm(event_realm_id.clone())
     {
         return Ok(false);
     }
@@ -459,8 +477,8 @@ pub(crate) async fn prepared_pcr_signer(
     let inventory: ContentRecoveryInventory =
         serde_json::from_slice(&row.canonical_bytes).map_err(invalid)?;
     Ok(inventory.pcr_cut.stream_ref
-        == (arkret_wire::CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        == (arkret_wire::StreamRef::Realm {
+            realm_id: event_realm_id.clone(),
         })
         && inventory.replacement == binding.replacement
         && inventory
@@ -476,8 +494,11 @@ pub(crate) fn private_pcr_fact(
     event: &arkret_wire::Event,
     fact: &arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
 ) -> bool {
+    let Ok(event_realm_id) = event.require_realm_id() else {
+        return false;
+    };
     event.kind == arkret_wire::EventKind::MlsCommit
-        && event.scope_ref == ScopeRef::realm(event.realm_id.clone())
+        && event.scope_ref == ScopeRef::realm(event_realm_id.clone())
         && event.payload.contains_key("recovery_binding")
-        && fact.key.authorization_ref.stream_ref.realm_id() == &event.realm_id
+        && fact.key.authorization_ref.stream_ref.realm_id() == Some(&event_realm_id)
 }

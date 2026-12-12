@@ -1,9 +1,9 @@
 use coland_storage::SidecarLifecycleState;
 
 use super::{
-    AgentSidecarContextRecord, AgentSidecarRecord, AsyncPgConnection, BigInt, Binary, Jsonb,
-    Nullable, Object, OptionalExtension, PersistenceError, PersistenceResult, PgPool,
-    QueryableByName, RunQueryDsl, SidecarStore, Text, Timestamptz, Value, async_trait, ids,
+    AsyncPgConnection, BigInt, Binary, Jsonb, Nullable, Object, OptionalExtension,
+    PersistenceError, PersistenceResult, PgPool, QueryableByName, RunQueryDsl,
+    SidecarContextRecord, SidecarRecord, SidecarStore, Text, Timestamptz, Value, async_trait, ids,
     pg_conn, sql_query,
 };
 
@@ -42,7 +42,7 @@ struct SidecarRow {
     updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-impl TryFrom<SidecarRow> for AgentSidecarRecord {
+impl TryFrom<SidecarRow> for SidecarRecord {
     type Error = PersistenceError;
 
     fn try_from(row: SidecarRow) -> Result<Self, Self::Error> {
@@ -51,7 +51,7 @@ impl TryFrom<SidecarRow> for AgentSidecarRecord {
                 .id
                 .as_slice()
                 .try_into()
-                .expect("agent_sidecars.id must be 33 bytes");
+                .expect("sidecars.id must be 33 bytes");
             ids::format_event_token("sidecar", &token)
         };
         let state = serde_json::from_value(Value::String(row.state)).map_err(|error| {
@@ -77,7 +77,7 @@ impl TryFrom<SidecarRow> for AgentSidecarRecord {
 }
 
 /// Snake_case name of the local Sidecar lifecycle projection, matching
-/// the text-column encoding of `agent_sidecars.state`.
+/// the text-column encoding of `sidecars.state`.
 fn sidecar_state_label(state: SidecarLifecycleState) -> &'static str {
     match state {
         SidecarLifecycleState::Active => "active",
@@ -104,7 +104,7 @@ struct SidecarContextRow {
     created_at: chrono::DateTime<chrono::Utc>,
 }
 
-impl From<SidecarContextRow> for AgentSidecarContextRecord {
+impl From<SidecarContextRow> for SidecarContextRecord {
     fn from(row: SidecarContextRow) -> Self {
         Self {
             sidecar_id: {
@@ -112,7 +112,7 @@ impl From<SidecarContextRow> for AgentSidecarContextRecord {
                     .sidecar_id
                     .as_slice()
                     .try_into()
-                    .expect("agent_sidecars.id must be 33 bytes");
+                    .expect("sidecars.id must be 33 bytes");
                 ids::format_event_token("sidecar", &token)
             },
             normalized_context_ref_digest: row.normalized_context_ref_digest,
@@ -125,10 +125,10 @@ impl From<SidecarContextRow> for AgentSidecarContextRecord {
     }
 }
 
-const SIDECAR_SELECT: &str = "SELECT id, realm_id, source_realm_id, controller_account_id, state, state_changed_at, created_at, updated_at FROM agent_sidecars";
+const SIDECAR_SELECT: &str = "SELECT id, realm_id, source_realm_id, controller_account_id, state, state_changed_at, created_at, updated_at FROM sidecars";
 // `sidecar_pk` never leaves the database, so every context read joins back to
-// `agent_sidecars` and returns the protocol 33-byte Sidecar identity instead.
-const CONTEXT_SELECT: &str = "SELECT s.id AS sidecar_id, c.normalized_context_ref_digest, c.normalized_context_ref, c.version, c.predecessor_event_ref, c.attach_event_ref, c.created_at      FROM agent_sidecar_contexts c JOIN agent_sidecars s ON s.pk = c.sidecar_pk";
+// `sidecars` and returns the protocol 33-byte Sidecar identity instead.
+const CONTEXT_SELECT: &str = "SELECT s.id AS sidecar_id, c.normalized_context_ref_digest, c.normalized_context_ref, c.version, c.predecessor_event_ref, c.attach_event_ref, c.created_at      FROM sidecar_contexts c JOIN sidecars s ON s.pk = c.sidecar_pk";
 
 #[derive(QueryableByName)]
 struct SidecarPkRow {
@@ -140,7 +140,7 @@ async fn sidecar_pk(
     conn: &mut Object<AsyncPgConnection>,
     sidecar_id: &str,
 ) -> PersistenceResult<i64> {
-    sql_query("SELECT pk FROM agent_sidecars WHERE id=$1")
+    sql_query("SELECT pk FROM sidecars WHERE id=$1")
         .bind::<Binary, _>(sidecar_id_bytes(sidecar_id))
         .get_result::<SidecarPkRow>(&mut **conn)
         .await
@@ -154,21 +154,18 @@ async fn sidecar_pk(
 
 #[async_trait]
 impl SidecarStore for PgSidecarStore {
-    async fn insert_or_get(
-        &self,
-        record: AgentSidecarRecord,
-    ) -> PersistenceResult<AgentSidecarRecord> {
+    async fn insert_or_get(&self, record: SidecarRecord) -> PersistenceResult<SidecarRecord> {
         let mut conn = pg_conn(&self.pool).await?;
         let id = sidecar_id_bytes(&record.sidecar_id);
         crate::realm_identity::ensure_realm_pk(&mut conn, &record.realm_id).await?;
         sql_query(
             "WITH inserted AS (\
-             INSERT INTO agent_sidecars (id, realm_id, source_realm_id, controller_account_id, state, state_changed_at, created_at, updated_at) \
+             INSERT INTO sidecars (id, realm_id, source_realm_id, controller_account_id, state, state_changed_at, created_at, updated_at) \
              VALUES ($1,$2,$8,$3,$4,$5,$6,$7) ON CONFLICT (source_realm_id, controller_account_id) DO NOTHING \
              RETURNING id, realm_id, source_realm_id, controller_account_id, state, state_changed_at, created_at, updated_at) \
              SELECT * FROM inserted UNION ALL \
              SELECT id, realm_id, source_realm_id, controller_account_id, state, state_changed_at, created_at, updated_at \
-             FROM agent_sidecars WHERE source_realm_id=$8 AND controller_account_id=$3 LIMIT 1",
+             FROM sidecars WHERE source_realm_id=$8 AND controller_account_id=$3 LIMIT 1",
         )
         .bind::<Binary, _>(id)
         .bind::<Text, _>(&record.realm_id)
@@ -183,10 +180,10 @@ impl SidecarStore for PgSidecarStore {
         .get_result::<SidecarRow>(&mut *conn)
         .await
         .map_err(PersistenceError::database)
-        .and_then(AgentSidecarRecord::try_from)
+        .and_then(SidecarRecord::try_from)
     }
 
-    async fn get(&self, sidecar_id: &str) -> PersistenceResult<Option<AgentSidecarRecord>> {
+    async fn get(&self, sidecar_id: &str) -> PersistenceResult<Option<SidecarRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         let id = sidecar_id_bytes(sidecar_id);
         sql_query(format!("{SIDECAR_SELECT} WHERE id=$1"))
@@ -195,7 +192,7 @@ impl SidecarStore for PgSidecarStore {
             .await
             .optional()
             .map_err(PersistenceError::database)?
-            .map(AgentSidecarRecord::try_from)
+            .map(SidecarRecord::try_from)
             .transpose()
     }
 
@@ -203,7 +200,7 @@ impl SidecarStore for PgSidecarStore {
         &self,
         realm_id: &str,
         controller_account_id: &arkret_wire::AccountId,
-    ) -> PersistenceResult<Option<AgentSidecarRecord>> {
+    ) -> PersistenceResult<Option<SidecarRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(format!(
             "{SIDECAR_SELECT} WHERE source_realm_id=$1 AND controller_account_id=$2"
@@ -220,7 +217,7 @@ impl SidecarStore for PgSidecarStore {
         .await
         .optional()
         .map_err(PersistenceError::database)?
-        .map(AgentSidecarRecord::try_from)
+        .map(SidecarRecord::try_from)
         .transpose()
     }
 
@@ -228,7 +225,7 @@ impl SidecarStore for PgSidecarStore {
         &self,
         controller_account_id: &arkret_wire::AccountId,
         realm_id: Option<&str>,
-    ) -> PersistenceResult<Vec<AgentSidecarRecord>> {
+    ) -> PersistenceResult<Vec<SidecarRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(format!(
             "{SIDECAR_SELECT} WHERE controller_account_id=$1 AND ($2 IS NULL OR realm_id=$2) ORDER BY created_at,pk"
@@ -241,25 +238,25 @@ impl SidecarStore for PgSidecarStore {
         .await
         .map_err(PersistenceError::database)?
         .into_iter()
-        .map(AgentSidecarRecord::try_from)
+        .map(SidecarRecord::try_from)
         .collect()
     }
 
-    async fn snapshot_all(&self) -> PersistenceResult<Vec<AgentSidecarRecord>> {
+    async fn snapshot_all(&self) -> PersistenceResult<Vec<SidecarRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(format!("{SIDECAR_SELECT} ORDER BY created_at,pk"))
             .load::<SidecarRow>(&mut conn)
             .await
             .map_err(PersistenceError::database)?
             .into_iter()
-            .map(AgentSidecarRecord::try_from)
+            .map(SidecarRecord::try_from)
             .collect()
     }
 
     async fn insert_or_get_context(
         &self,
-        record: AgentSidecarContextRecord,
-    ) -> PersistenceResult<AgentSidecarContextRecord> {
+        record: SidecarContextRecord,
+    ) -> PersistenceResult<SidecarContextRecord> {
         let mut conn = pg_conn(&self.pool).await?;
         let sidecar_pk = sidecar_pk(&mut conn, &record.sidecar_id).await?;
         let predecessor_event_ref = record
@@ -270,14 +267,14 @@ impl SidecarStore for PgSidecarStore {
             ids::event_token_part_expect_internal(&record.attach_event_ref, "event").to_vec();
         sql_query(
             "WITH inserted AS (\
-             INSERT INTO agent_sidecar_contexts (sidecar_pk, normalized_context_ref_digest, normalized_context_ref, version, predecessor_event_ref, attach_event_ref, created_at) \
+             INSERT INTO sidecar_contexts (sidecar_pk, normalized_context_ref_digest, normalized_context_ref, version, predecessor_event_ref, attach_event_ref, created_at) \
              VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (sidecar_pk, normalized_context_ref_digest, version) DO NOTHING \
              RETURNING sidecar_pk, normalized_context_ref_digest, normalized_context_ref, version, predecessor_event_ref, attach_event_ref, created_at) \
              SELECT s.id AS sidecar_id, c.normalized_context_ref_digest, c.normalized_context_ref, c.version, c.predecessor_event_ref, c.attach_event_ref, c.created_at \
              FROM (SELECT * FROM inserted UNION ALL \
                    SELECT sidecar_pk, normalized_context_ref_digest, normalized_context_ref, version, predecessor_event_ref, attach_event_ref, created_at \
-                   FROM agent_sidecar_contexts WHERE sidecar_pk=$1 AND normalized_context_ref_digest=$2 AND version=$4) c \
-             JOIN agent_sidecars s ON s.pk = c.sidecar_pk LIMIT 1",
+                   FROM sidecar_contexts WHERE sidecar_pk=$1 AND normalized_context_ref_digest=$2 AND version=$4) c \
+             JOIN sidecars s ON s.pk = c.sidecar_pk LIMIT 1",
         )
         .bind::<BigInt, _>(sidecar_pk)
         .bind::<Text, _>(&record.normalized_context_ref_digest)
@@ -288,7 +285,7 @@ impl SidecarStore for PgSidecarStore {
         .bind::<Timestamptz, _>(record.created_at)
         .get_result::<SidecarContextRow>(&mut *conn)
         .await
-        .map(AgentSidecarContextRecord::from)
+        .map(SidecarContextRecord::from)
         .map_err(PersistenceError::database)
     }
 
@@ -296,7 +293,7 @@ impl SidecarStore for PgSidecarStore {
         &self,
         sidecar_id: &str,
         normalized_context_ref_digest: &str,
-    ) -> PersistenceResult<Option<AgentSidecarContextRecord>> {
+    ) -> PersistenceResult<Option<SidecarContextRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         let sidecar_id = sidecar_id_bytes(sidecar_id);
         sql_query(format!(
@@ -307,7 +304,7 @@ impl SidecarStore for PgSidecarStore {
         .get_result::<SidecarContextRow>(&mut conn)
         .await
         .optional()
-        .map(|row| row.map(AgentSidecarContextRecord::from))
+        .map(|row| row.map(SidecarContextRecord::from))
         .map_err(PersistenceError::database)
     }
 }

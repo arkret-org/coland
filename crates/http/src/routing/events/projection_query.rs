@@ -361,7 +361,7 @@ fn relation_edge_view(relation: ColandRelationState) -> RelationEdgeView {
 
 /// Convert one authoritative Relation current-state row into the private
 /// read model. Unlike the reducer projection, this record carries the exact
-/// accepting RealmCommit revision needed by the next CAS operation.
+/// accepting StreamCommit revision needed by the next CAS operation.
 fn relation_current_edge_view(
     record: coland_storage::RelationCurrentStateRecord,
 ) -> Result<RelationEdgeView, AppError> {
@@ -437,7 +437,7 @@ mod relation_actor_endpoint_tests {
         }))
         .unwrap();
         let revision = arkret_wire::CurrentRevision {
-            commit_id: arkret_wire::RealmCommitId::from_digest([0x44; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([0x44; 32]),
             stream_position: 7,
         };
         let relation = serde_json::from_value(serde_json::json!({

@@ -62,7 +62,10 @@ pub(crate) async fn accept(
     if newer.is_some() {
         return Err(invalid("superseded by a later recovery episode"));
     }
-    if event.realm_id != realm
+    if event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != realm
         || event.scope_ref != ScopeRef::realm(realm.clone())
         || checkpoint.pcr_cut != inventory.pcr_cut
         || endpoint
@@ -111,7 +114,7 @@ pub(crate) async fn accept(
         return Err(invalid("restored original count exceeds the fixed cut"));
     }
     let previous = sql_query(
-        "SELECT e.envelope AS payload FROM canonical_events e JOIN realm_commits c ON e.pk=c.event_pk
+        "SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON e.pk=c.event_pk
          WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position>$3 AND e.state='committed'
            AND e.kind='ak.mls.history_recovery' AND e.envelope->>'executed_by' IS NULL AND e.envelope->'payload'->'replacement'->>'authorization_event_ref'=$4
          ORDER BY c.stream_position DESC LIMIT 1",

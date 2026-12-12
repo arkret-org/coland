@@ -768,7 +768,7 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
     async fn commit_revoke_proposal(
         &self,
         write: RevokeProposalCommitWrite,
-    ) -> PersistenceResult<arkret_wire::RealmCommit> {
+    ) -> PersistenceResult<arkret_wire::StreamCommit> {
         write.validate()?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {

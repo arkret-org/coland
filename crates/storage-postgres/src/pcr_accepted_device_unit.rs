@@ -15,7 +15,7 @@
 use arkret_models_collaboration::events_payloads::{
     DeviceAuthorizationBindingKind, DeviceAuthorizePayload, DeviceOrPrincipalRef,
 };
-use arkret_wire::{CommitStreamRef, CommittedEventRef, ScopeRef};
+use arkret_wire::{CommittedEventRef, ScopeRef, StreamRef};
 use coland_storage::{
     AcceptedDeviceAuthorizationOutcome, AuthorityCommitTransaction, AuthorityCommitWriteOutcome,
     ConflictCode, PersistenceError,
@@ -69,14 +69,23 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
     if event.kind != arkret_wire::EventKind::DeviceAuthorize
         || event.executed_by.is_some()
         || commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || event.scope_ref
             != (ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
     {
         return Err(rejected(
@@ -161,7 +170,12 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
     // Every accepted PCR writer takes this row lock before changing its head,
     // so the status cut read below cannot move before this unit commits.
     let lock = sql_query("SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR UPDATE")
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .get_result::<RealmLockRow>(&mut *conn)
         .await
         .optional()?
@@ -171,7 +185,12 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
                 "accepted-device PCR authority is absent",
             )
         })?;
-    if lock.realm_id != event.realm_id.as_str() {
+    if lock.realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str()
+    {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
             "accepted-device PCR lock differs from the Event Realm",
@@ -185,7 +204,7 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
     })?;
     let known = sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-         LEFT JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1",
+         LEFT JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1",
     )
     .bind::<Binary, _>(token.to_vec())
     .get_result::<KnownEventRow>(&mut *conn)
@@ -195,7 +214,7 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
         let envelope = serde_json::to_value(event).map_err(PersistenceError::database)?;
         return match known.commit_json {
             Some(stored) if known.envelope == envelope => {
-                let stored: arkret_wire::RealmCommit = serde_json::from_value(stored)
+                let stored: arkret_wire::StreamCommit = serde_json::from_value(stored)
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
                 Ok(AcceptedDeviceAuthorizationOutcome::Duplicate(stored))
             }
@@ -220,7 +239,11 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
             "approving device has no confirmed PCR cut",
         )
     })?;
-    if status.authority.realm_id != event.realm_id {
+    if status.authority.realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+    {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
             "accepted-device Event is outside the approver's PCR",
@@ -376,7 +399,7 @@ async fn mirror_accepted_device_in_connection(
     account: &arkret_wire::AccountId,
     payload: &DeviceAuthorizePayload,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> Result<(), PgTransactionError> {
     let authorization_ref = CommittedEventRef {
         event_id: event.event_id.clone(),

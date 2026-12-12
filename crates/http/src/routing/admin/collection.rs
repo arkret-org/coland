@@ -386,24 +386,25 @@ async fn admin_federation_items(state: &AppState) -> Vec<Value> {
         .await
         .unwrap_or_default()
         .into_iter()
-        .map(|operation| {
-            let projected = projection_event_from_operation(&operation, None);
+        .filter_map(|operation| {
+            let realm_id = operation.require_realm_id().ok()?;
+            let projected = projection_event_from_operation(&operation, None, &realm_id);
             let strand_id = strand_id_for_projection_event(&projected);
             let track = discussion_track_for_projection_event(&projected, strand_id.as_deref())
                 .and_then(|value| value.as_str().map(ToOwned::to_owned));
             let canonical_kind = kinds::canonical_kind(&operation);
             let digest = operation.operation_digest().ok();
-            json!(AdminFederationOperation {
+            Some(json!(AdminFederationOperation {
                 kind: "federation_operation".to_owned(),
                 operation_id: operation.operation_id,
-                realm_id: operation.realm_id,
+                realm_id,
                 operation_kind: operation.operation_kind,
                 canonical_kind,
                 strand_id,
                 track,
                 digest,
                 created_at: operation.created_at,
-            })
+            }))
         })
         .collect()
 }

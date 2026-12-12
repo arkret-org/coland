@@ -1,5 +1,5 @@
 //! Original private artifacts retain their issuing tenure through installed handoffs.
-use arkret_wire::{DidCoreId, RealmCommitAuthorityRef, RealmId};
+use arkret_wire::{DidCoreId, RealmId, StreamCommitAuthorityRef};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
@@ -39,7 +39,7 @@ pub(crate) async fn require_issuer(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     issuer: &DidCoreId,
-    original_ref: Option<&RealmCommitAuthorityRef>,
+    original_ref: Option<&StreamCommitAuthorityRef>,
     issued_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     let invalid = || {
@@ -83,7 +83,7 @@ pub(crate) async fn require_issuer(
             || handoff.from_generation.checked_add(1) != Some(generation)
             || handoff.to_service_id.as_str() != service
             || authority_ref
-                != serde_json::to_value(RealmCommitAuthorityRef::Handoff(handoff.handoff_id))
+                != serde_json::to_value(StreamCommitAuthorityRef::Handoff(handoff.handoff_id))
                     .map_err(PersistenceError::database)?
         {
             return Err(invalid());
@@ -99,7 +99,7 @@ pub(crate) async fn require_issuer(
         // The terminal change is an accepted original of the outgoing tenure.
         // Its authority reference remains unchanged after installation.
         let outgoing = sql_query(
-            "SELECT committed_at, governance_generation AS generation, commit_json->'authority_ref' AS authority_ref FROM realm_commits WHERE realm_id=$1 AND commit_id=$2",
+            "SELECT committed_at, governance_generation AS generation, commit_json->'authority_ref' AS authority_ref FROM stream_commits WHERE realm_id=$1 AND commit_id=$2",
         )
         .bind::<Text, _>(realm.as_str())
         .bind::<Text, _>(handoff.change_commit_id.as_str())
@@ -112,7 +112,7 @@ pub(crate) async fn require_issuer(
         authority_ref = outgoing.authority_ref;
         upper = Some(outgoing.committed_at);
     }
-    let genesis=sql_query("SELECT committed_at, governance_generation AS generation, commit_json->'authority_ref' AS authority_ref FROM realm_commits WHERE realm_id=$1 AND stream_ref->>'kind'='realm' ORDER BY stream_position LIMIT 1")
+    let genesis=sql_query("SELECT committed_at, governance_generation AS generation, commit_json->'authority_ref' AS authority_ref FROM stream_commits WHERE realm_id=$1 AND stream_ref->>'kind'='realm' ORDER BY stream_position LIMIT 1")
         .bind::<Text,_>(realm.as_str()).get_result::<Outgoing>(&mut *conn).await.map_err(PersistenceError::database)?;
     matched |= service == issuer.as_str()
         && expected_ref

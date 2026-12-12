@@ -4,7 +4,7 @@
 //! `direct_conversation_admission_mappings` fix seven producer paths for every
 //! write that targets a Direct Conversation Realm. They are evaluated here,
 //! inside the accepting transaction and before any action authority, kind
-//! writer or RealmCommit, in the registered precedence order:
+//! writer or StreamCommit, in the registered precedence order:
 //!
 //! 1. `binding_integrity` for `ak.direct_conversation.bound`;
 //! 2. `terminal_guard` for `ak.realm.destroy` and `ak.realm.tombstone`;
@@ -272,6 +272,8 @@ pub(crate) fn participant_session_action(action: &str) -> bool {
         Some(
             Action::CallJoin
                 | Action::CallScreenShare
+                | Action::CallRecord
+                | Action::CallTranscribe
                 | Action::MemberLeaveOwn
                 | Action::MessageCreate
                 | Action::MessageRedactOwn
@@ -297,17 +299,14 @@ pub(crate) fn participant_session_action(action: &str) -> bool {
 fn participant_call_action(event: &arkret_wire::Event) -> bool {
     use arkret_models_collaboration::events_payloads::call::CallStatePayload;
     match event.kind {
-        // The registered Direct participant profile grants CallJoin, not
-        // Realm ownership or any capture/moderation authority.
-        EventKind::CallCreate => true,
+        // Capture additionally checks the producer leg and segment at admission.
+        EventKind::CallCreate | EventKind::CallRecordingStart => true,
         EventKind::CallState => serde_json::from_value::<CallStatePayload>(serde_json::json!(
             event.payload
         ))
         .is_ok_and(|payload| {
             payload.validate().is_ok()
                 && payload.moderation_delta.is_none()
-                && payload.recording_transition.is_none()
-                && payload.transcript_transition.is_none()
                 && payload
                     .state_transition
                     .as_ref()
@@ -763,6 +762,9 @@ fn binding_is_exact(
     founding: Option<&FoundingFacts>,
     group: Option<&GroupState>,
 ) -> bool {
+    let Ok(event_realm_id) = event.require_realm_id() else {
+        return false;
+    };
     let (Some(founding), Some(payload)) = (founding, bound_payload(event)) else {
         return false;
     };
@@ -771,7 +773,7 @@ fn binding_is_exact(
     };
     let fields_match = founding.pair().contains(&event.actor_id)
         && payload.pair_key.as_str() == founding.pair_key
-        && payload.realm_id == event.realm_id
+        && payload.realm_id == event_realm_id
         && payload.main_strand_id.as_str() == founding.main_strand_id
         && payload.founding_unit_digest.as_str() == founding.founding_unit_digest
         && payload.authorization_basis.kind == founding.authorization_basis.kind
@@ -812,8 +814,7 @@ async fn participant_authority_admits(
     let actor_membership = members.iter().find_map(|(member, membership)| {
         (member == &event.actor_id).then_some(membership.as_str())
     });
-    let realm_scope =
-        matches!(&event.scope_ref, ScopeRef::Realm { realm_id } if realm_id == &event.realm_id);
+    let realm_scope = matches!(&event.scope_ref, ScopeRef::Realm { realm_id } if realm_id == &event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?);
     let valid_executor = event.executed_by.as_ref().is_none_or(|executor|
         founding.authorization_basis.kind == arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationKind::AgentController
         && event.actor_id == founding.peer && &founding.founder == executor);
@@ -863,7 +864,7 @@ async fn participant_authority_admits(
                 // The first bound Event permanently exits both bootstrap phases.
                 (Some(_), _) => false,
                 // `exact_pair_founding_completion`.
-                (None, Some(_)) if peer_mls_admission_snapshot(conn, &event.realm_id).await?
+                (None, Some(_)) if peer_mls_admission_snapshot(conn, &event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?).await?
                     == arkret_models_collaboration::direct_conversation::DirectConversationPeerMlsAdmission::Durable => {
                     event.kind == EventKind::DirectConversationBound && group.current_exact_pair
                 }
@@ -900,6 +901,9 @@ async fn structure_admits_in_connection(
     event: &arkret_wire::Event,
     founding: &FoundingFacts,
 ) -> PersistenceResult<bool> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use std::collections::BTreeMap;
 
     use arkret_models_collaboration::objects::space::Space;
@@ -925,8 +929,8 @@ async fn structure_admits_in_connection(
         )
         .and_then(serde_json::Value::as_str)
         .unwrap_or(&founding.main_strand_id);
-    let rows = sql_query("SELECT s.value FROM strand_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id IN ($2,$3) AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id FOR SHARE OF s")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(&founding.main_strand_id).bind::<Text,_>(target)
+    let rows = sql_query("SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id IN ($2,$3) AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id FOR SHARE OF s")
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(&founding.main_strand_id).bind::<Text,_>(target)
         .load::<ObjectRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut strands = BTreeMap::new();
     for row in rows {
@@ -935,8 +939,8 @@ async fn structure_admits_in_connection(
             strands.insert(id, strand);
         }
     }
-    let rows = sql_query("SELECT s.value || p.value AS value FROM space_current_states s JOIN space_parent_current_states p ON p.space_id=s.space_id AND p.realm_id=s.realm_id JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position JOIN realm_commits pc ON pc.commit_id=p.current_commit_id AND pc.realm_id=p.realm_id AND pc.stream_position=p.current_stream_position WHERE s.realm_id=$1 AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id AND pc.stream_ref=c.stream_ref FOR SHARE OF s,p")
-        .bind::<Text,_>(event.realm_id.as_str()).load::<ObjectRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let rows = sql_query("SELECT s.value || p.value AS value FROM space_current_states s JOIN space_parent_current_states p ON p.space_id=s.space_id AND p.realm_id=s.realm_id JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position JOIN stream_commits pc ON pc.commit_id=p.current_commit_id AND pc.realm_id=p.realm_id AND pc.stream_position=p.current_stream_position WHERE s.realm_id=$1 AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id AND pc.stream_ref=c.stream_ref FOR SHARE OF s,p")
+        .bind::<Text,_>(event_realm_id.as_str()).load::<ObjectRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut spaces = BTreeMap::new();
     for row in rows {
         let mut value = row.value;
@@ -978,8 +982,8 @@ async fn watch_admits_in_connection(
         #[diesel(sql_type = Jsonb)]
         value: serde_json::Value,
     }
-    let rows = sql_query("SELECT s.value FROM strand_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id IN ($2,$3) AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id FOR SHARE OF s")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(main.as_str()).bind::<Text,_>(payload.strand_id.as_str())
+    let rows = sql_query("SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id IN ($2,$3) AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id FOR SHARE OF s")
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(main.as_str()).bind::<Text,_>(payload.strand_id.as_str())
         .load::<Row>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut strands = std::collections::BTreeMap::new();
     for row in rows {
@@ -1003,6 +1007,9 @@ async fn evaluate_in_connection(
     realm: &DirectConversationRealm,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<Result<ProfileAuthority, ConflictCode>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     // Eligibility precedes every profile-table row, in every materialization stage.
     if event.kind == EventKind::RealmGovernanceStationChange {
         return Err(PersistenceError::Conflict(
@@ -1010,8 +1017,8 @@ async fn evaluate_in_connection(
         ));
     }
     let founding = realm.founding.as_ref();
-    let group = group_state(conn, &event.realm_id).await?;
-    let binding = binding_current_in_connection(conn, &event.realm_id).await?;
+    let group = group_state(conn, &event_realm_id).await?;
+    let binding = binding_current_in_connection(conn, &event_realm_id).await?;
     if event.kind == EventKind::DirectConversationBound
         && !binding_is_exact(event, founding, group.as_ref())
     {
@@ -1020,17 +1027,14 @@ async fn evaluate_in_connection(
     if event.kind == EventKind::DirectConversationBound && binding.is_some() {
         return Ok(Err(ConflictCode::DuplicateConflict));
     }
-    if matches!(
-        event.kind,
-        EventKind::RealmDestroy | EventKind::RealmTombstone
-    ) {
+    if matches!(event.kind, EventKind::RealmTombstone) {
         return Ok(Err(ConflictCode::DirectConversationTerminalForbidden));
     }
     let Some(founding) = founding else {
         return Ok(Err(ConflictCode::DirectConversationMemberCountInvalid));
     };
     let pair = founding.pair();
-    let members = participant_members(conn, &event.realm_id).await?;
+    let members = participant_members(conn, &event_realm_id).await?;
     let distinct = members
         .iter()
         .map(|(member, _)| member)
@@ -1057,7 +1061,7 @@ async fn evaluate_in_connection(
     let evaluated = participant_action(event) || repair_action(event) || bootstrap_action(event);
     if !evaluated
         && root_reliant(event)
-        && root_controller(conn, &event.realm_id).await?.as_ref() == Some(&event.actor_id)
+        && root_controller(conn, &event_realm_id).await?.as_ref() == Some(&event.actor_id)
     {
         if root_masked(&event.kind, binding.is_some()) {
             return Ok(Ok(ProfileAuthority::Profile));
@@ -1106,10 +1110,13 @@ pub(crate) async fn admission_refusal_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<Option<ConflictCode>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind == arkret_wire::EventKind::RealmGovernanceStationChange {
-        crate::pcr_private_authority::require_transferable(conn, &event.realm_id).await?;
+        crate::pcr_private_authority::require_transferable(conn, &event_realm_id).await?;
     }
-    let Some(realm) = direct_conversation_realm_in_connection(conn, &event.realm_id).await? else {
+    let Some(realm) = direct_conversation_realm_in_connection(conn, &event_realm_id).await? else {
         return Ok(None);
     };
     Ok(evaluate_in_connection(conn, &realm, event).await?.err())
@@ -1146,13 +1153,16 @@ pub(crate) async fn profile_authority_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<Option<ProfileAuthority>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind == arkret_wire::EventKind::RealmGovernanceStationChange {
-        crate::pcr_private_authority::require_transferable(conn, &event.realm_id).await?;
+        crate::pcr_private_authority::require_transferable(conn, &event_realm_id).await?;
     }
-    let Some(realm) = direct_conversation_realm_in_connection(conn, &event.realm_id).await? else {
+    let Some(realm) = direct_conversation_realm_in_connection(conn, &event_realm_id).await? else {
         return Ok(None);
     };
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     match evaluate_in_connection(conn, &realm, event).await? {
         Ok(authority) => Ok(Some(authority)),
         Err(code) => Err(refusal(code, event)),
@@ -1168,7 +1178,10 @@ pub(crate) async fn record_group_state_in_connection(
     event: &arkret_wire::Event,
     member_principals: &BTreeSet<ActorId>,
 ) -> PersistenceResult<()> {
-    let Some(realm) = direct_conversation_realm_in_connection(conn, &event.realm_id).await? else {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let Some(realm) = direct_conversation_realm_in_connection(conn, &event_realm_id).await? else {
         return Ok(());
     };
     let exact_pair = realm
@@ -1185,7 +1198,7 @@ pub(crate) async fn record_group_state_in_connection(
              direct_conversation_group_states.initial_exact_pair_group_state_ref,\
              EXCLUDED.initial_exact_pair_group_state_ref)",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(event.event_id.as_str())
     .bind::<diesel::sql_types::Bool, _>(exact_pair)
     .execute(&mut *conn)
@@ -1198,23 +1211,29 @@ pub(crate) async fn record_group_state_in_connection(
 pub(crate) async fn commit_binding_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != EventKind::DirectConversationBound {
         return Ok(());
     }
     let payload = bound_payload(event)
         .ok_or_else(|| PersistenceError::SchemaViolation("invalid bound payload".into()))?;
-    if payload.realm_id != event.realm_id
-        || commit.realm_id != event.realm_id
+    if payload.realm_id != event_realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || commit.event_ref != event.event_id
         || event.scope_ref
             != (ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event_realm_id.clone(),
             })
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(PersistenceError::SchemaViolation(
@@ -1227,7 +1246,7 @@ pub(crate) async fn commit_binding_current_state_in_connection(
     };
     let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;
     let changed = sql_query("INSERT INTO direct_conversation_binding_current_states (realm_id,pair_key,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(realm_id) DO NOTHING")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.pair_key.as_str())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.pair_key.as_str())
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<diesel::sql_types::BigInt,_>(position)
         .bind::<Jsonb,_>(serde_json::to_value(value).map_err(PersistenceError::database)?)
         .bind::<diesel::sql_types::Timestamptz,_>(commit.committed_at).execute(conn).await.map_err(PersistenceError::database)?;
@@ -1262,7 +1281,7 @@ pub(crate) async fn guard_binding_snapshot_in_connection(
         .validate()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
     if *source_stream_ref
-        != (arkret_wire::CommitStreamRef::Realm {
+        != (arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         })
         || incoming.binding.realm_id != *realm_id

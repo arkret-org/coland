@@ -7,7 +7,7 @@ use arkret_models_collaboration::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureReceipt, ErasureStorageBoundary, ErasureSubjectKind,
 };
 use arkret_models_collaboration::governance::realm_lifecycle::RealmAssetPrivacyPolicyValue;
-use arkret_wire::{ActorId, BlobRef, CommitStreamRef, CurrentState, DidCoreId, RealmId};
+use arkret_wire::{ActorId, BlobRef, CurrentState, DidCoreId, RealmId, StreamRef};
 use coland_storage::{BlobPresignDenial as Denial, BlobRecord};
 use diesel::sql_types::{Bool, Nullable};
 use diesel_async::AsyncConnection;
@@ -108,7 +108,7 @@ async fn realm_denial(
     // current. A negative lookup on a replica is insufficient.
     let facts = sql_query(
         "SELECT a.service_id AS governor, EXISTS (SELECT 1 FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
+         JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
          WHERE e.realm_id=a.realm_id AND e.kind='ak.redaction' AND e.state='committed' \
          AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',a.realm_id) \
          AND e.envelope->'payload'->>'target_ref'=$2) AS redacted \
@@ -146,7 +146,7 @@ async fn realm_denial(
         .await?
     {
         Some(CurrentState::Value {
-            source_stream_ref: CommitStreamRef::Realm { realm_id },
+            source_stream_ref: StreamRef::Realm { realm_id },
             value,
             ..
         }) if &realm_id == realm => {
@@ -181,7 +181,7 @@ async fn blocked_by_moderation(
         "WITH latest AS (SELECT DISTINCT ON (target_ref) \
          e.envelope->'payload'->>'target_ref' AS target_ref,e.envelope->>'event_id' AS event_id, \
          c.commit_id,c.stream_position FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
+         JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
          WHERE e.realm_id=$1 AND e.state='committed' \
          AND e.kind IN ('ak.moderation.decision','ak.moderation.decision.lift') \
          AND e.envelope->'payload'->>'target_ref' IN ($1,$2) \
@@ -247,7 +247,7 @@ async fn completed_erasure(
         .map_err(PersistenceError::database)?;
     let rows = sql_query(
         "SELECT e.envelope->'payload' AS value FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
+         JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
          WHERE e.state='committed' AND e.kind='ak.audit.erasure_receipt' \
          AND e.envelope->'actor_id'=$1 \
          AND e.envelope->'payload'->>'issuer_id'=$2 \

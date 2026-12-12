@@ -278,10 +278,15 @@ async fn material_deadline(
     endpoint: &AppletManagedDeviceScopeGuard,
     welcome: &arkret_wire::MlsWelcomeDelivery,
 ) -> PersistenceResult<chrono::DateTime<Utc>> {
+    let welcome_realm_id = welcome
+        .effective_scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        .clone();
     let authority = &endpoint.authority;
     if welcome.recipient_actor_id != authority.actor_id.clone()
         || welcome.effective_scope != endpoint.effective_scope
-        || !matches!(&welcome.recipient_endpoint,arkret_wire::MlsWelcomeRecipientEndpoint::Device{device_id} if device_id==&authority.device_id)
+        || !matches!(&welcome.recipient_endpoint,arkret_wire::EndpointId::Device{device_id} if device_id==&authority.device_id)
     {
         return Err(denied(
             "native queued delivery has another recipient or scope",
@@ -346,8 +351,12 @@ async fn material_deadline(
         || claim.capabilities != package.capabilities
         || claim.last_resort.unwrap_or(false) != package.last_resort
         || request.target_actor_id.as_ref() != Some(&authority.actor_id)
-        || request.effective_scope != endpoint.effective_scope
-        || request.intended_realm_id != welcome.realm_id
+        || request.intended_scope != endpoint.effective_scope
+        || *request
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != welcome_realm_id
         || request.mls_group_id
             != endpoint
                 .effective_scope
@@ -401,7 +410,11 @@ async fn material_deadline(
     .ok_or_else(|| denied("queued Welcome has no accepted winning Add"))?;
     if full.event.kind != arkret_wire::EventKind::MlsCommit
         || full.event.scope_ref != endpoint.effective_scope
-        || full.event.realm_id != welcome.realm_id
+        || full
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != welcome_realm_id
         || !crate::boxed_future(|| {
             crate::committed_disclosure::full_event_for_member_in_connection(
                 conn,
@@ -442,7 +455,11 @@ pub(super) async fn read(
     let mut held = crate::account_content_delivery::DeliveryGuard::begin(pool).await?;
     let mut realms = vec![
         authority.realm_id.clone(),
-        endpoint.effective_scope.realm_id().clone(),
+        endpoint
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .clone(),
     ];
     realms.sort();
     realms.dedup();

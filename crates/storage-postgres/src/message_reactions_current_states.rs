@@ -1,4 +1,4 @@
-//! The `message_reactions` typed current writer at the accepting RealmCommit
+//! The `message_reactions` typed current writer at the accepting StreamCommit
 //! cut.
 //!
 //! The complete value contains only active `(full actor, key, source)`
@@ -90,10 +90,13 @@ fn reaction_payload(
 async fn admit_reaction_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     message_id: &arkret_wire::MessageId,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.executed_by.is_some() || event.applet_id.is_some() {
         return Err(conflict(
             ConflictCode::FailedPrecondition,
@@ -107,7 +110,7 @@ async fn admit_reaction_in_connection(
 
     let target = match crate::message_revision_current_states::locked_message_target(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         message_id,
     )
     .await
@@ -129,7 +132,7 @@ async fn admit_reaction_in_connection(
     }
     crate::scope_access::ensure_scope_member(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &event.scope_ref,
         &event.actor_id,
     )
@@ -145,9 +148,12 @@ async fn admit_reaction_in_connection(
 async fn require_visible_target(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     target_commit_id: &str,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     #[derive(diesel::QueryableByName)]
     struct AcceptedTarget {
         #[diesel(sql_type = Jsonb)]
@@ -156,11 +162,11 @@ async fn require_visible_target(
         commit_json: Value,
     }
     let source = diesel::sql_query(
-        "SELECT e.envelope,c.commit_json FROM realm_commits c \
+        "SELECT e.envelope,c.commit_json FROM stream_commits c \
          JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE c.realm_id=$1 AND c.commit_id=$2 AND e.state='committed'",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(target_commit_id)
     .get_result::<AcceptedTarget>(&mut *conn)
     .await
@@ -182,7 +188,11 @@ async fn require_visible_target(
         _ => false,
     };
     if !exact_target
-        || full.event.realm_id != event.realm_id
+        || full
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || full.event.scope_ref != event.scope_ref
         || full.commit.event_ref != full.event.event_id
         || full.commit.stream_ref != commit.stream_ref
@@ -196,7 +206,7 @@ async fn require_visible_target(
         arkret_wire::ScopeRef::Realm { .. } => {
             crate::account_stream_scan::caller_realm_floor_in_connection(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &event.actor_id,
             )
             .await?
@@ -230,10 +240,13 @@ async fn require_visible_target(
 pub(crate) async fn commit_reaction_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     authorize: bool,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if !matches!(
         event.kind,
         arkret_wire::EventKind::ReactionAdd | arkret_wire::EventKind::ReactionRemove
@@ -242,10 +255,13 @@ pub(crate) async fn commit_reaction_current_state_in_connection(
     }
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let stream =
-        arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    if commit.realm_id != event.realm_id
+    let stream = event
+        .stream_ref()
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    if *commit
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != event_realm_id
         || commit.stream_ref != stream
         || commit.event_ref != event.event_id
     {
@@ -285,7 +301,7 @@ pub(crate) async fn commit_reaction_current_state_in_connection(
          FROM message_reactions_current_states \
          WHERE realm_id=$1 AND target_ref=$2 FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(message_id.as_str())
     .get_result::<ReactionSetRow>(&mut *conn)
     .await
@@ -342,14 +358,14 @@ pub(crate) async fn commit_reaction_current_state_in_connection(
                     "SELECT (EXISTS(SELECT 1 FROM replica_authorization_rows r \
                        WHERE r.realm_id=$1 AND r.source_stream_ref=$2 AND r.selector=$3) \
                      OR EXISTS(SELECT 1 FROM canonical_events e \
-                       JOIN realm_commits c ON c.event_pk=e.pk \
+                       JOIN stream_commits c ON c.event_pk=e.pk \
                        JOIN replica_authorization_cuts a ON a.realm_id=c.realm_id AND a.source_stream_ref=c.stream_ref \
                        WHERE e.id=$4 AND e.realm_id=$1 AND e.kind='ak.message.create' AND e.state='committed' \
                          AND c.realm_id=$1 AND c.stream_ref=$2 \
                          AND c.stream_position>a.snapshot_stream_position \
                          AND c.stream_position<=a.head_stream_position)) AS present",
                 )
-                .bind::<Text, _>(event.realm_id.as_str())
+                .bind::<Text, _>(event_realm_id.as_str())
                 .bind::<Jsonb, _>(serde_json::to_value(&stream).map_err(corrupt)?)
                 .bind::<Jsonb, _>(serde_json::to_value(target_selector).map_err(corrupt)?)
                 .bind::<diesel::sql_types::Binary, _>(token.to_vec())
@@ -420,7 +436,7 @@ pub(crate) async fn commit_reaction_current_state_in_connection(
          current_stream_position=EXCLUDED.current_stream_position, \
          value=EXCLUDED.value, updated_at=EXCLUDED.updated_at",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(message_id.as_str())
     .bind::<Jsonb, _>(serde_json::to_value(&stream).map_err(corrupt)?)
     .bind::<Text, _>(commit.commit_id.as_str())
@@ -442,7 +458,7 @@ pub(crate) async fn commit_reaction_current_state_in_connection(
             },
             value,
         };
-        crate::replica_authorization::save_row(conn, &event.realm_id, &entry, commit.committed_at)
+        crate::replica_authorization::save_row(conn, &event_realm_id, &entry, commit.committed_at)
             .await?;
     }
     Ok(())

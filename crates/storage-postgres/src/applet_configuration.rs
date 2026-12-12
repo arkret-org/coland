@@ -63,7 +63,10 @@ async fn gate(
     current: &coland_storage::ManagementReviewCurrent,
 ) -> PersistenceResult<()> {
     intent.validate().map_err(invalid)?;
-    let realm = intent.effective_scope.realm_id();
+    let realm = intent
+        .effective_scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     require_account(conn, governor, realm, &intent.originating_actor_id, current).await?;
     crate::realm_actor_control::require_current_governor(conn, realm, governor).await?;
     let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
@@ -113,7 +116,13 @@ async fn gate(
             || registration.commit.stream_ref != intent.registration_ref.stream_ref
             || registration.commit.stream_position != intent.registration_ref.stream_position
             || registration.event.scope_ref
-                != arkret_wire::ScopeRef::realm(intent.effective_scope.realm_id().clone())
+                != arkret_wire::ScopeRef::realm(
+                    intent
+                        .effective_scope
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
+                        .clone(),
+                )
         {
             return Err(invalid(
                 "configuration registration reference differs from its original",
@@ -128,7 +137,13 @@ async fn read(conn: &mut AsyncPgConnection, intent: &Intent) -> PersistenceResul
         "SELECT intent,outcome,candidate FROM applet_configurations \
          WHERE realm_id=$1 AND request_id=$2 FOR UPDATE",
     )
-    .bind::<Text, _>(intent.effective_scope.realm_id().as_str())
+    .bind::<Text, _>(
+        intent
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Text, _>(intent.request_id.as_str())
     .get_result::<Row>(&mut *conn)
     .await
@@ -165,14 +180,20 @@ pub(crate) async fn original_intent(
     require_account(
         conn,
         governor,
-        request.effective_scope.realm_id(),
+        request
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         actor,
         current,
     )
     .await?;
     crate::realm_actor_control::require_current_governor(
         conn,
-        request.effective_scope.realm_id(),
+        request
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         governor,
     )
     .await?;
@@ -180,7 +201,13 @@ pub(crate) async fn original_intent(
         "SELECT intent,outcome,candidate FROM applet_configurations \
         WHERE realm_id=$1 AND request_id=$2 FOR UPDATE",
     )
-    .bind::<Text, _>(request.effective_scope.realm_id().as_str())
+    .bind::<Text, _>(
+        request
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Text, _>(request.request_id.as_str())
     .get_result::<Row>(&mut *conn)
     .await
@@ -210,8 +237,14 @@ async fn write(
     outcome: &Outcome,
     ingress: Option<&coland_storage::AppletConfigurationIngress>,
 ) -> PersistenceResult<()> {
-    crate::realm_management_archive::require_unfrozen(conn, intent.effective_scope.realm_id())
-        .await?;
+    crate::realm_management_archive::require_unfrozen(
+        conn,
+        intent
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let candidate = outcome
         .source_response_body
         .as_ref()
@@ -228,7 +261,7 @@ async fn write(
         )
         .bind::<Jsonb, _>(serde_json::to_value(outcome).map_err(invalid)?)
         .bind::<Nullable<Text>, _>(candidate_id)
-        .bind::<Text, _>(intent.effective_scope.realm_id().as_str())
+        .bind::<Text, _>(intent.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Text, _>(intent.applet_id.as_str())
         .bind::<Text, _>(intent.request_id.as_str())
         .bind::<Nullable<Jsonb>, _>(candidate.as_ref())
@@ -244,7 +277,7 @@ async fn write(
         (realm_id,applet_id,request_id,intent,outcome,candidate_event_id,ingress,candidate) VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
         ON CONFLICT(realm_id,request_id) DO UPDATE SET \
         outcome=EXCLUDED.outcome,candidate_event_id=COALESCE(applet_configurations.candidate_event_id,EXCLUDED.candidate_event_id),candidate=COALESCE(applet_configurations.candidate,EXCLUDED.candidate)")
-        .bind::<Text, _>(intent.effective_scope.realm_id().as_str())
+        .bind::<Text, _>(intent.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Text, _>(intent.applet_id.as_str())
         .bind::<Text, _>(intent.request_id.as_str())
         .bind::<Jsonb, _>(serde_json::to_value(intent).map_err(invalid)?)
@@ -405,7 +438,7 @@ pub(crate) async fn source(
     }
     if let Some(event) = source.create_event.as_deref() {
         let original = sql_query("SELECT intent,outcome,candidate FROM applet_configurations WHERE realm_id=$1 AND request_id=$2 FOR UPDATE")
-            .bind::<Text,_>(intent.effective_scope.realm_id().as_str()).bind::<Text,_>(intent.request_id.as_str())
+            .bind::<Text,_>(intent.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(intent.request_id.as_str())
             .get_result::<Row>(&mut *conn).await.map_err(PersistenceError::database)?;
         if original
             .candidate
@@ -511,6 +544,9 @@ pub(crate) async fn require_candidate(
     event: &Event,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if let Some((intent, outcome, candidate)) = by_candidate(conn, &event.event_id).await? {
         if matches!(
             outcome.admission_status,
@@ -528,7 +564,7 @@ pub(crate) async fn require_candidate(
             })?;
         crate::agent_management_review::require_current_accounts(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             std::slice::from_ref(
                 intent
                     .originating_actor_id
@@ -545,13 +581,13 @@ pub(crate) async fn require_candidate(
         // The initial click is not a permanent authorization.
         let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             &intent.originating_actor_id,
         )
         .await?;
         if !cut.permits_unreserved_current_actions(
             &[CapabilityActionId::REALM_ADMIN],
-            &WireResourceSelector::realm(event.realm_id.clone()),
+            &WireResourceSelector::realm(event_realm_id.clone()),
             chrono::Utc::now(),
         ) {
             return Err(invalid(
@@ -641,7 +677,7 @@ async fn review_intent(
     };
     request.validate().map_err(invalid)?;
     let row = sql_query("SELECT intent,outcome,candidate FROM applet_configurations WHERE realm_id=$1 AND request_id=$2")
-        .bind::<Text,_>(request.effective_scope.realm_id().as_str())
+        .bind::<Text,_>(request.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Text,_>(reference.request_id.as_str()).get_result::<Row>(conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| invalid("configuration review has no original intent"))?;
     let intent: Intent = serde_json::from_value(row.intent).map_err(invalid)?;
@@ -719,7 +755,7 @@ pub(crate) async fn bind_review(
     let arkret_models_integration::ManagementReviewTarget::Event { event } = &request.target;
     let changed = sql_query("UPDATE applet_configurations SET candidate=$1,candidate_event_id=$2 WHERE realm_id=$3 AND request_id=$4 AND (candidate IS NULL OR candidate=$1)")
         .bind::<Jsonb,_>(serde_json::json!(event)).bind::<Text,_>(event.event_id.as_str())
-        .bind::<Text,_>(intent.effective_scope.realm_id().as_str()).bind::<Text,_>(intent.request_id.as_str())
+        .bind::<Text,_>(intent.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(intent.request_id.as_str())
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if changed != 1 {
         return Err(invalid("configuration candidate binding changed"));

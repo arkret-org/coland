@@ -49,7 +49,7 @@ const DENIED_PEER_SERVICE_ID: &str = "ak:did_core:web:denied-peer.example";
 const FEDERATION_ENDPOINT: &str = "/_arkret/peer/events";
 const IDEMPOTENCY_KEY: &str = "ak:outbox:test-idem-key-0001";
 /// The current `/_arkret/peer/events` carrier the Realm fanout planner
-/// queues: one committed Realm Event with its source RealmCommit, encoded as
+/// queues: one committed Realm Event with its source StreamCommit, encoded as
 /// canonical JSON (`PeerAuthoritySubmitRequestBody::CommittedReplication`).
 static PAYLOAD_JSON: LazyLock<String> = LazyLock::new(committed_replication_payload);
 /// The peer's typed receive outcome for [`PAYLOAD_JSON`].
@@ -112,25 +112,25 @@ fn committed_replication_payload() -> String {
         proof_purpose: None,
         jws: arkret_wire::test_support::structural_only_detached_jws(&event_digest),
     });
-    let source_commit = arkret_wire::RealmCommit {
+    let source_commit = arkret_wire::StreamCommit {
         producer_signer_fact_digest: None,
-        commit_id: arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        commit_id: arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             b"federation-outbox-commit-1",
         )),
-        realm_id: realm_id.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Realm {
+
+        stream_ref: arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         stream_position: 1,
-        previous_commit_ref: Some(arkret_wire::RealmCommitId::from_digest(
+        previous_commit_ref: Some(arkret_wire::StreamCommitId::from_digest(
             arkret_canonical::sha256_bytes(b"federation-outbox-commit-0"),
         )),
         event_ref: event.event_id.clone(),
         governance_generation: 0,
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis),
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis),
         committed_at: created_at,
         signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::RealmCommit,
+            context: arkret_wire::DetachedSignatureContext::StreamCommit,
             signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: arkret_wire::DidUrl::new(
                 "did:web:sender.outbox.internal#authority",

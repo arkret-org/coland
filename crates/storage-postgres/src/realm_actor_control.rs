@@ -1,6 +1,6 @@
 //! Realm-owned Applet control state, committed with the original Event.
 use arkret_models_integration::RealmActorCreatePayload;
-use arkret_wire::{ActorId, CurrentState, Event, EventKind, RealmCommit, ScopeRef};
+use arkret_wire::{ActorId, CurrentState, Event, EventKind, ScopeRef, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Binary, Jsonb, Nullable, Text};
 use diesel::{QueryableByName, sql_query};
@@ -48,7 +48,10 @@ pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<RealmActorCrea
         .actor_id
         .as_realm_actor_id()
         .ok_or_else(|| denied("creation subject is not Realm-owned"))?;
-    if event.realm_id != actor.realm_id
+    if event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != actor.realm_id
         || event.scope_ref
             != (ScopeRef::RealmControl {
                 realm_id: actor.realm_id.clone(),
@@ -68,7 +71,11 @@ pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<RealmActorCrea
 
 pub(crate) fn effective_scope(event: &Event) -> PersistenceResult<ScopeRef> {
     if event.kind == EventKind::RealmGhostCreate {
-        return Ok(ScopeRef::realm(event.realm_id.clone()));
+        return Ok(ScopeRef::realm(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        ));
     }
     Ok(creation(event)?.map_or_else(
         || event.scope_ref.clone(),
@@ -83,7 +90,7 @@ pub(crate) async fn creation_source(
     let subject = actor
         .as_realm_actor_id()
         .ok_or_else(|| denied("Realm actor required"))?;
-    let row=sql_query("SELECT e.envelope AS value FROM realm_actor_creations r JOIN realm_commits c ON c.commit_id=r.commit_id AND c.realm_id=r.realm_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.actor_id=$2 AND e.state='committed' AND e.kind='ak.realm.actor.create'")
+    let row=sql_query("SELECT e.envelope AS value FROM realm_actor_creations r JOIN stream_commits c ON c.commit_id=r.commit_id AND c.realm_id=r.realm_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.actor_id=$2 AND e.state='committed' AND e.kind='ak.realm.actor.create'")
         .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(||denied("Realm identity has no accepted creation original"))?;
     let event: Event = serde_json::from_value(row.value).map_err(denied)?;
@@ -129,11 +136,11 @@ pub(crate) async fn optional_current_source(
             "private current selector names another complete actor",
         ));
     }
-    let Some(row) = sql_query("SELECT jsonb_build_object('value',r.value,'event',e.envelope,'commit',c.commit_json) AS value FROM realm_actor_current_states r LEFT JOIN realm_commits c ON c.commit_id=r.current_commit_id AND c.stream_position=r.current_stream_position AND c.stream_ref=r.source_stream_ref AND c.realm_id=r.realm_id LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE r.realm_id=$1 AND r.actor_id=$2 AND r.selector=$3")
+    let Some(row) = sql_query("SELECT jsonb_build_object('value',r.value,'event',e.envelope,'commit',c.commit_json) AS value FROM realm_actor_current_states r LEFT JOIN stream_commits c ON c.commit_id=r.current_commit_id AND c.stream_position=r.current_stream_position AND c.stream_ref=r.source_stream_ref AND c.realm_id=r.realm_id LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE r.realm_id=$1 AND r.actor_id=$2 AND r.selector=$3")
         .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(selector))
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)? else { return Ok(None); };
     let event: Event = serde_json::from_value(row.value["event"].clone()).map_err(denied)?;
-    let commit: RealmCommit =
+    let commit: StreamCommit =
         serde_json::from_value(row.value["commit"].clone()).map_err(denied)?;
     arkret_wire::CommittedEventFullView {
         event,
@@ -142,7 +149,7 @@ pub(crate) async fn optional_current_source(
     .validate_shape()
     .map_err(denied)?;
     if commit.stream_ref
-        != (arkret_wire::CommitStreamRef::RealmControl {
+        != (arkret_wire::StreamRef::RealmControl {
             realm_id: subject.realm_id.clone(),
         })
     {
@@ -170,6 +177,9 @@ pub(crate) async fn recovery_service_fact(
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>
 {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::authority_commit::{
         HistoricalProducerSignerFact, RealmRecoveryServiceHistoricalSignerFact,
         RealmRecoveryServiceHistoricalSignerFactKind,
@@ -242,16 +252,16 @@ pub(crate) async fn recovery_service_fact(
         ));
     }
     let identity=sql_query("SELECT to_jsonb(c) AS value FROM realm_actor_creations c WHERE realm_id=$1 AND actor_id=$2 AND applet_id=$3")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(target)).bind::<Text,_>(registration.applet_id.as_str())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(target)).bind::<Text,_>(registration.applet_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if identity.is_none() {
         return Err(denied(
             "recovery Applet does not own the target Realm identity",
         ));
     }
-    let registered=sql_query("SELECT c.commit_json AS value FROM applet_registration_current_states r JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref JOIN realm_commits c ON c.commit_id=a.accepted_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND e.state='committed'")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(registration.applet_id.as_str()).bind::<Text,_>(registration.service_id.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let registration_commit: RealmCommit =
+    let registered=sql_query("SELECT c.commit_json AS value FROM applet_registration_current_states r JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref JOIN stream_commits c ON c.commit_id=a.accepted_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND e.state='committed'")
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(registration.applet_id.as_str()).bind::<Text,_>(registration.service_id.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let registration_commit: StreamCommit =
         serde_json::from_value(registered.value).map_err(denied)?;
     let proof = event
         .producer_proof
@@ -299,7 +309,7 @@ pub(crate) async fn recovery_service_fact(
     arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
         event,
         &fact,
-        event.realm_id.digest_suite_code().digest_suite(),
+        event_realm_id.digest_suite_code().digest_suite(),
     )
     .map_err(denied)?;
     Ok(fact)
@@ -309,15 +319,18 @@ pub(crate) async fn recovery_service_fact(
 pub(crate) async fn admit_creation(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     review: Option<&crate::agent_management_review::ReviewAdmission>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let Some(candidate) = creation(event)? else {
         return Ok(());
     };
     // The parent Realm lock serializes the empty-stream case and all uniqueness keys.
     let occupied = sql_query("SELECT to_jsonb(applet_id=$3 AND request_id=$4) AS value FROM realm_actor_creations c WHERE realm_id=$1 AND (actor_id=$2 OR (applet_id=$3 AND request_id=$4) OR ($5::jsonb IS NOT NULL AND applet_id=$3 AND external_ref=$5)) ORDER BY (applet_id=$3 AND request_id=$4) DESC LIMIT 1")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
         .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.request_id.as_str())
         .bind::<Nullable<Jsonb>,_>(candidate.external_ref.as_ref().map(|value| json!(value)))
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -348,8 +361,8 @@ pub(crate) async fn admit_creation(
     }
     arkret_identity::verify_realm_actor_creation_identity(&candidate, commit.committed_at)
         .map_err(denied)?;
-    let genesis = sql_query("SELECT e.envelope->'payload'->'object' AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+    let genesis = sql_query("SELECT e.envelope->'payload'->'object' AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
+        .bind::<Text,_>(event_realm_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("creation requires the accepted collaboration Realm genesis"))?;
     if genesis.value.get("purpose").and_then(Value::as_str) != Some("collaboration") {
         return Err(denied(
@@ -363,7 +376,7 @@ pub(crate) async fn admit_creation(
         return Err(denied("creation manager differs from active registration"));
     }
     let registered = sql_query("SELECT to_jsonb(a) AS value FROM applet_registration_current_states r JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref WHERE r.realm_id=$1 AND r.applet_id=$2 AND a.registration_event_ref=$3")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.registration_ref.as_str())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.registration_ref.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if registered.is_none() {
         return Err(denied(
@@ -377,15 +390,18 @@ pub(crate) async fn admit_creation(
 pub(crate) async fn commit_creation(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let Some(candidate) = creation(event)? else {
         return Ok(());
     };
     let rows = arkret_models_integration::realm_actor_creation_current_rows(event, commit)
         .map_err(denied)?;
     sql_query("INSERT INTO realm_actor_creations(realm_id,actor_id,applet_id,request_id,candidate_bytes,external_ref,event_id,commit_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
         .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.request_id.as_str())
         .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(&candidate).map_err(denied)?)
         .bind::<Nullable<Jsonb>,_>(candidate.external_ref.as_ref().map(|value| json!(value)))
@@ -400,7 +416,7 @@ pub(crate) async fn commit_creation(
     } in rows
     {
         sql_query("INSERT INTO realm_actor_current_states(realm_id,actor_id,selector,source_stream_ref,current_commit_id,current_stream_position,value) VALUES($1,$2,$3,$4,$5,$6,$7)")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
             .bind::<Jsonb,_>(json!(selector)).bind::<Jsonb,_>(json!(source_stream_ref))
             .bind::<Text,_>(revision.commit_id.as_str()).bind::<BigInt,_>(i64::try_from(revision.stream_position).map_err(denied)?)
             .bind::<Jsonb,_>(value).execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -415,7 +431,7 @@ pub(crate) async fn write_current(
     actor: &ActorId,
     selector: Value,
     value: Value,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
     let selector: arkret_wire::CurrentSelector =
         serde_json::from_value(selector).map_err(denied)?;
@@ -423,9 +439,12 @@ pub(crate) async fn write_current(
         .as_realm_actor_id()
         .ok_or_else(|| denied("Realm actor required"))?;
     if arkret_models_integration::realm_actor_selector_subject(&selector) != Some(actor)
-        || commit.realm_id != subject.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != subject.realm_id
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::RealmControl {
+            != (arkret_wire::StreamRef::RealmControl {
                 realm_id: subject.realm_id.clone(),
             })
     {

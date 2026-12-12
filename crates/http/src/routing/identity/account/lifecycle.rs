@@ -433,7 +433,7 @@ pub(crate) async fn durable_deactivation_peer_service_targets_for_account(
     );
     let durable = state
         .persistence()
-        .merge_account_status_affected_services(account_id, &observations, 256)
+        .merge_account_status_affected_services(account_id, &observations)
         .await
         .map_err(|error| {
             AppError::internal(format!("affected-service index unavailable: {error}"))

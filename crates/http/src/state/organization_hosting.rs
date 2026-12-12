@@ -249,7 +249,9 @@ pub async fn certificate(
     };
     let located = crate::routing::realm_join::resolve_verified_authority(
         state,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
         &[candidate],
         &nonce,
     )

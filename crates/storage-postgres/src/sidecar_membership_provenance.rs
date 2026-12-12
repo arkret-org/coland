@@ -3,11 +3,14 @@
 //! These private originals do not reproduce H's native participant decision or
 //! its digest preimage. Each real transition confirms only its resulting tree.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
+use arkret_models_collaboration::sidecar::{
+    SidecarParticipantAuthorityAgent, SidecarParticipantAuthorityCut,
+};
 use arkret_wire::{
-    AccountId, ActorId, CommitStreamRef, CommittedEventFullView, EventId, EventKind, ReadableFloor,
-    ReadableFloorReason, RealmId, ScopeRef, SidecarId,
+    AccountId, ActorId, CommittedEventFullView, EventId, EventKind, ReadableFloor,
+    ReadableFloorReason, RealmId, ScopeRef, SidecarId, StreamRef,
 };
 use coland_storage::{
     AuthorityCommitTransaction, ConflictCode, MlsGroupCurrentRecord, MlsStateInstallation,
@@ -24,26 +27,34 @@ use crate::{OptionalExtension, QueryableByName, sql_query};
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MembershipBasis {
-    controller_create_event_ref: EventId,
-    agent_join_event_refs: Vec<EventId>,
+    controller_join_event_ref: EventId,
+    agents: Vec<SidecarParticipantAuthorityAgent>,
 }
 
 impl MembershipBasis {
-    fn validate_references(&self) -> PersistenceResult<()> {
-        if self
-            .agent_join_event_refs
-            .iter()
-            .any(|reference| reference == &self.controller_create_event_ref)
-            || self
-                .agent_join_event_refs
-                .windows(2)
-                .any(|pair| pair[0].as_str().as_bytes() >= pair[1].as_str().as_bytes())
-        {
-            return Err(invalid(
-                "Agent join references are duplicated, not canonically ordered or name the controller create",
-            ));
+    /// Only admit actors present in the verified tree. Keep the exact current
+    /// project joins and local generation to prevent reusing a previous grant.
+    fn for_actors(
+        cut: &SidecarParticipantAuthorityCut,
+        actors: &BTreeSet<ActorId>,
+    ) -> Option<Self> {
+        let owner = ActorId::account(cut.controller_account_id.clone());
+        if !actors.contains(&owner) {
+            return None;
         }
-        Ok(())
+        let agents: Vec<_> = cut
+            .desired_agents
+            .iter()
+            .filter(|a| actors.contains(&ActorId::account(a.agent_account_id.clone())))
+            .cloned()
+            .collect();
+        if agents.len() + 1 != actors.len() {
+            return None;
+        }
+        Some(Self {
+            controller_join_event_ref: cut.controller_join_event_ref.clone(),
+            agents,
+        })
     }
 }
 
@@ -68,63 +79,52 @@ fn unavailable(detail: &str) -> PersistenceError {
     ))
 }
 
-fn full(realm: &RealmId, row: &OriginalRow) -> PersistenceResult<CommittedEventFullView> {
+fn full(sidecar: &SidecarId, row: &OriginalRow) -> PersistenceResult<CommittedEventFullView> {
     let full = CommittedEventFullView {
         event: serde_json::from_value(row.event.clone()).map_err(invalid)?,
         commit: serde_json::from_value(row.commit.clone()).map_err(invalid)?,
     };
     full.validate_shape().map_err(invalid)?;
     full.event
-        .verify_event_id_matches_content_with_digest_suite(realm.digest_suite_code().digest_suite())
+        .verify_event_id_matches_content_with_digest_suite(
+            full.event.event_id.digest_suite_code().digest_suite(),
+        )
         .map_err(invalid)?;
     full.commit
         .verify_commit_id_matches_content()
         .map_err(invalid)?;
-    if &full.event.realm_id != realm || &full.commit.realm_id != realm {
-        return Err(invalid("original belongs to another Realm"));
+    if full.commit.stream_ref
+        != (StreamRef::Sidecar {
+            sidecar_id: sidecar.clone(),
+        })
+        || full.commit.stream_ref != full.event.stream_ref().map_err(invalid)?
+    {
+        return Err(invalid("original belongs to another private stream"));
     }
     Ok(full)
 }
 
 async fn original(
     conn: &mut AsyncPgConnection,
-    realm: &RealmId,
-    event: &EventId,
+    sidecar: &SidecarId,
+    reference: &EventId,
 ) -> PersistenceResult<OriginalRow> {
-    sql_query("SELECT e.envelope AS event,c.commit_json AS commit,c.sidecar_membership_basis AS basis \
-        FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
-        WHERE e.realm_id=$1 AND c.realm_id=$1 AND e.envelope->>'event_id'=$2 AND e.state='committed'")
-        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(event.as_str())
-        .get_result(&mut *conn).await.optional().map_err(PersistenceError::database)?
-        .ok_or_else(|| unavailable("required accepted Full membership original is absent"))
-}
-
-async fn require_governor(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResult<()> {
-    #[derive(QueryableByName)]
-    struct Authority {
-        #[diesel(sql_type = Text)]
-        service_id: String,
-        #[diesel(sql_type = Nullable<Text>)]
-        local_service: Option<String>,
-    }
-    let authority = sql_query(
-        "SELECT service_id,current_device_inventory_station() AS local_service \
-        FROM realm_authorities WHERE realm_id=$1",
+    sql_query(
+        "SELECT e.envelope AS event,c.commit_json AS commit,c.sidecar_membership_basis AS basis
+        FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk
+        WHERE c.stream_ref=$1 AND e.envelope->>'event_id'=$2 AND e.state='committed'",
     )
-    .bind::<Text, _>(realm.as_str())
-    .get_result::<Authority>(&mut *conn)
+    .bind::<Jsonb, _>(serde_json::json!(StreamRef::Sidecar {
+        sidecar_id: sidecar.clone()
+    }))
+    .bind::<Text, _>(reference.as_str())
+    .get_result(conn)
     .await
     .optional()
-    .map_err(PersistenceError::database)?;
-    if authority.is_none_or(|row| row.local_service.as_ref() != Some(&row.service_id)) {
-        return Err(unavailable(
-            "membership basis is available only at the actual governor",
-        ));
-    }
-    Ok(())
+    .map_err(PersistenceError::database)?
+    .ok_or_else(|| unavailable("required accepted Full original is absent"))
 }
 
-/// Resolve ownership from the accepted Create, without any H-native PCR read.
 pub(crate) async fn controller_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
@@ -138,118 +138,36 @@ pub(crate) async fn controller_in_connection(
         create_event_id: String,
     }
     let owner = sql_query("SELECT s.controller_account_id AS controller,s.create_event_id \
-        FROM sidecar_current_states s JOIN realm_commits c ON c.realm_id=s.realm_id \
+        FROM sidecar_current_states s JOIN stream_commits c ON c.realm_id IS NULL \
           AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position \
           AND c.stream_ref=s.source_stream_ref \
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.create' \
-        WHERE s.realm_id=$1 AND s.sidecar_id=$2 AND s.value->>'state'='active'")
+        WHERE s.source_realm_id=$1 AND s.sidecar_id=$2 AND s.value->>'state'='active'")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(sidecar.as_str())
         .get_result::<Owner>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(owner) = owner else { return Ok(None) };
     let controller: AccountId = serde_json::from_value(owner.controller).map_err(invalid)?;
     let create = EventId::new(owner.create_event_id).map_err(invalid)?;
-    let source = full(realm, &original(conn, realm, &create).await?)?;
+    let source = full(sidecar, &original(conn, sidecar, &create).await?)?;
     if SidecarId::from_event_id(&create) != *sidecar
         || source.event.kind != EventKind::SidecarCreate
         || source.event.actor_id.as_account_id() != Some(&controller)
-        || source.event.scope_ref
-            != (ScopeRef::Realm {
-                realm_id: realm.clone(),
-            })
+        || source.event.scope_ref != ScopeRef::SidecarGenesis
     {
         return Err(invalid("Create does not establish the stored controller"));
     }
     Ok(Some(controller))
 }
 
-fn agent_binding(
-    source: &CommittedEventFullView,
-    controller: &AccountId,
-    sidecar: &SidecarId,
-) -> PersistenceResult<ActorId> {
-    use arkret_event_draft::EventPayloadExt as _;
-    use arkret_models_collaboration::events_payloads::sidecar::SidecarMembership;
-    let target = source.event.as_sidecar_member_state().map_err(invalid)?;
-    let stream = CommitStreamRef::Sidecar {
-        realm_id: source.event.realm_id.clone(),
-        sidecar_id: sidecar.clone(),
-    };
-    if source.commit.stream_ref != stream
-        || source.event.scope_ref != stream.scope_ref()
-        || source.event.actor_id.as_account_id() != Some(controller)
-        || target.agent_account_id == *controller
-        || target.agent_account_id.station_id != controller.station_id
-        || target.membership != SidecarMembership::Join
-    {
-        return Err(invalid("invalid original Sidecar enrollment"));
-    }
-    Ok(ActorId::account(target.agent_account_id))
-}
-
-async fn current_enrollment(
+async fn current_cut(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     sidecar: &SidecarId,
-    actor: &ActorId,
-    known: Option<&CommittedEventFullView>,
-) -> PersistenceResult<Option<CommittedEventFullView>> {
-    let Some(account) = actor.as_account_id() else {
+) -> PersistenceResult<Option<SidecarParticipantAuthorityCut>> {
+    let Some(controller) = controller_in_connection(conn, realm, sidecar).await? else {
         return Ok(None);
     };
-    let Some(row) = crate::sidecar_authority_cut::enrollment(conn, realm, sidecar, account).await?
-    else {
-        return Ok(None);
-    };
-    if row.value["membership"] != "join" {
-        return Ok(None);
-    }
-    let reference = EventId::new(row.event_id).map_err(invalid)?;
-    let source = membership_original(conn, realm, &reference, known).await?;
-    if source.commit.commit_id.as_str() != row.commit_id
-        || source.commit.stream_position != u64::try_from(row.stream_position).map_err(invalid)?
-    {
-        return Err(invalid(
-            "private enrollment differs from the retained original",
-        ));
-    }
-    Ok(Some(source))
-}
-
-async fn membership_original(
-    conn: &mut AsyncPgConnection,
-    realm: &RealmId,
-    reference: &EventId,
-    known: Option<&CommittedEventFullView>,
-) -> PersistenceResult<CommittedEventFullView> {
-    if let Some(source) = known.filter(|source| &source.event.event_id == reference) {
-        return Ok(source.clone());
-    }
-    full(realm, &original(conn, realm, reference).await?)
-}
-
-async fn controller_creation(
-    conn: &mut AsyncPgConnection,
-    realm: &RealmId,
-    sidecar: &SidecarId,
-    actor: &ActorId,
-    known: Option<&CommittedEventFullView>,
-) -> PersistenceResult<Option<CommittedEventFullView>> {
-    let reference = EventId::from_token_bytes(sidecar.token_bytes()).map_err(invalid)?;
-    let source = membership_original(conn, realm, &reference, known).await?;
-    let Some(account) = actor.as_account_id() else {
-        return Ok(None);
-    };
-    if source.event.kind != EventKind::SidecarCreate
-        || source.event.actor_id != *actor
-        || source.event.scope_ref
-            != (ScopeRef::Realm {
-                realm_id: realm.clone(),
-            })
-        || crate::human_account_identity::human_realm_in_connection(conn, account).await? != *realm
-    {
-        return Ok(None);
-    }
-    Ok(Some(source))
+    crate::sidecar_authority_cut::in_connection(conn, realm, sidecar, &controller).await
 }
 
 pub(crate) async fn actor_is_member_in_connection(
@@ -258,28 +176,14 @@ pub(crate) async fn actor_is_member_in_connection(
     sidecar: &SidecarId,
     actor: &ActorId,
 ) -> PersistenceResult<bool> {
-    require_governor(conn, realm).await?;
-    let Some(controller) = controller_in_connection(conn, realm, sidecar).await? else {
+    let Some(cut) = current_cut(conn, realm, sidecar).await? else {
         return Ok(false);
     };
-    let Some(_) = controller_creation(
-        conn,
-        realm,
-        sidecar,
-        &ActorId::account(controller.clone()),
-        None,
-    )
-    .await?
-    else {
-        return Ok(false);
-    };
-    if actor.as_account_id() == Some(&controller) {
-        return Ok(true);
-    }
-    let Some(agent) = current_enrollment(conn, realm, sidecar, actor, None).await? else {
-        return Ok(false);
-    };
-    Ok(agent_binding(&agent, &controller, sidecar).is_ok())
+    Ok(actor.as_account_id() == Some(&cut.controller_account_id)
+        || cut
+            .desired_agents
+            .iter()
+            .any(|a| Some(&a.agent_account_id) == actor.as_account_id()))
 }
 
 fn tree_actors(scope: &ScopeRef, epoch: u64, state: &[u8]) -> PersistenceResult<BTreeSet<ActorId>> {
@@ -288,54 +192,6 @@ fn tree_actors(scope: &ScopeRef, epoch: u64, state: &[u8]) -> PersistenceResult<
         .and_then(|tracker| tracker.leaves())
         .map_err(invalid)
         .map(|leaves| leaves.into_iter().map(|leaf| leaf.actor_id).collect())
-}
-
-async fn resolve_basis(
-    conn: &mut AsyncPgConnection,
-    realm: &RealmId,
-    sidecar: &SidecarId,
-    controller: &AccountId,
-    basis: &MembershipBasis,
-    known: &[&CommittedEventFullView],
-) -> PersistenceResult<(
-    CommittedEventFullView,
-    BTreeMap<ActorId, CommittedEventFullView>,
-)> {
-    basis.validate_references()?;
-    let join = membership_original(
-        conn,
-        realm,
-        &basis.controller_create_event_ref,
-        known
-            .iter()
-            .copied()
-            .find(|source| source.event.event_id == basis.controller_create_event_ref),
-    )
-    .await?;
-    if join.event.kind != EventKind::SidecarCreate
-        || SidecarId::from_event_id(&join.event.event_id) != *sidecar
-        || join.event.actor_id.as_account_id() != Some(controller)
-    {
-        return Err(invalid("controller join belongs to another Actor"));
-    }
-    let mut agents = BTreeMap::new();
-    for reference in &basis.agent_join_event_refs {
-        let source = membership_original(
-            conn,
-            realm,
-            reference,
-            known
-                .iter()
-                .copied()
-                .find(|source| &source.event.event_id == reference),
-        )
-        .await?;
-        let actor = agent_binding(&source, controller, sidecar)?;
-        if agents.insert(actor, source).is_some() {
-            return Err(invalid("multiple generations of one Agent in a state"));
-        }
-    }
-    Ok((join, agents))
 }
 
 fn state_basis(
@@ -365,59 +221,38 @@ pub(crate) async fn freeze_in_connection(
     transaction: &AuthorityCommitTransaction,
     installation: &MlsStateInstallation,
 ) -> PersistenceResult<()> {
-    let ScopeRef::Sidecar {
-        realm_id,
-        sidecar_id,
-    } = &transaction.event.scope_ref
-    else {
+    freeze_original(conn, &transaction.event, &transaction.commit, installation).await
+}
+
+pub(crate) async fn freeze_original(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::StreamCommit,
+    installation: &MlsStateInstallation,
+) -> PersistenceResult<()> {
+    let ScopeRef::Sidecar { sidecar_id } = &event.scope_ref else {
         return Ok(());
     };
-    require_governor(conn, realm_id).await?;
-    let controller = controller_in_connection(conn, realm_id, sidecar_id)
+    let realm = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+    let cut = current_cut(conn, &realm, sidecar_id)
         .await?
-        .ok_or_else(|| invalid("Sidecar controller is unavailable"))?;
-    let join = controller_creation(
-        conn,
-        realm_id,
-        sidecar_id,
-        &ActorId::account(controller.clone()),
-        None,
-    )
-    .await?
-    .ok_or_else(|| invalid("personal Sidecar creation proof is unavailable"))?;
-    // The serving owner derives this set from the verified RFC tracker once.
+        .ok_or_else(|| invalid("current project joins are unavailable"))?;
     let actors = &installation.member_principals;
-    if installation.effective_scope != transaction.event.scope_ref
-        || actors.is_empty()
-        || (transaction.event.kind == EventKind::MlsGenesis
-            && actors != &BTreeSet::from([ActorId::account(controller.clone())]))
+    if installation.effective_scope != event.scope_ref
+        || (event.kind == EventKind::MlsGenesis && actors.len() != 1)
     {
         return Err(invalid(
-            "verified resulting tree differs from the Sidecar membership installation",
+            "verified tree differs from the Sidecar membership installation",
         ));
     }
-    let mut refs = Vec::new();
-    for actor in actors {
-        if actor.as_account_id() == Some(&controller) {
-            continue;
-        }
-        let agent = current_enrollment(conn, realm_id, sidecar_id, actor, None)
-            .await?
-            .ok_or_else(|| invalid("resulting Agent leaf is not currently joined"))?;
-        agent_binding(&agent, &controller, sidecar_id)?;
-        refs.push(agent.event.event_id);
-    }
-    refs.sort_by(|a, b| a.as_str().as_bytes().cmp(b.as_str().as_bytes()));
-    let basis = MembershipBasis {
-        controller_create_event_ref: join.event.event_id,
-        agent_join_event_refs: refs,
-    };
-    let row = original(conn, realm_id, &transaction.event.event_id).await?;
-    let accepted = full(realm_id, &row)?;
+    let basis = MembershipBasis::for_actors(&cut, actors)
+        .ok_or_else(|| invalid("resulting tree contains an ineligible principal"))?;
+    let row = original(conn, sidecar_id, &event.event_id).await?;
+    let accepted = full(sidecar_id, &row)?;
     if serde_json::to_value(&accepted.event).map_err(invalid)?
-        != serde_json::to_value(&transaction.event).map_err(invalid)?
+        != serde_json::to_value(&event).map_err(invalid)?
         || serde_json::to_value(&accepted.commit).map_err(invalid)?
-            != serde_json::to_value(&transaction.commit).map_err(invalid)?
+            != serde_json::to_value(&commit).map_err(invalid)?
     {
         return Err(invalid(
             "fresh transition cannot rebind an accepted original membership basis",
@@ -435,11 +270,11 @@ pub(crate) async fn freeze_in_connection(
 
 async fn attach(
     conn: &mut AsyncPgConnection,
-    commit: &arkret_wire::RealmCommitId,
+    commit: &arkret_wire::StreamCommitId,
     basis: &Value,
 ) -> PersistenceResult<()> {
     let updated = sql_query(
-        "UPDATE realm_commits SET sidecar_membership_basis=$1 \
+        "UPDATE stream_commits SET sidecar_membership_basis=$1 \
         WHERE commit_id=$2 AND sidecar_membership_basis IS NULL",
     )
     .bind::<Jsonb, _>(basis)
@@ -462,214 +297,79 @@ pub(crate) async fn current_state_is_confirmed(
     sidecar: &SidecarId,
     current: &MlsGroupCurrentRecord,
 ) -> PersistenceResult<bool> {
-    require_governor(conn, realm).await?;
-    if &current.realm_id != realm
-        || current.value.effective_scope
-            != (ScopeRef::Sidecar {
-                realm_id: realm.clone(),
-                sidecar_id: sidecar.clone(),
-            })
+    if current.value.effective_scope
+        != (ScopeRef::Sidecar {
+            sidecar_id: sidecar.clone(),
+        })
     {
-        return Err(invalid("group current belongs to another effective scope"));
+        return Err(invalid("group current belongs to another scope"));
     }
-    let Some(controller) = controller_in_connection(conn, realm, sidecar).await? else {
+    let Some(cut) = current_cut(conn, realm, sidecar).await? else {
         return Ok(false);
     };
-    let row = original(conn, realm, &current.value.current_mls_commit_event_ref).await?;
-    let source = full(realm, &row)?;
-    let basis = state_basis(&source, row.basis.as_ref(), &current.value.effective_scope)?;
+    let row = original(conn, sidecar, &current.value.current_mls_commit_event_ref).await?;
+    let source = full(sidecar, &row)?;
     if source.commit.commit_id != current.current_commit_id {
         return Err(invalid("current state has a different covering Commit"));
     }
-    if basis.agent_join_event_refs.is_empty() {
-        basis.validate_references()?;
-        let actors = tree_actors(
-            &current.value.effective_scope,
-            current.value.epoch,
-            &current.public_state,
-        )?;
-        if actors != BTreeSet::from([ActorId::account(controller.clone())]) {
-            return Err(invalid(
-                "controller-only basis differs from the actual tree",
-            ));
-        }
-        // A recorded old controller cut is not an extra current send gate.
-        return Ok(
-            controller_creation(conn, realm, sidecar, &ActorId::account(controller), None)
-                .await?
-                .is_some(),
-        );
-    }
-    let (controller_source, agents) =
-        resolve_basis(conn, realm, sidecar, &controller, &basis, &[]).await?;
+    let basis = state_basis(&source, row.basis.as_ref(), &current.value.effective_scope)?;
     let actors = tree_actors(
         &current.value.effective_scope,
         current.value.epoch,
         &current.public_state,
     )?;
-    if actors.is_empty()
-        || actors
-            .iter()
-            .filter(|actor| actor.as_account_id() != Some(&controller))
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            != agents.keys().cloned().collect()
-    {
-        return Err(invalid(
-            "current tree differs from its confirmed membership basis",
-        ));
-    }
-    let Some(join) = controller_creation(
-        conn,
-        realm,
-        sidecar,
-        &ActorId::account(controller.clone()),
-        Some(&controller_source),
-    )
-    .await?
-    else {
-        return Ok(false);
-    };
-    if join.event.event_id != basis.controller_create_event_ref {
-        return Ok(false);
-    }
-    for (actor, original) in agents {
-        let Some(agent) = current_enrollment(conn, realm, sidecar, &actor, Some(&original)).await?
-        else {
-            return Ok(false);
-        };
-        if agent.event.event_id != original.event.event_id
-            || agent_binding(&agent, &controller, sidecar).is_err()
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(MembershipBasis::for_actors(&cut, &actors).as_ref() == Some(&basis))
 }
 
-/// G's private source is not copied to ordinary replicas or inferred from D.
+/// Resolve the earliest confirmed MLS transition in this exact admission.
 pub(crate) async fn agent_floor_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     sidecar: &SidecarId,
     actor: &ActorId,
 ) -> PersistenceResult<Option<ReadableFloor>> {
-    require_governor(conn, realm).await?;
-    let Some(controller) = controller_in_connection(conn, realm, sidecar).await? else {
+    let Some(cut) = current_cut(conn, realm, sidecar).await? else {
         return Ok(None);
     };
-    if actor.as_account_id() == Some(&controller) {
-        return Ok(None);
-    }
-    let Some(controller_create) = controller_creation(
-        conn,
-        realm,
-        sidecar,
-        &ActorId::account(controller.clone()),
-        None,
-    )
-    .await?
+    let Some(agent) = cut
+        .desired_agents
+        .iter()
+        .find(|a| actor.as_account_id() == Some(&a.agent_account_id))
     else {
         return Ok(None);
     };
-    let Some(agent) = current_enrollment(conn, realm, sidecar, actor, None).await? else {
-        return Ok(None);
-    };
-    if agent_binding(&agent, &controller, sidecar).is_err() {
-        return Ok(None);
-    }
     let scope = ScopeRef::Sidecar {
-        realm_id: realm.clone(),
         sidecar_id: sidecar.clone(),
     };
     let row = sql_query(
-        "SELECT e.envelope AS event,c.commit_json AS commit,c.sidecar_membership_basis AS basis \
-        FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
-        WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.state='committed' \
-          AND e.kind IN ('ak.mls.genesis','ak.mls.commit') \
-          AND c.sidecar_membership_basis->>'controller_create_event_ref'=$3 \
-          AND c.sidecar_membership_basis->'agent_join_event_refs' @> $4 \
+        "SELECT e.envelope AS event,c.commit_json AS commit,c.sidecar_membership_basis AS basis
+        FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+        WHERE c.stream_ref=$1 AND e.state='committed'
+          AND e.kind IN ('ak.mls.genesis','ak.mls.commit')
+          AND c.sidecar_membership_basis->>'controller_join_event_ref'=$2
+          AND c.sidecar_membership_basis->'agents' @> $3
         ORDER BY c.stream_position LIMIT 1",
     )
-    .bind::<Text, _>(realm.as_str())
-    .bind::<Jsonb, _>(
-        serde_json::to_value(CommitStreamRef::Sidecar {
-            realm_id: realm.clone(),
-            sidecar_id: sidecar.clone(),
-        })
-        .map_err(invalid)?,
-    )
-    .bind::<Text, _>(controller_create.event.event_id.as_str())
-    .bind::<Jsonb, _>(serde_json::json!([agent.event.event_id]))
+    .bind::<Jsonb, _>(serde_json::json!(StreamRef::Sidecar {
+        sidecar_id: sidecar.clone()
+    }))
+    .bind::<Text, _>(cut.controller_join_event_ref.as_str())
+    .bind::<Jsonb, _>(serde_json::json!([agent]))
     .get_result::<OriginalRow>(&mut *conn)
     .await
     .optional()
     .map_err(PersistenceError::database)?;
-    if let Some(row) = row {
-        let source = full(realm, &row)?;
-        let basis = state_basis(&source, row.basis.as_ref(), &scope)?;
-        let (_, agents) = resolve_basis(
-            conn,
-            realm,
-            sidecar,
-            &controller,
-            &basis,
-            &[&controller_create, &agent],
-        )
-        .await?;
-        if basis.controller_create_event_ref == controller_create.event.event_id
-            && agents.get(actor).map(|source| &source.event.event_id) == Some(&agent.event.event_id)
-        {
-            return Ok(Some(ReadableFloor {
-                oldest_position: source.commit.stream_position,
-                floor_commit_id: source.commit.commit_id,
-                floor_reason: if source.commit.stream_position == 0 {
-                    ReadableFloorReason::StreamStart
-                } else {
-                    ReadableFloorReason::HistoryAccessPolicy
-                },
-            }));
-        }
+    let Some(row) = row else { return Ok(None) };
+    let source = full(sidecar, &row)?;
+    let basis = state_basis(&source, row.basis.as_ref(), &scope)?;
+    if basis.controller_join_event_ref != cut.controller_join_event_ref
+        || !basis.agents.contains(agent)
+    {
+        return Ok(None);
     }
-    Ok(None)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn event(byte: u8) -> EventId {
-        EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [byte; 32])
-    }
-
-    #[test]
-    fn membership_basis_has_no_agent_count_veto_and_rejects_ambiguous_references() {
-        let mut basis = MembershipBasis {
-            controller_create_event_ref: event(0),
-            agent_join_event_refs: (1..=65).map(event).collect(),
-        };
-        basis
-            .agent_join_event_refs
-            .sort_by(|a, b| a.as_str().as_bytes().cmp(b.as_str().as_bytes()));
-        assert!(basis.validate_references().is_ok());
-        basis
-            .agent_join_event_refs
-            .push(basis.agent_join_event_refs[0].clone());
-        assert!(basis.validate_references().is_err());
-        basis.agent_join_event_refs = vec![event(0)];
-        assert!(basis.validate_references().is_err());
-    }
-
-    #[test]
-    fn membership_basis_is_closed_and_does_not_admit_an_old_head() {
-        let basis = MembershipBasis {
-            controller_create_event_ref: event(0),
-            agent_join_event_refs: vec![],
-        };
-        let mut value = serde_json::to_value(&basis).unwrap();
-        value["authority_stream_head"] = serde_json::json!([]);
-        assert!(serde_json::from_value::<MembershipBasis>(value).is_err());
-        let value = serde_json::json!({"controller_create_event_ref": event(0), "agent_join_event_refs": null});
-        assert!(serde_json::from_value::<MembershipBasis>(value).is_err());
-    }
+    Ok(Some(ReadableFloor {
+        oldest_position: source.commit.stream_position,
+        floor_commit_id: source.commit.commit_id,
+        floor_reason: ReadableFloorReason::HistoryAccessPolicy,
+    }))
 }

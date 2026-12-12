@@ -90,7 +90,10 @@ fn signed_account_data_event(
         [9; 24],
     )
     .expect("encrypted account data value");
-    let realm_id = fixture.unit.transactions[0].event.realm_id.clone();
+    let realm_id = fixture.unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let event = arkret_wire::test_support::raw_event_at(
         EventKind::AccountDataSet.as_str(),
         ScopeRef::Realm { realm_id },
@@ -122,7 +125,10 @@ fn signed_account_data_tombstone(
     let event = arkret_wire::test_support::raw_event_at(
         EventKind::AccountDataSet.as_str(),
         ScopeRef::Realm {
-            realm_id: fixture.unit.transactions[0].event.realm_id.clone(),
+            realm_id: fixture.unit.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
         },
         fixture.history.account.principal_id.clone(),
         state.service_core_id(),
@@ -632,7 +638,7 @@ impl GrantSession {
     }
 }
 
-/// The PCR genesis is admitted as a two-Event/two-RealmCommit authority unit;
+/// The PCR genesis is admitted as a two-Event/two-StreamCommit authority unit;
 /// only its authorized founding device signs these actor-private Events.
 /// The resource handlers must preserve the exact retry, revision CAS and
 /// tombstone visibility rules over that accepted producer history.
@@ -948,7 +954,7 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
             .map(|fact| fact.digest().unwrap());
         transaction.commit.previous_commit_ref = previous;
         transaction.commit.commit_id =
-            arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+            arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
                 arkret_canonical::canonical_json_bytes(
                     &arkret_canonical::canonical::unsigned_value(
                         &transaction.commit,
@@ -961,7 +967,7 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
         transaction.commit.signature = arkret_signatures::detached_object::sign_detached_object(
             &arkret_canonical::canonical::unsigned_value(&transaction.commit, &["signature"])
                 .unwrap(),
-            arkret_wire::DetachedSignatureContext::RealmCommit,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
             arkret_wire::DidUrl::new(format!("{}#notary-key", session.state.service_did()))
                 .unwrap(),
             transaction.commit.committed_at,
@@ -985,7 +991,7 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
         .await
         .unwrap();
     let initial = unit.transactions.last().unwrap();
-    let realm_id = initial.event.realm_id.clone();
+    let realm_id = initial.event.require_realm_id().expect("Realm fixture");
     let event = arkret_wire::test_support::raw_event_at(
         EventKind::ReadCursorAdvance.as_str(),
         ScopeRef::Realm {
@@ -1049,7 +1055,7 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
         .await;
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(list["markers"], json!([first["marker"]]));
-    let stream = arkret_wire::CommitStreamRef::Realm { realm_id };
+    let stream = arkret_wire::StreamRef::Realm { realm_id };
     assert_eq!(
         persistence
             .authority_commits()

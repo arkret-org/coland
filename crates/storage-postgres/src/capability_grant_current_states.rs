@@ -7,8 +7,8 @@ use arkret_models_collaboration::governance::grant_constraint::{
     GrantConstraintEffect, GrantConstraintKind, IssuerAuthorityRef,
 };
 use arkret_wire::{
-    ActorId, CommitStreamRef, CommittedEventRef, CurrentRevision, EventId, GrantId, RealmCommitId,
-    RealmId,
+    ActorId, CommittedEventRef, CurrentRevision, EventId, GrantId, RealmId, StreamCommitId,
+    StreamRef,
 };
 use coland_storage::ActorRealmAuthorization;
 
@@ -191,8 +191,11 @@ fn safe_i64(value: u64, what: &str) -> PersistenceResult<i64> {
 pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let current = match event.kind {
         arkret_wire::EventKind::RealmCreate => {
             if event
@@ -204,14 +207,14 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
             {
                 owner_transfer::require_creator(conn, event, commit).await?;
             }
-            if locked_authority_root(conn, &event.realm_id)
+            if locked_authority_root(conn, &event_realm_id)
                 .await?
                 .is_some()
             {
                 return Err(conflict("realm_authority_root_conflict"));
             }
             RealmAuthorityRootCurrent {
-                realm_id: event.realm_id.clone(),
+                realm_id: event_realm_id.clone(),
                 controller_actor_id: event.actor_id.clone(),
                 controller_epoch: 0,
                 authority_generation: 0,
@@ -227,12 +230,12 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
             .map_err(|error| {
                 schema_violation(format!("Realm owner transfer payload is invalid: {error}"))
             })?;
-            if payload.realm_id != event.realm_id {
+            if payload.realm_id != event_realm_id {
                 return Err(schema_violation(
                     "Realm owner transfer targets another Realm",
                 ));
             }
-            let mut current = locked_authority_root(conn, &event.realm_id)
+            let mut current = locked_authority_root(conn, &event_realm_id)
                 .await?
                 .ok_or_else(|| conflict("realm_authority_root_missing"))?;
             let digest = arkret_canonical::canonical_sha256(&current.value())
@@ -254,12 +257,12 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
             .map_err(|error| {
                 schema_violation(format!("Realm authority reset payload is invalid: {error}"))
             })?;
-            if payload.realm_id != event.realm_id {
+            if payload.realm_id != event_realm_id {
                 return Err(schema_violation(
                     "Realm authority reset targets another Realm",
                 ));
             }
-            let mut current = locked_authority_root(conn, &event.realm_id)
+            let mut current = locked_authority_root(conn, &event_realm_id)
                 .await?
                 .ok_or_else(|| conflict("realm_authority_root_missing"))?;
             let digest = arkret_canonical::canonical_sha256(&current.value())
@@ -311,7 +314,7 @@ pub(crate) fn decode_row(
     let status = CapabilityGrantCurrentStatus::from_str(&row.status)?;
     let stream_position = u64::try_from(row.current_stream_position)
         .map_err(|_| corrupt("stored Capability Grant stream position is negative"))?;
-    let commit_id = RealmCommitId::from_str(&row.current_commit_id).map_err(|error| {
+    let commit_id = StreamCommitId::from_str(&row.current_commit_id).map_err(|error| {
         corrupt(format!(
             "stored Capability Grant Commit id is invalid: {error}"
         ))
@@ -322,7 +325,7 @@ pub(crate) fn decode_row(
         ))
     })?;
     let stream_ref =
-        serde_json::from_value::<CommitStreamRef>(row.current_stream_ref).map_err(|error| {
+        serde_json::from_value::<StreamRef>(row.current_stream_ref).map_err(|error| {
             corrupt(format!(
                 "stored Capability Grant stream ref is invalid: {error}"
             ))
@@ -495,7 +498,7 @@ enum CapabilityGrantCurrentMutation {
     },
     Close {
         grant_id: GrantId,
-        expected_commit_id: RealmCommitId,
+        expected_commit_id: StreamCommitId,
         status: CapabilityGrantCurrentStatus,
     },
 }
@@ -503,6 +506,9 @@ enum CapabilityGrantCurrentMutation {
 fn mutation_for_event(
     event: &arkret_wire::Event,
 ) -> PersistenceResult<Option<CapabilityGrantCurrentMutation>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let invalid = |what: &str, error: serde_json::Error| {
         schema_violation(format!(
             "{what} payload violates its typed SDK contract: {error}"
@@ -521,7 +527,7 @@ fn mutation_for_event(
                     .grant
                     .realm_id
                     .as_ref()
-                    .is_some_and(|realm_id| realm_id != &event.realm_id)
+                    .is_some_and(|realm_id| realm_id != &event_realm_id)
             {
                 return Err(schema_violation(
                     "Capability Grant authoring body does not match its Event envelope",
@@ -601,6 +607,9 @@ async fn require_profile_registration_binding(
     body: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
     rule: &arkret_wire::NonEventGrantAuthorityRule,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let exceeds = || conflict("grant_exceeds_issuer_authority");
     if rule.required_registration_event_kind != arkret_wire::event_kind_str::APPLET_REGISTRATION
         || rule.subject_binding != "registration.service_id"
@@ -640,7 +649,7 @@ async fn require_profile_registration_binding(
         && (binding.ghost_external_namespace.is_none()
             || body.resources.as_slice()
                 != [arkret_wire::WireResourceSelector::realm(
-                    event.realm_id.clone(),
+                    event_realm_id.clone(),
                 )])
     {
         return Err(exceeds());
@@ -651,7 +660,7 @@ async fn require_profile_registration_binding(
     let registration = sql_query(
         "SELECT value FROM applet_registration_current_states          WHERE realm_id=$1 AND applet_id=$2 AND service_id=$3 FOR SHARE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(applet_id.as_str())
     .bind::<Text, _>(match binding.executed_by.as_ref() { Some(ActorId::Service { service_id }) => service_id.as_str(), _ => return Err(exceeds()) })
     .get_result::<RegistrationCurrentRow>(&mut *conn)
@@ -680,7 +689,7 @@ async fn require_profile_registration_binding(
         || body.resources.is_empty()
         || body.resources.iter().any(|resource| {
             resource.kind == arkret_wire::ResourceSelectorKind::All
-                || resource.realm_id.as_ref() != Some(&event.realm_id)
+                || resource.realm_id.as_ref() != Some(&event_realm_id)
         })
     {
         return Err(exceeds());
@@ -746,7 +755,7 @@ pub(crate) fn validate_managed_sources(
 fn materialize_capability_grant<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    commit: &'a arkret_wire::RealmCommit,
+    commit: &'a arkret_wire::StreamCommit,
     grant_id: GrantId,
     body: arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
 ) -> std::pin::Pin<
@@ -879,7 +888,10 @@ pub(crate) async fn home_verified_grant_controller<'a>(
         || event.kind != arkret_wire::EventKind::CapabilityGrant
         || event.actor_id != body.issuer_id
         || event.actor_id.as_account_id() != Some(controller_account_id)
-        || realm_id != &event.realm_id
+        || realm_id
+            != &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || controller_account_id == agent
         || controller_account_id.station_id != agent.station_id
     {
@@ -887,7 +899,7 @@ pub(crate) async fn home_verified_grant_controller<'a>(
     }
     let verified = sql_query(
         "SELECT EXISTS(SELECT 1 FROM forwarded_producer_device_evidence d
-        JOIN realm_commits c ON c.commit_id=d.commit_id
+        JOIN stream_commits c ON c.commit_id=d.commit_id
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
         JOIN realm_authorities g ON g.realm_id=c.realm_id
         WHERE c.realm_id=$1 AND e.id=$2 AND d.principal_id=$3 AND d.station_id=$4
@@ -919,17 +931,20 @@ pub(crate) async fn home_verified_grant_controller<'a>(
 async fn require_agent_current_key_ceiling_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     body: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
     evidence: Option<&coland_storage::VerifiedAgentScopeEvidence>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let CapabilitySubject::Actor(subject) = &body.subject else {
         return Ok(());
     };
     let Some(account) = subject.as_account_id() else {
         return Ok(());
     };
-    if !crate::realm_authorization_cut::is_owned_agent_in_connection(conn, &event.realm_id, account)
+    if !crate::realm_authorization_cut::is_owned_agent_in_connection(conn, &event_realm_id, account)
         .await?
     {
         return Ok(());
@@ -945,7 +960,7 @@ async fn require_agent_current_key_ceiling_in_connection(
     let Some(evidence) = evidence else {
         let current = crate::realm_authorization_cut::owned_source_in_connection(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             subject,
             commit.committed_at,
             true,
@@ -980,7 +995,7 @@ async fn require_agent_current_key_ceiling_in_connection(
     }
     let current = crate::realm_authorization_cut::owned_source_in_connection(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         subject,
         commit.committed_at,
         true,
@@ -1062,7 +1077,11 @@ async fn require_direct_agent_grant_scope(
             .await?
             .ok_or_else(invalid)?;
     if accepted_auth.event.kind != arkret_wire::EventKind::AgentKeyAuthorize
-        || accepted_auth.event.realm_id != pcr_realm_id
+        || accepted_auth
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != pcr_realm_id
         || accepted_auth.event.actor_id.as_account_id() != Some(account)
         || accepted_auth
             .event
@@ -1113,7 +1132,12 @@ async fn require_disclosed_grant_scope(
         )
         .map_err(|error| schema_violation(error.to_string()))?;
     let endpoint = coland_storage::AgentEndpointGuard {
-        pcr_realm_id: binding.pcr_genesis_ref.stream_ref.realm_id().clone(),
+        pcr_realm_id: binding
+            .pcr_genesis_ref
+            .stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .clone(),
         agent_id: account.principal_id.clone(),
         authorization_ref: evidence.accepted_authorization_ref().clone(),
         verification_method: authorization.verification_method,
@@ -1175,7 +1199,10 @@ pub(crate) async fn require_home_owned_grant(
         || event.executed_by.is_some()
         || event.applet_id.is_some()
         || event.actor_id != body.issuer_id
-        || realm_id != &event.realm_id
+        || realm_id
+            != &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || agent == controller_account_id
         || agent.station_id != controller_account_id.station_id
     {
@@ -1215,7 +1242,7 @@ async fn load_grant_creation_commits(
     conn: &mut AsyncPgConnection,
     rows: &BTreeMap<GrantId, CapabilityGrant>,
     references: &[IssuerAuthorityRef],
-) -> PersistenceResult<BTreeMap<GrantId, arkret_wire::RealmCommit>> {
+) -> PersistenceResult<BTreeMap<GrantId, arkret_wire::StreamCommit>> {
     let mut pending = references
         .iter()
         .filter_map(|source| match source {
@@ -1247,8 +1274,11 @@ async fn load_grant_creation_commits(
             .as_capability_grant()
             .map_err(|error| corrupt(format!("grant creation payload is invalid: {error}")))?
             .grant;
-        let stream = CommitStreamRef::Realm {
-            realm_id: original.event.realm_id.clone(),
+        let stream = StreamRef::Realm {
+            realm_id: original
+                .event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
         };
         let suite = original
             .event
@@ -1267,14 +1297,19 @@ async fn load_grant_creation_commits(
         if original.event.kind != arkret_wire::EventKind::CapabilityGrant
             || original.event.actor_id != body.issuer_id
             || original.commit.stream_ref != stream
-            || CommitStreamRef::from_scope(
-                &original.event.scope_ref,
-                Some(original.event.realm_id.clone()),
-            )
-            .map_err(PersistenceError::database)?
+            || original
+                .event
+                .stream_ref()
+                .map_err(PersistenceError::database)?
                 != stream
             || GrantId::from_event_id(&original.event.event_id) != id
-            || current.realm_id.as_ref() != Some(&original.event.realm_id)
+            || current.realm_id.as_ref()
+                != Some(
+                    &original
+                        .event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
+                )
             || body.schema != current.schema
             || body
                 .realm_id
@@ -1342,14 +1377,17 @@ async fn max_authority_lifetime_in_connection(
 async fn materialize_capability_grant_inner(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     grant_id: GrantId,
     body: arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
 ) -> PersistenceResult<CapabilityGrant> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let mut body = body;
     // The optional authoring scope is inherited from the verified envelope;
     // this changes no signed source bytes and creates no inferred deadline.
-    body.realm_id.get_or_insert_with(|| event.realm_id.clone());
+    body.realm_id.get_or_insert_with(|| event_realm_id.clone());
     if body.issuer_authority_refs.is_empty() {
         return Err(schema_violation(
             "Capability Grant authority refs are empty",
@@ -1406,7 +1444,7 @@ async fn materialize_capability_grant_inner(
         let subject_cut = crate::boxed_future(|| {
             crate::realm_authorization_cut::RealmAuthorizationCut::read(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 subject,
             )
         })
@@ -1430,7 +1468,7 @@ async fn materialize_capability_grant_inner(
             crate::boxed_future(|| {
                 crate::agent_management_admission::require_authorization_in_connection(
                     conn,
-                    &event.realm_id,
+                    &event_realm_id,
                     controller,
                     subject,
                     &body.actions,
@@ -1453,7 +1491,7 @@ async fn materialize_capability_grant_inner(
             session_budget: None,
             accepting_commit: commit,
             current_root: &owned_root,
-            max_lifetime_ms: max_authority_lifetime_in_connection(conn, &event.realm_id).await?,
+            max_lifetime_ms: max_authority_lifetime_in_connection(conn, &event_realm_id).await?,
             shorter_lifetime: None,
             managed_role: None,
         };
@@ -1465,7 +1503,7 @@ async fn materialize_capability_grant_inner(
         )
         .map_err(authority_error)?;
         return Ok(materialized_grant(
-            &event.realm_id,
+            &event_realm_id,
             grant_id,
             body,
             derived.authority_depth,
@@ -1481,7 +1519,7 @@ async fn materialize_capability_grant_inner(
          current_stream_position,value FROM capability_grant_current_states \
          WHERE realm_id=$1 ORDER BY grant_id ASC FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .load::<CapabilityGrantCurrentStateReadRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
@@ -1496,7 +1534,7 @@ async fn materialize_capability_grant_inner(
         }
     }
 
-    let root = locked_authority_root(conn, &event.realm_id)
+    let root = locked_authority_root(conn, &event_realm_id)
         .await?
         .ok_or_else(|| conflict("realm_authority_root_missing"))?;
 
@@ -1526,7 +1564,7 @@ async fn materialize_capability_grant_inner(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let max_lifetime_ms = max_authority_lifetime_in_connection(conn, &event.realm_id).await?;
+    let max_lifetime_ms = max_authority_lifetime_in_connection(conn, &event_realm_id).await?;
     // No narrower pair policy is registered by this implementation. Native
     // temporal parent bounds remain exact per action/resource in the SDK;
     // unsupported critical temporal semantics are refused, never ignored.
@@ -1554,7 +1592,7 @@ async fn materialize_capability_grant_inner(
     }
 
     Ok(materialized_grant(
-        &event.realm_id,
+        &event_realm_id,
         grant_id,
         body,
         derived.authority_depth,
@@ -1563,11 +1601,11 @@ async fn materialize_capability_grant_inner(
 }
 
 /// Materialize one of the four registered `capability_grant` writers inside
-/// the same PostgreSQL transaction as its Event and RealmCommit.
+/// the same PostgreSQL transaction as its Event and StreamCommit.
 pub(crate) fn commit_capability_grant_current_state_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    commit: &'a arkret_wire::RealmCommit,
+    commit: &'a arkret_wire::StreamCommit,
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
     Box::pin(commit_capability_grant_current_state_inner(
@@ -1583,7 +1621,7 @@ pub(crate) fn commit_capability_grant_current_state_in_connection<'a>(
 pub(crate) fn commit_qualified_capability_grant_current_state_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    commit: &'a arkret_wire::RealmCommit,
+    commit: &'a arkret_wire::StreamCommit,
     evidence: Option<&'a coland_storage::VerifiedAgentScopeEvidence>,
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
@@ -1605,7 +1643,7 @@ enum AppletGrantInstallation<'a> {
 pub(crate) fn commit_installation_grant_current_state_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    commit: &'a arkret_wire::RealmCommit,
+    commit: &'a arkret_wire::StreamCommit,
     installation_id: &'a str,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
     Box::pin(commit_capability_grant_current_state_inner(
@@ -1621,34 +1659,44 @@ pub(crate) fn commit_installation_grant_current_state_in_connection<'a>(
 async fn commit_capability_grant_current_state_inner(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     evidence: Option<&coland_storage::VerifiedAgentScopeEvidence>,
     prepared: Option<&coland_storage::EventApprovalCommit>,
     installation: AppletGrantInstallation<'_>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let Some(mutation) = mutation_for_event(event)? else {
         return Ok(());
     };
     if commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
-        || CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
-            .map_err(PersistenceError::database)?
-            != commit.stream_ref
+        || event.stream_ref().map_err(PersistenceError::database)? != commit.stream_ref
     {
         return Err(schema_violation(
             "Capability Grant input differs from its accepting Realm Commit",
         ));
     }
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let grant_id = match &mutation {
         CapabilityGrantCurrentMutation::Create { grant_id, .. }
         | CapabilityGrantCurrentMutation::Close { grant_id, .. } => grant_id.clone(),
     };
-    let lock_key = format!("capability-grant:{}:{}", event.realm_id, grant_id);
+    let lock_key = format!(
+        "capability-grant:{}:{}",
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        grant_id
+    );
     // `pg_advisory_xact_lock` waits until it holds the lock (or the statement
     // fails), and returns `void`, so there is no "not acquired" result to test.
     sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
@@ -1662,7 +1710,7 @@ async fn commit_capability_grant_current_state_inner(
          current_stream_position,value FROM capability_grant_current_states \
          WHERE realm_id=$1 AND grant_id=$2 FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(grant_id.as_str())
     .get_result::<CapabilityGrantCurrentStateReadRow>(&mut *conn)
     .await
@@ -1698,7 +1746,7 @@ async fn commit_capability_grant_current_state_inner(
                 Some(target),
             ) if target.value.issuer_id == event.actor_id => {
                 let grants =
-                    crate::managed_message_actor::load_current_grants(conn, &event.realm_id, false)
+                    crate::managed_message_actor::load_current_grants(conn, &event_realm_id, false)
                         .await?;
                 crate::applet_current_states::finite_source_for_event(conn, event, &grants)
                     .await?
@@ -1712,7 +1760,7 @@ async fn commit_capability_grant_current_state_inner(
     let cut = if event.kind == arkret_wire::EventKind::CapabilityRelinquish || managed_management {
         crate::realm_authorization_cut::RealmAuthorizationCut::read(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             &event.actor_id,
         )
         .await?
@@ -1782,7 +1830,7 @@ async fn commit_capability_grant_current_state_inner(
             }
             let mut value = current.value.clone();
             if value.id != grant_id
-                || value.realm_id.as_ref() != Some(&event.realm_id)
+                || value.realm_id.as_ref() != Some(&event_realm_id)
                 || value.status != CapabilityGrantStatus::Active
             {
                 return Err(corrupt(
@@ -1822,7 +1870,7 @@ async fn commit_capability_grant_current_state_inner(
             AppletGrantInstallation::Current => {
                 let source = crate::applet_current_states::retain_service_grant_source(
                     conn,
-                    &event.realm_id,
+                    &event_realm_id,
                     &value,
                 )
                 .await?;
@@ -1838,7 +1886,7 @@ async fn commit_capability_grant_current_state_inner(
             AppletGrantInstallation::Installing(id) => {
                 crate::applet_current_states::retain_installation_grant_source(
                     conn,
-                    &event.realm_id,
+                    &event_realm_id,
                     &value,
                     id,
                 )
@@ -1859,7 +1907,7 @@ async fn commit_capability_grant_current_state_inner(
            current_stream_position=EXCLUDED.current_stream_position, \
            value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(grant_id.as_str())
     .bind::<Text, _>(status.as_str())
     .bind::<Text, _>(event.event_id.as_str())
@@ -2046,7 +2094,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
             arkret_canonical::DigestSuite::Sha256,
             arkret_canonical::sha256_bytes(format!("fixture-root:{realm_id}").as_bytes()),
         );
-        let commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        let commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             format!("fixture-root-commit:{realm_id}").as_bytes(),
         ));
         let controller = serde_json::to_value(controller).map_err(PersistenceError::database)?;
@@ -2088,7 +2136,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
             arkret_canonical::sha256_bytes(uuid::Uuid::new_v4().as_bytes()),
         );
         let grant_id = GrantId::from_event_id(&event_id);
-        let commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        let commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             event_id.as_str().as_bytes(),
         ));
         let root_ref = IssuerAuthorityRef::RealmRoot {
@@ -2120,7 +2168,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
             revoked_at: None,
         };
         let value = serde_json::to_value(&value).map_err(PersistenceError::database)?;
-        let stream_ref = serde_json::to_value(CommitStreamRef::Realm {
+        let stream_ref = serde_json::to_value(StreamRef::Realm {
             realm_id: grant.realm_id.clone(),
         })
         .map_err(PersistenceError::database)?;
@@ -2174,7 +2222,7 @@ mod tests {
 
     const REALM_ID: &str = "ak:realm:AUGIFvQctz4TjQTmvvO4Wdy-xdc5XP2ZnJ5Qpbh4s8Ru";
     const GRANT_ID: &str = "ak:grant:AcFfzgdHkT6eFkto1gjLaKniVuMXx9sD0GKQwk8BXykz";
-    const COMMIT_ID: &str = "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4";
+    const COMMIT_ID: &str = "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4";
 
     fn selector(value: serde_json::Value) -> WireResourceSelector {
         serde_json::from_value(value).expect("valid selector")

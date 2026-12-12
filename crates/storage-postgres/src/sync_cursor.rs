@@ -563,7 +563,10 @@ async fn lock_cursor_owner(
     )
     .await?
     .ok_or_else(denied)?;
-    let realm = &accepted.event.realm_id;
+    let realm = &accepted
+        .event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if !matches!(crate::pcr_private_authority::accepted_governance(conn, realm).await?,
         arkret_wire::GenesisGovernance::Agent(owner) if &owner == account)
     {

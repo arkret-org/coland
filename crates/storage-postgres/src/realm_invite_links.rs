@@ -6,7 +6,7 @@ use arkret_models_collaboration::governance::realm_invite_link::{
     RealmInviteLinkUseRecord,
 };
 use arkret_wire::{
-    AccountId, Event, EventKind, RealmCommit, RealmId, RealmInviteLinkId, RequestId,
+    AccountId, Event, EventKind, RealmId, RealmInviteLinkId, RequestId, StreamCommit,
 };
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
@@ -69,7 +69,7 @@ async fn current(
     family: &str,
 ) -> PersistenceResult<Value> {
     diesel::sql_query("SELECT l.value FROM realm_invite_link_current_states l \
-        JOIN realm_commits c ON c.commit_id=l.current_commit_id AND c.realm_id=l.realm_id \
+        JOIN stream_commits c ON c.commit_id=l.current_commit_id AND c.realm_id=l.realm_id \
           AND c.stream_position=l.current_stream_position \
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
         WHERE l.realm_id=$1 AND l.realm_invite_link_id=$2 AND l.state_kind=$3 AND l.subject_account_id='' FOR UPDATE OF l")
@@ -80,7 +80,7 @@ async fn current(
 
 async fn put(
     conn: &mut AsyncPgConnection,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     family: &str,
     link: &RealmInviteLinkId,
     account: &str,
@@ -96,7 +96,12 @@ async fn put(
          VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING"
     };
     let changed = diesel::sql_query(sql)
-        .bind::<Text, _>(commit.realm_id.as_str())
+        .bind::<Text, _>(
+            commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .bind::<Text, _>(family)
         .bind::<Text, _>(link.as_str())
         .bind::<Text, _>(account)
@@ -124,7 +129,7 @@ async fn definition(
     let token = crate::ids::parse_event_id(link.event_id().as_str())
         .ok_or_else(|| corrupt("invalid derived ID"))?;
     let source=diesel::sql_query("SELECT e.envelope AS value FROM canonical_events e \
-        JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
+        JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
         WHERE e.id=$1 AND e.realm_id=$2 AND e.kind='ak.realm_invite_link.create' AND e.state='committed'")
         .bind::<diesel::sql_types::Binary,_>(token.to_vec()).bind::<Text,_>(realm.as_str())
         .get_result::<ValueRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
@@ -217,15 +222,18 @@ pub(crate) async fn check_accept(
     String,
     chrono::DateTime<chrono::Utc>,
 )> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let p: RealmInviteLinkAcceptPayload = payload(event)?;
     if event.actor_id.as_account_id() != Some(&p.subject_account_id) {
         return Err(unavailable());
     }
-    let (definition, deadline) = usable(conn, &event.realm_id, &p.realm_invite_link_id, at).await?;
+    let (definition, deadline) = usable(conn, &event_realm_id, &p.realm_invite_link_id, at).await?;
     arkret_signatures::realm_invite_link::verify_realm_invite_link_proof(
         &definition.public_key,
         &p.link_proof,
-        &event.realm_id,
+        &event_realm_id,
         &p.realm_invite_link_id,
         &p.subject_account_id,
         &p.request_id,
@@ -239,7 +247,7 @@ pub(crate) async fn check_accept(
     .map_err(invalid)?;
 
     let used = diesel::sql_query("SELECT count(*) AS count FROM realm_invite_link_current_states WHERE realm_id=$1 AND realm_invite_link_id=$2 AND state_kind='realm_invite_link_use' AND subject_account_id=$3")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(p.realm_invite_link_id.as_str()).bind::<Text,_>(&subject)
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(p.realm_invite_link_id.as_str()).bind::<Text,_>(&subject)
         .get_result::<CountRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     if used.count != 0 {
         return Err(unavailable());
@@ -251,9 +259,12 @@ pub(crate) async fn check_accept(
 pub(crate) async fn commit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     approvals: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if !matches!(
         event.kind,
         EventKind::RealmInviteLinkCreate
@@ -266,21 +277,21 @@ pub(crate) async fn commit_in_connection(
     if event.actor_id.as_account_id().is_none()
         || event.executed_by.is_some()
         || event.applet_id.is_some()
-        || !matches!(&event.scope_ref,arkret_wire::ScopeRef::Realm{realm_id} if realm_id==&event.realm_id)
+        || !matches!(&event.scope_ref,arkret_wire::ScopeRef::Realm{realm_id} if realm_id==&event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)
         || commit.event_ref != event.event_id
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(unavailable());
     }
-    lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    lock_realm_authorization_cut(conn, &event_realm_id).await?;
     match event.kind {
         EventKind::RealmInviteLinkCreate => {
             crate::member_state_admission::require_ordinary_member(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &event.actor_id,
             )
             .await?;
@@ -297,7 +308,7 @@ pub(crate) async fn commit_in_connection(
             let policy = diesel::sql_query(
                 "SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1 FOR SHARE",
             )
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .get_result::<ValueRow>(&mut *conn)
             .await
             .optional()
@@ -345,10 +356,10 @@ pub(crate) async fn commit_in_connection(
             )
             .await?;
             let p: RealmInviteLinkRevokePayload = payload(event)?;
-            definition(conn, &event.realm_id, &p.realm_invite_link_id).await?;
+            definition(conn, &event_realm_id, &p.realm_invite_link_id).await?;
             if current(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &p.realm_invite_link_id,
                 "realm_invite_link_lifecycle",
             )

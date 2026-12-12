@@ -480,7 +480,7 @@ fn accepted_capture_results_do_not_reopen_permission_or_overwrite_pending_on_sto
         TEST_REALM,
         serde_json::json!({"call_id":call_id,
         "recording_transition":{"recording_id":"segment","from":"stopped","to":"failed",
-        "expected_commit_id":stop.event_id.as_str().replace("ak:event:","ak:realm_commit:"),
+        "expected_commit_id":stop.event_id.as_str().replace("ak:event:","ak:stream_commit:"),
         "capture_metadata":{"recording_start_event_id":start.event_id,
                 "recording_stop_event_id":stop.event_id,"failure_reason_code":"storage_failed"}}}),
     );

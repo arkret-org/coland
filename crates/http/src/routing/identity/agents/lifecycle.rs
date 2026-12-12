@@ -9,8 +9,6 @@ struct PreparedAgentProvision {
     controller_authority: arkret_wire::AccountId,
     slug: String,
     requested_scope: AgentKeyScope,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pairing_ttl_ms: Option<u64>,
 }
 
 fn agent_provision_phase_key(
@@ -222,7 +220,6 @@ pub(super) async fn provision_agent(
                 controller_station_id,
                 slug,
                 requested_scope,
-                pairing_ttl_ms,
             },
         ) => {
             let key = agent_provision_phase_key("prepare", &operation_id, &idempotency_key);
@@ -352,7 +349,6 @@ pub(super) async fn provision_agent(
                 controller_authority,
                 slug,
                 requested_scope,
-                pairing_ttl_ms,
             };
             let preparation = coland_services::jobs::IdempotencyState {
                 authenticated_actor: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
@@ -399,7 +395,6 @@ pub(super) async fn provision_agent(
                 slug,
                 requested_scope,
                 provision_event,
-                pairing_ttl_ms,
             },
         ) => {
             let prepare_key = agent_provision_phase_key("prepare", &operation_id, &idempotency_key);
@@ -439,7 +434,6 @@ pub(super) async fn provision_agent(
                     controller_station_id: prepared.controller_authority.station_id.clone(),
                     slug: slug.clone(),
                     requested_scope: requested_scope.clone(),
-                    pairing_ttl_ms,
                 },
             );
             if allocation.request_hash != agent_provision_request_hash(&expected_prepare)?
@@ -448,7 +442,6 @@ pub(super) async fn provision_agent(
                 || allocated_handle != allocation_handle
                 || prepared.slug != slug
                 || prepared.requested_scope != requested_scope
-                || prepared.pairing_ttl_ms != pairing_ttl_ms
             {
                 return Err(allocation_mismatch());
             }
@@ -485,7 +478,11 @@ pub(super) async fn provision_agent(
             let controller_core_id = &prepared.controller_authority.principal_id;
             if provision_event.event.actor_id
                 != arkret_wire::ActorId::account(prepared.controller_authority.clone())
-                || provision_event.event.realm_id != controller_realm_id
+                || provision_event
+                    .event
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                    != controller_realm_id
                 || provision_payload.agent_id != agent_id
                 || &provision_payload.controller_principal_id != controller_core_id
                 || provision_payload.principal_control_realm_id != principal_control_realm_id
@@ -708,11 +705,7 @@ pub(super) async fn provision_agent(
             ))
             .expect("generated pairing request id must be valid");
             let pairing_code = generate_pairing_code();
-            let effective_pairing_ttl_ms = pairing_ttl_ms
-                .unwrap_or(15 * 60 * 1000)
-                .min(12 * 60 * 60 * 1000);
-            let expires_at =
-                now_utc + chrono::Duration::milliseconds(effective_pairing_ttl_ms as i64);
+            let expires_at = now_utc + chrono::Duration::minutes(15);
             principal.controller_account_pk = Some(controller_account.account_pk);
             principal.recipient_id = Some(state.service_id().clone());
             principal.provision_event_refs = Some(json!({
@@ -881,8 +874,7 @@ pub(super) async fn list_agents(
         let (keys, _, lifecycle) =
             accepted_agent_key_authorization_snapshot(state, &record).await?;
         record.state = projected_agent_lifecycle(record.state, lifecycle)?;
-        let runtime_state =
-            agent_runtime_state_from_record(&record, !keys.is_empty(), chrono::Utc::now());
+        let runtime_state = AgentRuntimeState::derive(!keys.is_empty());
         agents.push(accepted_agent_projection(state, &record, runtime_state).await?);
     }
     let next_cursor = match next_position {

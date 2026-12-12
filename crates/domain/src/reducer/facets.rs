@@ -1,7 +1,7 @@
 //! Domain coordinates for the Station's local product projection.
 //!
 //! An accepted Event reaches the reducer already ordered by the current
-//! governance Station's `RealmCommit`, and each Realm and Sidecar
+//! governance Station's `StreamCommit`, and each Realm and Sidecar
 //! stream is linear. A facet therefore holds exactly one settled value: there
 //! is no merge function, no conflict value, and no revision lattice to
 //! resolve. These coordinates address the Station's own projection cache and
@@ -42,7 +42,6 @@ pub mod facet {
     pub const REALM_ARCHIVE: &str = "realm.archive";
     pub const REALM_AUTHORITY_ROOT: &str = "realm.authority_root";
     pub const REALM_CREATE: &str = "realm.create";
-    pub const REALM_DESTROY: &str = "realm.destroy";
     pub const REALM_DISCOVERY: &str = "realm.discovery";
     pub const REALM_FREEZE: &str = "realm.freeze";
     pub const REALM_GENESIS: &str = "realm.genesis";

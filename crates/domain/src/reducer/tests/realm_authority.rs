@@ -257,7 +257,7 @@ fn governance_station_change_is_explicit_without_mutating_projection_state() {
             arkret_wire::EventKind::RealmGovernanceStationChange,
             serde_json::json!({
                 "expected_governance_generation": "0",
-                "expected_realm_stream_commit_id": arkret_wire::RealmCommitId::from_digest([0x11; 32]).to_string(),
+                "expected_realm_stream_commit_id": arkret_wire::StreamCommitId::from_digest([0x11; 32]).to_string(),
                 "new_governance_station_id": "ak:did_core:web:successor-station.example",
                 "sender": OWNER
             }),

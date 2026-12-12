@@ -10,7 +10,7 @@ use arkret_models_collaboration::events_payloads::message::PollResponseHead;
 use arkret_models_collaboration::events_payloads::poll::{PollClosePayload, PollContentBlock};
 use arkret_models_collaboration::poll::{PollPartition, VerifiedPollVote};
 use arkret_wire::{
-    CommittedEventRef, Event, EventId, EventKind, MessageId, RealmCommit, ReasonCode,
+    CommittedEventRef, Event, EventId, EventKind, MessageId, ReasonCode, StreamCommit,
 };
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text};
@@ -63,7 +63,7 @@ impl AcceptedRow {
             serde_json::from_value(self.envelope.clone()).map_err(PersistenceError::database)?;
         let reference = CommittedEventRef {
             event_id: event.event_id.clone(),
-            commit_id: arkret_wire::RealmCommitId::new(self.commit_id.clone())
+            commit_id: arkret_wire::StreamCommitId::new(self.commit_id.clone())
                 .map_err(PersistenceError::database)?,
             stream_ref: serde_json::from_value(self.stream_ref.clone())
                 .map_err(PersistenceError::database)?,
@@ -83,7 +83,7 @@ async fn accepted_event(
         .ok_or_else(|| refusal("invalid target identity"))?;
     diesel::sql_query(
         "SELECT e.pk,e.envelope,c.commit_id,c.stream_ref,c.stream_position \
-         FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+         FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.kind='ak.message.create' AND e.state='committed' \
            AND ($2=false OR EXISTS (SELECT 1 FROM poll_response_inputs p WHERE p.response_event_pk=e.pk AND p.commit_id=c.commit_id))",
     ).bind::<Binary,_>(token.to_vec())
@@ -95,9 +95,12 @@ async fn accepted_event(
 pub(crate) async fn admit_control_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     approvals: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     match event.kind {
         EventKind::PollClose => {
             let payload = event
@@ -109,7 +112,7 @@ pub(crate) async fn admit_control_in_connection(
             };
             crate::message_revision_current_states::require_active_discussion_strand(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 strand_id,
                 &event.scope_ref,
             )
@@ -123,7 +126,10 @@ pub(crate) async fn admit_control_in_connection(
                 let (poll, accepted) = original.facts()?;
                 let body =
                     serde_json::to_value(&poll.payload).map_err(PersistenceError::database)?;
-                if poll.realm_id != event.realm_id
+                if poll
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    != event_realm_id
                     || poll.scope_ref != event.scope_ref
                     || accepted.stream_ref != commit.stream_ref
                     || accepted.stream_position >= commit.stream_position
@@ -151,8 +157,8 @@ pub(crate) async fn admit_control_in_connection(
             if let Some(target) = event.payload.get("target_ref").and_then(Value::as_str)
                 && let Some(token) = crate::ids::parse_event_id(target)
             {
-                let row = diesel::sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed' AND e.kind='ak.poll.close' AND c.realm_id=$2 AND c.stream_ref=$3) AS present")
-                    .bind::<Binary,_>(token.to_vec()).bind::<Text,_>(event.realm_id.as_str())
+                let row = diesel::sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed' AND e.kind='ak.poll.close' AND c.realm_id=$2 AND c.stream_ref=$3) AS present")
+                    .bind::<Binary,_>(token.to_vec()).bind::<Text,_>(event_realm_id.as_str())
                     .bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
                     .get_result::<crate::ExistsRow>(conn).await.map_err(PersistenceError::database)?;
                 if row.present {
@@ -169,7 +175,7 @@ pub(crate) async fn admit_control_in_connection(
 
 async fn require_open(
     conn: &mut AsyncPgConnection,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     poll_ref: &MessageId,
     poll_source: &CommittedEventRef,
     closes_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -179,10 +185,10 @@ async fn require_open(
     let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;
     let start = i64::try_from(poll_source.stream_position).map_err(PersistenceError::database)?;
     let candidate = diesel::sql_query(
-        "SELECT GREATEST(clock_timestamp(), COALESCE((SELECT committed_at FROM realm_commits
+        "SELECT GREATEST(clock_timestamp(), COALESCE((SELECT committed_at FROM stream_commits
          WHERE realm_id=$1 AND stream_ref=$2 AND stream_position<$3 ORDER BY stream_position DESC LIMIT 1),
          '-infinity'::timestamptz)) AS candidate
-         , EXISTS (SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk
+         , EXISTS (SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk
          LEFT JOIN moderation_state_current_states m ON m.realm_id=c.realm_id AND m.target_ref=e.envelope->>'event_id'
          WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position>$4 AND c.stream_position<$3
            AND e.state='committed' AND e.kind='ak.poll.close' AND e.envelope#>>'{payload,poll_ref}'=$5
@@ -195,7 +201,7 @@ async fn require_open(
                   AND COALESCE((l#>>'{value,effective_at}')::timestamptz,'-infinity')<=clock_timestamp())
            )) AS manual_closed",
     )
-    .bind::<Text,_>(commit.realm_id.as_str()).bind::<Jsonb,_>(stream)
+    .bind::<Text,_>(commit.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(stream)
     .bind::<BigInt,_>(position).bind::<BigInt,_>(start).bind::<Text,_>(poll_ref.as_str())
     .get_result::<PollCut>(conn).await.map_err(PersistenceError::database)?;
     let now = candidate.candidate.timestamp_millis();
@@ -222,16 +228,22 @@ struct PollCut {
 pub(crate) async fn admit_poll_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     content: PollContentBlock,
     heads: &[PollResponseHead],
 ) -> PersistenceResult<bool> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let PollContentBlock::Response(response) = content else {
         return Ok(false);
     };
     let original = accepted_event(conn, &response.poll_response.poll_ref.event_id(), false).await?;
     let (poll_event, poll_commit) = original.facts()?;
-    if poll_event.realm_id != event.realm_id
+    if poll_event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != event_realm_id
         || poll_event.scope_ref != event.scope_ref
         || poll_commit.stream_ref != commit.stream_ref
         || poll_commit.stream_position >= commit.stream_position
@@ -258,7 +270,7 @@ pub(crate) async fn admit_poll_in_connection(
     )
     .await?;
     let partition = PollPartition {
-        realm_id: event.realm_id.clone(),
+        realm_id: event_realm_id.clone(),
         stream_ref: commit.stream_ref.clone(),
         poll_ref: response.poll_response.poll_ref.clone(),
         poll_event_ref: poll_event.event_id.clone(),
@@ -279,10 +291,12 @@ pub(crate) async fn admit_poll_in_connection(
             return Err(refusal("head source scope differs"));
         }
         predecessors.insert(
-            prior_event.event_id,
+            prior_event.event_id.clone(),
             (
                 PollPartition {
-                    realm_id: prior_event.realm_id,
+                    realm_id: prior_event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
                     stream_ref: prior_ref.stream_ref.clone(),
                     poll_event_ref: prior_response.poll_response.poll_ref.event_id(),
                     poll_ref: prior_response.poll_response.poll_ref,
@@ -315,7 +329,7 @@ pub(crate) async fn admit_poll_in_connection(
     .map_err(|error| refusal(&error.to_string()))?;
     let inserted = diesel::sql_query(
         "INSERT INTO poll_response_inputs (response_event_pk,poll_event_pk,commit_id) \
-         SELECT e.pk,$1,$2 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+         SELECT e.pk,$1,$2 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE c.commit_id=$2 AND e.envelope->>'event_id'=$3 AND e.state='committed'",
     )
     .bind::<BigInt, _>(original.pk)

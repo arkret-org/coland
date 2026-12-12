@@ -3,7 +3,7 @@
 
 mod source;
 use arkret_models_integration::AppletRegistrationPayload;
-use arkret_wire::{Event, EventKind, RealmCommit};
+use arkret_wire::{Event, EventKind, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
@@ -29,8 +29,11 @@ pub(crate) fn registration_security_value(value: &serde_json::Value) -> serde_js
 pub(crate) async fn project_applet_event_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind == EventKind::AppletRegistration {
         let value = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
         let payload: AppletRegistrationPayload =
@@ -45,12 +48,12 @@ pub(crate) async fn project_applet_event_in_connection(
             current_commit_id: String,
         }
         let prior = sql_query("SELECT value,instance_event_ref,current_commit_id FROM applet_registration_current_states WHERE realm_id=$1 AND applet_id=$2 AND service_id=$3 FOR UPDATE")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.applet_id.as_str())
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.applet_id.as_str())
             .bind::<Text,_>(payload.service_id.as_str())
             .get_result::<PriorRegistration>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
         let actual_revision = prior
             .as_ref()
-            .map(|prior| -> PersistenceResult<arkret_wire::RealmCommitId> {
+            .map(|prior| -> PersistenceResult<arkret_wire::StreamCommitId> {
                 prior
                     .current_commit_id
                     .parse()
@@ -69,11 +72,11 @@ pub(crate) async fn project_applet_event_in_connection(
             .map(|prior| prior.instance_event_ref)
             .unwrap_or_else(|| event.event_id.to_string());
         sql_query("INSERT INTO applet_registration_instances (realm_id,applet_id,registration_event_ref,instance_event_ref,accepted_commit_id) VALUES ($1,$2,$3,$4,$5)")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.applet_id.as_str())
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.applet_id.as_str())
             .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(&instance)
             .bind::<Text,_>(commit.commit_id.as_str()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
         sql_query("INSERT INTO applet_registration_current_states (realm_id,applet_id,instance_event_ref,current_commit_id,current_stream_position,value,updated_at,service_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (realm_id,applet_id,service_id) DO UPDATE SET instance_event_ref=EXCLUDED.instance_event_ref,current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.applet_id.as_str())
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.applet_id.as_str())
             .bind::<Text,_>(&instance).bind::<Text,_>(commit.commit_id.as_str())
             .bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(PersistenceError::database)?)
             .bind::<Jsonb,_>(&value).bind::<Timestamptz,_>(commit.committed_at).bind::<Text,_>(payload.service_id.as_str())
@@ -211,7 +214,7 @@ pub(super) fn exact_installation_scope(
             }
             _ => return None,
         };
-        if scope.realm_id() != realm
+        if scope.require_realm_id().ok()? != realm
             || !resource.is_exact_scope(&scope)
             || selected.as_ref().is_some_and(|old| old != &scope)
         {
@@ -236,7 +239,7 @@ async fn retain_service_source(
             "Applet installation ID is empty".into(),
         ));
     }
-    let count=sql_query("INSERT INTO applet_grant_registration_sources (realm_id,grant_id,applet_id,service_id,registration_event_ref,install_id) SELECT r.realm_id,$2,r.applet_id,r.service_id,c.commit_json->>'event_ref',$6 FROM applet_registration_current_states r JOIN realm_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.applet_id=$3 AND r.service_id=$4 AND r.value->>'registration_epoch'=$5")
+    let count=sql_query("INSERT INTO applet_grant_registration_sources (realm_id,grant_id,applet_id,service_id,registration_event_ref,install_id) SELECT r.realm_id,$2,r.applet_id,r.service_id,c.commit_json->>'event_ref',$6 FROM applet_registration_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.applet_id=$3 AND r.service_id=$4 AND r.value->>'registration_epoch'=$5")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(grant.id.as_str()).bind::<Text,_>(applet.as_str()).bind::<Text,_>(service.as_str()).bind::<Text,_>(epoch.as_str()).bind::<diesel::sql_types::Nullable<Text>,_>(installation_id)
         .execute(conn).await.map_err(PersistenceError::database)?;
     if count != 1 {

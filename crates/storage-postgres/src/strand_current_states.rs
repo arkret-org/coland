@@ -1,4 +1,4 @@
-//! Registered event-derived Strand current result at the RealmCommit cut.
+//! Registered event-derived Strand current result at the StreamCommit cut.
 
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Bool, Jsonb, Text, Timestamptz};
@@ -59,10 +59,10 @@ pub(crate) async fn locked_active_strand_scope(
     let source = diesel::sql_query(
         "SELECT s.value,created.envelope AS creation,writer.envelope AS current_writer,c.stream_ref \
          FROM strand_current_states s \
-         JOIN realm_commits c ON c.commit_id=s.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=s.current_commit_id \
          JOIN canonical_events writer ON writer.pk=c.event_pk \
          JOIN canonical_events created ON created.id=$3 AND created.realm_id=s.realm_id \
-         JOIN realm_commits creation ON creation.event_pk=created.pk AND creation.realm_id=s.realm_id \
+         JOIN stream_commits creation ON creation.event_pk=created.pk AND creation.realm_id=s.realm_id \
          WHERE s.realm_id=$1 AND s.strand_id=$2 \
            AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position \
            AND writer.state='committed' AND created.state='committed' \
@@ -89,7 +89,7 @@ pub(crate) async fn locked_active_strand_scope(
         realm_id: realm.clone(),
     };
     let stream = match &scope {
-        arkret_wire::ScopeRef::Realm { realm_id } => arkret_wire::CommitStreamRef::Realm {
+        arkret_wire::ScopeRef::Realm { realm_id } => arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         _ => return Err(reject("signed Strand has an unsupported scope")),
@@ -104,7 +104,12 @@ pub(crate) async fn locked_active_strand_scope(
     for event in [&creation, &current] {
         arkret_schema::validate_event_for_submit(event)
             .map_err(|error| reject(error.to_string()))?;
-        if &event.realm_id != realm || event.scope_ref != scope {
+        if &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
+            || event.scope_ref != scope
+        {
             return Err(reject("signed Strand writer has a conflicting scope"));
         }
     }
@@ -136,7 +141,7 @@ pub(crate) async fn locked_active_strand_scope(
 /// `active` state. Every Station that projects the Event derives it here.
 pub(crate) fn strand_create_current_value(
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<(arkret_wire::StrandId, serde_json::Value)> {
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
@@ -162,7 +167,10 @@ pub(crate) fn strand_create_current_value(
         ));
     }
     if object.id.is_some()
-        || object.realm_id != event.realm_id
+        || object.realm_id
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || object.created_by != event.actor_id
         || object.created_at != event.created_at
         || object.stage.is_some()
@@ -198,7 +206,7 @@ pub(crate) fn strand_create_current_value(
 pub(crate) async fn commit_strand_create_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     commit_strand_create_current_state_with_authority_in_connection(
@@ -213,7 +221,7 @@ pub(crate) async fn commit_strand_create_current_state_in_connection(
 pub(crate) async fn commit_direct_conversation_founding_strand_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::StrandCreate {
@@ -230,17 +238,20 @@ pub(crate) async fn commit_direct_conversation_founding_strand_in_connection(
 async fn commit_strand_create_current_state_with_authority_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     require_existing_authority: bool,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::StrandCreate {
         return Ok(());
     }
     let (strand_id, value) = strand_create_current_value(event, commit)?;
     crate::agent_participation_admission::require_child_tightens(
         conn,
-        event.realm_id.as_str(),
+        event_realm_id.as_str(),
         &value,
     )
     .await?;
@@ -250,8 +261,8 @@ async fn commit_strand_create_current_state_with_authority_in_connection(
             .get("scope_circle_id")
             .filter(|legacy| !legacy.is_null()),
     ) {
-        (arkret_wire::ScopeRef::Realm { realm_id }, None) if realm_id == &event.realm_id => {
-            arkret_wire::CommitStreamRef::Realm {
+        (arkret_wire::ScopeRef::Realm { realm_id }, None) if realm_id == &event_realm_id => {
+            arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             }
         }
@@ -279,7 +290,7 @@ async fn commit_strand_create_current_state_with_authority_in_connection(
          (realm_id,strand_id,current_commit_id,current_stream_position,value,updated_at) \
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(strand_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(stream_position)
@@ -302,10 +313,13 @@ async fn commit_strand_create_current_state_with_authority_in_connection(
 pub(crate) async fn commit_strand_transition_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     authorize: bool,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_wire::EventKind;
     if !matches!(
         event.kind,
@@ -316,8 +330,8 @@ pub(crate) async fn commit_strand_transition_in_connection(
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let expected_stream = match &event.scope_ref {
-        arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.realm_id => {
-            arkret_wire::CommitStreamRef::Realm {
+        arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event_realm_id => {
+            arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             }
         }
@@ -352,7 +366,7 @@ pub(crate) async fn commit_strand_transition_in_connection(
     }
     let current_sql = if authorize {
         "SELECT s.realm_id,s.current_commit_id,s.current_stream_position,s.value \
-         FROM strand_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id \
+         FROM strand_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id \
          WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.realm_id=s.realm_id \
            AND c.stream_position=s.current_stream_position AND c.stream_ref=$3 FOR UPDATE OF s"
     } else {
@@ -364,7 +378,7 @@ pub(crate) async fn commit_strand_transition_in_connection(
          FROM strand_current_states WHERE realm_id=$1 AND strand_id=$2 FOR UPDATE"
     };
     let query = diesel::sql_query(current_sql)
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(event_realm_id.as_str())
         .bind::<Text, _>(target.as_str());
     let row = if authorize {
         query
@@ -388,7 +402,7 @@ pub(crate) async fn commit_strand_transition_in_connection(
     }
     let current: arkret_models_collaboration::objects::strand::Strand =
         serde_json::from_value(row.value.clone()).map_err(PersistenceError::database)?;
-    if current.id.as_ref() != Some(&target) || current.realm_id != event.realm_id {
+    if current.id.as_ref() != Some(&target) || current.realm_id != event_realm_id {
         return Err(reject("Strand transition target identity or scope differs"));
     }
     if current.state == Some(arkret_wire::ObjectState::Redacted) {
@@ -450,7 +464,7 @@ pub(crate) async fn commit_strand_transition_in_connection(
     let _: arkret_models_collaboration::objects::strand::Strand =
         serde_json::from_value(post.clone()).map_err(PersistenceError::database)?;
     let changed = diesel::sql_query("UPDATE strand_current_states SET current_commit_id=$3,current_stream_position=$4,value=$5,updated_at=$6 WHERE realm_id=$1 AND strand_id=$2 AND current_commit_id=$7")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(target.as_str())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(target.as_str())
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(position).bind::<Jsonb,_>(&post)
         .bind::<Timestamptz,_>(commit.committed_at).bind::<Text,_>(&row.current_commit_id)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -467,7 +481,7 @@ pub(crate) async fn commit_strand_transition_in_connection(
 pub(crate) async fn commit_strand_update_authority_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::StrandUpdate {
@@ -486,16 +500,19 @@ pub(crate) async fn commit_strand_update_authority_current_state_in_connection(
 pub(crate) async fn commit_strand_update_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::StrandUpdate {
         return Ok(());
     }
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if commit.stream_ref
-        != (arkret_wire::CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        != (arkret_wire::StreamRef::Realm {
+            realm_id: event_realm_id.clone(),
         })
     {
         return Err(reject("Strand update requires the Realm commit stream"));
@@ -547,7 +564,7 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
         if payload.expected_state_digest.is_none()
             || crate::direct_conversation_admission::direct_conversation_realm_in_connection(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
             )
             .await?
             .is_none()
@@ -577,7 +594,7 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
                         serde_json::from_value(value.clone())
                             .map_err(PersistenceError::database)?;
                     let present = diesel::sql_query("SELECT EXISTS (SELECT 1 FROM space_current_states s JOIN space_parent_current_states p ON p.space_id=s.space_id AND p.realm_id=s.realm_id WHERE s.realm_id=$1 AND s.space_id=$2 AND s.value->>'kind'='topic' AND s.value->>'state'='active' AND NOT (s.value ? 'scope_circle_id') AND p.value->'parent_space_id'='null'::jsonb) AS present")
-                        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(topic.space_id.as_str())
+                        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(topic.space_id.as_str())
                         .get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
                     if !present.present {
                         return Err(reject(
@@ -665,7 +682,7 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
         })?;
     crate::agent_participation_admission::require_child_tightens(
         conn,
-        event.realm_id.as_str(),
+        event_realm_id.as_str(),
         &post,
     )
     .await?;
@@ -716,13 +733,16 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
 async fn lock_active_patch_target(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     payload: &arkret_models_collaboration::events_payloads::strand::StrandPatchPayload,
 ) -> PersistenceResult<(
     StrandCurrentRow,
     arkret_models_collaboration::objects::strand::Strand,
     i64,
 )> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let row = diesel::sql_query(
         "SELECT realm_id,current_commit_id,current_stream_position,value \
          FROM strand_current_states WHERE strand_id=$1 FOR UPDATE",
@@ -733,7 +753,7 @@ async fn lock_active_patch_target(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(|| reject("Strand patch target is absent"))?;
-    if row.realm_id != event.realm_id.as_str() {
+    if row.realm_id != event_realm_id.as_str() {
         return Err(reject("Strand patch target belongs to another Realm"));
     }
     let position = i64::try_from(commit.stream_position)
@@ -746,7 +766,7 @@ async fn lock_active_patch_target(
         serde_json::from_value(row.value.clone()).map_err(|error| {
             PersistenceError::Internal(format!("stored Strand current value is invalid: {error}"))
         })?;
-    if current.id.as_ref() != Some(&payload.strand_id) || current.realm_id != event.realm_id {
+    if current.id.as_ref() != Some(&payload.strand_id) || current.realm_id != event_realm_id {
         return Err(reject("Strand patch target identity or Realm differs"));
     }
     match current.state {
@@ -789,7 +809,7 @@ async fn lock_active_patch_target(
 async fn store_patched_strand(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     payload: &arkret_models_collaboration::events_payloads::strand::StrandPatchPayload,
     row: &StrandCurrentRow,
     position: i64,
@@ -799,7 +819,12 @@ async fn store_patched_strand(
         "UPDATE strand_current_states SET current_commit_id=$3,current_stream_position=$4,\
          value=$5,updated_at=$6 WHERE realm_id=$1 AND strand_id=$2 AND current_commit_id=$7",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Text, _>(payload.strand_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
@@ -820,9 +845,12 @@ async fn store_patched_strand(
 pub(crate) async fn refresh_calendar_source_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     strand_id: &str,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_wire::{
         CalendarMetadataContext, CalendarScheduleSourceValue, CommittedEventRef, CurrentRevision,
         EventKind, ScopeRef,
@@ -835,7 +863,7 @@ pub(crate) async fn refresh_calendar_source_in_connection(
         calendar_schedule_source_value: Option<Value>,
     }
     let row = diesel::sql_query("SELECT value,calendar_schedule_source_value FROM strand_current_states WHERE realm_id=$1 AND strand_id=$2 AND current_commit_id=$3 AND current_stream_position=$4 FOR UPDATE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(strand_id).bind::<Text,_>(commit.commit_id.as_str())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(strand_id).bind::<Text,_>(commit.commit_id.as_str())
         .bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(PersistenceError::database)?)
         .get_result::<SourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let strand: arkret_models_collaboration::objects::strand::Strand =
@@ -911,10 +939,10 @@ pub(crate) async fn refresh_calendar_source_in_connection(
         source.metadata_context = None;
     }
     source
-        .validate_for_current(&event.realm_id, &commit.stream_ref, &source.strand_revision)
+        .validate_for_current(&event_realm_id, &commit.stream_ref, &source.strand_revision)
         .map_err(PersistenceError::database)?;
     let changed = diesel::sql_query("UPDATE strand_current_states SET calendar_schedule_source_value=$3 WHERE realm_id=$1 AND strand_id=$2 AND current_commit_id=$4")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(strand_id)
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(strand_id)
         .bind::<Jsonb,_>(serde_json::to_value(source).map_err(PersistenceError::database)?).bind::<Text,_>(commit.commit_id.as_str())
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if changed != 1 {
@@ -928,7 +956,7 @@ pub(crate) async fn refresh_calendar_source_in_connection(
 pub(crate) async fn commit_strand_tracks_update_authority_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::StrandTracksUpdate {
@@ -950,7 +978,7 @@ pub(crate) async fn commit_strand_tracks_update_authority_current_state_in_conne
 pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::StrandTracksUpdate {
         return Ok(());
@@ -958,8 +986,10 @@ pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if commit.stream_ref
-        != (arkret_wire::CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        != (arkret_wire::StreamRef::Realm {
+            realm_id: event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
         })
     {
         return Err(reject(
@@ -1197,7 +1227,7 @@ mod signed_scope_tests {
         .await;
         let mut head = discussion.head.authority_commit.clone();
         let expected = arkret_wire::ScopeRef::Realm {
-            realm_id: head.event.realm_id.clone(),
+            realm_id: head.event.require_realm_id().expect("Realm fixture"),
         };
         let actor = head.event.actor_id.clone();
         let store = crate::PgAuthorityCommitStore { pool: pool.clone() };
@@ -1227,16 +1257,20 @@ mod signed_scope_tests {
             head = accepted_head;
             let mut conn = pool.get().await.unwrap();
             assert_eq!(
-                locked_active_strand_scope(&mut conn, &head.event.realm_id, &discussion.strand_id)
-                    .await
-                    .unwrap(),
+                locked_active_strand_scope(
+                    &mut conn,
+                    &head.event.require_realm_id().unwrap(),
+                    &discussion.strand_id
+                )
+                .await
+                .unwrap(),
                 expected,
             );
             drop(conn);
             assert_eq!(
                 store
                     .visible_strand_scope_for_actor(
-                        &head.event.realm_id,
+                        &head.event.require_realm_id().unwrap(),
                         &discussion.strand_id,
                         &actor
                     )

@@ -47,7 +47,15 @@ pub(crate) async fn accepted_original(
     let Some(commit) = commit else {
         return Ok(None);
     };
-    if commit.event_ref != request.event.event_id || commit.realm_id != request.event.realm_id {
+    if commit.event_ref != request.event.event_id
+        || *commit
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+            != request
+                .event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+    {
         return Err(ServiceError::SchemaViolation(
             "Consent acceptance witness differs from original".into(),
         ));

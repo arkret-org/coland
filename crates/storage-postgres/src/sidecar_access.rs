@@ -20,10 +20,10 @@ pub(crate) async fn controller_account_in_connection(
 ) -> PersistenceResult<Option<AccountId>> {
     let Some(controller) = sql_query(
         "SELECT s.controller_account_id FROM sidecar_current_states s \
-        JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id \
+        JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.commit_id=s.current_commit_id \
           AND c.stream_position=s.current_stream_position \
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
-        WHERE s.realm_id=$1 AND s.sidecar_id=$2 AND s.value->>'state'='active'",
+        WHERE s.source_realm_id=$1 AND s.sidecar_id=$2 AND s.value->>'state'='active'",
     )
     .bind::<Text, _>(realm.as_str())
     .bind::<Text, _>(sidecar.as_str())
@@ -66,7 +66,10 @@ pub(crate) fn desired_participant(
     actor.as_account_id().is_some_and(|account| {
         account == &cut.controller_account_id
             || (account.station_id == cut.controller_account_id.station_id
-                && cut.desired_agent_ids.contains(&account.principal_id))
+                && cut
+                    .desired_agents
+                    .iter()
+                    .any(|a| &a.agent_account_id == account))
     })
 }
 
@@ -77,11 +80,7 @@ pub(crate) async fn handshake_event_in_connection(
     event: &arkret_wire::Event,
     actor: &ActorId,
 ) -> PersistenceResult<bool> {
-    let arkret_wire::ScopeRef::Sidecar {
-        realm_id,
-        sidecar_id,
-    } = &event.scope_ref
-    else {
+    let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &event.scope_ref else {
         return Ok(false);
     };
     let binding = match event.kind {
@@ -102,6 +101,7 @@ pub(crate) async fn handshake_event_in_connection(
         }
         _ => return Ok(false),
     };
+    let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
     let Some(cut) = cut_in_connection(conn, realm_id, sidecar_id).await? else {
         return Ok(false);
     };
@@ -133,7 +133,10 @@ pub(crate) async fn participant_in_connection(
         return Ok(true);
     }
     if account.station_id != controller.station_id
-        || !cut.desired_agent_ids.contains(&account.principal_id)
+        || !cut
+            .desired_agents
+            .iter()
+            .any(|a| &a.agent_account_id == account)
     {
         return Ok(false);
     }
@@ -166,10 +169,35 @@ pub(crate) async fn can_reply_in_connection(
     else {
         return Ok(false);
     };
-    if crate::sidecar_authority_cut::enrollment(conn, realm, sidecar, agent)
-        .await?
-        .is_none_or(|r| r.value["membership"] != "join" || r.value["private_reply_allowed"] != true)
-    {
+    let Some(admission) = cut
+        .desired_agents
+        .iter()
+        .find(|a| &a.agent_account_id == agent)
+    else {
+        return Ok(false);
+    };
+    let permitted = sql_query(
+        "SELECT COALESCE((SELECT (e.envelope->'payload'->>'reply_allowed')::boolean
+       FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+       WHERE c.stream_ref=$1 AND e.kind='ak.sidecar.permission.set' AND e.state='committed'
+         AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'agent_account_id'=$3
+         AND e.envelope->'payload'->>'controller_join_event_id'=$4
+         AND e.envelope->'payload'->>'agent_join_event_id'=$5
+         AND e.envelope->'payload'->>'admission_generation'=$6
+       ORDER BY c.stream_position DESC LIMIT 1),FALSE) AS present",
+    )
+    .bind::<Jsonb, _>(serde_json::json!(arkret_wire::StreamRef::Sidecar {
+        sidecar_id: sidecar.clone()
+    }))
+    .bind::<Jsonb, _>(serde_json::json!(ActorId::account(owner)))
+    .bind::<Jsonb, _>(serde_json::json!(agent))
+    .bind::<Text, _>(cut.controller_join_event_ref.as_str())
+    .bind::<Text, _>(admission.agent_join_event_ref.as_str())
+    .bind::<Text, _>(admission.admission_generation.to_string())
+    .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if !permitted.present {
         return Ok(false);
     }
     Ok(

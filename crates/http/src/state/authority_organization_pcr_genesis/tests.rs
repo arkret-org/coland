@@ -319,7 +319,7 @@ async fn signed_peer_single_create_accepts_original_and_cold_replay_without_huma
         let rows = sql_fault_matrix::snapshot(&pool).await;
         assert_eq!(rows["organization_pcr_genesis_sources"].as_array().unwrap().len(), 1);
         assert_eq!(rows["canonical_events"].as_array().unwrap().len(), 1);
-        assert_eq!(rows["realm_commits"].as_array().unwrap().len(), 1);
+        assert_eq!(rows["stream_commits"].as_array().unwrap().len(), 1);
         assert!(rows["devices"].as_array().unwrap().is_empty());
         assert!(rows["sessions"].as_array().unwrap().is_empty());
         // Recreate the real serving state and router over the same durable
@@ -444,15 +444,16 @@ async fn accepted_executor_device(
     for (index, transaction) in fixture.unit.transactions.iter_mut().enumerate() {
         let commit = &mut transaction.commit;
         commit.previous_commit_ref = previous;
-        commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
-            arkret_canonical::canonical_json_bytes(
-                &arkret_canonical::unsigned_value(commit, &["commit_id", "signature"]).unwrap(),
-            )
-            .unwrap(),
-        ));
+        commit.commit_id =
+            arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
+                arkret_canonical::canonical_json_bytes(
+                    &arkret_canonical::unsigned_value(commit, &["commit_id", "signature"]).unwrap(),
+                )
+                .unwrap(),
+            ));
         commit.signature = arkret_signatures::detached_object::sign_detached_object(
             &arkret_canonical::unsigned_value(commit, &["signature"]).unwrap(),
-            arkret_wire::DetachedSignatureContext::RealmCommit,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
             method.clone(),
             commit.committed_at,
             key.as_ref(),
@@ -473,7 +474,9 @@ async fn accepted_executor_device(
     fixture
 }
 
-fn accepted_native_commit(response: &PeerAuthoritySubmitResponseBody) -> &arkret_wire::RealmCommit {
+fn accepted_native_commit(
+    response: &PeerAuthoritySubmitResponseBody,
+) -> &arkret_wire::StreamCommit {
     let PeerAuthoritySubmitResponseBody::AuthorityForward(
         arkret_models_collaboration::authority_commit::PeerAuthorityForwardResponseBody {
             response_body:
@@ -491,7 +494,7 @@ fn accepted_native_commit(response: &PeerAuthoritySubmitResponseBody) -> &arkret
 
 async fn actual_http_organization(
     state: &AppState,
-) -> (OrganizationFixture, NativeOrigin, arkret_wire::RealmCommit) {
+) -> (OrganizationFixture, NativeOrigin, arkret_wire::StreamCommit) {
     let origin = NativeOrigin::start().await;
     let mut fixture = OrganizationFixture::at_origin(false, true, &origin.base);
     fixture.rebind_hosting(
@@ -511,7 +514,7 @@ async fn actual_http_organization(
 
 fn live_change(
     fixture: &OrganizationFixture,
-    genesis: &arkret_wire::RealmCommit,
+    genesis: &arkret_wire::StreamCommit,
 ) -> arkret_wire::EventAdmissionSubmission {
     let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
     organization_change::author_change(
@@ -607,7 +610,7 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
         assert_eq!(commit.previous_commit_ref.as_ref(),Some(&genesis.commit_id));
         assert!(commit.producer_signer_fact_digest.is_none());
         let rows=sql_fault_matrix::snapshot(&pool).await;
-        assert_eq!(rows["realm_commits"].as_array().unwrap().len(),2);
+        assert_eq!(rows["stream_commits"].as_array().unwrap().len(),2);
         assert!(rows["devices"].as_array().unwrap().is_empty(),"an executor Device was borrowed into the Org Account");
         let mut again=submit_peer_source(&state,&request,source.as_str(),Some(signer)).await;
         assert_eq!(again.status_code,Some(StatusCode::OK));

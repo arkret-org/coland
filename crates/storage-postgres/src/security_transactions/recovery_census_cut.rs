@@ -95,7 +95,7 @@ async fn claims(
             episode,
             kind,
             (&row.source_id, &row.claim_request_id),
-            Some(&request.effective_scope),
+            Some(&request.intended_scope),
             json!({
                 "source_id": row.source_id,
                 "claim_request_id": row.claim_request_id,
@@ -132,7 +132,7 @@ pub(super) async fn retain(
         binding.validate().map_err(unavailable)?;
         if &binding.actor_id != actor
             || source.stream_ref
-                != arkret_wire::CommitStreamRef::from_scope(&scope, None).map_err(unavailable)?
+                != arkret_wire::StreamRef::from_scope(&scope, None).map_err(unavailable)?
         {
             return Err(unavailable(
                 "admission source differs from its subject or scope",
@@ -156,7 +156,7 @@ pub(super) async fn retain(
     // enqueue, a destination outcome, replication or current-tree install.
     let runtime = matches!(
         episode.replacement.endpoint,
-        arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+        arkret_wire::EndpointId::AgentRuntime { .. }
     );
     let forwards = if runtime {
         sql_query("SELECT jsonb_build_object('evidence_ref',s.evidence_ref,'event',e.envelope) AS payload FROM agent_origin_forward_evidence s JOIN canonical_events e ON e.pk=s.event_pk WHERE COALESCE(NULLIF(e.envelope->'executed_by','null'::jsonb),e.envelope->'actor_id')=$1 AND e.kind IN ('ak.mls.genesis','ak.mls.commit')")

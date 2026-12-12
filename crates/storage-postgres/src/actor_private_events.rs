@@ -6,7 +6,7 @@
 //! guard, decides the branch's `concurrency` precondition and then writes the
 //! value projection together with the ledger row and its first outcome. Every
 //! refusal is decided before the first write, so it writes nothing. No
-//! RealmCommit is produced or read.
+//! StreamCommit is produced or read.
 
 use arkret_models_identity::device_push_route::{
     DevicePushRoutePayload, ServerRevisionCasDecision, decide_server_revision_cas,

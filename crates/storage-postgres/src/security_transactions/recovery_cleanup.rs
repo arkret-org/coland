@@ -177,7 +177,7 @@ pub(super) async fn confirm(
     for item in &cleanup.scope_cleanups {
         match item {
             // publish() already replays the original qualified retirement receipt.
-            ContentScopeCleanup::Removed { .. } | ContentScopeCleanup::Terminated { .. } => {}
+            ContentScopeCleanup::Retired(_) => {}
             ContentScopeCleanup::Rekeyed {
                 effective_scope,
                 winning_commit,

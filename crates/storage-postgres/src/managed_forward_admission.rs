@@ -29,12 +29,15 @@ impl<'a> Source<'a> {
         event: &Event,
         _at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<()> {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         let guard = self.guard();
         if &event.actor_id != self.actor()
             || event
                 .actor_id
                 .as_realm_actor_id()
-                .is_none_or(|actor| actor.realm_id != event.realm_id)
+                .is_none_or(|actor| actor.realm_id != event_realm_id)
             || event.executed_by.is_some()
             || event.applet_id.as_ref() != Some(self.applet())
             || event.scope_ref != guard.effective_scope

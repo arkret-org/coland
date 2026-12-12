@@ -16,7 +16,7 @@
 
 use arkret_event_draft::EventPayloadExt;
 use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
-use arkret_wire::{CommitStreamRef, EventKind, RealmCommit, RealmId, ScopeRef};
+use arkret_wire::{EventKind, RealmId, ScopeRef, StreamCommit, StreamRef};
 use coland_storage::{
     AgentPcrGenesisAdmissionOutcome, AgentPcrGenesisAdmissionWrite, AuthorityCommitWriteOutcome,
     ConflictCode, PersistenceError,
@@ -72,13 +72,19 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
     let realm_id = RealmId::from_event_id(&event.event_id);
     if event.kind != EventKind::RealmCreate
         || event.scope_ref != ScopeRef::RealmGenesis
-        || event.realm_id != realm_id
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm_id
         || event.applet_id.is_some()
         || !event.semantic_refs.is_empty()
         || commit.event_ref != event.event_id
-        || commit.realm_id != realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm_id
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
+            != (StreamRef::Realm {
                 realm_id: realm_id.clone(),
             })
         || commit.stream_position != 0
@@ -87,7 +93,7 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
         || authority.generation != 0
         || authority.last_handoff_ref.is_some()
         || authority.authority_ref
-            != arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone())
+            != arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone())
     {
         return Err(schema(
             "Agent PCR genesis is not the event-derived create at position zero",
@@ -172,7 +178,7 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
         .ok_or_else(|| schema("Agent PCR genesis Event id is not canonical"))?;
     let known = sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-         LEFT JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1",
+         LEFT JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1",
     )
     .bind::<Binary, _>(token.to_vec())
     .get_result::<KnownEventRow>(&mut *conn)
@@ -186,7 +192,7 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
                 "Agent PCR genesis Event is already known with different content",
             ));
         };
-        let stored: RealmCommit = serde_json::from_value(stored).map_err(corrupt)?;
+        let stored: StreamCommit = serde_json::from_value(stored).map_err(corrupt)?;
         return Ok(AgentPcrGenesisAdmissionOutcome::Duplicate(stored));
     }
 

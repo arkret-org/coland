@@ -482,14 +482,22 @@ async fn device_quorum_methods_at_policy_basis(
             recovery_proof_authority_error(format!("policy acceptance Commit unavailable: {e}"))
         })?
         .ok_or_else(|| recovery_proof_authority_error("policy acceptance Commit is missing"))?;
-    if basis.commit.realm_id != authority.pcr_realm_id
+    if *basis
+        .commit
+        .require_realm_id()
+        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+        != authority.pcr_realm_id
         || basis.commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: basis.commit.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: basis
+                    .commit
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                    .clone(),
             })
     {
         return Err(recovery_proof_authority_error(
-            "policy acceptance basis is not a PCR RealmCommit",
+            "policy acceptance basis is not a PCR StreamCommit",
         ));
     }
     let mut after_position = None;
@@ -499,7 +507,6 @@ async fn device_quorum_methods_at_policy_basis(
         let page = state
             .authority_commits()
             .scan_stream(&arkret_wire::StreamScanRequestBody {
-                realm_id: basis.commit.realm_id.clone(),
                 stream_ref: basis.commit.stream_ref.clone(),
                 direction: arkret_wire::StreamScanDirection::After(after_position),
                 limit: 1000,
@@ -550,7 +557,7 @@ async fn device_quorum_methods_at_policy_basis(
             .filter(|event| {
                 event.actor_id.canonical_key().is_ok_and(|key| {
                     authorization_event_actor_matches_account(&key, &active.account_id)
-                }) && event.realm_id == authority.pcr_realm_id
+                }) && event.realm_id().as_ref() == Some(&authority.pcr_realm_id)
                     && event.payload.get("device_id").and_then(Value::as_str)
                         == Some(member.as_str())
             })
@@ -1077,7 +1084,7 @@ pub(super) async fn recovery_session_create(
             .await
             .map_err(recovery_store_error)?
             .ok_or_else(|| {
-                AppError::conflict("recovery requires a non-empty accepted RealmCommit stream")
+                AppError::conflict("recovery requires a non-empty accepted StreamCommit stream")
                     .with_internal_reason("device_reanchor_frontier_mismatch")
             })?;
             (

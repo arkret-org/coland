@@ -21,6 +21,9 @@ pub(crate) async fn require_replica_live_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let gates = diesel::sql_query(
         "SELECT EXISTS(SELECT 1 FROM realm_bootstrap_current_states \
          WHERE realm_id=$1 AND state_family='realm_tombstone') AS terminal, \
@@ -29,15 +32,10 @@ pub(crate) async fn require_replica_live_in_connection(
          EXISTS(SELECT 1 FROM realm_bootstrap_current_states \
          WHERE realm_id=$1 AND state_family='realm_freeze' AND value->>'frozen'='true') AS frozen",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .get_result::<ReplicaLifecycle>(conn)
     .await
     .map_err(PersistenceError::database)?;
-    if event.kind == arkret_wire::EventKind::RealmDestroy {
-        return Err(PersistenceError::Conflict(
-            "failed_precondition: v1 has no registered destructive confirmation carrier".to_owned(),
-        ));
-    }
     if gates.terminal && !arkret_wire::events::kinds::is_audit_kind(&event.kind) {
         return Err(PersistenceError::Conflict(
             "failed_precondition: replica cannot create live effects in a terminal Realm"
@@ -49,7 +47,7 @@ pub(crate) async fn require_replica_live_in_connection(
         let typed: arkret_models_collaboration::governance::realm_lifecycle::RealmTombstonePayload =
             serde_json::from_value(payload.clone())
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        if typed.successor_realm_id == event.realm_id {
+        if typed.successor_realm_id == event_realm_id {
             return Err(PersistenceError::Conflict(
                 "failed_precondition: successor must differ from the terminating Realm".to_owned(),
             ));
@@ -69,7 +67,7 @@ pub(crate) async fn require_replica_live_in_connection(
 pub(crate) async fn commit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     use arkret_wire::EventKind;
     let (family, value) = match event.kind {
@@ -95,7 +93,7 @@ pub(crate) async fn commit_in_connection(
          WHERE realm_bootstrap_current_states.current_stream_position < EXCLUDED.current_stream_position \
            AND EXCLUDED.state_family <> 'realm_tombstone'",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
     .bind::<Text, _>(family)
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
@@ -139,41 +137,13 @@ mod tests {
             )
             .unwrap()
         };
-        let destroy = event("ak.realm.destroy");
-        let error = require_replica_live_in_connection(&mut conn, &destroy)
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("failed_precondition"), "{error}");
-        assert!(
-            !error.to_string().contains("realm_terminal_state"),
-            "{error}"
-        );
-        // The gate itself never installs the forbidden registered destroy result.
-        #[derive(diesel::QueryableByName)]
-        struct CountRow {
-            #[diesel(sql_type = BigInt)]
-            count: i64,
-        }
-        let count = diesel::sql_query(
-            "SELECT COUNT(*) AS count FROM realm_bootstrap_current_states WHERE realm_id=$1",
-        )
-        .bind::<Text, _>(realm.as_str())
-        .get_result::<CountRow>(&mut *conn)
-        .await
-        .unwrap();
-        assert_eq!(count.count, 0);
         let terminal = serde_json::json!({"successor_realm_id": "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"});
         diesel::sql_query("INSERT INTO realm_bootstrap_current_states (realm_id,state_family,current_commit_id,current_stream_position,value,updated_at) VALUES($1,'realm_tombstone',$2,9,$3,$4)")
             .bind::<Text, _>(realm.as_str())
-            .bind::<Text, _>(arkret_wire::RealmCommitId::from_digest([73; 32]).as_str())
+            .bind::<Text, _>(arkret_wire::StreamCommitId::from_digest([73; 32]).as_str())
             .bind::<Jsonb, _>(&terminal).bind::<Timestamptz, _>(at)
             .execute(&mut *conn).await.unwrap();
-        for kind in [
-            "ak.space.update",
-            "ak.realm.restore",
-            "ak.realm.tombstone",
-            "ak.realm.destroy",
-        ] {
+        for kind in ["ak.space.update", "ak.realm.restore", "ak.realm.tombstone"] {
             let error = require_replica_live_in_connection(&mut conn, &event(kind))
                 .await
                 .unwrap_err();

@@ -2,7 +2,7 @@
 use arkret_models_collaboration::events_payloads::agent::{
     AgentActionApprovePayload, AgentActionRequestPayload,
 };
-use arkret_wire::{AccountId, ActorId, Event, EventKind, RealmCommit};
+use arkret_wire::{AccountId, ActorId, Event, EventKind, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Nullable, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
@@ -71,9 +71,12 @@ async fn controller(
 pub(crate) async fn admit_confirmation(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     _prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != EventKind::AgentActionApprove {
         return Ok(());
     }
@@ -90,11 +93,11 @@ pub(crate) async fn admit_confirmation(
         || event.producer_proof.is_none()
         || event.scope_ref
             != (arkret_wire::ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event_realm_id.clone(),
             })
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
         || controller(conn, &payload.agent_id, expected, commit.committed_at).await?
             != event.actor_id
@@ -110,11 +113,11 @@ pub(crate) async fn admit_confirmation(
     }
     // This registered controller proof class has no capability grant shortcut.
     // Lock and verify the same accepted ownership/member generation as mode writes.
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let agent = AccountId::new(payload.agent_id.clone(), expected.station_id.clone());
     if crate::agent_interaction_current_states::controller_in_connection(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &agent,
         commit.committed_at,
     )
@@ -142,7 +145,13 @@ async fn require_confirmation_source(
         payload.agent_id.clone(),
         owner.station_id.clone(),
     ));
-    if payload.target.realm_id.as_ref() != Some(&event.realm_id) {
+    if payload.target.realm_id.as_ref()
+        != Some(
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+    {
         return Err(invalid("Agent confirmation target Realm differs"));
     }
     if let Some(request_id) = payload.request_id.as_deref() {
@@ -181,7 +190,7 @@ async fn require_confirmation_source(
 pub(crate) async fn commit_confirmation(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
     if event.kind != EventKind::AgentActionApprove {
         return Ok(());
@@ -190,7 +199,7 @@ pub(crate) async fn commit_confirmation(
     let payload: AgentActionApprovePayload = serde_json::from_value(value.clone())
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
     let inserted=sql_query("INSERT INTO agent_action_approval_current_states(realm_id,approval_id,controller_actor_key,approval_nonce,approved_event_id,current_event_id,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(&payload.approval_id).bind::<Text,_>(event.actor_id.to_string())
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(&payload.approval_id).bind::<Text,_>(event.actor_id.to_string())
         .bind::<Text,_>(&payload.approval_nonce).bind::<Text,_>(payload.approved_event_id.as_str()).bind::<Text,_>(event.event_id.as_str())
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(commit.stream_position as i64).bind::<Jsonb,_>(value)
         .bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -210,8 +219,11 @@ pub(crate) async fn commit_confirmation(
 pub(crate) async fn require_publication(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind == EventKind::AgentActionApprove {
         return Ok(());
     }
@@ -239,7 +251,7 @@ pub(crate) async fn require_publication(
             )
             && crate::realm_authorization_cut::is_owned_agent_in_connection(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 agent,
             )
             .await?
@@ -292,8 +304,8 @@ pub(crate) async fn require_publication(
         {
             continue;
         }
-        let rows=sql_query("SELECT a.value,c.committed_at,e.envelope->'actor_id' AS controller_actor_id FROM agent_action_approval_current_states a JOIN realm_commits c ON c.commit_id=a.current_commit_id AND c.realm_id=a.realm_id AND c.stream_position=a.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk WHERE a.realm_id=$1 AND a.approved_event_id=$2 AND a.controller_actor_key=$3 AND e.state='committed' AND e.kind='ak.agent.action_approve' AND e.envelope->>'event_id'=a.current_event_id AND e.envelope->'payload'=a.value AND e.envelope->'actor_id'=$4 FOR SHARE OF a")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(current_controller.to_string())
+        let rows=sql_query("SELECT a.value,c.committed_at,e.envelope->'actor_id' AS controller_actor_id FROM agent_action_approval_current_states a JOIN stream_commits c ON c.commit_id=a.current_commit_id AND c.realm_id=a.realm_id AND c.stream_position=a.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk WHERE a.realm_id=$1 AND a.approved_event_id=$2 AND a.controller_actor_key=$3 AND e.state='committed' AND e.kind='ak.agent.action_approve' AND e.envelope->>'event_id'=a.current_event_id AND e.envelope->'payload'=a.value AND e.envelope->'actor_id'=$4 FOR SHARE OF a")
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(current_controller.to_string())
             .bind::<Jsonb,_>(serde_json::to_value(&current_controller).map_err(PersistenceError::database)?)
             .load::<Confirmation>(&mut *conn).await.map_err(PersistenceError::database)?;
         for row in &rows {
@@ -326,10 +338,10 @@ pub(crate) async fn require_publication(
 async fn require_selected_confirmation(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<bool> {
-    let rows = sql_query("SELECT a.value,c.committed_at,e.envelope->'actor_id' AS controller_actor_id FROM agent_action_approval_current_states a JOIN realm_commits c ON c.commit_id=a.current_commit_id AND c.realm_id=a.realm_id AND c.stream_position=a.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk WHERE a.realm_id=$1 AND a.approved_event_id=$2 AND e.state='committed' AND e.kind='ak.agent.action_approve' AND e.envelope->>'event_id'=a.current_event_id AND e.envelope->'payload'=a.value AND e.actor_id=a.controller_actor_key AND NOT (e.envelope ? 'executed_by') FOR SHARE OF a")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
+    let rows = sql_query("SELECT a.value,c.committed_at,e.envelope->'actor_id' AS controller_actor_id FROM agent_action_approval_current_states a JOIN stream_commits c ON c.commit_id=a.current_commit_id AND c.realm_id=a.realm_id AND c.stream_position=a.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk WHERE a.realm_id=$1 AND a.approved_event_id=$2 AND e.state='committed' AND e.kind='ak.agent.action_approve' AND e.envelope->>'event_id'=a.current_event_id AND e.envelope->'payload'=a.value AND e.actor_id=a.controller_actor_key AND NOT (e.envelope ? 'executed_by') FOR SHARE OF a")
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(event.event_id.as_str())
         .load::<Confirmation>(conn).await.map_err(PersistenceError::database)?;
     let mut selected = false;
     for row in rows {
@@ -369,6 +381,9 @@ async fn require_selected_confirmation(
 }
 
 fn confirmation_target_matches(payload: &AgentActionApprovePayload, event: &Event) -> bool {
+    let Ok(event_realm_id) = event.require_realm_id() else {
+        return false;
+    };
     let Some(action) = arkret_wire::CapabilityActionId::from_wire(&payload.proposed_action) else {
         return false;
     };
@@ -382,14 +397,14 @@ fn confirmation_target_matches(payload: &AgentActionApprovePayload, event: &Even
     if target
         .realm_id
         .as_ref()
-        .is_some_and(|realm| realm != &event.realm_id)
+        .is_some_and(|realm| realm != &event_realm_id)
         || target.operation_id.is_some()
         || target.account_data_key.is_some()
     {
         return false;
     }
     match target.kind.as_str() {
-        "realm" => target.realm_id.as_ref() == Some(&event.realm_id),
+        "realm" => target.realm_id.as_ref() == Some(&event_realm_id),
         "strand" => target.object_ref.as_ref().is_some_and(|expected| {
             arkret_wire::StrandId::new(expected.as_str()).is_ok()
                 && (event

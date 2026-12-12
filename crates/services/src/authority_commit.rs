@@ -23,11 +23,11 @@ use arkret_models_collaboration::strand_watch_operations::{
     StrandWatchCurrentRequestBody, StrandWatchCurrentResponseBody,
 };
 use arkret_wire::{
-    AuthoritySubmitResponseBody, CommitStreamHead, CommitStreamRef, DetachedSignatureContext,
-    DidCoreId, DidUrl, Event, EventAdmissionSubmission, MlsCommitSubmission, RealmAuthorityBundle,
+    AuthoritySubmitResponseBody, CommitStreamHead, DetachedSignatureContext, DidCoreId, DidUrl,
+    Event, EventAdmissionSubmission, MlsCommitSubmission, RealmAuthorityBundle,
     RealmAuthorityBundleRequestBody, RealmAuthorityCurrentAssertion, RealmAuthorityHandoff,
-    RealmAuthorityTransition, RealmCommit, RealmCommitId, RealmStateSnapshot, StreamScanDirection,
-    StreamScanRequestBody, StreamScanResponseBody,
+    RealmAuthorityTransition, RealmStateSnapshot, StreamCommit, StreamCommitId, StreamRef,
+    StreamScanDirection, StreamScanRequestBody, StreamScanResponseBody,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -45,8 +45,8 @@ use crate::{ServiceError, ServiceResult};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthorityEventAdmissionOutcome {
-    Committed(RealmCommit),
-    Duplicate(RealmCommit),
+    Committed(StreamCommit),
+    Duplicate(StreamCommit),
     NotCurrentAuthority,
 }
 
@@ -88,7 +88,10 @@ pub fn build_signed_realm_state_snapshot(
     let created_at = arkret_canonical::normalize_timestamp_canonical(created_at);
     let mut snapshot = RealmStateSnapshot {
         snapshot_id: arkret_wire::RealmSnapshotId::from_digest([0; 32]),
-        realm_id: material.realm_id.clone(),
+        realm_id: material
+            .visible_stream_heads
+            .first()
+            .and_then(|head| head.stream_ref.realm_id().cloned()),
         governance_generation: material.governance_generation,
         purpose: material.purpose,
         history_basis: material.history_basis.clone(),
@@ -258,7 +261,7 @@ pub(crate) fn sign_mls_admission_commit(
     tx: &AuthorityCommitTransaction,
     at: DateTime<Utc>,
     key: &SigningKey,
-) -> ServiceResult<RealmCommit> {
+) -> ServiceResult<StreamCommit> {
     let candidate = &tx.commit;
     let head = CommitStreamHead {
         stream_ref: candidate.stream_ref.clone(),
@@ -289,8 +292,32 @@ fn build_signed_event_commit(
     signing_key: &SigningKey,
     committed_at: DateTime<Utc>,
     producer_signer_fact: Option<&HistoricalProducerSignerFact>,
-) -> ServiceResult<RealmCommit> {
-    let stream_ref = CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
+) -> ServiceResult<StreamCommit> {
+    sign_stream_position(
+        event,
+        authority.generation,
+        &authority.authority_ref,
+        head,
+        verification_method,
+        signing_key,
+        committed_at,
+        producer_signer_fact,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign_stream_position(
+    event: &Event,
+    generation: u64,
+    authority_ref: &arkret_wire::StreamCommitAuthorityRef,
+    head: Option<&CommitStreamHead>,
+    verification_method: DidUrl,
+    signing_key: &SigningKey,
+    committed_at: DateTime<Utc>,
+    producer_signer_fact: Option<&HistoricalProducerSignerFact>,
+) -> ServiceResult<StreamCommit> {
+    let stream_ref = event
+        .stream_ref()
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     if head.is_some_and(|value| value.stream_ref != stream_ref) {
         return Err(ServiceError::Internal(
@@ -310,30 +337,30 @@ fn build_signed_event_commit(
     ensure_commit_time_admits_event(event, committed_at)?;
     let producer_signer_fact_digest = producer_signer_fact
         .map(|fact| {
-            fact.validate_event_binding(event, event.realm_id.digest_suite_code().digest_suite())
+            fact.validate_event_binding(event, event.event_id.digest_suite_code().digest_suite())
                 .and_then(|_| fact.digest())
         })
         .transpose()
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    let mut commit = RealmCommit {
-        commit_id: RealmCommitId::from_digest([0; 32]),
-        realm_id: event.realm_id.clone(),
+    let mut commit = StreamCommit {
+        commit_id: StreamCommitId::from_digest([0; 32]),
+
         stream_ref,
         stream_position,
         previous_commit_ref,
         event_ref: event.event_id.clone(),
-        governance_generation: authority.generation,
-        authority_ref: authority.authority_ref.clone(),
+        governance_generation: generation,
+        authority_ref: authority_ref.clone(),
         committed_at,
         producer_signer_fact_digest,
         signature: unsigned_proof_slot(
-            DetachedSignatureContext::RealmCommit,
+            DetachedSignatureContext::StreamCommit,
             verification_method.clone(),
             committed_at,
         ),
     };
     // The SDK owns field presence and scalar encodings in both preimages.
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         commit
             .canonical_id_bytes()
             .map_err(|error| ServiceError::Internal(error.to_string()))?,
@@ -341,7 +368,7 @@ fn build_signed_event_commit(
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::unsigned_value(&commit, &["signature"])
             .map_err(|error| ServiceError::Internal(error.to_string()))?,
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         verification_method,
         committed_at,
         signing_key,
@@ -361,7 +388,7 @@ pub fn sign_native_consent_commit(
     verification_method: DidUrl,
     signing_key: &SigningKey,
     committed_at: DateTime<Utc>,
-) -> coland_storage::PersistenceResult<RealmCommit> {
+) -> coland_storage::PersistenceResult<StreamCommit> {
     build_signed_event_commit(
         event,
         authority,
@@ -557,7 +584,7 @@ impl AuthorityCommitApplication {
         signing_key: &SigningKey,
         committed_at: DateTime<Utc>,
         producer_signer_fact: Option<&HistoricalProducerSignerFact>,
-    ) -> ServiceResult<RealmCommit> {
+    ) -> ServiceResult<StreamCommit> {
         build_signed_event_commit(
             event,
             authority,
@@ -579,7 +606,7 @@ impl AuthorityCommitApplication {
     pub async fn account_device_signer_fact(
         &self,
         event: &Event,
-        commit: &RealmCommit,
+        commit: &StreamCommit,
     ) -> ServiceResult<Option<AccountDeviceHistoricalSignerFact>> {
         Ok(self
             .store()
@@ -613,7 +640,7 @@ impl AuthorityCommitApplication {
     pub async fn compensation_activation(
         &self,
         realm: &arkret_wire::RealmId,
-        join: &arkret_wire::RealmCommitId,
+        join: &arkret_wire::StreamCommitId,
     ) -> ServiceResult<Option<coland_storage::MembershipCompensationActivation>> {
         Ok(self.store().compensation_activation(realm, join).await?)
     }
@@ -621,7 +648,7 @@ impl AuthorityCommitApplication {
     pub async fn accepted_compensation(
         &self,
         unit: &MembershipCompensationUnitSubmission,
-    ) -> ServiceResult<Option<RealmCommit>> {
+    ) -> ServiceResult<Option<StreamCommit>> {
         Ok(self.store().accepted_compensation(unit).await?)
     }
 
@@ -658,7 +685,7 @@ impl AuthorityCommitApplication {
     pub async fn producer_signer_fact(
         &self,
         event: &Event,
-        commit: &RealmCommit,
+        commit: &StreamCommit,
     ) -> ServiceResult<Option<HistoricalProducerSignerFact>> {
         Ok(self.store().producer_signer_fact(event, commit).await?)
     }
@@ -944,7 +971,7 @@ impl AuthorityCommitApplication {
         &self,
         submission: &OrdinaryRealmBootstrapUnitSubmission,
         exact_request_body: &[u8],
-    ) -> ServiceResult<Option<Vec<arkret_wire::RealmCommit>>> {
+    ) -> ServiceResult<Option<Vec<arkret_wire::StreamCommit>>> {
         Ok(self
             .store()
             .ordinary_realm_bootstrap_replay(submission, exact_request_body)
@@ -1218,10 +1245,10 @@ impl AuthorityCommitApplication {
             .validate()
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
         let genesis = &submission.events[0].event;
-        if authority.realm_id != genesis.realm_id
+        if Some(&authority.realm_id) != genesis.realm_id().as_ref()
             || authority.generation != 0
             || authority.authority_ref
-                != arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                != arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     genesis.event_id.clone(),
                 )
         {
@@ -1238,7 +1265,7 @@ impl AuthorityCommitApplication {
                 arkret_wire::ScopeRef::RealmGenesis
             } else {
                 arkret_wire::ScopeRef::Realm {
-                    realm_id: genesis.realm_id.clone(),
+                    realm_id: authority.realm_id.clone(),
                 }
             };
             if event.scope_ref != expected_scope {
@@ -1304,16 +1331,14 @@ impl AuthorityCommitApplication {
                 .validate()
                 .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
         }
-        let expected_stream = CommitStreamRef::Realm {
+        let expected_stream = StreamRef::Realm {
             realm_id: authority.realm_id.clone(),
         };
         if predecessor.stream_ref != expected_stream
             || events[0].event.kind != arkret_wire::EventKind::DeviceReanchor
             || events[1].event.kind != arkret_wire::EventKind::DeviceAuthorize
             || events.iter().any(|submission| {
-                let event = &submission.event;
-                event.realm_id != authority.realm_id
-                    || event.scope_ref.realm_id() != &authority.realm_id
+                submission.event.scope_ref.realm_id() != Some(&authority.realm_id)
             })
         {
             return Err(ServiceError::SchemaViolation(
@@ -1417,7 +1442,7 @@ impl AuthorityCommitApplication {
         }
     }
 
-    /// Prepare a single Event/RealmCommit for a larger atomic result unit.
+    /// Prepare a single Event/StreamCommit for a larger atomic result unit.
     /// The caller must use the Event UoW, which rechecks the authority head and
     /// producer guard while installing current results and source effects.
     pub async fn prepare_self_event_transaction(
@@ -1453,7 +1478,11 @@ impl AuthorityCommitApplication {
         })?;
         let authority = self
             .store()
-            .current_authority(&event.realm_id)
+            .current_authority(
+                &event
+                    .require_realm_id()
+                    .map_err(|e| crate::ServiceError::SchemaViolation(e.to_string()))?,
+            )
             .await?
             .ok_or_else(|| ServiceError::Conflict("Realm authority is unavailable".to_owned()))?;
         if &authority.service_id != local_service_id {
@@ -1461,9 +1490,9 @@ impl AuthorityCommitApplication {
                 "this Station is not the current Realm authority".to_owned(),
             ));
         }
-        let stream_ref =
-            CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
-                .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+        let stream_ref = event
+            .stream_ref()
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
         let head = self.store().stream_head(&stream_ref).await?;
         let producer_signer_fact = match candidate {
             Some(fact) => Some(fact.clone()),
@@ -1593,10 +1622,12 @@ impl AuthorityCommitApplication {
             ));
         }
         let authority = CurrentRealmAuthority {
-            realm_id: event.realm_id.clone(),
+            realm_id: event
+                .require_realm_id()
+                .map_err(|e| crate::ServiceError::SchemaViolation(e.to_string()))?,
             generation: 0,
             service_id: local_service_id.clone(),
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 event.event_id.clone(),
             ),
             last_handoff_ref: None,
@@ -1646,7 +1677,11 @@ impl AuthorityCommitApplication {
         })?;
         let authority = self
             .store()
-            .current_authority(&event.realm_id)
+            .current_authority(
+                &event
+                    .require_realm_id()
+                    .map_err(|e| crate::ServiceError::SchemaViolation(e.to_string()))?,
+            )
             .await?
             .ok_or_else(|| ServiceError::Conflict("Realm authority is unavailable".to_owned()))?;
         if &authority.service_id != local_service_id {
@@ -1654,16 +1689,16 @@ impl AuthorityCommitApplication {
                 "this Station is not the current Realm authority".to_owned(),
             ));
         }
-        let stream_ref =
-            CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
-                .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+        let stream_ref = event
+            .stream_ref()
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
         let head = self.store().stream_head(&stream_ref).await?;
         // The minimal runtime fact and its covering Commit use exactly the same wire timestamp.
         let committed_at = arkret_canonical::normalize_timestamp_canonical(committed_at);
         let producer_signer_fact = match candidate {
             Some(fact) => Some(fact.clone()),
             None if let Some(source) = &mls_state.recovery_source
-                && let arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime {
+                && let arkret_wire::EndpointId::AgentRuntime {
                     verification_method,
                 } = &source.attestation.replacement.endpoint =>
             {
@@ -1728,7 +1763,7 @@ impl AuthorityCommitApplication {
         event: &Event,
         carrier: &coland_storage::AppletControlCarrier,
         request_digest: &arkret_wire::Hash,
-    ) -> ServiceResult<Option<RealmCommit>> {
+    ) -> ServiceResult<Option<StreamCommit>> {
         Ok(self
             .store()
             .realm_actor_control_replay(event, carrier, request_digest)
@@ -1884,7 +1919,7 @@ impl AuthorityCommitApplication {
         event: &Event,
         digest: &arkret_wire::Hash,
         governor: &arkret_wire::DidCoreId,
-    ) -> ServiceResult<Option<arkret_wire::RealmCommit>> {
+    ) -> ServiceResult<Option<arkret_wire::StreamCommit>> {
         Ok(self
             .store()
             .realm_actor_creation_replay(event, digest, governor)
@@ -1943,7 +1978,7 @@ impl AuthorityCommitApplication {
         event: &Event,
         digest: &arkret_wire::Hash,
         governor: &arkret_wire::DidCoreId,
-    ) -> ServiceResult<Option<arkret_wire::RealmCommit>> {
+    ) -> ServiceResult<Option<arkret_wire::StreamCommit>> {
         Ok(self
             .store()
             .realm_actor_recovery_replay(event, digest, governor)
@@ -2161,7 +2196,15 @@ impl AuthorityCommitApplication {
             }
             return Ok(AuthorityEventAdmissionOutcome::Duplicate(record.commit));
         }
-        let Some(authority) = self.store().current_authority(&event.realm_id).await? else {
+        let Some(authority) = self
+            .store()
+            .current_authority(
+                &event
+                    .require_realm_id()
+                    .map_err(|e| crate::ServiceError::SchemaViolation(e.to_string()))?,
+            )
+            .await?
+        else {
             return Ok(AuthorityEventAdmissionOutcome::NotCurrentAuthority);
         };
         if &authority.service_id != local_service_id {
@@ -2199,20 +2242,136 @@ impl AuthorityCommitApplication {
         Ok(self.store().current_authority(realm_id).await?)
     }
 
-    pub async fn sidecar_context_prepare_current(
+    pub async fn commit_sidecar_control(
         &self,
-        realm: &arkret_wire::RealmId,
-        controller: &arkret_wire::AccountId,
-        context: &arkret_models_collaboration::sidecar_operations::SidecarContextRef,
-    ) -> ServiceResult<
-        Option<(
-            arkret_wire::EventId,
-            Option<coland_storage::AgentSidecarContextRecord>,
-        )>,
-    > {
+        event: &Event,
+        invitation: Option<arkret_models_collaboration::call_invitation::CallInvitationEnvelope>,
+        mls_state: Option<coland_storage::MlsStateInstallation>,
+        welcomes: Vec<coland_storage::VerifiedMlsWelcome>,
+        original: Option<
+            &(
+                 dyn Fn(
+                &arkret_wire::StreamCommit,
+            ) -> ServiceResult<coland_storage::IdempotencyRecord>
+                     + Sync
+             ),
+        >,
+        guard: coland_storage::SelfProducerCommitGuard,
+        verification_method: DidUrl,
+        signing_key: &SigningKey,
+        committed_at: DateTime<Utc>,
+    ) -> ServiceResult<arkret_wire::AuthoritySubmitResponseBody> {
+        let stream = event
+            .stream_ref()
+            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+        let previous = self
+            .store()
+            .held_stream_head_commit(&stream)
+            .await?
+            .ok_or_else(|| ServiceError::Conflict("private stream unavailable".into()))?;
+        let head = CommitStreamHead {
+            stream_ref: stream,
+            stream_position: previous.stream_position,
+            commit_id: previous.commit_id,
+        };
+        let fact = if matches!(
+            &guard,
+            coland_storage::SelfProducerCommitGuard::Agent { .. }
+        ) {
+            None
+        } else {
+            Some(
+                self.store()
+                    .prepare_account_device_signer_fact(event, committed_at)
+                    .await?
+                    .ok_or_else(|| {
+                        ServiceError::Conflict(
+                            "Sidecar owner device authorization unavailable".into(),
+                        )
+                    })?,
+            )
+        };
+        let commit = sign_stream_position(
+            event,
+            0,
+            &previous.authority_ref,
+            Some(&head),
+            verification_method,
+            signing_key,
+            committed_at,
+            fact.clone().map(Into::into).as_ref(),
+        )?;
         Ok(self
             .store()
-            .sidecar_context_prepare_current(realm, controller, context)
+            .commit_sidecar_control(
+                event,
+                &coland_storage::PrivatePosition {
+                    invitation,
+                    original: original.map(|f| f(&commit)).transpose()?,
+                    mls_state,
+                    welcomes,
+                    recipient_queue_capacity: self.recipient_queue_capacity,
+                    commit,
+                    guard,
+                    fact,
+                },
+            )
+            .await?)
+    }
+
+    pub async fn commit_sidecar_ensure(
+        &self,
+        request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureRequestBody,
+        guards: [coland_storage::SelfProducerCommitGuard; 2],
+        verification_method: DidUrl,
+        signing_key: &SigningKey,
+        committed_at: DateTime<Utc>,
+    ) -> ServiceResult<
+        Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
+    > {
+        let [create_guard, attach_guard] = guards;
+        let authority = arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
+            request.create_event.event_id.clone(),
+        );
+        let prepare = async |event: &Event, guard, previous: Option<&CommitStreamHead>| {
+            let fact = self
+                .store()
+                .prepare_account_device_signer_fact(event, committed_at)
+                .await?
+                .ok_or_else(|| {
+                    ServiceError::Conflict("Sidecar owner device authorization unavailable".into())
+                })?;
+            let commit = sign_stream_position(
+                event,
+                0,
+                &authority,
+                previous,
+                verification_method.clone(),
+                signing_key,
+                committed_at,
+                Some(&fact.clone().into()),
+            )?;
+            Ok::<_, ServiceError>(coland_storage::PrivatePosition {
+                invitation: None,
+                original: None,
+                mls_state: None,
+                welcomes: Vec::new(),
+                recipient_queue_capacity: self.recipient_queue_capacity,
+                commit,
+                guard,
+                fact: Some(fact),
+            })
+        };
+        let create = prepare(&request.create_event, create_guard, None).await?;
+        let head = CommitStreamHead {
+            stream_ref: create.commit.stream_ref.clone(),
+            stream_position: create.commit.stream_position,
+            commit_id: create.commit.commit_id.clone(),
+        };
+        let attach = prepare(&request.context_attach_event, attach_guard, Some(&head)).await?;
+        Ok(self
+            .store()
+            .commit_sidecar_ensure(request, &[create, attach])
             .await?)
     }
 
@@ -2231,9 +2390,8 @@ impl AuthorityCommitApplication {
         realm_id: &arkret_wire::RealmId,
         sidecar_id: &arkret_wire::SidecarId,
         controller: &arkret_wire::AccountId,
-    ) -> ServiceResult<
-        Option<arkret_models_collaboration::agent_sidecar::SidecarParticipantAuthorityCut>,
-    > {
+    ) -> ServiceResult<Option<arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut>>
+    {
         Ok(self
             .store()
             .sidecar_participant_authority_cut(realm_id, sidecar_id, controller)
@@ -2246,7 +2404,7 @@ impl AuthorityCommitApplication {
         actors: &std::collections::BTreeSet<arkret_wire::ActorId>,
         endpoints: &[(
             arkret_wire::AccountId,
-            arkret_wire::MlsWelcomeRecipientEndpoint,
+            arkret_wire::EndpointId,
             arkret_wire::EventId,
         )],
     ) -> ServiceResult<bool> {
@@ -2262,7 +2420,7 @@ impl AuthorityCommitApplication {
         controller: &arkret_wire::AccountId,
         realm: Option<&arkret_wire::RealmId>,
         device: &arkret_wire::DeviceId,
-    ) -> ServiceResult<Vec<arkret_models_collaboration::agent_operations::AgentSidecarView>> {
+    ) -> ServiceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>> {
         Ok(self
             .store()
             .sidecar_views_for_controller(controller, realm, device)
@@ -2277,7 +2435,7 @@ impl AuthorityCommitApplication {
         device: &arkret_wire::DeviceId,
     ) -> ServiceResult<
         Option<(
-            arkret_models_collaboration::agent_sidecar::SidecarParticipantAuthorityCut,
+            arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
             Vec<arkret_wire::DidCoreId>,
             Option<arkret_wire::MlsGroupValue>,
             bool,
@@ -2340,7 +2498,7 @@ impl AuthorityCommitApplication {
     pub async fn queue_replicated_welcomes(
         &self,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         genesis_event_ref: Option<&arkret_wire::EventId>,
         welcomes: &[coland_storage::VerifiedMlsWelcome],
         at: chrono::DateTime<chrono::Utc>,
@@ -2368,7 +2526,7 @@ impl AuthorityCommitApplication {
 
     pub async fn replica_stream_has_hosted_member(
         &self,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
         local_service_id: &arkret_wire::DidCoreId,
     ) -> ServiceResult<Option<bool>> {
         Ok(self
@@ -2389,14 +2547,14 @@ impl AuthorityCommitApplication {
 
     pub async fn replica_anchor_for_stream(
         &self,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
     ) -> ServiceResult<Option<coland_storage::ReplicaStreamAnchor>> {
         Ok(self.store().replica_anchor_for_stream(stream).await?)
     }
 
     pub async fn can_confirm_own_membership_submission(
         &self,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         actor: &arkret_wire::ActorId,
         is_leave: bool,
     ) -> ServiceResult<bool> {
@@ -2409,7 +2567,7 @@ impl AuthorityCommitApplication {
     pub async fn accepted_own_leave_bound_result(
         &self,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         account: &arkret_wire::AccountId,
         local_service: &arkret_wire::DidCoreId,
     ) -> ServiceResult<bool> {
@@ -2421,25 +2579,23 @@ impl AuthorityCommitApplication {
 
     pub async fn replica_authorization_head(
         &self,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
     ) -> ServiceResult<Option<arkret_wire::CommitStreamHead>> {
         Ok(self.store().replica_authorization_head(stream).await?)
     }
 
     pub async fn replica_bootstrap_readers(
         &self,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
         local_service: &arkret_wire::DidCoreId,
-    ) -> ServiceResult<Vec<(arkret_wire::AccountId, arkret_wire::RealmCommit)>> {
+    ) -> ServiceResult<Vec<(arkret_wire::AccountId, arkret_wire::StreamCommit)>> {
         Ok(self
             .store()
             .replica_bootstrap_readers(stream, local_service)
             .await?)
     }
 
-    pub async fn pending_replica_streams(
-        &self,
-    ) -> ServiceResult<Vec<arkret_wire::CommitStreamRef>> {
+    pub async fn pending_replica_streams(&self) -> ServiceResult<Vec<arkret_wire::StreamRef>> {
         Ok(self.store().pending_replica_streams().await?)
     }
 
@@ -2465,8 +2621,8 @@ impl AuthorityCommitApplication {
 
     pub async fn held_stream_head_commit(
         &self,
-        stream_ref: &CommitStreamRef,
-    ) -> ServiceResult<Option<arkret_wire::RealmCommit>> {
+        stream_ref: &StreamRef,
+    ) -> ServiceResult<Option<arkret_wire::StreamCommit>> {
         Ok(self.store().held_stream_head_commit(stream_ref).await?)
     }
 
@@ -2474,7 +2630,7 @@ impl AuthorityCommitApplication {
         &self,
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
-        membership_commit_id: &RealmCommitId,
+        membership_commit_id: &StreamCommitId,
     ) -> ServiceResult<Option<coland_storage::RealmStateSnapshotMaterial>> {
         Ok(self
             .store()
@@ -2486,7 +2642,7 @@ impl AuthorityCommitApplication {
         &self,
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
-        membership_commit_id: &RealmCommitId,
+        membership_commit_id: &StreamCommitId,
     ) -> ServiceResult<Option<u64>> {
         Ok(self
             .store()
@@ -2496,7 +2652,7 @@ impl AuthorityCommitApplication {
 
     pub async fn stream_head(
         &self,
-        stream_ref: &CommitStreamRef,
+        stream_ref: &StreamRef,
     ) -> ServiceResult<Option<CommitStreamHead>> {
         Ok(self.store().stream_head(stream_ref).await?)
     }
@@ -2562,7 +2718,7 @@ impl AuthorityCommitApplication {
 
     pub async fn committed_event_by_commit_id(
         &self,
-        commit_id: &RealmCommitId,
+        commit_id: &StreamCommitId,
     ) -> ServiceResult<Option<coland_storage::CommittedEventRecord>> {
         Ok(self.store().committed_event_by_commit_id(commit_id).await?)
     }
@@ -2735,8 +2891,8 @@ impl AuthorityCommitApplication {
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
         issuer: &DidCoreId,
-        stream: &CommitStreamRef,
-        expected_membership: Option<&arkret_wire::RealmCommitId>,
+        stream: &StreamRef,
+        expected_membership: Option<&arkret_wire::StreamCommitId>,
         verification_method: &DidUrl,
         signing_key: &SigningKey,
         created_at: DateTime<Utc>,
@@ -2953,7 +3109,7 @@ impl AuthorityCommitApplication {
     pub async fn owner_sidecar_history_material(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
         issuer: &DidCoreId,
     ) -> ServiceResult<coland_storage::RealmStateSnapshotMaterial> {
         Ok(self
@@ -3007,7 +3163,7 @@ impl AuthorityCommitApplication {
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
         window_cursor: &str,
-        stream_ref: &arkret_wire::CommitStreamRef,
+        stream_ref: &arkret_wire::StreamRef,
         issuer: &DidCoreId,
         now_ms: i64,
     ) -> ServiceResult<
@@ -3021,7 +3177,7 @@ impl AuthorityCommitApplication {
 
     /// Keyset page over one independent commit stream.
     ///
-    /// Paging uses a `stream_position` keyset inside one [`CommitStreamRef`].
+    /// Paging uses a `stream_position` keyset inside one [`StreamRef`].
     /// The direction selects either the forward or backward side of a position;
     /// `truncated` indicates whether another page exists in that direction.
     pub async fn scan_stream(
@@ -3223,6 +3379,35 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
+    pub async fn project_head_destination(
+        &self,
+        realm: &arkret_wire::RealmId,
+        actor: &arkret_wire::ActorId,
+    ) -> ServiceResult<Option<arkret_wire::DidCoreId>> {
+        Ok(self.store().project_head_destination(realm, actor).await?)
+    }
+
+    pub async fn observe_project_heads(
+        &self,
+        governor: &arkret_wire::DidCoreId,
+        response: &arkret_models_collaboration::authority_commit::ProjectHeadFreshness,
+        deadline: std::time::Instant,
+    ) -> ServiceResult<()> {
+        Ok(self
+            .store()
+            .observe_project_heads(governor, response, deadline)
+            .await?)
+    }
+
+    pub async fn project_heads(
+        &self,
+        realms: &[arkret_wire::RealmId],
+        peer: &arkret_wire::DidCoreId,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<Vec<Option<(u64, arkret_wire::CommitStreamHead)>>> {
+        Ok(self.store().project_heads(realms, peer, issuer).await?)
+    }
+
     pub async fn scan_for_remote_owned_agent(
         &self,
         request: &arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody,
@@ -3330,7 +3515,11 @@ impl AuthorityCommitApplication {
             .await?;
         if let coland_storage::SelfExactCurrentRead::Answer(outcome) = &read {
             let generation = match outcome {
-                ExactCurrentStateReadResponseBody::Present {
+                ExactCurrentStateReadResponseBody::MemberCleanupBasis {
+                    governance_generation,
+                    ..
+                }
+                | ExactCurrentStateReadResponseBody::Present {
                     governance_generation,
                     ..
                 }
@@ -3368,7 +3557,11 @@ impl AuthorityCommitApplication {
             .await?;
         if let coland_storage::SelfExactCurrentRead::Answer(outcome) = &read {
             let generation = match outcome {
-                ExactCurrentStateReadResponseBody::Present {
+                ExactCurrentStateReadResponseBody::MemberCleanupBasis {
+                    governance_generation,
+                    ..
+                }
+                | ExactCurrentStateReadResponseBody::Present {
                     governance_generation,
                     ..
                 }
@@ -3508,13 +3701,16 @@ impl AuthorityCommitApplication {
         signing_key: &SigningKey,
         committed_at: DateTime<Utc>,
     ) -> ServiceResult<AuthorityCommitTransaction> {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(|e| crate::ServiceError::SchemaViolation(e.to_string()))?;
         event
             .validate_for_submit_structural()
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
         if event.kind != arkret_wire::EventKind::RealmGovernanceStationChange
             || event.scope_ref
                 != (arkret_wire::ScopeRef::Realm {
-                    realm_id: event.realm_id.clone(),
+                    realm_id: event_realm_id.clone(),
                 })
         {
             return Err(ServiceError::SchemaViolation(
@@ -3523,7 +3719,7 @@ impl AuthorityCommitApplication {
         }
         let authority = self
             .store()
-            .current_authority(&event.realm_id)
+            .current_authority(&event_realm_id)
             .await?
             .ok_or_else(|| ServiceError::Conflict("Realm authority is unavailable".into()))?;
         if &authority.service_id != local_service_id {
@@ -3531,8 +3727,8 @@ impl AuthorityCommitApplication {
                 "this Station is not the current Realm authority".into(),
             ));
         }
-        let stream = CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        let stream = StreamRef::Realm {
+            realm_id: event_realm_id.clone(),
         };
         let head = self
             .store()
@@ -3702,12 +3898,11 @@ impl AuthorityCommitApplication {
                 "no current authority bundle is available for this Realm here".to_owned(),
             ));
         }
-        let stream_ref = CommitStreamRef::Realm {
+        let stream_ref = StreamRef::Realm {
             realm_id: request.realm_id.clone(),
         };
         let scan = self
             .scan_stream(&StreamScanRequestBody {
-                realm_id: request.realm_id.clone(),
                 stream_ref: stream_ref.clone(),
                 direction: StreamScanDirection::After(None),
                 limit: 1,
@@ -4180,7 +4375,7 @@ mod tests {
             realm_id,
             generation: 3,
             service_id,
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 genesis_event,
             ),
             last_handoff_ref: None,
@@ -4252,7 +4447,7 @@ mod tests {
         let genesis_event =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x21; 32]);
         let realm_id = arkret_wire::RealmId::from_event_id(&genesis_event);
-        let stream_ref = arkret_wire::CommitStreamRef::Realm {
+        let stream_ref = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
         let material = coland_storage::RealmStateSnapshotMaterial {
@@ -4263,13 +4458,13 @@ mod tests {
             visible_stream_heads: vec![arkret_wire::CommitStreamHead {
                 stream_ref: stream_ref.clone(),
                 stream_position: 7,
-                commit_id: arkret_wire::RealmCommitId::from_digest([0x22; 32]),
+                commit_id: arkret_wire::StreamCommitId::from_digest([0x22; 32]),
             }],
             current_state_entries: vec![arkret_wire::CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::RealmPolicyBundle,
                 source_stream_ref: stream_ref.clone(),
                 revision: arkret_wire::CurrentRevision {
-                    commit_id: arkret_wire::RealmCommitId::from_digest([0x22; 32]),
+                    commit_id: arkret_wire::StreamCommitId::from_digest([0x22; 32]),
                     stream_position: 7,
                 },
                 value: serde_json::json!({"policy": "closed"}),

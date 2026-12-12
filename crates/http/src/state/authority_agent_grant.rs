@@ -60,7 +60,10 @@ async fn prepare_scope(
         crate::routing::identity::agent_pcr::validate_effective_agent_realm_membership(
             state,
             &record,
-            event.realm_id.as_str(),
+            event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+                .as_str(),
             accepted_at,
         )
         .await
@@ -85,7 +88,11 @@ async fn prepare_scope(
         .await
         .map_err(|_| invalid())?;
     let guard = coland_storage::AgentEndpointGuard {
-        pcr_realm_id: authorization_ref.stream_ref.realm_id().clone(),
+        pcr_realm_id: authorization_ref
+            .stream_ref
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+            .clone(),
         agent_id: subject
             .as_account_id()
             .ok_or_else(invalid)?

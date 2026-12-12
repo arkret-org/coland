@@ -1,7 +1,7 @@
 //! Reducer context for accepted MemberState Events.
 //!
 //! The old post-accept Cell/Seal projection publisher has no production caller.
-//! Formal Event/RealmCommit admission owns durable effects and publication.
+//! Formal Event/StreamCommit admission owns durable effects and publication.
 
 use arkret_event_draft::ProjectedEventOperation as Operation;
 use serde_json::Value;

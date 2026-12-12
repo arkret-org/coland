@@ -95,7 +95,7 @@ pub trait AccountDataStore: Send + Sync {
     /// other bytes is `duplicate_conflict`, the producer guard is rechecked,
     /// and the Event is recorded in the actor-private ledger together with the
     /// holder CAS and its account sync publication. A CAS mismatch is
-    /// `cas_conflict`. No RealmCommit is involved and every refusal writes
+    /// `cas_conflict`. No StreamCommit is involved and every refusal writes
     /// nothing.
     async fn admit_actor_private_event(
         &self,

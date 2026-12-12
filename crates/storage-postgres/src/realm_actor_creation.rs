@@ -1,5 +1,5 @@
 //! Private Service-authored creation, without member replication or Account projections.
-use arkret_wire::{AuthorityCommitStatus, AuthoritySubmitResponseBody, Event, RealmCommit};
+use arkret_wire::{AuthorityCommitStatus, AuthoritySubmitResponseBody, Event, StreamCommit};
 use coland_storage::{
     AppletEventProducerGuard, AuthorityCommitTransaction, EventApprovalCommit, PersistenceError,
 };
@@ -19,11 +19,18 @@ pub(crate) async fn replay(
     event: &Event,
     digest: &arkret_wire::Hash,
     governor: &arkret_wire::DidCoreId,
-) -> Result<Option<RealmCommit>, PgTransactionError> {
+) -> Result<Option<StreamCommit>, PgTransactionError> {
     event.validate_for_submit_structural().map_err(invalid)?;
     let candidate = crate::realm_actor_control::creation(event)?
         .ok_or_else(|| invalid("Service creation replay requires its original candidate"))?;
-    crate::realm_actor_control::require_current_governor(conn, &event.realm_id, governor).await?;
+    crate::realm_actor_control::require_current_governor(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        governor,
+    )
+    .await?;
     let Some(original) =
         crate::committed_disclosure::accepted_full_event_in_connection(conn, &event.event_id)
             .await?
@@ -81,7 +88,13 @@ pub(crate) async fn admit(
         &[],
     )
     .await?;
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     if let Some(commit) = replay(
         conn,
         event,
@@ -97,7 +110,9 @@ pub(crate) async fn admit(
     }
     let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &event.actor_id,
     )
     .await?;
@@ -198,7 +213,7 @@ pub(crate) async fn joined_memberships(
     for original in actors {
         let candidate = crate::realm_actor_control::creation(&original.event)?
             .ok_or_else(|| invalid("managed membership inventory has no creation"))?;
-        let row = sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM member_state_current_states m LEFT JOIN realm_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=m.realm_id LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join'")
+        let row = sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM member_state_current_states m LEFT JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=m.realm_id LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join'")
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(candidate.actor_id.to_string())
             .get_result::<Row>(&mut *conn).await.optional()?;
         let Some(row) = row else { continue };
@@ -218,7 +233,13 @@ pub(crate) async fn joined_memberships(
             arkret_wire::EventKind::InviteAccept => full.event.actor_id == candidate.actor_id,
             _ => false,
         };
-        if !member_matches || full.event.realm_id != *realm {
+        if !member_matches
+            || full
+                .event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != *realm
+        {
             return Err(invalid(
                 "managed membership current differs from its accepted original",
             ));
@@ -248,7 +269,7 @@ pub(crate) async fn inventory(
         .bind::<Text, _>(realm.as_str())
         .get_result::<Row>(&mut *conn)
         .await?;
-    let rows = sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM realm_actor_creations r JOIN realm_commits c ON c.commit_id=r.commit_id AND c.realm_id=r.realm_id JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE r.realm_id=$1 AND r.applet_id=$2 ORDER BY c.stream_position")
+    let rows = sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM realm_actor_creations r JOIN stream_commits c ON c.commit_id=r.commit_id AND c.realm_id=r.realm_id JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE r.realm_id=$1 AND r.applet_id=$2 ORDER BY c.stream_position")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(applet.as_str()).load::<Row>(&mut *conn).await?;
     let mut result = Vec::with_capacity(rows.len());
     for row in rows {
@@ -257,7 +278,11 @@ pub(crate) async fn inventory(
         full.validate_shape().map_err(invalid)?;
         let candidate = crate::realm_actor_control::creation(&full.event)?
             .ok_or_else(|| invalid("inventory writer is not creation"))?;
-        if &full.event.realm_id != realm
+        if &full
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
             || &candidate.applet_id != applet
             || crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
                 conn,

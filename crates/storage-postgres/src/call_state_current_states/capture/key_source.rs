@@ -3,7 +3,7 @@ use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_collaboration::events_payloads::call::CallRecordingStartPayload;
 use arkret_models_crypto::MlsCommitPayload;
 use arkret_wire::{
-    CommitStreamRef, CommittedEventFullView, Event, EventKind, MlsGroupValue, RealmCommit,
+    CommittedEventFullView, Event, EventKind, MlsGroupValue, StreamCommit, StreamRef,
 };
 use coland_storage::{ConflictCode, PersistenceError, PersistenceResult};
 
@@ -49,13 +49,24 @@ async fn original(
 fn same_scope(
     source: &CommittedEventFullView,
     event: &Event,
-    accepting: &RealmCommit,
+    accepting: &StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let stream =
-        CommitStreamRef::from_scope(&event.scope_ref, None).map_err(PersistenceError::database)?;
-    if source.event.realm_id != event.realm_id
+        StreamRef::from_scope(&event.scope_ref, None).map_err(PersistenceError::database)?;
+    if source
+        .event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != event_realm_id
         || source.event.scope_ref != event.scope_ref
-        || source.commit.realm_id != event.realm_id
+        || *source
+            .commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || source.commit.stream_ref != stream
         || accepting.stream_ref != stream
         || source.commit.stream_position >= accepting.stream_position
@@ -99,7 +110,7 @@ fn require_genesis(
 pub(super) async fn require_current(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    accepting: &RealmCommit,
+    accepting: &StreamCommit,
     opening: &CallRecordingStartPayload,
 ) -> PersistenceResult<()> {
     let key = opening
@@ -115,8 +126,7 @@ pub(super) async fn require_current(
     let group = crate::mls_group_current_states::locked_group(conn, &scope_key)
         .await?
         .ok_or_else(|| refused("has no accepted current MLS group"))?;
-    if group.realm_id != event.realm_id
-        || group.value.effective_scope != event.scope_ref
+    if group.value.effective_scope != event.scope_ref
         || selected != group.value.current_mls_commit_event_ref
     {
         return Err(refused("is not this scope's exact accepted winning state"));

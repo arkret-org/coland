@@ -32,7 +32,7 @@ async fn insert_policy(pool: &crate::PgPool, policy: &Value) {
         serde_json::from_value(policy.clone()).unwrap();
     typed.validate_shape().unwrap();
     let acceptance_basis =
-        wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(b"recovery-policy"));
+        wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(b"recovery-policy"));
     let mut conn = pg_conn(pool).await.unwrap();
     sql_query("INSERT INTO recovery_policies(id,principal_id,station_id,version,acceptance_basis,trust_domain,expires_at,issued_at,verification_method,raw_payload,accepted_at) VALUES($1,$2,$3,$4,$5,'ak:trust_domain:station.example',$6,$7,'did:web:unlock-test.example#root',$8,$7)")
         .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(typed.policy_id.as_str()))
@@ -159,7 +159,7 @@ impl Fixture {
             supersedes_digest: None,
             recovery_policy_ref: None,
             source_commit_ref: Some(crypto::KeyBackupSourceCommitRef {
-                realm_commit_id: wire::RealmCommitId::from_digest([79u8; 32]),
+                stream_commit_id: wire::StreamCommitId::from_digest([79u8; 32]),
                 device_generation_ref: 1,
             }),
             extra: Default::default(),
@@ -185,27 +185,27 @@ impl Fixture {
         // order replaced the accepted-Seal basis: there is no lattice to join,
         // so "still current" is the single question of whether this exact
         // commit still sits at this exact stream position.
-        let stream_ref = wire::CommitStreamRef::Realm {
+        let stream_ref = wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let basis_event_id =
             wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [82u8; 32]);
-        let basis_commit_id = wire::RealmCommitId::from_digest([83u8; 32]);
-        let basis_commit = wire::RealmCommit {
+        let basis_commit_id = wire::StreamCommitId::from_digest([83u8; 32]);
+        let basis_commit = wire::StreamCommit {
             producer_signer_fact_digest: None,
             commit_id: basis_commit_id.clone(),
-            realm_id: realm.clone(),
+
             stream_ref: stream_ref.clone(),
             stream_position: 0,
             previous_commit_ref: None,
             event_ref: basis_event_id.clone(),
             governance_generation: 0,
-            authority_ref: wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 basis_event_id.clone(),
             ),
             committed_at: now,
             signature: wire::DetachedObjectSignature {
-                context: wire::DetachedSignatureContext::RealmCommit,
+                context: wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: wire::DidUrl::new("did:web:station.example#authority")
                     .unwrap(),
@@ -371,7 +371,7 @@ impl Fixture {
             .bind::<Text,_>(realm.as_str())
             .bind::<Jsonb,_>(serde_json::to_value(&wire::ScopeRef::Realm{realm_id:realm.clone()}).unwrap())
             .bind::<Timestamptz,_>(now).execute(&mut *conn).await.unwrap();
-        sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,0,NULL,pk,0,$5,$6 FROM canonical_events WHERE id=$7")
+        sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,0,NULL,pk,0,$5,$6 FROM canonical_events WHERE id=$7")
             .bind::<Text,_>(basis_commit_id.as_str())
             .bind::<Text,_>(realm.as_str())
             .bind::<Text,_>(arkret_canonical::canonical_json_string(&stream_ref).unwrap())
@@ -387,7 +387,7 @@ impl Fixture {
             "envelope_digest": arkret_canonical::canonical_sha256(&packet).unwrap(),
             "signer_actor": packet.actor_id, "signer_device": packet.signature_proof.device_id,
             "authorization_event_ref": packet.signature_proof.device_authorize_event_id,
-            "source_head": source.realm_commit_id, "generation": source.device_generation_ref,
+            "source_head": source.stream_commit_id, "generation": source.device_generation_ref,
             "public_key_did": format!("did:key:{}", arkret_canonical::ed25519_pubkey_to_did_key_multibase(writer.verifying_key().as_bytes())),
             "accepted_at": arkret_canonical::format_timestamp_canonical(now)
         });

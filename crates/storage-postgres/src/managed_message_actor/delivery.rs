@@ -22,6 +22,9 @@ pub(super) async fn source(
     service: &DidCoreId,
     scope: ScopeRef,
 ) -> PersistenceResult<Source> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     #[derive(diesel::QueryableByName)]
     struct Frozen {
         #[diesel(sql_type=Text)]
@@ -46,8 +49,12 @@ pub(super) async fn source(
         let original_id = EventId::from_token_bytes(id.token_bytes()).map_err(denied)?;
         let original = crate::applet_authority_material::accepted(conn, &original_id).await?;
         if original.event.kind != EventKind::CapabilityGrant
-            || original.event.realm_id != event.realm_id
-            || original.event.scope_ref != ScopeRef::realm(event.realm_id.clone())
+            || original
+                .event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != event_realm_id
+            || original.event.scope_ref != ScopeRef::realm(event_realm_id.clone())
         {
             return Err(denied("delivery source is not an accepted Realm Grant"));
         }
@@ -58,7 +65,7 @@ pub(super) async fn source(
             )
             .map_err(denied)?;
         let frozen = sql_query("SELECT registration_event_ref,install_id FROM applet_grant_registration_sources WHERE realm_id=$1 AND grant_id=$2 AND applet_id=$3 AND service_id=$4")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(id.as_str())
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(id.as_str())
             .bind::<Text,_>(applet.as_str()).bind::<Text,_>(service.as_str())
             .get_result::<Frozen>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
         if let Some(frozen) = frozen {
@@ -85,8 +92,12 @@ pub(super) async fn source(
             )
             .map_err(denied)?;
             if original_registration.event.kind != EventKind::AppletRegistration
-                || original_registration.event.realm_id != event.realm_id
-                || original_registration.event.scope_ref != ScopeRef::realm(event.realm_id.clone())
+                || original_registration
+                    .event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    != event_realm_id
+                || original_registration.event.scope_ref != ScopeRef::realm(event_realm_id.clone())
                 || body.applet_id != *applet
                 || body.service_id != *service
                 || original_registration.commit.stream_ref != original.commit.stream_ref
@@ -156,7 +167,12 @@ pub(crate) async fn preflight_transaction(
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut selected = None;
     for event in events {
-        if event.realm_id != first.realm_id
+        if event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != first
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
             || event.applet_id.as_ref() != Some(applet)
             || event.executed_by.as_ref().unwrap_or(&event.actor_id)
                 != &ActorId::service(service.clone())
@@ -211,7 +227,16 @@ pub(crate) async fn preflight_transaction(
             service_fact.key.effective_scope.clone()
         } else {
             if grants.is_none() {
-                grants = Some(load_current_grants(conn, &first.realm_id, false).await?);
+                grants = Some(
+                    load_current_grants(
+                        conn,
+                        &first
+                            .require_realm_id()
+                            .map_err(coland_storage::PersistenceError::wire_validation)?,
+                        false,
+                    )
+                    .await?,
+                );
             }
             let (fact, _) = require_applet_producer_inner(
                 conn,

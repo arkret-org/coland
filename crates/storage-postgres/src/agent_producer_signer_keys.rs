@@ -103,13 +103,16 @@ pub(crate) async fn human_author_candidate_realms_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<Vec<arkret_wire::RealmId>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let Some(producer) = event
         .account_device_producer()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
     else {
         return Ok(Vec::new());
     };
-    let Some(governor) = governor_for_lock_plan_in_connection(conn, &event.realm_id).await? else {
+    let Some(governor) = governor_for_lock_plan_in_connection(conn, &event_realm_id).await? else {
         return Ok(Vec::new());
     };
     if producer.account_id.station_id != governor {
@@ -118,7 +121,7 @@ pub(crate) async fn human_author_candidate_realms_in_connection(
     // Mirror prepare_local_account_device_source_inner's native-unit branch.
     // Those units own their PCR locking; this selects locks only and cannot
     // authorize an Event or turn a replaceable role index into authority.
-    if native_control_target_in_connection(conn, &event.realm_id).await? {
+    if native_control_target_in_connection(conn, &event_realm_id).await? {
         return Ok(Vec::new());
     }
     Ok(
@@ -132,7 +135,7 @@ pub(crate) async fn human_author_candidate_realms_in_connection(
 pub(crate) async fn retain_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     guard: Option<&SelfProducerCommitGuard>,
 ) -> PersistenceResult<()> {
     if let Some(selector) = guard.and_then(SelfProducerCommitGuard::human_device_selector) {
@@ -165,17 +168,20 @@ pub(crate) async fn retain_in_connection(
             "Agent historical producer differs from admission guard".into(),
         ));
     }
-    let source = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2")
+    let source = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2")
         .bind::<Text,_>(authorization_ref.event_id.as_str()).bind::<Text,_>(authorization_ref.commit_id.as_str())
         .get_result::<SourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let source_event: arkret_wire::Event =
         serde_json::from_value(source.envelope).map_err(PersistenceError::database)?;
     let payload = AgentKeyAuthorizePayload::try_from(&source_event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let source_commit: arkret_wire::RealmCommit =
+    let source_commit: arkret_wire::StreamCommit =
         serde_json::from_value(source.commit_json).map_err(PersistenceError::database)?;
     if source_event.event_id != authorization_ref.event_id
-        || source_event.realm_id != *pcr_realm_id
+        || source_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *pcr_realm_id
         || source_commit.commit_id != authorization_ref.commit_id
         || source_commit.stream_ref != authorization_ref.stream_ref
         || source_commit.stream_position != authorization_ref.stream_position
@@ -187,10 +193,10 @@ pub(crate) async fn retain_in_connection(
             "Agent historical authorization coordinate differs".into(),
         ));
     }
-    let revision = sql_query("SELECT e.envelope,c.commit_json FROM agent_key_current_states k JOIN realm_commits c ON c.commit_id=k.current_commit_id AND c.stream_position=k.current_stream_position AND c.realm_id=k.realm_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.realm_id=$1 AND k.agent_id=$2 AND k.agent_key_id=$3")
+    let revision = sql_query("SELECT e.envelope,c.commit_json FROM agent_key_current_states k JOIN stream_commits c ON c.commit_id=k.current_commit_id AND c.stream_position=k.current_stream_position AND c.realm_id=k.realm_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.realm_id=$1 AND k.agent_id=$2 AND k.agent_key_id=$3")
         .bind::<Text,_>(pcr_realm_id.as_str()).bind::<Text,_>(agent_id.as_str()).bind::<Text,_>(payload.key_id.as_str())
         .get_result::<SourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let revision_commit: arkret_wire::RealmCommit =
+    let revision_commit: arkret_wire::StreamCommit =
         serde_json::from_value(revision.commit_json).map_err(PersistenceError::database)?;
     if revision_commit.stream_ref != authorization_ref.stream_ref
         || revision_commit.stream_position < authorization_ref.stream_position
@@ -238,7 +244,7 @@ pub(crate) async fn retain_in_connection(
 async fn retain_outcome_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     outcome: SignerKeyResolution,
 ) -> PersistenceResult<()> {
     retain_outcome_with_self_admission(conn, event, commit, outcome, None).await
@@ -253,7 +259,7 @@ pub(crate) struct PreparedSelfHistoricalFact {
 pub(crate) async fn retain_self_outcome_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: PreparedSelfHistoricalFact,
 ) -> PersistenceResult<()> {
     let account = event.actual_signer().as_account_id().ok_or_else(|| {
@@ -285,12 +291,12 @@ pub(crate) async fn retain_self_outcome_in_connection(
 async fn retain_outcome_with_self_admission(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     outcome: SignerKeyResolution,
     provenance: Option<(&arkret_wire::AccountId, &'static str, &Value)>,
 ) -> PersistenceResult<()> {
     outcome
-        .validate(&event.realm_id)
+        .validate_for_stream(&commit.stream_ref)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     sql_query("INSERT INTO agent_producer_signer_keys(commit_id,outcome,self_admission_account,self_admission_kind,self_admission_provenance) VALUES($1,$2,$3,$4,$5)")
         .bind::<Text, _>(commit.commit_id.as_str())
@@ -308,9 +314,12 @@ async fn retain_outcome_with_self_admission(
 pub(crate) async fn prepare_self_pcr_outcome_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     guard: Option<&SelfProducerCommitGuard>,
 ) -> PersistenceResult<Option<PreparedSelfHistoricalFact>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let Some(guard) = guard.and_then(SelfProducerCommitGuard::human_device_selector) else {
         return Ok(None);
     };
@@ -334,7 +343,7 @@ pub(crate) async fn prepare_self_pcr_outcome_in_connection(
             Some(PreparedSelfHistoricalFact {
                 outcome,
                 kind: "own_pcr",
-                provenance: serde_json::json!({"accepted_pcr_realm_id": event.realm_id}),
+                provenance: serde_json::json!({"accepted_pcr_realm_id": event_realm_id}),
             })
         })
 }
@@ -342,7 +351,7 @@ pub(crate) async fn prepare_self_pcr_outcome_in_connection(
 async fn confirmed_human_outcome_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     status: &crate::pcr_device_status_reader::ConfirmedPcrDeviceStatusCut,
     account: &arkret_wire::AccountId,
     device: &arkret_wire::DeviceId,
@@ -350,10 +359,10 @@ async fn confirmed_human_outcome_in_connection(
     let authorization = status.authority.authorization.as_ref().ok_or_else(|| {
         PersistenceError::Conflict("self historical authorization is absent".into())
     })?;
-    let row = sql_query("SELECT e.envelope,c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND c.realm_id=$2 AND e.state='committed'")
+    let row = sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND c.realm_id=$2 AND e.state='committed'")
         .bind::<Text,_>(authorization.source_commit_id.as_str()).bind::<Text,_>(status.authority.realm_id.as_str())
         .get_result::<SourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let source: arkret_wire::RealmCommit =
+    let source: arkret_wire::StreamCommit =
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
     let source_event: arkret_wire::Event =
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
@@ -381,16 +390,23 @@ fn guard_matches_pcr_target(
     event: &arkret_wire::Event,
     guard: &coland_storage::DeviceRevocationGateSelector,
 ) -> bool {
-    &event.realm_id == guard.authorization_ref.stream_ref.realm_id()
+    event
+        .realm_id()
+        .is_some_and(|realm| Some(&realm) == guard.authorization_ref.stream_ref.realm_id())
 }
 
 async fn human_outcome_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     guard: &coland_storage::DeviceRevocationGateSelector,
 ) -> PersistenceResult<SignerKeyResolution> {
-    if commit.event_ref != event.event_id || commit.realm_id != event.realm_id {
+    if commit.event_ref != event.event_id
+        || commit.stream_ref
+            != event
+                .stream_ref()
+                .map_err(PersistenceError::wire_validation)?
+    {
         return Err(PersistenceError::Conflict(
             "Human historical target differs".into(),
         ));
@@ -402,7 +418,7 @@ async fn human_outcome_in_connection(
 
 fn human_fact_outcome(
     fact: &arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> SignerKeyResolution {
     SignerKeyResolution::HistoricalResolved {
         selector: SignerKeyQuerySelector::HistoricalEvent {
@@ -482,23 +498,21 @@ async fn prepare_local_account_device_source_inner(
 ) -> PersistenceResult<
     Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
 > {
+    let event_realm_id = event.realm_id();
     let Some(producer) = event
         .account_device_producer()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
     else {
         return Ok(None);
     };
-    // Role comes from accepted native control-Realm material, including an
-    // Agent PCR declared by its original provision. The controller's Human
-    // PCR is different from that target and cannot classify it as ordinary.
-    let native_target = native_control_target_in_connection(conn, &event.realm_id).await?;
-    // A Sidecar has its own Commit stream even when hosted in the signer's
-    // Human PCR. Each Human Event on that stream freezes its admitted source.
-    let private_sidecar = native_target
-        && matches!(&event.scope_ref, arkret_wire::ScopeRef::Sidecar { realm_id, .. } if realm_id == &event.realm_id);
+    // The PCR supplies the authorization cut, never a Sidecar stream coordinate.
+    let native_target = match event_realm_id.as_ref() {
+        Some(realm) => native_control_target_in_connection(conn, realm).await?,
+        None => false,
+    };
     let private_recovery = native_target
         && crate::security_transactions::local_rekey::prepared_pcr_signer(conn, event).await?;
-    if native_target && !private_recovery && !private_sidecar {
+    if native_target && !private_recovery {
         return Ok(None);
     }
     let cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
@@ -511,22 +525,17 @@ async fn prepare_local_account_device_source_inner(
     .map_err(PgTransactionError::into_persistence)?
     .ok_or_else(|| PersistenceError::Conflict("Human source PCR cut is unavailable".into()))?;
     // Native PCR authoring keeps its separately registered historical contract.
-    if (cut.authority.realm_id == event.realm_id) != (private_recovery || private_sidecar) {
-        if private_sidecar {
-            return Err(PersistenceError::Conflict(
-                "private Sidecar Human producer does not belong to the hosting PCR".into(),
-            ));
-        }
+    if (Some(&cut.authority.realm_id) == event_realm_id.as_ref()) != private_recovery {
         return Ok(None);
     }
     let accepted =
         cut.authority.authorization.as_ref().ok_or_else(|| {
             PersistenceError::Conflict("Human source authorization is absent".into())
         })?;
-    let row = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.state='committed'")
+    let row = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.state='committed'")
         .bind::<Text,_>(accepted.event_id.as_str()).bind::<Text,_>(accepted.source_commit_id.as_str())
         .get_result::<SourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let source: arkret_wire::RealmCommit =
+    let source: arkret_wire::StreamCommit =
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
     let guard = coland_storage::DeviceRevocationGateSelector {
         principal_id: producer.account_id.principal_id.clone(),
@@ -625,16 +634,20 @@ pub(crate) async fn native_current_human_device_source_in_connection(
             "Account Device historical source is not a confirmed Account PCR",
         ));
     }
-    let source = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.state='committed'")
+    let source = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.state='committed'")
         .bind::<Text,_>(accepted.event_id.as_str()).bind::<Text,_>(accepted.source_commit_id.as_str())
         .get_result::<SourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let source_event: arkret_wire::Event =
         serde_json::from_value(source.envelope).map_err(PersistenceError::database)?;
-    let source_commit: arkret_wire::RealmCommit =
+    let source_commit: arkret_wire::StreamCommit =
         serde_json::from_value(source.commit_json).map_err(PersistenceError::database)?;
     source_event
         .verify_event_id_matches_content_with_digest_suite(
-            source_event.realm_id.digest_suite_code().digest_suite(),
+            source_event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite(),
         )
         .map_err(|e| reject(&e.to_string()))?;
     source_commit
@@ -653,12 +666,18 @@ pub(crate) async fn native_current_human_device_source_in_connection(
     if source_event.kind != arkret_wire::EventKind::DeviceAuthorize
         || source_event.actor_id != arkret_wire::ActorId::account(account.clone())
         || source_event.event_id != accepted.event_id
-        || source_event.realm_id != cut.authority.realm_id
+        || source_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != cut.authority.realm_id
         || source_commit.event_ref != source_event.event_id
         || source_commit.commit_id != accepted.source_commit_id
-        || source_commit.realm_id != cut.authority.realm_id
+        || *source_commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != cut.authority.realm_id
         || source_commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
+            != (arkret_wire::StreamRef::Realm {
                 realm_id: cut.authority.realm_id.clone(),
             })
         || serde_json::to_value(&payload).map_err(PersistenceError::database)?
@@ -669,16 +688,20 @@ pub(crate) async fn native_current_human_device_source_in_connection(
             "Account Device historical accepted authorization coordinate or payload differs",
         ));
     }
-    let revision = sql_query("SELECT e.envelope,c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND c.realm_id=$2 AND e.state='committed'")
+    let revision = sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND c.realm_id=$2 AND e.state='committed'")
         .bind::<Text,_>(cut.authority.authority_commit_id.as_str()).bind::<Text,_>(cut.authority.realm_id.as_str())
         .get_result::<SourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let revision_event: arkret_wire::Event =
         serde_json::from_value(revision.envelope).map_err(PersistenceError::database)?;
-    let revision_commit: arkret_wire::RealmCommit =
+    let revision_commit: arkret_wire::StreamCommit =
         serde_json::from_value(revision.commit_json).map_err(PersistenceError::database)?;
     revision_event
         .verify_event_id_matches_content_with_digest_suite(
-            revision_event.realm_id.digest_suite_code().digest_suite(),
+            revision_event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite(),
         )
         .map_err(|e| reject(&e.to_string()))?;
     revision_commit
@@ -695,7 +718,10 @@ pub(crate) async fn native_current_human_device_source_in_connection(
     }
     if revision_commit.commit_id != cut.authority.authority_commit_id
         || revision_commit.event_ref != revision_event.event_id
-        || revision_event.realm_id != cut.authority.realm_id
+        || revision_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != cut.authority.realm_id
         || revision_commit.stream_ref != source_commit.stream_ref
         || revision_commit.stream_position < source_commit.stream_position
     {
@@ -755,7 +781,7 @@ pub(crate) async fn prepare_account_device_source_in_connection(
 > {
     let reject = |message: &str| PersistenceError::Conflict(message.to_owned());
     let producer = event
-        .verify_producer_proof_self_consistency(event.realm_id.digest_suite_code().digest_suite())
+        .verify_producer_proof_self_consistency(event.event_id.digest_suite_code().digest_suite())
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
         .ok_or_else(|| reject("Account Device historical producer is not an account device"))?;
     let proof = event
@@ -806,7 +832,7 @@ pub(crate) async fn prepare_account_device_source_in_connection(
         &bytes,
         &event.actor_id,
         &arkret_signatures::PublicKeyMaterial::Ed25519Raw { bytes: raw },
-        event.realm_id.digest_suite_code().digest_suite(),
+        event.event_id.digest_suite_code().digest_suite(),
     )
     .map_err(|_| {
         reject("Account Device historical producer signature differs from accepted authorization")
@@ -894,13 +920,13 @@ pub(crate) async fn validate_prepared_local_account_device_in_connection(
 
 pub(crate) fn validate_account_device_fact_binding(
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     fact: Option<&arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
 ) -> PersistenceResult<()> {
     let reject = |e: arkret_wire::WireError| PersistenceError::SchemaViolation(e.to_string());
     match (commit.producer_signer_fact_digest.as_ref(), fact) {
         (Some(_), Some(fact)) => {
-            let suite = event.realm_id.digest_suite_code().digest_suite();
+            let suite = event.event_id.digest_suite_code().digest_suite();
             fact.validate_commit_binding(
                 &arkret_wire::CommittedEventFullView {
                     event: event.clone(),
@@ -925,7 +951,7 @@ pub(crate) fn validate_account_device_fact_binding(
 pub(crate) async fn retain_prepared_account_device_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     fact: &arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
 ) -> PersistenceResult<()> {
     validate_account_device_fact_binding(event, commit, Some(fact))?;
@@ -936,7 +962,7 @@ pub(crate) async fn retain_prepared_account_device_in_connection(
     }
     if matches!(
         commit.stream_ref,
-        arkret_wire::CommitStreamRef::RealmControl { .. }
+        arkret_wire::StreamRef::RealmControl { .. }
     ) {
         return retain_prepared_applet_in_connection(conn, event, commit, &fact.clone().into())
             .await;
@@ -956,7 +982,7 @@ pub(crate) async fn retain_prepared_account_device_in_connection(
 
 fn service_fact_outcome(
     fact: &arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> SignerKeyResolution {
     SignerKeyResolution::HistoricalServiceResolved {
         selector: SignerKeyQuerySelector::HistoricalEvent {
@@ -978,7 +1004,7 @@ fn service_fact_outcome(
 
 fn producer_fact_outcome(
     fact: &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<SignerKeyResolution> {
     use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
     match fact {
@@ -1077,12 +1103,16 @@ fn producer_fact_outcome(
 
 pub(crate) fn validate_producer_fact_binding(
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     fact: Option<&arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
 ) -> PersistenceResult<()> {
     match (commit.producer_signer_fact_digest.as_ref(), fact) {
         (Some(_), Some(fact)) => {
-            let suite = event.realm_id.digest_suite_code().digest_suite();
+            let suite = event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite();
             fact.validate_commit_binding(
                 &arkret_wire::CommittedEventFullView {
                     event: event.clone(),
@@ -1103,7 +1133,7 @@ pub(crate) fn validate_producer_fact_binding(
 pub(crate) async fn retain_prepared_service_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     fact: &arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact,
 ) -> PersistenceResult<()> {
     validate_producer_fact_binding(event, commit, Some(&fact.clone().into()))?;
@@ -1121,9 +1151,12 @@ pub(crate) async fn retain_prepared_service_in_connection(
 pub(crate) async fn retain_prepared_applet_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     fact: &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
     if event.kind == arkret_wire::EventKind::RealmGhostCreate {
         if !matches!(fact, Fact::Service(_)) {
@@ -1134,7 +1167,7 @@ pub(crate) async fn retain_prepared_applet_in_connection(
         validate_producer_fact_binding(event, commit, Some(fact))?;
         sql_query("INSERT INTO realm_ghost_private_signer_facts(commit_id,realm_id,event_id,fact) VALUES($1,$2,$3,$4)")
             .bind::<Text, _>(commit.commit_id.as_str())
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .bind::<Text, _>(event.event_id.as_str())
             .bind::<Jsonb, _>(serde_json::to_value(fact).map_err(PersistenceError::database)?)
             .execute(conn)
@@ -1175,10 +1208,10 @@ pub(crate) async fn retain_prepared_applet_in_connection(
     };
     if subject
         .as_realm_actor_id()
-        .is_none_or(|subject| subject.realm_id != event.realm_id)
+        .is_none_or(|subject| subject.realm_id != event_realm_id)
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::RealmControl {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::RealmControl {
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(PersistenceError::Conflict(
@@ -1187,7 +1220,7 @@ pub(crate) async fn retain_prepared_applet_in_connection(
     }
     validate_producer_fact_binding(event, commit, Some(fact))?;
     let written=sql_query("INSERT INTO realm_actor_private_signer_facts(commit_id,realm_id,event_id,actor_id,fact) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
-        .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
+        .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(subject).map_err(PersistenceError::database)?)
         .bind::<Jsonb,_>(serde_json::to_value(fact).map_err(PersistenceError::database)?)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -1202,10 +1235,13 @@ pub(crate) async fn retain_prepared_applet_in_connection(
 pub(crate) async fn producer_source_for_commit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<
     Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
 > {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind == arkret_wire::EventKind::RealmCreate
         && matches!(
             arkret_wire::GenesisGovernance::from_genesis(event),
@@ -1214,7 +1250,7 @@ pub(crate) async fn producer_source_for_commit_in_connection(
     {
         let fact = match crate::organization_pcr_genesis::fact_for_commit_in_connection(conn, event, commit).await? {
             Some(fact) => Some(fact),
-            None if crate::organization_hosting::has_accepted_source_in_connection(conn, &event.realm_id).await? =>
+            None if crate::organization_hosting::has_accepted_source_in_connection(conn, &event_realm_id).await? =>
                 crate::organization_hosting::fact_for_commit_in_connection(conn, event, commit).await?,
             None => None,
         }.map(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis);
@@ -1224,7 +1260,7 @@ pub(crate) async fn producer_source_for_commit_in_connection(
     let row = if event.kind == arkret_wire::EventKind::RealmGhostCreate {
         sql_query("SELECT fact AS payload FROM realm_ghost_private_signer_facts WHERE commit_id=$1 AND realm_id=$2 AND event_id=$3")
             .bind::<Text, _>(commit.commit_id.as_str())
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .bind::<Text, _>(event.event_id.as_str())
             .get_result::<JsonPayloadRow>(&mut *conn)
             .await
@@ -1232,10 +1268,10 @@ pub(crate) async fn producer_source_for_commit_in_connection(
             .map_err(PersistenceError::database)?
     } else if matches!(
         commit.stream_ref,
-        arkret_wire::CommitStreamRef::RealmControl { .. }
+        arkret_wire::StreamRef::RealmControl { .. }
     ) {
         sql_query("SELECT fact AS payload FROM realm_actor_private_signer_facts WHERE commit_id=$1 AND realm_id=$2 AND event_id=$3")
-            .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
+            .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
             .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
     } else {
         sql_query("SELECT producer_source_fact AS payload FROM agent_producer_signer_keys WHERE commit_id=$1 AND producer_source_fact IS NOT NULL")
@@ -1251,7 +1287,7 @@ pub(crate) async fn producer_source_for_commit_in_connection(
 pub(crate) async fn account_device_source_for_commit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<
     Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
 > {
@@ -1278,6 +1314,19 @@ pub(crate) async fn read_in_connection(
     realm_id: &arkret_wire::RealmId,
     selector: &SignerKeyQuerySelector,
 ) -> PersistenceResult<Option<SignerKeyResolution>> {
+    if !selector
+        .committed_event_ref()
+        .is_some_and(|r| r.stream_ref.realm_id() == Some(realm_id))
+    {
+        return Ok(None);
+    }
+    read_original_in_connection(conn, selector).await
+}
+
+pub(crate) async fn read_original_in_connection(
+    conn: &mut AsyncPgConnection,
+    selector: &SignerKeyQuerySelector,
+) -> PersistenceResult<Option<SignerKeyResolution>> {
     let Some(target) = selector.committed_event_ref() else {
         historical_fact_diagnostic("ordinary_read", "target_missing");
         return Ok(None);
@@ -1294,9 +1343,9 @@ pub(crate) async fn read_in_connection(
         producer_source_fact: Option<Value>,
     }
     let row =
-        sql_query("SELECT k.outcome AS payload,e.envelope,c.commit_json,k.producer_source_fact FROM agent_producer_signer_keys k JOIN realm_commits c ON c.commit_id=k.commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.commit_id=$1 AND c.realm_id=$2 AND e.state='committed' AND e.envelope->>'event_id'=$3 AND c.stream_ref=$4 AND c.stream_position=$5")
+        sql_query("SELECT k.outcome AS payload,e.envelope,c.commit_json,k.producer_source_fact FROM agent_producer_signer_keys k JOIN stream_commits c ON c.commit_id=k.commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.commit_id=$1 AND c.realm_id IS NOT DISTINCT FROM $2 AND e.state='committed' AND e.envelope->>'event_id'=$3 AND c.stream_ref=$4 AND c.stream_position=$5")
             .bind::<Text, _>(target.commit_id.as_str())
-            .bind::<Text, _>(realm_id.as_str())
+            .bind::<Nullable<Text>, _>(target.stream_ref.realm_id().map(|id|id.as_str()))
             .bind::<Text, _>(target.event_id.as_str())
             .bind::<Jsonb, _>(serde_json::to_value(&target.stream_ref).map_err(PersistenceError::database)?)
             .bind::<BigInt, _>(i64::try_from(target.stream_position).map_err(PersistenceError::database)?)
@@ -1315,13 +1364,15 @@ pub(crate) async fn read_in_connection(
         historical_fact_diagnostic("ordinary_read", "fact_decode_failed");
         PersistenceError::database(error)
     })?;
-    outcome.validate(realm_id).map_err(|error| {
-        historical_fact_diagnostic("ordinary_read", "fact_validation_failed");
-        PersistenceError::Internal(error.to_string())
-    })?;
+    outcome
+        .validate_for_stream(&target.stream_ref)
+        .map_err(|error| {
+            historical_fact_diagnostic("ordinary_read", "fact_validation_failed");
+            PersistenceError::Internal(error.to_string())
+        })?;
     let event: arkret_wire::Event =
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
-    let commit: arkret_wire::RealmCommit =
+    let commit: arkret_wire::StreamCommit =
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
     if (arkret_models_collaboration::authority_commit::uses_compensation_delegation(&event)
         || event.actor_id.as_realm_actor_id().is_some()
@@ -1331,10 +1382,14 @@ pub(crate) async fn read_in_connection(
             .is_some()
         || (event.applet_id.is_some()
             && matches!(event.actual_signer(), arkret_wire::ActorId::Service { .. })))
-        && (matches!(
-            commit.stream_ref,
-            arkret_wire::CommitStreamRef::Sidecar { .. }
-        ) || !native_control_target_in_connection(conn, &event.realm_id).await?)
+        && (matches!(commit.stream_ref, arkret_wire::StreamRef::Sidecar { .. })
+            || !native_control_target_in_connection(
+                conn,
+                &event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
+            )
+            .await?)
     {
         let Some(raw) = row.producer_source_fact else {
             historical_fact_diagnostic("ordinary_read", "immutable_fact_not_found");
@@ -1447,7 +1502,7 @@ pub(crate) async fn read_self_pcr_in_connection(
         #[diesel(sql_type = Jsonb)]
         self_admission_provenance: Value,
     }
-    let row = sql_query("SELECT e.envelope,c.commit_json,k.outcome,k.self_admission_kind,k.self_admission_provenance FROM agent_producer_signer_keys k JOIN realm_commits c ON c.commit_id=k.commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.commit_id=$1 AND c.realm_id=$2 AND e.state='committed' AND e.envelope->>'event_id'=$3 AND c.stream_ref=$4 AND c.stream_position=$5 AND k.self_admission_account=$6 AND k.self_admission_kind IN ('own_pcr','agent_pcr_genesis','agent_pcr_controller')")
+    let row = sql_query("SELECT e.envelope,c.commit_json,k.outcome,k.self_admission_kind,k.self_admission_provenance FROM agent_producer_signer_keys k JOIN stream_commits c ON c.commit_id=k.commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.commit_id=$1 AND c.realm_id=$2 AND e.state='committed' AND e.envelope->>'event_id'=$3 AND c.stream_ref=$4 AND c.stream_position=$5 AND k.self_admission_account=$6 AND k.self_admission_kind IN ('own_pcr','agent_pcr_genesis','agent_pcr_controller')")
         .bind::<Text,_>(target.commit_id.as_str())
         .bind::<Text,_>(realm_id.as_str())
         .bind::<Text,_>(target.event_id.as_str())
@@ -1475,7 +1530,7 @@ pub(crate) async fn read_self_pcr_in_connection(
         historical_fact_diagnostic("restricted_self_pcr_read", "fact_or_selector_decode_failed");
         PersistenceError::database(error)
     })?;
-    let commit: arkret_wire::RealmCommit =
+    let commit: arkret_wire::StreamCommit =
         serde_json::from_value(row.commit_json).map_err(|error| {
             historical_fact_diagnostic(
                 "restricted_self_pcr_read",
@@ -1512,8 +1567,14 @@ pub(crate) async fn read_self_pcr_in_connection(
         })?;
     if producer.as_ref().map(|producer| &producer.account_id) != Some(recipient)
         || event.actual_signer().as_account_id() != Some(recipient)
-        || event.realm_id != *realm_id
-        || commit.realm_id != *realm_id
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm_id
         || commit.event_ref != event.event_id
         || commit.commit_id != target.commit_id
         || commit.stream_ref != target.stream_ref
@@ -1549,7 +1610,7 @@ pub(crate) async fn read_self_pcr_in_connection(
         || !matches!(outcome, SignerKeyResolution::HistoricalResolved { .. })
         || outcome
             .key()
-            .map(|key| key.authorization_ref.stream_ref.realm_id())
+            .and_then(|key| key.authorization_ref.stream_ref.realm_id())
             != Some(&pcr)
     {
         historical_fact_diagnostic(
@@ -1591,10 +1652,17 @@ pub(crate) async fn read_self_pcr_in_connection(
                 PersistenceError::database(error)
             })?;
         if &controller != recipient
-            || provision_ref.stream_ref.realm_id() != &pcr
+            || provision_ref
+                .stream_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != &pcr
             || (row.self_admission_kind == "agent_pcr_genesis"
                 && (event.kind != arkret_wire::EventKind::RealmCreate
-                    || event.realm_id != arkret_wire::RealmId::from_event_id(&event.event_id)))
+                    || event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
+                        != arkret_wire::RealmId::from_event_id(&event.event_id)))
             || event
                 .executed_by
                 .as_ref()
@@ -1608,7 +1676,7 @@ pub(crate) async fn read_self_pcr_in_connection(
             );
             return Ok(None);
         }
-        let provision = sql_query("SELECT e.envelope,c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND c.realm_id=$2 AND e.state='committed'")
+        let provision = sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND c.realm_id=$2 AND e.state='committed'")
             .bind::<Text,_>(provision_ref.commit_id.as_str()).bind::<Text,_>(pcr.as_str()).get_result::<SourceRow>(&mut *conn).await.optional().map_err(|error| {
             historical_fact_diagnostic("restricted_self_pcr_read", "database_lookup_failed");
             PersistenceError::database(error)
@@ -1628,7 +1696,7 @@ pub(crate) async fn read_self_pcr_in_connection(
                 );
                 PersistenceError::database(error)
             })?;
-        let provision_commit: arkret_wire::RealmCommit =
+        let provision_commit: arkret_wire::StreamCommit =
             serde_json::from_value(provision.commit_json).map_err(|error| {
                 historical_fact_diagnostic(
                     "restricted_self_pcr_read",
@@ -1673,8 +1741,14 @@ pub(crate) async fn read_self_pcr_in_connection(
         };
         if provision_event.actor_id.as_account_id() != Some(recipient)
             || provision_event.event_id != provision_ref.event_id
-            || provision_event.realm_id != pcr
-            || provision_commit.realm_id != pcr
+            || provision_event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != pcr
+            || *provision_commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != pcr
             || provision_commit.commit_id != provision_ref.commit_id
             || provision_commit.event_ref != provision_ref.event_id
             || provision_commit.stream_ref != provision_ref.stream_ref
@@ -1699,12 +1773,16 @@ pub(crate) async fn read_self_pcr_in_connection(
 pub(crate) async fn prepare_confirmed_human_outcome_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     status: &crate::pcr_device_status_reader::ConfirmedPcrDeviceStatusCut,
     account: &arkret_wire::AccountId,
     device: &arkret_wire::DeviceId,
 ) -> PersistenceResult<PreparedSelfHistoricalFact> {
-    if event.realm_id != status.authority.realm_id {
+    if event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != status.authority.realm_id
+    {
         return Err(PersistenceError::Conflict(
             "self target is not the admitted PCR".into(),
         ));
@@ -1721,10 +1799,16 @@ pub(crate) async fn prepare_confirmed_human_outcome_in_connection(
 pub(crate) async fn prepare_admitted_own_pcr_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<PreparedSelfHistoricalFact> {
     let producer = event
-        .verify_producer_proof_self_consistency(event.realm_id.digest_suite_code().digest_suite())
+        .verify_producer_proof_self_consistency(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite(),
+        )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
         .ok_or_else(|| PersistenceError::Conflict("self PCR producer is not Human".into()))?;
     let status = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
@@ -1754,7 +1838,7 @@ pub(crate) async fn prepare_admitted_own_pcr_in_connection(
 pub(crate) async fn prepare_agent_genesis_outcome_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     status: &crate::pcr_device_status_reader::ConfirmedPcrDeviceStatusCut,
     controller: &arkret_wire::AccountId,
     device: &arkret_wire::DeviceId,
@@ -1762,8 +1846,15 @@ pub(crate) async fn prepare_agent_genesis_outcome_in_connection(
     delegation: &arkret_wire::DidUrl,
 ) -> PersistenceResult<PreparedSelfHistoricalFact> {
     if event.kind != arkret_wire::EventKind::RealmCreate
-        || event.realm_id != arkret_wire::RealmId::from_event_id(&event.event_id)
-        || provision_ref.stream_ref.realm_id() != &status.authority.realm_id
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != arkret_wire::RealmId::from_event_id(&event.event_id)
+        || provision_ref
+            .stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != &status.authority.realm_id
         || event
             .executed_by
             .as_ref()
@@ -1788,18 +1879,21 @@ pub(crate) async fn prepare_agent_genesis_outcome_in_connection(
 pub(crate) async fn prepare_agent_controller_outcome_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     status: &crate::pcr_device_status_reader::ConfirmedPcrDeviceStatusCut,
     controller: &arkret_wire::AccountId,
     device: &arkret_wire::DeviceId,
 ) -> PersistenceResult<PreparedSelfHistoricalFact> {
     let (pcr, provision, provision_ref) =
-        crate::agent_provisioning::declared_agent_provision_in_connection(conn, &event.realm_id)
-            .await
-            .map_err(PgTransactionError::into_persistence)?
-            .ok_or_else(|| {
-                PersistenceError::Conflict("original Agent provision unavailable".into())
-            })?;
+        crate::agent_provisioning::declared_agent_provision_in_connection(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+        .await
+        .map_err(PgTransactionError::into_persistence)?
+        .ok_or_else(|| PersistenceError::Conflict("original Agent provision unavailable".into()))?;
     let agent = event
         .actor_id
         .as_account_id()
@@ -1833,7 +1927,7 @@ pub(crate) async fn prepare_agent_controller_outcome_in_connection(
 pub(crate) async fn retain_prepared_producer_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     fact: &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
 ) -> PersistenceResult<()> {
     match fact {
@@ -1842,7 +1936,7 @@ pub(crate) async fn retain_prepared_producer_in_connection(
         ) => retain_prepared_account_device_in_connection(conn, event, commit, fact).await,
         arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(
             fact,
-        ) if !matches!(commit.stream_ref, arkret_wire::CommitStreamRef::RealmControl { .. }) => retain_prepared_service_in_connection(conn, event, commit, fact).await,
+        ) if !matches!(commit.stream_ref, arkret_wire::StreamRef::RealmControl { .. }) => retain_prepared_service_in_connection(conn, event, commit, fact).await,
         arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_) => {
             validate_producer_fact_binding(event, commit, Some(fact))?;
             retain_outcome_in_connection(conn, event, commit, producer_fact_outcome(fact, commit)?).await?;
@@ -1862,7 +1956,7 @@ pub(crate) async fn retain_prepared_producer_in_connection(
                 .ok_or_else(|| PersistenceError::SchemaViolation("Agent historical fact requires an MLS recovery".into()))?;
             if replacement.actor_id != runtime.actor_id || replacement.authorization_event_ref != runtime.authorization_event_ref
                 || replacement.signature_key_base64url != runtime.public_key_base64url
-                || replacement.endpoint != (arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { verification_method: runtime.verification_method.clone() }) {
+                || replacement.endpoint != (arkret_wire::EndpointId::AgentRuntime { verification_method: runtime.verification_method.clone() }) {
                 return Err(PersistenceError::Conflict("Agent historical fact differs from its recovery endpoint".into()));
             }
             // Replica signers retain the minimal Commit-bound fact without exposing

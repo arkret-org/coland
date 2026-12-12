@@ -2,7 +2,7 @@
 
 use arkret_models_collaboration::events_payloads::RealmOwnerTransferPayload;
 use arkret_models_identity::AccountDeviceSignerEvidence;
-use arkret_wire::{CommittedEventFullView, EventId, EventKind, RealmCommitId};
+use arkret_wire::{CommittedEventFullView, EventId, EventKind, StreamCommitId};
 use diesel::sql_types::Binary;
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ use super::*;
 #[serde(deny_unknown_fields)]
 struct AcceptedSuccessor {
     event_id: EventId,
-    commit_id: RealmCommitId,
+    commit_id: StreamCommitId,
     successor_device_evidence: AccountDeviceSignerEvidence,
 }
 
@@ -28,19 +28,31 @@ fn verify_original(
     full.validate_shape().map_err(invalid)?;
     full.event
         .verify_event_id_matches_content_with_digest_suite(
-            full.event.realm_id.digest_suite_code().digest_suite(),
+            full.event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite(),
         )
         .map_err(invalid)?;
     full.commit
         .verify_commit_id_matches_content()
         .map_err(invalid)?;
     if full.event.kind != EventKind::RealmOwnerTransfer
-        || &full.event.realm_id != realm
-        || &full.commit.realm_id != realm
+        || &full
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
+        || full
+            .commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
         || full.event.event_id != entry.event_id
         || full.commit.event_ref != entry.event_id
         || full.commit.commit_id != entry.commit_id
-        || !matches!(&full.commit.stream_ref, arkret_wire::CommitStreamRef::Realm { realm_id } if realm_id == realm)
+        || !matches!(&full.commit.stream_ref, arkret_wire::StreamRef::Realm { realm_id } if realm_id == realm)
     {
         return Err(invalid(
             "successor witness differs from its accepted Realm original",
@@ -69,7 +81,7 @@ pub(super) async fn export(
     let rows = sql_query(
         "SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json, \
          'witness',e.successor_device_evidence_json) AS value \
-         FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+         FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.realm_id=$1 AND e.kind='ak.realm.owner.transfer' AND e.state='committed' \
          ORDER BY e.envelope->>'event_id',c.commit_id",
     )
@@ -137,7 +149,7 @@ pub(super) async fn import(
         let row = sql_query(
             "SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json, \
              'witness',e.successor_device_evidence_json) AS value \
-             FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+             FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
              WHERE e.id=$1 AND c.commit_id=$2 AND e.realm_id=$3 \
              AND e.kind='ak.realm.owner.transfer' AND e.state='committed' \
              FOR UPDATE OF e,c",

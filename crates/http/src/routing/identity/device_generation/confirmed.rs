@@ -1,4 +1,4 @@
-//! Device authorization derived from the accepted PCR RealmCommit stream.
+//! Device authorization derived from the accepted PCR StreamCommit stream.
 //!
 //! This read model never promotes a queued Event or a local device mirror into
 //! authority. It reconstructs a contiguous committed stream through a fixed
@@ -13,8 +13,8 @@ use arkret_models_collaboration::events_payloads::device_identity::{
     DeviceRevokePayload,
 };
 use arkret_wire::{
-    AccountId, ActorId, CommitStreamHead, CommitStreamRef, CommittedEventView, DeviceId, EventId,
-    EventKind, Hash, RealmCommit, RealmId, StreamScanRequestBody,
+    AccountId, ActorId, CommitStreamHead, CommittedEventView, DeviceId, EventId, EventKind, Hash,
+    RealmId, StreamCommit, StreamRef, StreamScanRequestBody,
 };
 
 use crate::state::AppState;
@@ -146,9 +146,12 @@ async fn verify_registered_genesis(
             "PCR genesis proof differs from authenticated DID root",
         ));
     }
-    let suite = state
-        .projections()
-        .realm_digest_suite(genesis.realm_id.as_str());
+    let suite = state.projections().realm_digest_suite(
+        genesis
+            .require_realm_id()
+            .map_err(|e| e.to_string())?
+            .as_str(),
+    );
     genesis
         .verify_event_id_matches_content_with_digest_suite(suite)
         .map_err(invalid)?;
@@ -297,8 +300,11 @@ pub(crate) async fn load_confirmed_device_history(
         ));
     }
     verify_registered_genesis(state, account, genesis, &create).await?;
-    let realm_id = genesis.realm_id.clone();
-    let stream_ref = CommitStreamRef::Realm {
+    let realm_id = genesis
+        .require_realm_id()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let stream_ref = StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     let Some(head) = state
@@ -321,13 +327,12 @@ pub(crate) async fn load_confirmed_device_history(
         authorizations: BTreeMap::new(),
         current_by_device: BTreeMap::new(),
     };
-    let mut previous: Option<RealmCommit> = None;
+    let mut previous: Option<StreamCommit> = None;
     let mut pending_reanchor_digest: Option<Hash> = None;
     loop {
         let page = state
             .authority_commits()
             .scan_stream(&StreamScanRequestBody {
-                realm_id: realm_id.clone(),
                 stream_ref: stream_ref.clone(),
                 direction: arkret_wire::StreamScanDirection::After(
                     previous.as_ref().map(|commit| commit.stream_position),
@@ -347,7 +352,9 @@ pub(crate) async fn load_confirmed_device_history(
             };
             full.validate_shape().map_err(invalid)?;
             let commit = &full.commit;
-            if commit.realm_id != realm_id || commit.stream_ref != stream_ref {
+            if *commit.require_realm_id().map_err(|e| e.to_string())? != realm_id
+                || commit.stream_ref != stream_ref
+            {
                 return Err(invalid("committed PCR item crossed its Realm stream"));
             }
             if let Some(previous) = &previous {
@@ -364,9 +371,12 @@ pub(crate) async fn load_confirmed_device_history(
             }
             full.event
                 .verify_event_id_matches_content_with_digest_suite(
-                    state
-                        .projections()
-                        .realm_digest_suite(genesis.realm_id.as_str()),
+                    state.projections().realm_digest_suite(
+                        genesis
+                            .require_realm_id()
+                            .map_err(|e| e.to_string())?
+                            .as_str(),
+                    ),
                 )
                 .map_err(invalid)?;
             if commit.stream_position > head.stream_position {
@@ -507,12 +517,12 @@ mod tests {
         let mut history = ConfirmedDeviceHistory {
             realm_id: realm_id.clone(),
             head: CommitStreamHead {
-                stream_ref: CommitStreamRef::Realm {
+                stream_ref: StreamRef::Realm {
                     realm_id: realm_id.clone(),
                 },
                 stream_position: 2,
-                commit_id: arkret_wire::RealmCommitId::new(
-                    "ak:realm_commit:AQsHmGu_9sPOyJ4aG8VlWQBp8wGGhdC-BjfAaXqrIbk-".to_owned(),
+                commit_id: arkret_wire::StreamCommitId::new(
+                    "ak:stream_commit:AQsHmGu_9sPOyJ4aG8VlWQBp8wGGhdC-BjfAaXqrIbk-".to_owned(),
                 )
                 .unwrap(),
             },
@@ -572,10 +582,10 @@ mod tests {
         let mut history = ConfirmedDeviceHistory {
             realm_id: realm_id.clone(),
             head: CommitStreamHead {
-                stream_ref: CommitStreamRef::Realm { realm_id },
+                stream_ref: StreamRef::Realm { realm_id },
                 stream_position: 2,
-                commit_id: arkret_wire::RealmCommitId::new(
-                    "ak:realm_commit:AQsHmGu_9sPOyJ4aG8VlWQBp8wGGhdC-BjfAaXqrIbk-".to_owned(),
+                commit_id: arkret_wire::StreamCommitId::new(
+                    "ak:stream_commit:AQsHmGu_9sPOyJ4aG8VlWQBp8wGGhdC-BjfAaXqrIbk-".to_owned(),
                 )
                 .unwrap(),
             },

@@ -8,7 +8,7 @@ use arkret_models_crypto::{
     BackupActiveSeriesPointer, BackupActiveSeriesState, BackupKind,
     derive_key_backup_active_series_current_key,
 };
-use arkret_wire::{AccountId, ActorId, CommitStreamRef, DeviceId, Event, RealmCommit};
+use arkret_wire::{AccountId, ActorId, DeviceId, Event, StreamCommit, StreamRef};
 use diesel::sql_types::{BigInt, Jsonb, Nullable, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncConnection;
@@ -54,14 +54,17 @@ fn invalid(message: impl Into<String>) -> PersistenceError {
 }
 
 /// Project the exact signed payload in the same transaction as its accepting
-/// RealmCommit. The caller must have already verified producer authority and
+/// StreamCommit. The caller must have already verified producer authority and
 /// the device-generation source anchor; this function enforces the durable
 /// pointer CAS against concurrent accepts.
 pub(crate) async fn commit_key_backup_pointer_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::KeyBackupActiveSeries {
         return Ok(());
     }
@@ -71,13 +74,16 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
     .map_err(|error| invalid(format!("KeyBackup pointer payload is invalid: {error}")))?;
     if record.actor_id != event.actor_id
         || commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
     {
-        return Err(invalid("KeyBackup pointer Event and RealmCommit differ"));
+        return Err(invalid("KeyBackup pointer Event and StreamCommit differ"));
     }
     let account = record
         .actor_id
@@ -97,14 +103,14 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(|| invalid("KeyBackup pointer PCR is unavailable"))?;
-    if pcr.pcr_realm_id != event.realm_id.as_str() {
+    if pcr.pcr_realm_id != event_realm_id.as_str() {
         return Err(invalid("KeyBackup pointer targets a different PCR"));
     }
     let prior = sql_query(
         "SELECT value FROM key_backup_active_series_current_states \
          WHERE realm_id=$1 AND current_key=$2 FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(&current_key)
     .get_result::<CurrentRow>(&mut *conn)
     .await
@@ -145,7 +151,7 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
            current_stream_position=EXCLUDED.current_stream_position, \
            value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(&current_key)
     .bind::<Jsonb, _>(serde_json::to_value(&record.actor_id).map_err(PersistenceError::database)?)
     .bind::<Text, _>(record.backup_kind.as_str())
@@ -234,15 +240,15 @@ pub(crate) async fn verify_pointer_record(
     }
     let checkpoint = sql_query(
         "SELECT \
-           (SELECT c.stream_position FROM realm_commits c WHERE c.commit_id=$2 AND c.realm_id=$1 \
+           (SELECT c.stream_position FROM stream_commits c WHERE c.commit_id=$2 AND c.realm_id=$1 \
               AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text)) AS source_position, \
            (SELECT g.current_stream_position FROM pcr_device_generation_current_states g \
               WHERE g.realm_id=$1) AS generation_position, \
-           (SELECT c.stream_position FROM realm_commits c WHERE c.commit_id=$3 AND c.realm_id=$1) \
+           (SELECT c.stream_position FROM stream_commits c WHERE c.commit_id=$3 AND c.realm_id=$1) \
               AS authorization_position",
     )
     .bind::<Text, _>(status.authority.realm_id.as_str())
-    .bind::<Text, _>(source.realm_commit_id.as_str())
+    .bind::<Text, _>(source.stream_commit_id.as_str())
     .bind::<Text, _>(authorization.source_commit_id.as_str())
     .get_result::<SourceCheckpointRow>(&mut *conn)
     .await?;
@@ -287,7 +293,7 @@ pub(crate) async fn verify_pointer_record(
 }
 
 /// The registered `ak.key_backup.active_series` unit. The caller supplies the
-/// Station-signed RealmCommit it prepared at the PCR head; everything that
+/// Station-signed StreamCommit it prepared at the PCR head; everything that
 /// depends on durable state is decided here under the PCR authority lock:
 /// the signing device is `active` at the same status cut, the record names
 /// that device's current authorization Event and the current generation, the
@@ -307,14 +313,23 @@ pub(crate) async fn commit_key_backup_pointer_unit_in_connection(
     if event.kind != arkret_wire::EventKind::KeyBackupActiveSeries
         || event.executed_by.is_some()
         || commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || event.scope_ref
             != (arkret_wire::ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
     {
         return Err(invalid("KeyBackup pointer unit Event and Commit differ").into());
@@ -361,19 +376,29 @@ pub(crate) async fn commit_key_backup_pointer_unit_in_connection(
     // Every accepted PCR writer takes this row lock before changing its head,
     // so the status cut read below cannot move before this unit commits.
     let lock = sql_query("SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR UPDATE")
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .get_result::<RealmLockRow>(&mut *conn)
         .await
         .optional()?
         .ok_or_else(|| pointer_rejected("KeyBackup pointer PCR authority is absent"))?;
-    if lock.realm_id != event.realm_id.as_str() {
+    if lock.realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str()
+    {
         return Err(pointer_rejected("KeyBackup pointer PCR lock differs"));
     }
     let token = crate::ids::parse_event_id(event.event_id.as_str())
         .ok_or_else(|| invalid("KeyBackup pointer Event id is not canonical"))?;
     let existing = sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-         LEFT JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1",
+         LEFT JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1",
     )
     .bind::<diesel::sql_types::Binary, _>(token.to_vec())
     .get_result::<AcceptedPointerEventRow>(&mut *conn)
@@ -400,7 +425,10 @@ pub(crate) async fn commit_key_backup_pointer_unit_in_connection(
     )
     .await?
     .ok_or_else(|| pointer_rejected("KeyBackup pointer device has no confirmed PCR cut"))?;
-    if status.authority.realm_id != event.realm_id
+    if status.authority.realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
         || status.lifecycle != crate::pcr_device_status_fold::PcrDeviceLifecycle::Active
     {
         return Err(pointer_rejected(
@@ -563,11 +591,11 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
          FROM principal_resolutions p \
          JOIN realm_authorities a ON a.realm_id=p.pcr_realm_id \
                                   AND a.service_id=p.station_id \
-         JOIN LATERAL (SELECT commit_id,stream_position,commit_json FROM realm_commits \
+         JOIN LATERAL (SELECT commit_id,stream_position,commit_json FROM stream_commits \
                        WHERE realm_id=p.pcr_realm_id \
                          AND stream_ref=jsonb_build_object('kind','realm','realm_id',p.pcr_realm_id) \
                        ORDER BY stream_position DESC LIMIT 1) h ON TRUE \
-         LEFT JOIN LATERAL (SELECT c.commit_id FROM realm_commits c \
+         LEFT JOIN LATERAL (SELECT c.commit_id FROM stream_commits c \
                             JOIN canonical_events e ON e.pk=c.event_pk \
                             WHERE c.realm_id=p.pcr_realm_id \
                               AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',p.pcr_realm_id) \
@@ -575,7 +603,7 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
                             ORDER BY c.stream_position DESC LIMIT 1) latest_pointer ON TRUE \
          LEFT JOIN key_backup_active_series_current_states b \
            ON b.realm_id=p.pcr_realm_id AND b.current_key=$3 \
-         LEFT JOIN realm_commits c ON c.commit_id=b.current_commit_id \
+         LEFT JOIN stream_commits c ON c.commit_id=b.current_commit_id \
          WHERE p.principal_id=$1 AND p.station_id=$2",
     )
     .bind::<Text, _>(account_id.principal_id.as_str())
@@ -588,14 +616,17 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
     let Some(row) = row else { return Ok(None) };
     let control_realm_id =
         arkret_wire::RealmId::new(row.pcr_realm_id).map_err(|error| invalid(error.to_string()))?;
-    let authority_commit_id = arkret_wire::RealmCommitId::new(row.head_commit_id)
+    let authority_commit_id = arkret_wire::StreamCommitId::new(row.head_commit_id)
         .map_err(|error| invalid(error.to_string()))?;
-    let head_commit: RealmCommit = serde_json::from_value(row.head_commit_json)
+    let head_commit: StreamCommit = serde_json::from_value(row.head_commit_json)
         .map_err(|error| invalid(format!("stored PCR head Commit is invalid: {error}")))?;
     if head_commit.commit_id != authority_commit_id
-        || head_commit.realm_id != control_realm_id
+        || *head_commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != control_realm_id
         || head_commit.stream_ref
-            != (CommitStreamRef::Realm {
+            != (StreamRef::Realm {
                 realm_id: control_realm_id.clone(),
             })
         || head_commit.stream_position
@@ -618,16 +649,19 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
             let record: KeyBackupActiveSeries = serde_json::from_value(value).map_err(|error| {
                 invalid(format!("stored KeyBackup pointer is invalid: {error}"))
             })?;
-            let commit: RealmCommit = serde_json::from_value(commit_json)
+            let commit: StreamCommit = serde_json::from_value(commit_json)
                 .map_err(|error| invalid(format!("stored pointer Commit is invalid: {error}")))?;
             if record.actor_id != actor
                 || record.backup_kind != BackupKind::SecretStorage
                 || commit.commit_id.as_str() != commit_id
                 || row.latest_pointer_commit_id.as_deref() != Some(commit_id.as_str())
                 || commit.event_ref.as_str() != event_id
-                || commit.realm_id != control_realm_id
+                || *commit
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    != control_realm_id
                 || commit.stream_ref
-                    != (CommitStreamRef::Realm {
+                    != (StreamRef::Realm {
                         realm_id: control_realm_id.clone(),
                     })
                 || commit.stream_position
@@ -691,24 +725,24 @@ mod tests {
         event_id: arkret_wire::EventId,
         realm_id: arkret_wire::RealmId,
         position: u64,
-        previous: Option<arkret_wire::RealmCommitId>,
-    ) -> RealmCommit {
+        previous: Option<arkret_wire::StreamCommitId>,
+    ) -> StreamCommit {
         let now = chrono::DateTime::parse_from_rfc3339("2026-09-24T00:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        RealmCommit {
+        StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: arkret_wire::RealmCommitId::from_digest([position as u8 + 10; 32]),
-            realm_id: realm_id.clone(),
-            stream_ref: CommitStreamRef::Realm { realm_id },
+            commit_id: arkret_wire::StreamCommitId::from_digest([position as u8 + 10; 32]),
+
+            stream_ref: StreamRef::Realm { realm_id },
             stream_position: position,
             previous_commit_ref: previous,
             event_ref: event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(event_id),
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(event_id),
             committed_at: now,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new("did:web:station.example#authority")
                     .unwrap(),
@@ -720,7 +754,7 @@ mod tests {
         }
     }
 
-    async fn insert_commit(conn: &mut AsyncPgConnection, commit: &RealmCommit, event: &Event) {
+    async fn insert_commit(conn: &mut AsyncPgConnection, commit: &StreamCommit, event: &Event) {
         let token = crate::ids::event_token_part_expect_internal(event.event_id.as_str(), "event");
         sql_query(
             "INSERT INTO canonical_events \
@@ -730,7 +764,7 @@ mod tests {
         .bind::<Binary, _>(token.to_vec())
         .bind::<Binary, _>(token[1..].to_vec())
         .bind::<Text, _>(event.actor_id.to_string())
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(event.require_realm_id().expect("Realm fixture").as_str())
         .bind::<Jsonb, _>(serde_json::to_value(&event.scope_ref).unwrap())
         .bind::<Text, _>(event.kind.as_str())
         .bind::<Jsonb, _>(serde_json::to_value(event).unwrap())
@@ -739,12 +773,12 @@ mod tests {
         .await
         .unwrap();
         sql_query(
-            "INSERT INTO realm_commits \
+            "INSERT INTO stream_commits \
              (commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) \
              SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9",
         )
         .bind::<Text, _>(commit.commit_id.as_str())
-        .bind::<Text, _>(commit.realm_id.as_str())
+        .bind::<Text, _>(commit.require_realm_id().expect("Realm fixture").as_str())
         .bind::<Text, _>(arkret_canonical::canonical_json_string(&commit.stream_ref).unwrap())
         .bind::<Jsonb, _>(serde_json::to_value(&commit.stream_ref).unwrap())
         .bind::<BigInt, _>(commit.stream_position as i64)
@@ -832,7 +866,7 @@ mod tests {
             "active_series_id":"ak:backup_series:01964137-1000-7000-8000-000000000000",
             "series_pointer_version":1,
             "previous_series_ids":[],
-            "source_commit_ref":{"realm_commit_id":genesis_commit.commit_id,"device_generation_ref":1},
+            "source_commit_ref":{"stream_commit_id":genesis_commit.commit_id,"device_generation_ref":1},
             "issued_at":"2026-09-24T00:00:00.000Z",
             "signature_proof":{
                 "verification_method":"did:web:alice.example#ak_device_01964137",
@@ -861,7 +895,7 @@ mod tests {
             &mut conn,
             &coland_storage::AuthorityCommitTransaction {
                 expected_authority: coland_storage::CurrentRealmAuthority {
-                    realm_id: successor.realm_id.clone(),
+                    realm_id: successor.require_realm_id().unwrap().clone().clone(),
                     generation: 0,
                     service_id: account.station_id.clone(),
                     authority_ref: successor.authority_ref.clone(),
@@ -889,12 +923,12 @@ mod tests {
             crate::ids::event_token_part_expect_internal(event.event_id.as_str(), "event");
         let row = sql_query(
             "SELECT (SELECT count(*) FROM canonical_events WHERE id=$1) + \
-                    (SELECT count(*) FROM realm_commits WHERE commit_id=$2) + \
+                    (SELECT count(*) FROM stream_commits WHERE commit_id=$2) + \
                     (SELECT count(*) FROM key_backup_active_series_current_states WHERE realm_id=$3) AS count",
         )
         .bind::<Binary, _>(event_token.to_vec())
         .bind::<Text, _>(successor.commit_id.as_str())
-        .bind::<Text, _>(successor.realm_id.as_str())
+        .bind::<Text, _>(successor.require_realm_id().unwrap().clone().as_str())
         .get_result::<CountRow>(&mut conn)
         .await
         .unwrap();
@@ -955,12 +989,12 @@ mod tests {
         // the read unavailable; it must not return the earlier pointer.
         let mut later_payload = serde_json::to_value(&event.payload).unwrap();
         later_payload["series_pointer_version"] = serde_json::json!(2);
-        later_payload["source_commit_ref"]["realm_commit_id"] =
+        later_payload["source_commit_ref"]["stream_commit_id"] =
             serde_json::to_value(&successor.commit_id).unwrap();
         let later_event = arkret_wire::test_support::raw_event(
             arkret_wire::EventKind::KeyBackupActiveSeries.as_str(),
             arkret_wire::ScopeRef::Realm {
-                realm_id: successor.realm_id.clone(),
+                realm_id: successor.require_realm_id().unwrap().clone().clone(),
             },
             account.principal_id.clone(),
             account.station_id.clone(),
@@ -969,7 +1003,7 @@ mod tests {
         .unwrap();
         let later_commit = commit(
             later_event.event_id.clone(),
-            successor.realm_id.clone(),
+            successor.require_realm_id().unwrap().clone().clone(),
             2,
             Some(successor.commit_id),
         );

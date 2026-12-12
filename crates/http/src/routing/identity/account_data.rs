@@ -39,7 +39,7 @@ struct AccountDataKeySpec {
 
 const REGISTERED_ACCOUNT_DATA_KEY_PATTERNS: &[AccountDataKeySpec] = &[
     AccountDataKeySpec {
-        account_data_key: arkret_wire::AccountDataKey::AGENT_SIDECAR_VIEW_STATE_V1,
+        account_data_key: arkret_wire::AccountDataKey::SIDECAR_VIEW_STATE_V1,
         controller_private: true,
     },
     AccountDataKeySpec {
@@ -854,7 +854,7 @@ mod tests {
             "ak.account.blocklist"
         ));
         assert!(!is_service_internal_account_data_key(
-            "ak.agent.sidecar_view_state.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1:ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-"
+            "ak.sidecar.view_state.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1:ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-"
         ));
     }
 
@@ -926,15 +926,13 @@ mod tests {
     fn sidecar_view_state_requires_the_full_key() {
         assert!(
             validate_registered_account_data_key(
-                "ak.agent.sidecar_view_state.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1:ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-"
+                "ak.sidecar.view_state.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1:ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-"
             )
             .is_ok()
         );
         assert!(
-            validate_registered_account_data_key(
-                "ak.agent.sidecar_view_state.v1:did:web:alice.example"
-            )
-            .is_err()
+            validate_registered_account_data_key("ak.sidecar.view_state.v1:did:web:alice.example")
+                .is_err()
         );
     }
 

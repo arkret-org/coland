@@ -10,7 +10,7 @@ fn fixture() -> Value {
         .expect("the pinned Reaction fixture must be available")
 }
 
-fn source(fixture: &Value, index: usize) -> (arkret_wire::Event, arkret_wire::RealmCommit) {
+fn source(fixture: &Value, index: usize) -> (arkret_wire::Event, arkret_wire::StreamCommit) {
     let row = &fixture["original_rows"][index];
     (
         serde_json::from_value(row["event"].clone()).unwrap(),
@@ -68,9 +68,9 @@ async fn reaction(conn: &mut AsyncPgConnection, realm: &arkret_wire::RealmId) ->
 async fn rejected_tail(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> String {
-    let before = footprint(conn, &event.realm_id).await;
+    let before = footprint(conn, &event.require_realm_id().expect("Realm fixture")).await;
     diesel::sql_query("BEGIN")
         .execute(&mut *conn)
         .await
@@ -83,7 +83,10 @@ async fn rejected_tail(
         .execute(&mut *conn)
         .await
         .unwrap();
-    assert_eq!(footprint(conn, &event.realm_id).await, before);
+    assert_eq!(
+        footprint(conn, &event.require_realm_id().unwrap()).await,
+        before
+    );
     error
 }
 
@@ -107,7 +110,7 @@ async fn reaction_snapshot_needs_no_old_original_and_contiguous_tail_deletes_wit
         .unwrap();
     let before = reaction(&mut conn, &realm).await;
     assert_eq!(before["value"]["entries"].as_array().unwrap().len(), 1);
-    // No canonical_events or realm_commits were inserted: the active source
+    // No canonical_events or stream_commits were inserted: the active source
     // can predate the readable floor and is consumed as authenticated metadata.
     advance_in_connection(&mut conn, &remove, &remove_commit)
         .await

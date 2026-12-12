@@ -13,26 +13,28 @@ use horme::{OptionalExtension as _, RunQueryDsl};
 
 pub(crate) async fn realm_delivery_floor_in_connection(
     conn: &mut AsyncPgConnection,
-    stream: &arkret_wire::CommitStreamRef,
+    stream: &arkret_wire::StreamRef,
     actor: &ActorId,
     governs: bool,
 ) -> PersistenceResult<Option<u64>> {
-    use arkret_wire::CommitStreamRef;
-    let realm = stream.realm_id();
+    use arkret_wire::StreamRef;
     let floor = match stream {
-        CommitStreamRef::Realm { .. } if governs => {
+        StreamRef::Realm { realm_id: realm } if governs => {
             crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm, actor).await?
         }
-        CommitStreamRef::Realm { .. } => {
+        StreamRef::Realm { realm_id: realm } => {
             crate::account_stream_scan::replica_realm_floor_in_connection(conn, realm, actor)
                 .await?
                 .ok()
         }
-        CommitStreamRef::Sidecar { sidecar_id, .. } if governs => {
-            crate::sidecar_authority_cut::caller_floor_in_connection(conn, realm, sidecar_id, actor)
-                .await?
+        StreamRef::Sidecar { sidecar_id } if governs => {
+            let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+            crate::sidecar_authority_cut::caller_floor_in_connection(
+                conn, &project, sidecar_id, actor,
+            )
+            .await?
         }
-        CommitStreamRef::Sidecar { .. } => None,
+        StreamRef::Sidecar { .. } => None,
         _ => {
             return Err(unavailable(
                 "Realm export stream has no registered visibility proof",
@@ -491,7 +493,11 @@ pub(crate) async fn authorizing_key_scope_in_connection(
         )
         .map_err(PersistenceError::database)?;
     if !matches_source(&genesis, &binding.pcr_genesis_ref)
-        || genesis.event.realm_id != endpoint.pcr_realm_id
+        || genesis
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != endpoint.pcr_realm_id
         || arkret_wire::RealmId::from_event_id(&genesis.event.event_id) != endpoint.pcr_realm_id
         || genesis
             .event
@@ -527,7 +533,11 @@ pub(crate) async fn authorizing_key_scope_in_connection(
         &accepted_authorization,
         evidence.accepted_authorization_ref(),
     ) || accepted_authorization.event != command.authorize_event.event
-        || accepted_authorization.event.realm_id != endpoint.pcr_realm_id
+        || accepted_authorization
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != endpoint.pcr_realm_id
         || accepted_authorization
             .event
             .executed_by
@@ -647,15 +657,19 @@ fn matches_source(
 pub(crate) async fn current_source_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-    stream: &arkret_wire::CommitStreamRef,
+    stream: &arkret_wire::StreamRef,
     revision: &arkret_wire::CurrentRevision,
 ) -> PersistenceResult<arkret_wire::Event> {
-    if stream.realm_id() != realm {
+    if stream
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != realm
+    {
         return Err(unavailable(
             "current source stream belongs to another Realm",
         ));
     }
-    let row = sql_query("SELECT commit_json->>'event_ref' AS event_id FROM realm_commits WHERE realm_id=$1 AND commit_id=$2 AND stream_position=$3 AND stream_ref=$4")
+    let row = sql_query("SELECT commit_json->>'event_ref' AS event_id FROM stream_commits WHERE realm_id=$1 AND commit_id=$2 AND stream_position=$3 AND stream_ref=$4")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(revision.commit_id.as_str())
         .bind::<diesel::sql_types::BigInt,_>(i64::try_from(revision.stream_position).map_err(PersistenceError::database)?)
         .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(stream).map_err(PersistenceError::database)?)
@@ -794,30 +808,52 @@ pub(crate) async fn require_owned_content_sources_in_connection(
     let Some(first) = events.first() else {
         return Ok(());
     };
-    if events.iter().any(|event| event.realm_id != first.realm_id) {
+    if events
+        .iter()
+        .any(|event| event.realm_id() != first.realm_id())
+    {
         return Err(unavailable("content sources cross Realm cuts"));
     }
     for recipient in [account, owner] {
         let actor = ActorId::account(recipient.clone());
         let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
             conn,
-            &first.realm_id,
+            &first
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             &actor,
         )
         .await?;
-        let source =
-            delivery_source_in_connection(conn, &first.realm_id, &actor, at, false).await?;
+        let source = delivery_source_in_connection(
+            conn,
+            &first
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            &actor,
+            at,
+            false,
+        )
+        .await?;
         for event in events {
             cut.require_content_read_constraints(event, at, source.clone(), action)?;
         }
     }
-    if direct_delivery_in_connection(conn, &first.realm_id).await? {
+    if direct_delivery_in_connection(
+        conn,
+        &first
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?
+    {
         return Ok(());
     }
     let policies =
         crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(
             conn,
-            &first.realm_id,
+            &first
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
         )
         .await?;
     for event in events {
@@ -825,7 +861,9 @@ pub(crate) async fn require_owned_content_sources_in_connection(
         for operation in [AgentPolicyOperation::Read, AgentPolicyOperation::Deliver] {
             crate::agent_management_admission::require_content_policy(
                 &policies,
-                &event.realm_id,
+                &event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 owner,
                 account,
                 operation,
@@ -1457,9 +1495,16 @@ pub(crate) async fn acquire_native_message_reply_preparation(
         || source.event.actor_id.as_account_id() != Some(caller)
         || caller == agent
         || caller == controller
-        || payload.strand_id != *strand
-        || payload.track_name != "discussion"
-        || source.event.realm_id != source.commit.realm_id
+        || payload.strand_id.as_ref() != Some(strand)
+        || payload.track_name.as_deref() != Some("discussion")
+        || source
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *source
+                .commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || !matches!(source.event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
         || input.credential_expires_at.is_none()
         || input.agent_session_scope.is_none()
@@ -1484,17 +1529,17 @@ pub(crate) async fn acquire_native_message_reply_preparation(
         || input
             .realms
             .iter()
-            .any(|realm| realm != &source.event.realm_id)
+            .any(|realm| source.event.realm_id().as_ref() != Some(realm))
         || input.committed_events.iter().any(|row| match row {
             CommittedEventView::Full(full) => {
                 let payload = serde_json::from_value::<
                     arkret_models_collaboration::events_payloads::message::MessageCreatePayload,
                 >(serde_json::json!(full.event.payload));
                 full.event.kind != arkret_wire::EventKind::MessageCreate
-                    || full.event.realm_id != source.event.realm_id
                     || full.event.scope_ref != source.event.scope_ref
                     || payload.as_ref().map_or(true, |payload| {
-                        payload.strand_id != *strand || payload.track_name != "discussion"
+                        payload.strand_id.as_ref() != Some(strand)
+                            || payload.track_name.as_deref() != Some("discussion")
                     })
             }
             CommittedEventView::Withheld(_) => true,
@@ -1531,7 +1576,11 @@ async fn revalidate_committed_events_in_connection(
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     for row in &input.committed_events {
-        let realm = row.commit().stream_ref.realm_id();
+        let realm = row
+            .commit()
+            .stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         if !realms.contains(realm) {
             continue;
         }
@@ -1577,11 +1626,11 @@ async fn revalidate_committed_events_in_connection(
         };
         for recipient in [&actor, &controller] {
             let floor = match &row.commit().stream_ref {
-                arkret_wire::CommitStreamRef::Realm { .. } if recovery_policies.is_some() => {
+                arkret_wire::StreamRef::Realm { .. } if recovery_policies.is_some() => {
                     crate::account_stream_scan::hosted_project_member_floor(conn, realm, recipient)
                         .await?
                 }
-                arkret_wire::CommitStreamRef::Realm { .. } => {
+                arkret_wire::StreamRef::Realm { .. } => {
                     Box::pin(
                         crate::account_stream_scan::caller_realm_floor_in_connection(
                             &mut *conn, realm, recipient,
@@ -1589,7 +1638,7 @@ async fn revalidate_committed_events_in_connection(
                     )
                     .await?
                 }
-                arkret_wire::CommitStreamRef::Sidecar { sidecar_id, .. } => {
+                arkret_wire::StreamRef::Sidecar { sidecar_id, .. } => {
                     if !Box::pin(crate::sidecar_access::participant_in_connection(
                         &mut *conn, realm, sidecar_id, recipient,
                     ))
@@ -1628,7 +1677,7 @@ async fn revalidate_committed_events_in_connection(
             };
             if !matches!(
                 row.commit().stream_ref,
-                arkret_wire::CommitStreamRef::Sidecar { .. }
+                arkret_wire::StreamRef::Sidecar { .. }
             ) && floor.as_ref().is_none_or(|floor| {
                 row.commit().stream_position < floor.oldest_position
                     && !crate::committed_disclosure::is_shared_realm_genesis(&accepted)
@@ -1736,7 +1785,11 @@ async fn native_reply_time_proof_in_connection(
         station,
         actor,
     } = authority;
-    let realm = &reply.source.event.realm_id;
+    let realm = &reply
+        .source
+        .event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if realms.len() != 1
         || !realms.contains(realm)
         || input
@@ -1966,12 +2019,44 @@ async fn revalidate_projection_inputs_in_connection(
         }
     }
     for (request, outcome) in &input.exact_reads {
-        if !realms.contains(&request.realm_id) {
+        if matches!(request.stream_ref, arkret_wire::StreamRef::Sidecar { .. }) {
+            let coland_storage::SelfExactCurrentRead::Answer(fresh) = Box::pin(
+                crate::self_current_reads::exact_current_state_in_connection(
+                    conn, request, account, station,
+                ),
+            )
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?
+            else {
+                return Err(unavailable("private current is unavailable"));
+            };
+            if arkret_canonical::canonical_json_bytes(&fresh).map_err(PersistenceError::database)?
+                != arkret_canonical::canonical_json_bytes(outcome)
+                    .map_err(PersistenceError::database)?
+            {
+                return Err(unavailable("private current changed"));
+            }
             continue;
         }
-        let owner = delivery_reader_in_connection(&mut *conn, &request.realm_id, &actor, at)
-            .await?
-            .ok_or_else(|| unavailable("exact current controller is unavailable"))?;
+        if !realms.contains(
+            request
+                .stream_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        ) {
+            continue;
+        }
+        let owner = delivery_reader_in_connection(
+            &mut *conn,
+            request
+                .stream_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            &actor,
+            at,
+        )
+        .await?
+        .ok_or_else(|| unavailable("exact current controller is unavailable"))?;
         let owner = owner
             .as_account_id()
             .ok_or_else(|| unavailable("current controller is not an Account"))?;
@@ -2011,6 +2096,8 @@ async fn revalidate_projection_inputs_in_connection(
         };
         let (stream, revision) = match entry {
             Entry::Relation(row) => (&row.source_stream_ref, &row.revision),
+            Entry::MemberJoinOrigin(row) => (&row.source_stream_ref, &row.revision),
+            Entry::Sidecar(row) => (&row.source_stream_ref, &row.revision),
             Entry::ModerationState(row) => (&row.source_stream_ref, &row.revision),
             Entry::AgentInteraction(row) => (&row.source_stream_ref, &row.revision),
             Entry::CapabilityGrant(row) => (&row.source_stream_ref, &row.revision),
@@ -2020,7 +2107,10 @@ async fn revalidate_projection_inputs_in_connection(
         };
         if matches!(entry, Entry::Policy(_)) {
             let target = crate::policy_current_states::management_policy_scope_target(
-                &request.realm_id,
+                request
+                    .stream_ref
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 stream,
             )?;
             let actions = arkret_schema::capability_actions_for_event_kind(
@@ -2032,7 +2122,10 @@ async fn revalidate_projection_inputs_in_connection(
             for recipient in [account, owner] {
                 let cut = Box::pin(crate::realm_authorization_cut::RealmAuthorizationCut::read(
                     &mut *conn,
-                    &request.realm_id,
+                    request
+                        .stream_ref
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
                     &ActorId::account(recipient.clone()),
                 ))
                 .await?;
@@ -2042,14 +2135,28 @@ async fn revalidate_projection_inputs_in_connection(
                 positive_actions.push((cut, target.clone(), actions.clone()));
             }
         }
-        let event =
-            current_source_in_connection(&mut *conn, &request.realm_id, stream, revision).await?;
+        let event = current_source_in_connection(
+            &mut *conn,
+            request
+                .stream_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            stream,
+            revision,
+        )
+        .await?;
         Box::pin(require_owned_current_source_in_connection(
             &mut *conn, &event, owner, account, at,
         ))
         .await?;
         object_sources
-            .entry(request.realm_id.clone())
+            .entry(
+                request
+                    .stream_ref
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .clone(),
+            )
             .or_default()
             .push((event, CapabilityActionId::ObjectRead));
     }
@@ -2188,7 +2295,12 @@ async fn revalidate_content_inputs_in_connection(
         let Some(content) = delta.ordinary_projection() else {
             continue;
         };
-        if !realms.contains(&content.realm_id) {
+        if !realms.contains(
+            content
+                .scope_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        ) {
             continue;
         }
         let arkret_models_collaboration::objects::read_receipts::NotificationIdentity::Projection(
@@ -2203,7 +2315,7 @@ async fn revalidate_content_inputs_in_connection(
         let stored = sql_query("SELECT projection_data AS value FROM notifications WHERE projection_id=$1 AND recipient_actor_id=$2 AND realm_id=$3 AND source_event_id=$4 AND projection_action='upsert' FOR SHARE")
             .bind::<Text,_>(id.as_str())
             .bind::<Text,_>(actor.to_string())
-            .bind::<Text,_>(content.realm_id.as_str())
+            .bind::<Text,_>(content.scope_ref.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
             .bind::<Text,_>(content.source_event_id.as_str())
             .get_result::<ValueRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
             .ok_or_else(|| unavailable("ordinary notification current source changed"))?;
@@ -2226,7 +2338,15 @@ async fn revalidate_content_inputs_in_connection(
         )
         .await?
         .ok_or_else(|| unavailable("ordinary notification has no accepted source"))?;
-        if full.event.realm_id != content.realm_id {
+        if full
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *content
+                .scope_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+        {
             return Err(unavailable("ordinary notification source Realm differs"));
         }
         let view = CommittedEventView::Full(full);
@@ -2258,7 +2378,7 @@ async fn revalidate_content_inputs_in_connection(
         if &held != original || held.redacted || held.legal_hold {
             return Err(unavailable("attachment current source changed"));
         }
-        let sources = sql_query("SELECT e.envelope->>'event_id' AS event_id FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.message.create' AND e.envelope->'payload'->'blob_refs' ? $2 ORDER BY e.envelope->>'event_id'")
+        let sources = sql_query("SELECT e.envelope->>'event_id' AS event_id FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.message.create' AND e.envelope->'payload'->'blob_refs' ? $2 ORDER BY e.envelope->>'event_id'")
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(blob_ref.as_str()).load::<SourceEventRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         let owner = delivery_reader_in_connection(&mut *conn, &realm, &actor, at)
             .await?
@@ -2284,7 +2404,11 @@ async fn revalidate_content_inputs_in_connection(
                 .blob_refs
                 .iter()
                 .any(|value| value == blob_ref.as_str())
-                || full.event.realm_id != realm
+                || full
+                    .event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    != realm
             {
                 return Err(unavailable("attachment original signed binding differs"));
             }
@@ -2384,7 +2508,7 @@ async fn revalidate_content_inputs_in_connection(
         let snapshots = input
             .snapshots
             .iter()
-            .filter(|snapshot| &snapshot.realm_id == realm);
+            .filter(|snapshot| snapshot.realm_id.as_ref() == Some(realm));
         if input
             .current_views
             .iter()
@@ -2392,7 +2516,7 @@ async fn revalidate_content_inputs_in_connection(
             || input
                 .snapshots
                 .iter()
-                .any(|snapshot| &snapshot.realm_id == realm)
+                .any(|snapshot| snapshot.realm_id.as_ref() == Some(realm))
         {
             let current = if input
                 .current_views
@@ -2420,7 +2544,7 @@ async fn revalidate_content_inputs_in_connection(
                     input
                         .snapshots
                         .iter()
-                        .filter(|snapshot| &snapshot.realm_id == realm)
+                        .filter(|snapshot| snapshot.realm_id.as_ref() == Some(realm))
                         .flat_map(|snapshot| &snapshot.current_state_entries),
                 )
             {
@@ -2469,7 +2593,11 @@ async fn revalidate_content_inputs_in_connection(
         }
     }
     for welcome in &input.future_materials {
-        if !realms.contains(&welcome.realm_id) {
+        // Native Sidecar deliveries use their dedicated guard.
+        let Some(realm) = welcome.effective_scope.realm_id() else {
+            continue;
+        };
+        if !realms.contains(realm) {
             continue;
         }
         welcome
@@ -2484,8 +2612,7 @@ async fn revalidate_content_inputs_in_connection(
         )
         .await?
         .ok_or_else(|| unavailable("future material has no accepted producer"))?;
-        if full.event.realm_id != welcome.realm_id
-            || full.event.scope_ref != welcome.effective_scope
+        if full.event.scope_ref != welcome.effective_scope
             || !crate::committed_disclosure::full_welcome_event_for_member_in_connection(
                 &mut *conn, &full, &actor, at,
             )
@@ -2512,7 +2639,7 @@ async fn revalidate_content_inputs_in_connection(
         if !queued {
             return Err(unavailable("future material queue source changed"));
         }
-        let controller = delivery_reader_in_connection(&mut *conn, &welcome.realm_id, &actor, at)
+        let controller = delivery_reader_in_connection(&mut *conn, realm, &actor, at)
             .await?
             .ok_or_else(|| unavailable("future material controller is unavailable"))?;
         let owner = controller
@@ -2520,16 +2647,14 @@ async fn revalidate_content_inputs_in_connection(
             .ok_or_else(|| unavailable("controller is not an Account"))?;
         let resources = crate::agent_management_admission::event_content_resources(&full.event)?;
 
-        if !direct_delivery_in_connection(conn, &welcome.realm_id).await? {
+        if !direct_delivery_in_connection(conn, realm).await? {
             let policies = crate::policy_current_states::read_replicated_mls_management_policies(
-                conn,
-                &welcome.realm_id,
-                owner,
+                conn, realm, owner,
             )
             .await?;
             crate::agent_management_admission::require_content_policy(
                 &policies,
-                &welcome.realm_id,
+                realm,
                 owner,
                 account,
                 AgentPolicyOperation::Deliver,
@@ -2577,7 +2702,7 @@ async fn acquire_with_native_reply(
             input
                 .committed_events
                 .iter()
-                .map(|row| &row.commit().realm_id),
+                .filter_map(|row| row.commit().realm_id()),
         )
         .chain(
             input
@@ -2586,12 +2711,17 @@ async fn acquire_with_native_reply(
                 .map(|(list, _)| &list.realm_id),
         )
         .chain(input.current_views.iter().map(|view| &view.realm_id))
-        .chain(input.snapshots.iter().map(|snapshot| &snapshot.realm_id))
+        .chain(
+            input
+                .snapshots
+                .iter()
+                .filter_map(|snapshot| snapshot.realm_id.as_ref()),
+        )
         .chain(
             input
                 .future_materials
                 .iter()
-                .map(|welcome| &welcome.realm_id),
+                .filter_map(|welcome| welcome.effective_scope.realm_id()),
         )
         .cloned()
         .collect::<std::collections::BTreeSet<_>>();
@@ -2665,7 +2795,7 @@ fn require_replicated_mls_delivery_cut<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
     Box::pin(async move {
         use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
-        use arkret_wire::{CommitStreamRef, MlsWelcomeRecipientEndpoint, ScopeRef};
+        use arkret_wire::{EndpointId, ScopeRef, StreamRef};
         let denied = || unavailable("no authenticated current governing delivery barrier");
         if (!input.agent_welcome_queue_page && input.exact_event_read.is_none())
             || &account.station_id != station
@@ -2675,11 +2805,11 @@ fn require_replicated_mls_delivery_cut<'a>(
             return Err(denied());
         }
         let endpoint = input.agent_endpoint.as_ref().ok_or_else(denied)?;
-        let physical = MlsWelcomeRecipientEndpoint::AgentRuntime {
+        let physical = EndpointId::AgentRuntime {
             verification_method: endpoint.verification_method.clone(),
         };
         let actor = ActorId::account(account.clone());
-        let stream = CommitStreamRef::Realm {
+        let stream = StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let verified_position = crate::replica_authorization::verified_head(conn, &stream)
@@ -2736,7 +2866,9 @@ fn require_replicated_mls_delivery_cut<'a>(
             .future_materials
             .iter()
             .enumerate()
-            .filter_map(|(index, item)| (&item.realm_id == realm).then_some(index))
+            .filter_map(|(index, item)| {
+                (item.effective_scope.realm_id() == Some(realm)).then_some(index)
+            })
             .collect();
         if matching_positions.is_empty() {
             return Err(denied());
@@ -2974,7 +3106,10 @@ async fn acquire_owned_delivery_guard(
             let message_id = arkret_wire::MessageId::from_event_id(&full.event.event_id);
             let current = crate::message_revision_current_states::locked_message_target(
                 guard.connection(),
-                &full.event.realm_id,
+                &full
+                    .event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 &message_id,
             )
             .await
@@ -2991,7 +3126,10 @@ async fn acquire_owned_delivery_guard(
                 || current.strand_id != reply.strand.clone()
                 || crate::message_revision_current_states::message_is_redacted(
                     guard.connection(),
-                    &full.event.realm_id,
+                    &full
+                        .event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
                     &message_id,
                 )
                 .await?
@@ -3010,7 +3148,11 @@ async fn acquire_owned_delivery_guard(
             ))
             .await?;
             object_sources
-                .entry(full.event.realm_id.clone())
+                .entry(
+                    full.event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
+                )
                 .or_default()
                 .push((full.event.clone(), CapabilityActionId::ObjectReadContent));
         }
@@ -3081,13 +3223,13 @@ async fn acquire_owned_delivery_guard(
             for event_id in input
                 .committed_events
                 .iter()
-                .filter(|row| &row.commit().realm_id == realm)
+                .filter(|row| row.commit().realm_id() == Some(realm))
                 .map(|row| &row.commit().event_ref)
                 .chain(
                     input
                         .future_materials
                         .iter()
-                        .filter(|welcome| &welcome.realm_id == realm)
+                        .filter(|welcome| welcome.effective_scope.realm_id() == Some(realm))
                         .map(|welcome| &welcome.commit_event_ref),
                 )
             {
@@ -3117,7 +3259,8 @@ async fn acquire_owned_delivery_guard(
                     .iter()
                     .any(|view| &view.realm_id == realm && view.entries.is_empty())
                 || input.snapshots.iter().any(|snapshot| {
-                    &snapshot.realm_id == realm && snapshot.current_state_entries.is_empty()
+                    snapshot.realm_id.as_ref() == Some(realm)
+                        && snapshot.current_state_entries.is_empty()
                 })
             {
                 clock.scope_operations.push((
@@ -3200,13 +3343,13 @@ async fn acquire_owned_delivery_guard(
         for event_id in input
             .committed_events
             .iter()
-            .filter(|row| &row.commit().realm_id == realm)
+            .filter(|row| row.commit().realm_id() == Some(realm))
             .map(|row| &row.commit().event_ref)
             .chain(
                 input
                     .future_materials
                     .iter()
-                    .filter(|welcome| &welcome.realm_id == realm)
+                    .filter(|welcome| welcome.effective_scope.realm_id() == Some(realm))
                     .map(|welcome| &welcome.commit_event_ref),
             )
         {
@@ -3249,7 +3392,8 @@ async fn acquire_owned_delivery_guard(
                         .iter()
                         .any(|view| &view.realm_id == realm && view.entries.is_empty())
                     || input.snapshots.iter().any(|snapshot| {
-                        &snapshot.realm_id == realm && snapshot.current_state_entries.is_empty()
+                        snapshot.realm_id.as_ref() == Some(realm)
+                            && snapshot.current_state_entries.is_empty()
                     })
                 {
                     clock.scope_operations.push((

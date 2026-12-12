@@ -14,6 +14,9 @@ pub(crate) async fn verify(
     state: &AppState,
     event: &Event,
 ) -> ServiceResult<Option<VerifiedJoinProofs>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
     if !matches!(
         event.kind,
         EventKind::InviteAccept | EventKind::RealmInviteLinkAccept
@@ -43,7 +46,7 @@ pub(crate) async fn verify(
     }
     let policy = state
         .persistence()
-        .join_policy(&event.realm_id)
+        .join_policy(&event_realm_id)
         .await?
         .ok_or_else(failed)?;
     let gates = policy["gates"].as_array().ok_or_else(failed)?;
@@ -60,7 +63,7 @@ pub(crate) async fn verify(
         let age = reducer::gate_max_proof_age(gate);
         if !reducer::join_gate_proof_binding_holds(
             &proof,
-            event.realm_id.as_str(),
+            event_realm_id.as_str(),
             &event.actor_id,
             &digest,
             event.created_at,

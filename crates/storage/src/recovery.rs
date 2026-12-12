@@ -371,8 +371,11 @@ impl RecoveryUnitCommitWrite {
                 "Recovery receipt changed its independently verified Session basis".into(),
             ));
         }
-        let expected_stream = arkret_wire::CommitStreamRef::Realm {
-            realm_id: receipt.recovery_unit.events[0].event.realm_id.clone(),
+        let expected_stream = arkret_wire::StreamRef::Realm {
+            realm_id: receipt.recovery_unit.events[0]
+                .event
+                .require_realm_id()
+                .map_err(crate::PersistenceError::wire_validation)?,
         };
         let committed_ref = |item: &AuthorityCommitTransaction| arkret_wire::CommittedEventRef {
             event_id: item.event.event_id.clone(),
@@ -464,7 +467,7 @@ pub trait RecoveryPolicyStore: Send + Sync {
         account_id: &arkret_wire::AccountId,
     ) -> PersistenceResult<Vec<RecoveryPolicyRecord>>;
     /// Admit one device-signed `ak.policy.set` recovery policy publication
-    /// (key-management.md §8, §8.1). The Event, its RealmCommit and the
+    /// (key-management.md §8, §8.1). The Event, its StreamCommit and the
     /// accepted policy row are written in one transaction; any refusal writes
     /// nothing.
     async fn commit_publication(
@@ -721,12 +724,12 @@ pub trait SecurityTransactionStore: Send + Sync {
         &self,
         write: RevokeCommandTerminalWrite,
     ) -> PersistenceResult<SecurityTransactionRecord>;
-    /// Commits the exact prepared revoke Event/RealmCommit, immutable proposal
+    /// Commits the exact prepared revoke Event/StreamCommit, immutable proposal
     /// dot and transaction binding in one PCR authority transaction.
     async fn commit_revoke_proposal(
         &self,
         write: RevokeProposalCommitWrite,
-    ) -> PersistenceResult<arkret_wire::RealmCommit>;
+    ) -> PersistenceResult<arkret_wire::StreamCommit>;
     /// Atomically queues and commits the ordered PCR recovery Event pair and
     /// installs the immutable completed Recovery resource. An error leaves zero accepted Event,
     /// Commit, session consumption or terminal ledger writes visible.

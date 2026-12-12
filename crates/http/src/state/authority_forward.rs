@@ -65,9 +65,12 @@ pub(super) fn verify_forwarded_producer(
 ) -> ServiceResult<Option<ForwardedProducerDeviceEvidence>> {
     arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    let digest_suite = state
-        .projections()
-        .realm_digest_suite(event.realm_id.as_str());
+    let digest_suite = state.projections().realm_digest_suite(
+        event
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+            .as_str(),
+    );
     event
         .verify_event_id_matches_content_with_digest_suite(digest_suite)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
@@ -301,7 +304,11 @@ pub(crate) async fn admit_forwarded_event(
     if event.kind == arkret_wire::EventKind::RealmGovernanceStationChange
         && let Some(origin) = state
             .persistence()
-            .principal_resolution_for_realm(&event.realm_id)
+            .principal_resolution_for_realm(
+                &event
+                    .require_realm_id()
+                    .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+            )
             .await?
         && matches!(
             arkret_wire::GenesisGovernance::from_genesis(&origin.genesis_event)
@@ -317,7 +324,11 @@ pub(crate) async fn admit_forwarded_event(
     if request.is_native_pcr_candidate()
         && state
             .persistence()
-            .principal_resolution_for_realm(&event.realm_id)
+            .principal_resolution_for_realm(
+                &event
+                    .require_realm_id()
+                    .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+            )
             .await?
             .is_some()
     {
@@ -998,6 +1009,9 @@ async fn require_live_forward(
     event: &arkret_wire::Event,
     own_context: Option<(&coland_services::identity::SessionIdentityState, &DidCoreId)>,
 ) -> ServiceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
     require_federated_scope(event)?;
     super::authority_self_event_unit::require_governance_change_eligibility(state, event).await?;
     state
@@ -1011,11 +1025,9 @@ async fn require_live_forward(
     {
         return Ok(());
     }
-    let stream =
-        arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
-            .map_err(wire_refusal)?;
-    let parent = arkret_wire::CommitStreamRef::Realm {
-        realm_id: event.realm_id.clone(),
+    let stream = event.stream_ref().map_err(wire_refusal)?;
+    let parent = arkret_wire::StreamRef::Realm {
+        realm_id: event_realm_id.clone(),
     };
     for checked in std::iter::once(&parent).chain((stream != parent).then_some(&stream)) {
         if state
@@ -1029,7 +1041,7 @@ async fn require_live_forward(
             {
                 let located = crate::routing::realm_join::resolve_verified_authority_of_service(
                     state,
-                    &event.realm_id,
+                    &event_realm_id,
                     governor,
                 )
                 .await
@@ -1058,6 +1070,9 @@ async fn content_backup_public_evidence(
     destination: &DidCoreId,
     event: &Event,
 ) -> ServiceResult<Option<coland_storage::ContentBackupSourcePublicEvidence>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
     use arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody;
     if state
         .mls_groups()
@@ -1098,7 +1113,6 @@ async fn content_backup_public_evidence(
         _ => return Err(missing()),
     };
     let request = MlsMemberGroupStateMaterialReadRequestBody {
-        realm_id: event.realm_id.clone(),
         effective_scope: event.scope_ref.clone(),
         mls_group_id: event
             .scope_ref
@@ -1118,7 +1132,7 @@ async fn content_backup_public_evidence(
         .map_err(|error| temporarily_unavailable(error.message))?;
     let located = crate::routing::realm_join::resolve_verified_authority_of_service(
         state,
-        &event.realm_id,
+        &event_realm_id,
         destination,
     )
     .await
@@ -1290,7 +1304,7 @@ async fn forward_claim_sources(
         if proof.actor_id != welcome.recipient_actor_id
             || proof.endpoint != welcome.recipient_endpoint
             || proof.requester_actor_id != submission.commit_event.actor_id
-            || proof.effective_scope != submission.commit_event.scope_ref
+            || proof.intended_scope != submission.commit_event.scope_ref
             || proof.source_station_id != state.service_core_id()
         {
             return Err(ServiceError::protocol(
@@ -1343,7 +1357,14 @@ pub(super) async fn forward_self_mls(
                 ServiceError::SchemaViolation("expected recovery Account producer".into())
             })?;
         if base.event.scope_ref != submission.commit_event.scope_ref
-            || base.event.realm_id != submission.commit_event.realm_id
+            || base
+                .event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+                != submission
+                    .commit_event
+                    .require_realm_id()
+                    .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
         {
             return Err(ServiceError::SchemaViolation(
                 "recovery base is outside the requested group".into(),
@@ -1504,7 +1525,11 @@ async fn forward_approval_supplement(
         .await?;
     let authority = state
         .authority_commits()
-        .current_authority(&event.realm_id)
+        .current_authority(
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        )
         .await?
         .ok_or_else(|| temporarily_unavailable("MLS supplement has no current governing tenure"))?;
     let mut forward = saved.forward;
@@ -1534,6 +1559,9 @@ async fn recover_matching_attempt(
     event: &Event,
     attempt: &coland_storage::ForwardAttemptRecord,
 ) -> ServiceResult<Option<AuthoritySubmitResponseBody>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
     validate_recovery_caller(state, session, event).await?;
     if matches!(submission, SelfAuthoritySubmitRequestBody::MlsCommit(_)) {
         if let Some(outcome) = attempt.terminal_outcome.as_ref() {
@@ -1552,7 +1580,7 @@ async fn recover_matching_attempt(
     super::authority_self_event_unit::require_governance_change_eligibility(state, event).await?;
     let commits = state.authority_commits();
     let authority = commits
-        .current_authority(&event.realm_id)
+        .current_authority(&event_realm_id)
         .await?
         .ok_or_else(|| {
             temporarily_unavailable("forward recovery has no current governing tenure")
@@ -1563,7 +1591,7 @@ async fn recover_matching_attempt(
     } else {
         crate::routing::realm_join::resolve_verified_authority_of_service(
             state,
-            &event.realm_id,
+            &event_realm_id,
             &governance,
         )
         .await
@@ -1590,11 +1618,7 @@ async fn recover_matching_attempt(
     }
 
     if attempt.accepted_commit().is_none() {
-        let stream = arkret_wire::CommitStreamRef::from_scope(
-            &event.scope_ref,
-            Some(event.realm_id.clone()),
-        )
-        .map_err(wire_refusal)?;
+        let stream = event.stream_ref().map_err(wire_refusal)?;
         if commits.replica_anchor_for_stream(&stream).await?.is_none() {
             // A queued first join has no accepted result to recover. Continue
             // through current admission and exact forwarding; the replica
@@ -1676,13 +1700,19 @@ async fn recover_pending_mls_forward(
     validate_recovery_caller(state, session, event).await?;
     let authority = state
         .authority_commits()
-        .current_authority(&event.realm_id)
+        .current_authority(
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        )
         .await?
         .ok_or_else(|| temporarily_unavailable("MLS recovery has no current governing tenure"))?;
     if forward.mls_submission.recovery_source.is_some() {
         let mut located = crate::routing::realm_join::resolve_verified_authority_of_service(
             state,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
             &authority.service_id,
         )
         .await
@@ -1995,11 +2025,14 @@ pub(super) async fn verify_forwarded_acknowledgement(
     state: &AppState,
     governance: &DidCoreId,
     event: &Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> ServiceResult<crate::routing::realm_join::LocatedRealmAuthority> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
     let mut located = crate::routing::realm_join::resolve_verified_authority_of_service(
         state,
-        &event.realm_id,
+        &event_realm_id,
         governance,
     )
     .await
@@ -2019,19 +2052,20 @@ pub(super) async fn verify_forwarded_acknowledgement(
             &located.bundle,
         )
         .await
-        .map_err(|error| temporarily_unavailable(format!("RealmCommit signing key: {error}")))?;
+        .map_err(|error| temporarily_unavailable(format!("StreamCommit signing key: {error}")))?;
     }
     event
         .verify_event_id_matches_content_with_digest_suite(
-            event.realm_id.digest_suite_code().digest_suite(),
+            event_realm_id.digest_suite_code().digest_suite(),
         )
         .map_err(wire_refusal)?;
     commit.validate_shape().map_err(wire_refusal)?;
-    let stream =
-        arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
-            .map_err(wire_refusal)?;
+    let stream = event.stream_ref().map_err(wire_refusal)?;
     if commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+            != event_realm_id
         || commit.stream_ref != stream
     {
         return Err(ServiceError::protocol(
@@ -2154,13 +2188,16 @@ pub(super) fn relay_governance_response(
         ));
     };
     if let AuthoritySubmitResponseBody::Accepted { commit, .. } = &outcome {
-        let stream_ref = arkret_wire::CommitStreamRef::from_scope(
-            &event.scope_ref,
-            Some(event.realm_id.clone()),
-        )
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+        let stream_ref = event
+            .stream_ref()
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
         if commit.event_ref != event.event_id
-            || commit.realm_id != event.realm_id
+            || *commit
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+                != event
+                    .require_realm_id()
+                    .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
             || commit.stream_ref != stream_ref
         {
             return Err(temporarily_unavailable(

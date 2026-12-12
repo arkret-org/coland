@@ -2,8 +2,8 @@
 
 use arkret_models_collaboration::objects::productivity::PinCurrentValue;
 use arkret_wire::{
-    AccountId, CommitStreamHead, CommitStreamRef, CurrentSelector, CurrentState, RealmId,
-    RealmStateSnapshot, StreamHistoryFloor,
+    AccountId, CommitStreamHead, CurrentSelector, CurrentState, RealmId, RealmStateSnapshot,
+    StreamHistoryFloor, StreamRef,
 };
 use coland_storage::{PersistenceError, PersistenceResult, RealmStateSnapshotMaterial};
 use diesel::sql_types::{Jsonb, Nullable, Text};
@@ -29,15 +29,26 @@ impl DisclosureCut {
         self.reader == *account
     }
 
-    pub(crate) fn from_snapshot(reader: &AccountId, snapshot: &RealmStateSnapshot) -> Self {
-        Self {
+    pub(crate) fn from_snapshot(
+        reader: &AccountId,
+        snapshot: &RealmStateSnapshot,
+    ) -> coland_storage::PersistenceResult<Self> {
+        Ok(Self {
             snapshot_id: Some(snapshot.snapshot_id.clone()),
             reader: reader.clone(),
-            realm: snapshot.realm_id.clone(),
+            realm: snapshot
+                .realm_id
+                .as_ref()
+                .ok_or_else(|| {
+                    coland_storage::PersistenceError::SchemaViolation(
+                        "Realm snapshot required".into(),
+                    )
+                })?
+                .clone(),
             generation: snapshot.governance_generation,
             heads: snapshot.visible_stream_heads.clone(),
             floors: snapshot.retention_and_history_floor.stream_floors.clone(),
-        }
+        })
     }
 
     pub(crate) fn from_material(reader: &AccountId, material: &RealmStateSnapshotMaterial) -> Self {
@@ -51,10 +62,10 @@ impl DisclosureCut {
         }
     }
 
-    pub(crate) fn advances_for(&self, previous: &Self, source: &CommitStreamRef) -> bool {
+    pub(crate) fn advances_for(&self, previous: &Self, source: &StreamRef) -> bool {
         if self.reader != previous.reader
             || self.realm != previous.realm
-            || source.realm_id() != &self.realm
+            || source.realm_id() != Some(&self.realm)
             || self.generation != previous.generation
         {
             return false;
@@ -107,13 +118,13 @@ pub(crate) async fn window_basis(
     realm: &RealmId,
     account: &AccountId,
 ) -> PersistenceResult<Option<WindowPinBasis>> {
-    let key = crate::authority_commit::stream_key(&CommitStreamRef::Realm {
+    let key = crate::authority_commit::stream_key(&StreamRef::Realm {
         realm_id: realm.clone(),
     })?;
     diesel::sql_query("SELECT pin_refresh_pending AS pending,
         ((pin_snapshot_disclosure->'reader') IS DISTINCT FROM $3 AND
         (EXISTS(SELECT 1 FROM pin_current_states WHERE realm_id=$2) OR EXISTS
-        (SELECT 1 FROM realm_commit_event_kinds WHERE realm_id=$2 AND kind IN ('ak.pin.add','ak.pin.remove','ak.pin.reorder')))) AS other_reader
+        (SELECT 1 FROM stream_commit_event_kinds WHERE realm_id=$2 AND kind IN ('ak.pin.add','ak.pin.remove','ak.pin.reorder')))) AS other_reader
         FROM replica_stream_anchors WHERE stream_key=$1 AND realm_id=$2")
         .bind::<Text,_>(&key).bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::to_value(account).map_err(malformed)?)
         .get_result::<WindowPinBasis>(conn).await.optional().map_err(PersistenceError::database)
@@ -123,7 +134,7 @@ pub(crate) async fn previous_cut(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
 ) -> PersistenceResult<Option<DisclosureCut>> {
-    let key = crate::authority_commit::stream_key(&CommitStreamRef::Realm {
+    let key = crate::authority_commit::stream_key(&StreamRef::Realm {
         realm_id: realm.clone(),
     })?;
     let row = diesel::sql_query("SELECT pin_snapshot_disclosure FROM replica_stream_anchors WHERE stream_key=$1 AND realm_id=$2")
@@ -240,11 +251,11 @@ mod tests {
         let original = &fixture["original_rows"][1];
         let mut event: arkret_wire::Event =
             serde_json::from_value(original["event"].clone()).unwrap();
-        let commit: arkret_wire::RealmCommit =
+        let commit: arkret_wire::StreamCommit =
             serde_json::from_value(original["commit"].clone()).unwrap();
-        let prior: arkret_wire::RealmCommit =
+        let prior: arkret_wire::StreamCommit =
             serde_json::from_value(fixture["original_rows"][0]["commit"].clone()).unwrap();
-        let realm = &commit.realm_id;
+        let realm = commit.require_realm_id().expect("Realm fixture");
         let home = PinScope::Realm { id: realm.clone() };
         let other = PinScope::Strand {
             id: arkret_wire::StrandId::from_event_id(&event.event_id),
@@ -276,7 +287,7 @@ mod tests {
         let mut conn = database.pool().get().await.unwrap();
         let key = crate::authority_commit::stream_key(&stream).unwrap();
         let source = serde_json::json!(stream);
-        diesel::sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind::<Text,_>(previous_id.as_str()).bind::<Text,_>(realm.as_str()).bind::<Text,_>(&key).bind::<Jsonb,_>(&source)
             .bind::<BigInt,_>(i64::try_from(prior.stream_position).unwrap()).bind::<Text,_>(prior.previous_commit_ref.as_ref().unwrap().as_str())
             .bind::<BigInt,_>(i64::try_from(prior.governance_generation).unwrap()).bind::<Jsonb,_>(serde_json::json!(prior)).bind::<diesel::sql_types::Timestamptz,_>(prior.committed_at).execute(&mut *conn).await.unwrap();
@@ -378,12 +389,16 @@ mod tests {
             retained_other: bool,
         }
         let status=diesel::sql_query("SELECT a.pin_refresh_pending AS pending,(SELECT count(*) FROM pin_current_states WHERE realm_id=$1) AS visible_homes,EXISTS(SELECT 1 FROM pin_current_states WHERE realm_id=$1 AND pin_scope=$2) AS retained_other FROM replica_stream_anchors a WHERE a.realm_id=$1")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(other)).get_result::<Status>(&mut *conn).await.unwrap();
+            .bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str()).bind::<Jsonb,_>(serde_json::json!(other)).get_result::<Status>(&mut *conn).await.unwrap();
         assert!(status.pending && status.retained_other);
-        let stale = window_basis(&mut conn, &event.realm_id, &reader)
-            .await
-            .unwrap()
-            .unwrap();
+        let stale = window_basis(
+            &mut conn,
+            &event.require_realm_id().expect("Realm fixture"),
+            &reader,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert!(stale.pending && !stale.other_reader);
         assert_eq!(status.visible_homes, 1);
         assert_eq!(

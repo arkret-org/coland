@@ -60,9 +60,16 @@ fn event(
 ) -> Event {
     let realm_id = if kind.wire_scope() == arkret_wire::EventWireScope::ActorPrivateEvent {
         if actor == &agent(f) {
-            f.origin.genesis.event.realm_id.clone()
+            f.origin
+                .genesis
+                .event
+                .require_realm_id()
+                .expect("Realm fixture")
         } else {
-            f.origin.controller.history.events[0].realm_id.clone()
+            f.origin.controller.history.events[0]
+                .require_realm_id()
+                .unwrap()
+                .clone()
         }
     } else {
         realm(f)
@@ -111,26 +118,26 @@ fn signed(
     .unwrap();
     authored.into_event()
 }
-fn commit(f: &Fixture, event: &Event, position: u64) -> RealmCommit {
-    let mut value = RealmCommit {
+fn commit(f: &Fixture, event: &Event, position: u64) -> StreamCommit {
+    let mut value = StreamCommit {
         producer_signer_fact_digest: None,
-        commit_id: arkret_wire::RealmCommitId::from_digest([position as u8 + 80; 32]),
-        realm_id: event.realm_id.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        commit_id: arkret_wire::StreamCommitId::from_digest([position as u8 + 80; 32]),
+
+        stream_ref: arkret_wire::StreamRef::Realm {
+            realm_id: event.require_realm_id().expect("Realm fixture"),
         },
         stream_position: position,
         previous_commit_ref: position
             .checked_sub(1)
-            .map(|p| arkret_wire::RealmCommitId::from_digest([p as u8 + 80; 32])),
+            .map(|p| arkret_wire::StreamCommitId::from_digest([p as u8 + 80; 32])),
         event_ref: event.event_id.clone(),
         governance_generation: 0,
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             event.event_id.clone(),
         ),
         committed_at: event.created_at,
         signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::RealmCommit,
+            context: arkret_wire::DetachedSignatureContext::StreamCommit,
             signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: arkret_wire::DidUrl::new("did:web:station.example#authority")
                 .unwrap(),
@@ -142,13 +149,13 @@ fn commit(f: &Fixture, event: &Event, position: u64) -> RealmCommit {
     origin_fixture::origin_seal(&mut value, &f.origin.method, &f.origin.issuer);
     value
 }
-async fn history(conn: &mut AsyncPgConnection, event: &Event, commit: &RealmCommit) {
+async fn history(conn: &mut AsyncPgConnection, event: &Event, commit: &StreamCommit) {
     sql_query("INSERT INTO canonical_events(id,digest_suite,digest,actor_id,realm_id,scope_ref,kind,canonical_bytes,envelope,state,committed_at) VALUES($1,1,$2,$3,$4,$5,$6,$7,$8,'committed',$9)")
         .bind::<Binary,_>(event.event_id.token_bytes().to_vec()).bind::<Binary,_>(event.event_id.digest_bytes().to_vec())
-        .bind::<Text,_>(event.actor_id.to_string()).bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(event.scope_ref)).bind::<Text,_>(event.kind.as_str())
+        .bind::<Text,_>(event.actor_id.to_string()).bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str()).bind::<Jsonb,_>(json!(event.scope_ref)).bind::<Text,_>(event.kind.as_str())
         .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(event).unwrap()).bind::<Jsonb,_>(json!(event)).bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.unwrap();
-    sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9")
-        .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(commit.realm_id.as_str()).bind::<Text,_>(arkret_canonical::canonical_json_string(&commit.stream_ref).unwrap())
+    sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9")
+        .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(commit.require_realm_id().expect("Realm fixture").as_str()).bind::<Text,_>(arkret_canonical::canonical_json_string(&commit.stream_ref).unwrap())
         .bind::<Jsonb,_>(json!(commit.stream_ref)).bind::<BigInt,_>(commit.stream_position as i64)
         .bind::<Nullable<Text>,_>(commit.previous_commit_ref.as_ref().map(|id|id.as_str())).bind::<Jsonb,_>(json!(commit)).bind::<Timestamptz,_>(commit.committed_at)
         .bind::<Binary,_>(event.event_id.token_bytes().to_vec()).execute(&mut *conn).await.unwrap();
@@ -161,7 +168,7 @@ async fn seed(f: &Fixture, conn: &mut AsyncPgConnection) {
     history(conn, &genesis, &source).await;
     sql_query("INSERT INTO agent_principals(id,controller_principal_id,principal_control_realm_id,controller_authorization_ref,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$5) ON CONFLICT(id) DO NOTHING")
         .bind::<Text,_>(agent(f).principal_id.as_str()).bind::<Text,_>(owner(f).principal_id.as_str())
-        .bind::<Text,_>(f.origin.genesis.event.realm_id.as_str())
+        .bind::<Text,_>(f.origin.genesis.event.require_realm_id().expect("Realm fixture").as_str())
         .bind::<Text,_>(f.origin.provision.event.payload.get("controller_authorization_ref").and_then(serde_json::Value::as_str).unwrap())
         .bind::<Timestamptz,_>(f.origin.provision.event.created_at).execute(&mut *conn).await.unwrap();
     sql_query("INSERT INTO realm_authority_root_current_states(realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref,current_commit_id,current_stream_position,updated_at) VALUES($1,$2,0,0,$3,$4,0,$5)")
@@ -322,12 +329,12 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
             .contains("nonce has already been allocated")
     );
     let mut foreign = reused.clone();
-    foreign.realm_id = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+    let foreign_realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         [22; 32],
     ));
     foreign.scope_ref = arkret_wire::ScopeRef::Realm {
-        realm_id: foreign.realm_id.clone(),
+        realm_id: foreign_realm,
     };
     let foreign = signed(
         &f,
@@ -490,7 +497,7 @@ async fn approval_audit_merges_independent_consumers_only_in_the_accepting_trans
                 .unwrap(),
             operation: "ak.self.events.command.submit.v1".to_owned(),
             action: CapabilityActionId::MessageCreate,
-            realm_id: target.realm_id.clone(),
+            realm_id: target.require_realm_id().unwrap().clone(),
             initiating_actor_id: target.actor_id.clone(),
             approver_did: "did:web:controller.example".parse().unwrap(),
             approved_at: covering.committed_at,

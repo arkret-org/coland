@@ -11,7 +11,7 @@ use arkret_models_collaboration::events_payloads::agent::{
 };
 use arkret_models_collaboration::governance::accountability::AccountabilityProjection;
 use arkret_models_identity::{ActorProfile, AgentSelectorClaimValue};
-use arkret_wire::{AccountId, DidCoreId, Event, RealmCommit, RealmId};
+use arkret_wire::{AccountId, DidCoreId, Event, RealmId, StreamCommit};
 use async_trait::async_trait;
 
 use crate::{AuthorityCommitTransaction, PersistenceResult};
@@ -30,7 +30,7 @@ pub struct ActorProfileAdmissionWrite {
 pub struct ActorProfileResultRecord {
     pub profile: ActorProfile,
     pub event: Event,
-    pub commit: RealmCommit,
+    pub commit: StreamCommit,
 }
 
 #[derive(Clone, Debug)]
@@ -54,7 +54,7 @@ pub struct AccountabilityGrantAdmissionWrite {
 pub struct IdentityAccountabilityRecord {
     pub realm_id: RealmId,
     pub value: AccountabilityProjection,
-    pub commit: RealmCommit,
+    pub commit: StreamCommit,
 }
 
 #[derive(Clone, Debug)]
@@ -76,7 +76,7 @@ pub struct AgentProvisionAdmissionWrite {
 #[derive(Clone, Debug)]
 pub struct AgentProvisionRecord {
     pub event: Event,
-    pub commit: RealmCommit,
+    pub commit: StreamCommit,
     pub provisioning: AgentProvisioningValue,
     pub accountability: AccountabilityProjection,
     pub selector: AgentSelectorClaimValue,
@@ -102,9 +102,9 @@ pub struct AgentPcrGenesisAdmissionWrite {
 #[derive(Clone, Debug)]
 pub enum AgentPcrGenesisAdmissionOutcome {
     /// This call created the Agent PCR with its genesis Commit.
-    Committed(RealmCommit),
+    Committed(StreamCommit),
     /// The exact genesis was already accepted with this Commit.
-    Duplicate(RealmCommit),
+    Duplicate(StreamCommit),
 }
 
 /// One controller-executed Agent PCR control Event (`ak.agent.key.authorize`,
@@ -124,8 +124,8 @@ pub type AgentControlOriginSource = (
 
 #[derive(Clone, Debug)]
 pub enum AgentControlAdmissionOutcome {
-    Committed(RealmCommit),
-    Duplicate(RealmCommit),
+    Committed(StreamCommit),
+    Duplicate(StreamCommit),
 }
 
 #[async_trait]
@@ -226,7 +226,7 @@ pub trait ActorProfileStore: Send + Sync {
     async fn agent_control_commit_id(
         &self,
         _realm_id: &arkret_wire::RealmId,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommitId>> {
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommitId>> {
         Ok(None)
     }
 

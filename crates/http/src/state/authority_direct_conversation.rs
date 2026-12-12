@@ -53,7 +53,7 @@ fn stage_founding_projection(
     match state.projections().stage_realm_bootstrap(&operations, true) {
         Ok(staged) => Some(staged),
         Err(error) => {
-            tracing::warn!(realm_id = %events[0].realm_id, slot = error.operation_index,
+            tracing::warn!(realm_id = ?events[0].realm_id(), slot = error.operation_index,
                 reason = %error.reason, "Direct Conversation founding projection needs durable repair");
             None
         }
@@ -206,7 +206,7 @@ pub(super) async fn submit_self_direct_conversation_founding(
         realm_id: arkret_wire::RealmId::from_event_id(&genesis.event_id),
         generation: 0,
         service_id: state.service_core_id(),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             genesis.event_id.clone(),
         ),
         last_handoff_ref: None,
@@ -240,7 +240,14 @@ pub(super) async fn submit_self_direct_conversation_founding(
             (AggregateAcceptanceStatus::Duplicate, commits)
         }
     };
-    reconcile_founding_projection(state, &genesis.realm_id, staged).await;
+    reconcile_founding_projection(
+        state,
+        &genesis
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        staged,
+    )
+    .await;
     let outcome = DirectConversationFoundingAcceptanceOutcome {
         unit_kind: request.unit_kind,
         status,
@@ -265,10 +272,13 @@ pub(super) async fn submit_peer_direct_conversation_founding(
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let genesis = &request.committed_events[0].event_submission.event;
     let authority = CurrentRealmAuthority {
-        realm_id: genesis.realm_id.clone(),
+        realm_id: genesis
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+            .clone(),
         generation: 0,
         service_id: peer.source_service_id.clone(),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             genesis.event_id.clone(),
         ),
         last_handoff_ref: None,

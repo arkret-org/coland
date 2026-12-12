@@ -220,7 +220,11 @@ impl AppletRecord {
             || self.package.controller_principal_id
                 != self.identity.initial_package.controller_principal_id
             || self.package.service_id != self.install_response.service_id
-            || &self.portal_realm_id != self.effective_scope.realm_id()
+            || &self.portal_realm_id
+                != self
+                    .effective_scope
+                    .require_realm_id()
+                    .map_err(|e| e.to_string())?
             || self.install_id != self.install_response.install_id
             || self.install_response.registration_epoch != self.package.registration_epoch
             || !applet_lifecycle_mirrors_match(
@@ -268,10 +272,22 @@ impl AppletRecord {
                 != self.identity.initial_owner_actor_id
             || self.identity.initial_registration_event.scope_ref
                 != arkret_wire::ScopeRef::realm(
-                    self.identity.initial_effective_scope.realm_id().clone(),
+                    self.identity
+                        .initial_effective_scope
+                        .require_realm_id()
+                        .map_err(|e| e.to_string())?
+                        .clone(),
                 )
-            || self.identity.initial_registration_event.realm_id
-                != *self.identity.initial_effective_scope.realm_id()
+            || self
+                .identity
+                .initial_registration_event
+                .require_realm_id()
+                .map_err(|e| e.to_string())?
+                != *self
+                    .identity
+                    .initial_effective_scope
+                    .require_realm_id()
+                    .map_err(|e| e.to_string())?
             || initial_registration != expected_initial_registration
         {
             return Err("stored Applet identity bootstrap registration is invalid".to_owned());
@@ -293,7 +309,11 @@ impl AppletRecord {
             })?;
         if self.registration_event.kind != arkret_wire::EventKind::AppletRegistration
             || self.registration_event.actor_id != self.owner_actor_id
-            || self.registration_event.realm_id != self.portal_realm_id
+            || self
+                .registration_event
+                .require_realm_id()
+                .map_err(|e| e.to_string())?
+                != self.portal_realm_id
             || self.registration_event.scope_ref != ScopeRef::realm(self.portal_realm_id.clone())
             || registration != expected_registration
             || self.install_response.registration_event_ref != self.registration_event.event_id
@@ -328,7 +348,7 @@ impl AppletRecord {
             validate_stored_event(event, "capability grant")?;
             if event.kind != arkret_wire::EventKind::CapabilityGrant
                 || event.actor_id != self.owner_actor_id
-                || event.realm_id != self.portal_realm_id
+                || event.require_realm_id().map_err(|e| e.to_string())? != self.portal_realm_id
                 || event.scope_ref != ScopeRef::realm(self.portal_realm_id.clone())
                 || !grant_event_ids.insert(event.event_id.clone())
             {

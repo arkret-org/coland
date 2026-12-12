@@ -3,7 +3,7 @@
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::ContentEndpoint;
-use arkret_wire::{CommittedEventRef, Event, EventId, RealmCommit, ScopeRef};
+use arkret_wire::{CommittedEventRef, Event, EventId, ScopeRef, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
@@ -73,14 +73,13 @@ async fn retain(
     endpoint.validate().map_err(invalid)?;
     let token = crate::ids::parse_event_id(source_event.as_str())
         .ok_or_else(|| invalid("source Event ID is invalid"))?;
-    let source = sql_query("SELECT e.pk AS event_pk,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'")
+    let source = sql_query("SELECT e.pk AS event_pk,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'")
         .bind::<Binary, _>(token.to_vec()).get_result::<Source>(&mut *conn).await.optional()
         .map_err(PersistenceError::database)?
         .ok_or_else(|| invalid("has no exact accepted source original"))?;
-    let commit: RealmCommit = serde_json::from_value(source.commit_json).map_err(invalid)?;
+    let commit: StreamCommit = serde_json::from_value(source.commit_json).map_err(invalid)?;
     if commit.event_ref != *source_event
-        || commit.stream_ref
-            != arkret_wire::CommitStreamRef::from_scope(scope, None).map_err(invalid)?
+        || commit.stream_ref != arkret_wire::StreamRef::from_scope(scope, None).map_err(invalid)?
     {
         return Err(invalid("source original differs from the exact scope"));
     }
@@ -191,7 +190,7 @@ pub(crate) async fn record_native_claim(
     let origin = serde_json::json!({"source_id":claim.source_station_id,"claim_request_id":claim.claim_request_id,"request_digest":claim.request_digest});
     retain(
         conn,
-        &claim.effective_scope,
+        &claim.intended_scope,
         genesis,
         &endpoint,
         event,

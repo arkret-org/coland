@@ -137,7 +137,10 @@ fn signed_consent_event(
     let mut event = arkret_wire::test_support::raw_event_at(
         kind.as_str(),
         arkret_wire::ScopeRef::Realm {
-            realm_id: fixture.unit.transactions[1].event.realm_id.clone(),
+            realm_id: fixture.unit.transactions[1]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
         },
         fixture.history.account.principal_id.clone(),
         fixture.history.account.station_id.clone(),
@@ -221,7 +224,7 @@ async fn consent_wire_footprint(pool: &coland_storage_postgres::PgPool) -> Value
         value: Value,
     }
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_array((SELECT count(*) FROM canonical_events),(SELECT count(*) FROM realm_commits),(SELECT jsonb_agg(to_jsonb(r) ORDER BY peer_id) FROM consent_current_states r),(SELECT count(*) FROM consent_result_versions),(SELECT count(*) FROM account_data_changes),(SELECT count(*) FROM mimi_consent_correlations),(SELECT count(*) FROM mimi_consent_decision_attempts),(SELECT count(*) FROM federation_outbox),(SELECT count(*) FROM event_federation_outbox)) AS value")
+    diesel::sql_query("SELECT jsonb_build_array((SELECT count(*) FROM canonical_events),(SELECT count(*) FROM stream_commits),(SELECT jsonb_agg(to_jsonb(r) ORDER BY peer_id) FROM consent_current_states r),(SELECT count(*) FROM consent_result_versions),(SELECT count(*) FROM account_data_changes),(SELECT count(*) FROM mimi_consent_correlations),(SELECT count(*) FROM mimi_consent_decision_attempts),(SELECT count(*) FROM federation_outbox),(SELECT count(*) FROM event_federation_outbox)) AS value")
         .get_result::<Row>(&mut conn).await.unwrap().value
 }
 

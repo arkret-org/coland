@@ -36,6 +36,9 @@ struct InstallationRow {
 
 /// The actual domain action, never a union of alternative membership actions.
 pub(crate) fn action(event: &Event) -> PersistenceResult<CapabilityActionId> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.executed_by.is_none() {
         match event.kind {
             EventKind::MlsGenesis => return Ok(CapabilityActionId::MlsGenesis),
@@ -70,8 +73,8 @@ pub(crate) fn action(event: &Event) -> PersistenceResult<CapabilityActionId> {
         || payload
             .realm_id
             .as_ref()
-            .is_some_and(|realm| realm != &event.realm_id)
-        || !matches!(&event.scope_ref, ScopeRef::Realm {realm_id} if realm_id == &event.realm_id)
+            .is_some_and(|realm| realm != &event_realm_id)
+        || !matches!(&event.scope_ref, ScopeRef::Realm {realm_id} if realm_id == &event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)
     {
         return Err(denied(
             "Applet join must retain its own Account and actual Realm",
@@ -92,8 +95,8 @@ pub(crate) async fn installation(
 ) -> PersistenceResult<(arkret_models_integration::AppletRegistrationPayload, Value)> {
     let authority = &guard.authority;
     let actual_action = action(event)?;
-    let encrypted=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND e.kind='ak.mls.genesis' AND c.realm_id=$1 AND e.envelope->'scope_ref'=$2)) AS value")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(event.scope_ref)).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let encrypted=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND e.kind='ak.mls.genesis' AND c.realm_id=$1 AND e.envelope->'scope_ref'=$2)) AS value")
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(event.scope_ref)).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mls_join = event.kind == EventKind::MemberState
         && actual_action == CapabilityActionId::AppletJoin
         && encrypted.value.as_bool() != Some(false);
@@ -208,7 +211,9 @@ pub(crate) async fn installation_identity(
 ) -> PersistenceResult<(arkret_models_integration::AppletRegistrationPayload, Value)> {
     let registration = crate::managed_message_actor::registration_for_scope(
         conn,
-        scope.realm_id(),
+        scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         applet,
         service,
     )
@@ -241,7 +246,12 @@ pub(crate) async fn installation_identity(
     let row = sql_query(query)
         .bind::<Text, _>(applet.as_str())
         .bind::<Text, _>(key)
-        .bind::<Text, _>(scope.realm_id().as_str())
+        .bind::<Text, _>(
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .bind::<Text, _>(service.as_str())
         .get_result::<InstallationRow>(&mut *conn)
         .await
@@ -306,6 +316,9 @@ pub(crate) async fn require_installation_source(
     source: Source<'_>,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let (registration, installation) = installation_source(conn, event, source, at).await?;
     let service = ActorId::service(registration.service_id.clone());
     let id: GrantId = event
@@ -332,7 +345,7 @@ pub(crate) async fn require_installation_source(
         })
         .ok_or_else(|| denied("subject-only action reference is outside its exact installation"))?;
     let rows=sql_query("SELECT realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value FROM capability_grant_current_states WHERE realm_id=$1 ORDER BY grant_id FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).load::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(event_realm_id.as_str()).load::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut grants = std::collections::BTreeMap::new();
     for row in rows {
         if row.retired() {
@@ -372,12 +385,12 @@ pub(crate) async fn require_installation_source(
         return Err(denied("subject-only action installation authority differs"));
     }
     let root=sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<crate::capability_grant_current_states::RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(event_realm_id.as_str()).get_result::<crate::capability_grant_current_states::RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     crate::capability_grant_current_states::require_current_grant_lineage(
         &id,
         &grants,
         &crate::capability_grant_current_states::decode_authority_root(root)?,
-        &event.realm_id,
+        &event_realm_id,
         at,
     )?;
     Ok(())
@@ -392,6 +405,9 @@ pub(crate) async fn select_management(
     Vec<arkret_models_collaboration::governance::operation_wire::Policy>,
     arkret_policy::applet_management::AppletManagementDecision,
 )> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let operation = match event.kind {
         EventKind::MemberState => AppletPolicyOperation::Join,
         EventKind::MessageCreate
@@ -406,7 +422,7 @@ pub(crate) async fn select_management(
     let policies =
         crate::policy_current_states::read_scoped_applet_management_policies_in_connection(
             conn,
-            &event.realm_id,
+            &event_realm_id,
         )
         .await?;
     let resources = crate::agent_management_admission::event_content_resources(event)?;
@@ -414,7 +430,7 @@ pub(crate) async fn select_management(
         Some(&policies),
         &arkret_policy::applet_management::AppletManagementContext {
             device_control: None,
-            realm_id: &event.realm_id,
+            realm_id: &event_realm_id,
             requester_actor_id: &service,
             applet_id: &registration.applet_id,
             service_id: &registration.service_id,
@@ -473,6 +489,12 @@ async fn business_basis_source(
     source: Source<'_>,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<BusinessBasis> {
+    let resolved_event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody;
     use arkret_models_collaboration::governance::grant_constraint::{
         IssuerAuthorityRef, ManagedActorRole,
@@ -501,7 +523,7 @@ async fn business_basis_source(
         .parse()
         .map_err(PersistenceError::database)?;
     let rows=sql_query("SELECT realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value FROM capability_grant_current_states WHERE realm_id=$1 ORDER BY grant_id FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).load::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(event_realm_id.as_str()).load::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut grants = std::collections::BTreeMap::new();
     for row in rows {
         if row.retired() {
@@ -553,20 +575,20 @@ async fn business_basis_source(
     };
     crate::capability_grant_current_states::validate_managed_sources(&parents, &definition, role)?;
     let root=sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<crate::capability_grant_current_states::RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(event_realm_id.as_str()).get_result::<crate::capability_grant_current_states::RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let root = crate::capability_grant_current_states::decode_authority_root(root)?;
     // A selected positive child cannot erase an unproved independent Account
     // lineage from the global refusal set. Only known closed sources may drop.
     arkret_policy::grant_authority::current_subject_grants(
         &event.actor_id, action.as_str(), &target, &grants, at,
         |source| matches!(source, IssuerAuthorityRef::RealmRoot { realm_id, authority_event_ref, authority_generation }
-            if realm_id==&event.realm_id && authority_event_ref==&root.authority_event_ref
+            if realm_id==&resolved_event_realm_id && authority_event_ref==&root.authority_event_ref
                 && authority_generation==&root.authority_generation),
     ).map_err(|error| PersistenceError::Conflict(error.to_string()))?;
     let sources = arkret_policy::grant_authority::current_sources(
         child, action.as_str(), &target, &grants, at,
         |source| matches!(source, IssuerAuthorityRef::RealmRoot { realm_id, authority_event_ref, authority_generation }
-            if realm_id==&event.realm_id && authority_event_ref==&root.authority_event_ref
+            if realm_id==&resolved_event_realm_id && authority_event_ref==&root.authority_event_ref
                 && authority_generation==&root.authority_generation),
     ).map_err(|error| PersistenceError::Conflict(error.to_string()))?;
     let sources = sources.into_iter().cloned().collect();
@@ -586,9 +608,12 @@ pub(crate) async fn require_business_source(
     conn: &mut AsyncPgConnection,
     event: &Event,
     source: Source<'_>,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
     let at = commit.committed_at;
     let BusinessBasis {
@@ -614,7 +639,7 @@ pub(crate) async fn require_business_source(
         let matching=arkret_policy::grant_authority::current_subject_grants(
             &actor,actions[0],&target,&grants,at,
             |source|matches!(source,IssuerAuthorityRef::RealmRoot{realm_id,authority_event_ref,authority_generation}
-                if realm_id==&event.realm_id && authority_event_ref==&root.authority_event_ref
+                if realm_id==&event_realm_id && authority_event_ref==&root.authority_event_ref
                     && authority_generation==&root.authority_generation),
         ).map_err(|error|PersistenceError::Conflict(error.to_string()))?;
         let mut source_facts = facts.clone();
@@ -696,13 +721,18 @@ pub(crate) async fn require_mls_permission_source(
     at: chrono::DateTime<chrono::Utc>,
     probe_quota: bool,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
     if !matches!(event.kind, EventKind::MlsGenesis | EventKind::MlsCommit) {
         return Err(denied("native MLS permission requires an actual MLS Event"));
     }
     if !crate::scope_access::scope_member_in_connection(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &event.scope_ref,
         &event.actor_id,
     )
@@ -762,7 +792,7 @@ pub(crate) async fn require_mls_permission_source(
         let matching = arkret_policy::grant_authority::current_subject_grants(
             &actor, actions[0], &target, &grants, at,
             |source| matches!(source, IssuerAuthorityRef::RealmRoot { realm_id, authority_event_ref, authority_generation }
-                if realm_id == &event.realm_id && authority_event_ref == &root.authority_event_ref
+                if realm_id == &event_realm_id && authority_event_ref == &root.authority_event_ref
                     && authority_generation == &root.authority_generation),
         ).map_err(|error| PersistenceError::Conflict(error.to_string()))?;
         let mut source_facts = facts.clone();

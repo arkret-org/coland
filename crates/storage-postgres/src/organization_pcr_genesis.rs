@@ -3,8 +3,8 @@
 use arkret_event_draft::EventPayloadExt;
 use arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_wire::{
-    AuthorityCommitStatus, AuthoritySubmitResponseBody, CommitStreamRef, DidCoreId, Event,
-    RealmCommit, RealmCommitAuthorityRef, RealmId, ScopeRef,
+    AuthorityCommitStatus, AuthoritySubmitResponseBody, DidCoreId, Event, RealmId, ScopeRef,
+    StreamCommit, StreamCommitAuthorityRef, StreamRef,
 };
 use coland_storage::{
     AuthorityCommitWriteOutcome, OrganizationPcrGenesisAdmissionWrite, PersistenceError,
@@ -38,7 +38,7 @@ fn verify_original(
     entries: &[Value],
     witnesses: &[Value],
     producer_service: Option<&arkret_models_identity::AuthenticatedServiceResolution>,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<(
     arkret_identity::organization_pcr_genesis::VerifiedOrganizationPcrGenesis,
     arkret_models_collaboration::authority_commit::OrganizationGenesisSignerFact,
@@ -57,19 +57,29 @@ fn verify_original(
         arkret_wire::detached_signature_service_id(&commit.signature).map_err(refused)?;
     if source != &holder.station_id
         || genesis.governance_station_id != governor
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || commit.event_ref != event.event_id
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
         || commit.stream_position != 0
         || commit.previous_commit_ref.is_some()
         || commit.governance_generation != 0
         || commit.authority_ref
-            != RealmCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone())
+            != StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone())
         || event.scope_ref != ScopeRef::RealmGenesis
-        || event.realm_id != RealmId::from_event_id(&event.event_id)
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != RealmId::from_event_id(&event.event_id)
     {
         return Err(refused(
             "source hosting, governor or generation-zero original differs",
@@ -241,13 +251,13 @@ async fn original_in_connection(
         arkret_models_collaboration::authority_commit::OrganizationGenesisSignerFact,
     )>,
 > {
-    let row = sql_query("SELECT s.principal_id,s.station_id,s.source_service_id,s.peer_request_json,s.organization_log_entries,s.organization_witness_records,s.producer_service_resolution,s.result_json,e.envelope,c.commit_json FROM organization_pcr_genesis_sources s JOIN canonical_events e ON e.pk=s.event_pk AND e.state='committed' JOIN realm_commits c ON c.commit_id=s.accepted_commit_id AND c.event_pk=e.pk WHERE s.realm_id=$1")
+    let row = sql_query("SELECT s.principal_id,s.station_id,s.source_service_id,s.peer_request_json,s.organization_log_entries,s.organization_witness_records,s.producer_service_resolution,s.result_json,e.envelope,c.commit_json FROM organization_pcr_genesis_sources s JOIN canonical_events e ON e.pk=s.event_pk AND e.state='committed' JOIN stream_commits c ON c.commit_id=s.accepted_commit_id AND c.event_pk=e.pk WHERE s.realm_id=$1")
         .bind::<Text,_>(realm.as_str()).get_result::<Source>(&mut *conn).await.optional().map_err(crate::persistence_query_error)?;
     let Some(row) = row else { return Ok(None) };
     let request: PeerAuthorityForwardEventRequestBody =
         serde_json::from_value(row.peer_request_json).map_err(corrupt)?;
     let event: Event = serde_json::from_value(row.envelope).map_err(corrupt)?;
-    let commit: RealmCommit = serde_json::from_value(row.commit_json).map_err(corrupt)?;
+    let commit: StreamCommit = serde_json::from_value(row.commit_json).map_err(corrupt)?;
     let result: AuthoritySubmitResponseBody =
         serde_json::from_value(row.result_json).map_err(corrupt)?;
     let source = DidCoreId::new(row.source_service_id).map_err(corrupt)?;
@@ -261,7 +271,10 @@ async fn original_in_connection(
         .transpose()
         .map_err(corrupt)?;
     if request.event_submission.event != event
-        || event.realm_id != *realm
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm
         || !matches!(&result, AuthoritySubmitResponseBody::Accepted { status:AuthorityCommitStatus::Committed, commit:stored } if stored==&commit)
     {
         return Err(corrupt("Event, Commit or first result differs"));
@@ -318,8 +331,15 @@ pub(crate) async fn exact_original_in_connection(
             "original lookup lacks authenticated hosting source",
         ));
     }
-    let Some((request, original_source, result, _)) =
-        original_in_connection(conn, &incoming.event_submission.event.realm_id).await?
+    let Some((request, original_source, result, _)) = original_in_connection(
+        conn,
+        &incoming
+            .event_submission
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?
     else {
         return Ok(None);
     };
@@ -336,9 +356,16 @@ pub(crate) async fn exact_original_in_connection(
 pub(crate) async fn verify_accepted_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
-    let Some((request, _, result, _)) = original_in_connection(conn, &event.realm_id).await? else {
+    let Some((request, _, result, _)) = original_in_connection(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?
+    else {
         return Err(refused("accepted native source is missing"));
     };
     if request.event_submission.event != *event
@@ -354,11 +381,17 @@ pub(crate) async fn verify_accepted_in_connection(
 pub(crate) async fn fact_for_commit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<
     Option<arkret_models_collaboration::authority_commit::OrganizationGenesisSignerFact>,
 > {
-    let Some((request, _, result, fact)) = original_in_connection(conn, &event.realm_id).await?
+    let Some((request, _, result, fact)) = original_in_connection(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?
     else {
         return Ok(None);
     };
@@ -382,10 +415,13 @@ pub(crate) async fn admit_in_connection(
     if event != &write.request.event_submission.event
         || commit.committed_at != write.queued_at
         || transaction.expected_authority.generation != 0
-        || transaction.expected_authority.realm_id != event.realm_id
+        || transaction.expected_authority.realm_id
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || transaction.expected_authority.last_handoff_ref.is_some()
         || transaction.expected_authority.authority_ref
-            != RealmCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone())
+            != StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone())
     {
         return Err(refused("transaction differs from the exact one-create unit").into());
     }
@@ -403,8 +439,13 @@ pub(crate) async fn admit_in_connection(
         .bind::<Text, _>(&key)
         .execute(&mut *conn)
         .await?;
-    if let Some((original, source, result, _)) =
-        original_in_connection(conn, &event.realm_id).await?
+    if let Some((original, source, result, _)) = original_in_connection(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?
     {
         if original.event_submission != write.request.event_submission
             || source != write.source_service_id
@@ -448,7 +489,7 @@ pub(crate) async fn admit_in_connection(
         return Err(refused("an immutable Account or Event inception already exists").into());
     }
     let inserted=sql_query("INSERT INTO realm_authorities(realm_id,generation,service_id,authority_ref,last_handoff_ref) VALUES($1,0,$2,$3,NULL) ON CONFLICT DO NOTHING")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(transaction.expected_authority.service_id.as_str())
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(transaction.expected_authority.service_id.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(&transaction.expected_authority.authority_ref).map_err(corrupt)?)
         .execute(&mut *conn).await?;
     if inserted != 1 {
@@ -478,7 +519,7 @@ pub(crate) async fn admit_in_connection(
         updated_at: event.created_at,
     };
     let inserted=sql_query("WITH inserted AS (INSERT INTO principal_resolutions(principal_id,station_id,pcr_realm_id,genesis_event_id,current_event_id,projection,updated_at) VALUES($1,$2,$3,$4,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING principal_id,station_id), original AS (INSERT INTO principal_resolution_events(principal_id,station_id,event_id,previous_event_id,method_history_head,event_json,created_at) SELECT principal_id,station_id,$4,NULL,$7,$8,$6 FROM inserted) SELECT EXISTS(SELECT 1 FROM inserted) AS present")
-        .bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str()).bind::<Text,_>(event.realm_id.as_str())
+        .bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str()).bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Text,_>(event.event_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&resolution).map_err(corrupt)?)
         .bind::<Timestamptz,_>(resolution.updated_at).bind::<Text,_>(&resolution.method_history_head)
         .bind::<Jsonb,_>(serde_json::to_value(event).map_err(corrupt)?).get_result::<Present>(&mut *conn).await?;
@@ -506,7 +547,7 @@ pub(crate) async fn admit_in_connection(
         commit: commit.clone(),
     };
     sql_query("INSERT INTO organization_pcr_genesis_sources(realm_id,principal_id,station_id,source_service_id,event_pk,accepted_commit_id,peer_request_json,organization_log_entries,organization_witness_records,producer_service_resolution,result_json) SELECT $1,$2,$3,$4,e.pk,$5,$6,$7,$8,$9,$10 FROM canonical_events e WHERE e.id=$11 AND e.envelope=$12")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str())
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str())
         .bind::<Text,_>(write.source_service_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(&write.request).map_err(corrupt)?)
         .bind::<Jsonb,_>(serde_json::to_value(&write.organization_log_entries).map_err(corrupt)?)

@@ -14,7 +14,7 @@ pub struct PreparedAccountDeviceForwardSource {
 /// a cross-Station human-device producer, with its content address.
 ///
 /// It is retained in the same transaction that writes the Event's first
-/// `RealmCommit`, for audit only: nothing reads it back as device authority,
+/// `StreamCommit`, for audit only: nothing reads it back as device authority,
 /// and historical replay relies on the Commit and the authority chain.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ForwardedProducerDeviceEvidence {
@@ -125,7 +125,7 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
     async fn forwarded_bound_account_device_signer_fact(
         &self,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         governance: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,

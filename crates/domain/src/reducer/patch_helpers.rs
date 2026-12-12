@@ -1,8 +1,6 @@
 //! Strand patch + object-field helpers and push-route cell helpers.
 //!
-//! Split out of the `reducer` mod file; re-exported there so sibling
-//! `apply_*` modules' `super::*` access and the
-//! `crate::reducer::REALM_DESTROY_FANOUT_WINDOW_DAYS` path stay unchanged.
+//! Realm-scoped object admission derives identity from the signed scope.
 
 use std::collections::BTreeMap;
 
@@ -404,18 +402,17 @@ pub(crate) fn apply_relation_fields_patch(
 pub(crate) fn projection_object_realm_id(
     object: &serde_json::Map<String, Value>,
     operation: &Operation,
-) -> String {
-    object
+) -> Option<String> {
+    let realm = operation.require_realm_id().ok()?;
+    if object
         .get("realm_id")
         .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| operation.realm_id.to_string())
+        .is_some_and(|id| id != realm.as_str())
+    {
+        return None;
+    }
+    Some(realm.to_string())
 }
-
-/// Spec T07 — federation fanout window for erasure receipts emitted by
-/// `ak.realm.destroy`. Spec: 30 days.
-pub const REALM_DESTROY_FANOUT_WINDOW_DAYS: i64 = 30;
 
 /// Human-facing redaction justification. Both redaction payload classes
 /// (`message_redact_payload`, `cross_object_redaction_payload`) are closed and

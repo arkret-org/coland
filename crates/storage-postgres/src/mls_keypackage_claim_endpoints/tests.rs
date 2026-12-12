@@ -119,7 +119,7 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
             &scope,
             &ActorId::account(account.clone()),
             &ActorId::account(account.clone()),
-            arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+            arkret_wire::EndpointId::Device {
                 device_id: device.clone(),
             },
             &event,

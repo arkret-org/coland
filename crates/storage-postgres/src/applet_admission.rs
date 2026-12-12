@@ -1,8 +1,7 @@
 //! The closed local Applet authoring aggregate; no generic batch admission.
 use arkret_models_integration::AppletRegistrationEpochEvidence;
 use arkret_wire::{
-    ActorId, CommitStreamHead, CommitStreamRef, DidUrl, Event, EventKind, RealmCommit, RealmId,
-    ScopeRef,
+    ActorId, CommitStreamHead, DidUrl, Event, EventKind, RealmId, ScopeRef, StreamCommit, StreamRef,
 };
 use coland_storage::{
     AppletAuthoringUnitOutcome, AppletAuthoringUnitWrite, AppletCommitAuthor,
@@ -160,7 +159,7 @@ pub(crate) fn validate_input(
             let payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
                 decode(serde_json::to_value(&e.payload).map_err(rejected)?)?;
             let g = payload.grant;
-            if g.issuer_id!=input.admin_actor_id || g.realm_id.as_ref()!=Some(basis.effective_scope.realm_id()) || !matches!(g.subject,arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(ref actor) if actor==&applet_grant_subject(input)) || g.resources!=vec![expected_resource.clone()] || g.actions.is_empty() || g.constraints.iter().filter(|c|c.constraint_kind==arkret_models_collaboration::governance::grant_constraint::GrantConstraintKind::AuthorityControl && c.constraint_subkind==Some(arkret_models_collaboration::governance::grant_constraint::GrantConstraintSubkind::AppletAuthority) && c.applet_id.as_ref()==Some(&input.package.applet_id) && c.executed_by.as_ref()==Some(&ActorId::service(input.package.service_id.clone())) && c.registration_epoch.as_ref()==Some(&input.package.registration_epoch)).count()!=1 {return Err(rejected("staged grant immutable authority binding differs"));}
+            if g.issuer_id!=input.admin_actor_id || g.realm_id.as_ref()!=Some(basis.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?) || !matches!(g.subject,arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(ref actor) if actor==&applet_grant_subject(input)) || g.resources!=vec![expected_resource.clone()] || g.actions.is_empty() || g.constraints.iter().filter(|c|c.constraint_kind==arkret_models_collaboration::governance::grant_constraint::GrantConstraintKind::AuthorityControl && c.constraint_subkind==Some(arkret_models_collaboration::governance::grant_constraint::GrantConstraintSubkind::AppletAuthority) && c.applet_id.as_ref()==Some(&input.package.applet_id) && c.executed_by.as_ref()==Some(&ActorId::service(input.package.service_id.clone())) && c.registration_epoch.as_ref()==Some(&input.package.registration_epoch)).count()!=1 {return Err(rejected("staged grant immutable authority binding differs"));}
             for action in g.actions {
                 if !input.package.requested_scopes.contains(&action)
                     || !unique_actions.insert(action)
@@ -199,8 +198,8 @@ pub(crate) fn validate_input(
         events.extend(basis.capability_grant_events.clone());
         if events.iter().any(|e| {
             e.actor_id != input.admin_actor_id
-                || e.realm_id != *basis.effective_scope.realm_id()
-                || e.scope_ref != arkret_wire::ScopeRef::realm(e.realm_id.clone())
+                || e.realm_id().as_ref() != basis.effective_scope.realm_id()
+                || !matches!(e.scope_ref, arkret_wire::ScopeRef::Realm { .. })
                 || e.executed_by.is_some()
         }) {
             return Err(rejected("admin Event does not bind the installation scope"));
@@ -222,7 +221,11 @@ pub(crate) fn validate_input(
         }
         Ok(ValidatedAppletUnit {
             events,
-            portal_realm: basis.effective_scope.realm_id().clone(),
+            portal_realm: basis
+                .effective_scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .clone(),
         })
     }
 }
@@ -267,7 +270,7 @@ pub(crate) async fn admit_authoring_unit(
 async fn accepted_pair(
     conn: &mut AsyncPgConnection,
     reference: &arkret_wire::CommittedEventRef,
-) -> PersistenceResult<(Event, RealmCommit)> {
+) -> PersistenceResult<(Event, StreamCommit)> {
     #[derive(QueryableByName)]
     struct Pair {
         #[diesel(sql_type=Jsonb)]
@@ -275,14 +278,19 @@ async fn accepted_pair(
         #[diesel(sql_type=Jsonb)]
         commit_json: Value,
     }
-    let row=sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND c.commit_id=$2 AND e.state='committed'")
+    let row=sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND c.commit_id=$2 AND e.state='committed'")
         .bind::<Binary,_>(reference.event_id.token_bytes().to_vec())
         .bind::<Text,_>(reference.commit_id.as_str()).get_result::<Pair>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||rejected("prior accepted anchor missing"))?;
     let e: Event = decode(row.envelope)?;
-    let c: RealmCommit = decode(row.commit_json)?;
+    let c: StreamCommit = decode(row.commit_json)?;
     if e.event_id != reference.event_id
         || c.event_ref != reference.event_id
-        || &c.realm_id != reference.stream_ref.realm_id()
+        || c.require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != reference
+                .stream_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || c.stream_ref != reference.stream_ref
         || c.stream_position != reference.stream_position
     {
@@ -293,13 +301,13 @@ async fn accepted_pair(
 
 async fn stream_head_for(
     conn: &mut AsyncPgConnection,
-    stream: &CommitStreamRef,
+    stream: &StreamRef,
 ) -> PersistenceResult<Option<CommitStreamHead>> {
     let key = crate::authority_commit::stream_key(stream)?;
-    let row=sql_query("SELECT commit_json AS value FROM realm_commits WHERE stream_key=$1 ORDER BY stream_position DESC LIMIT 1 FOR UPDATE")
+    let row=sql_query("SELECT commit_json AS value FROM stream_commits WHERE stream_key=$1 ORDER BY stream_position DESC LIMIT 1 FOR UPDATE")
         .bind::<Text,_>(key).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     row.map(|r| {
-        let c: RealmCommit = decode(r.value)?;
+        let c: StreamCommit = decode(r.value)?;
         Ok(CommitStreamHead {
             stream_ref: c.stream_ref,
             stream_position: c.stream_position,
@@ -362,11 +370,18 @@ async fn admit_in_connection(
     // portal/business Realm before discovering its native Human PCR source.
     let planning = validate_candidate(input).await?;
     let mut realms = std::collections::BTreeSet::from([
-        effective_scope(input)?.realm_id().clone(),
+        effective_scope(input)?
+            .require_realm_id()
+            .map_err(rejected)?
+            .clone(),
         planning.portal_realm.clone(),
     ]);
     for event in &planning.events {
-        realms.insert(event.realm_id.clone());
+        realms.insert(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        );
         realms.extend(
             crate::agent_producer_signer_keys::human_author_candidate_realms_in_connection(
                 conn, event,
@@ -427,15 +442,19 @@ async fn admit_in_connection(
     }
     let mut refs = Vec::new();
     for event in &validated.events {
-        let authority = crate::authority_commit::locked_authority(conn, &event.realm_id)
-            .await
-            .map_err(PgTransactionError::into_persistence)?
-            .ok_or_else(|| rejected("local current authority unavailable"))?;
+        let authority = crate::authority_commit::locked_authority(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+        .await
+        .map_err(PgTransactionError::into_persistence)?
+        .ok_or_else(|| rejected("local current authority unavailable"))?;
         if authority.service_id != *target_station(input)? {
             return Err(rejected("authoring unit crosses sovereign Stations"));
         }
-        let stream = CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
-            .map_err(rejected)?;
+        let stream = event.stream_ref().map_err(rejected)?;
         let head = stream_head_for(conn, &stream).await?;
         // Native installation does not exempt its ordinary Human members from
         // the original signer-fact contract. Freeze under this same locked cut,
@@ -496,7 +515,7 @@ async fn admit_in_connection(
             &commit.signature,
             &arkret_canonical::unsigned_value(&commit, &["signature"])
                 .map_err(signature_rejected)?,
-            arkret_wire::DetachedSignatureContext::RealmCommit,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
             &material,
         )
         .map_err(signature_rejected)?;
@@ -629,7 +648,7 @@ async fn choose_installation_id(
         value: Value,
     }
     let prior=sql_query("SELECT r.value FROM applet_registration_current_states r JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND a.registration_event_ref=$4")
-        .bind::<Text,_>(scope.realm_id().as_str()).bind::<Text,_>(input.package.applet_id.as_str()).bind::<Text,_>(input.package.service_id.as_str())
+        .bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(input.package.applet_id.as_str()).bind::<Text,_>(input.package.service_id.as_str())
         .bind::<Text,_>(old.pointer("/registration_event/event_id").and_then(Value::as_str).ok_or_else(||rejected("accepted installation registration is absent"))?)
         .get_result::<Registration>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let next = serde_json::to_value(&body.authoring_request_basis.registration_event.payload)
@@ -693,7 +712,11 @@ async fn verify_admin_producer(
                 event,
                 account,
                 &device,
-                selector.authorization_ref.stream_ref.realm_id(),
+                selector
+                    .authorization_ref
+                    .stream_ref
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 at,
                 suite,
                 "Applet admin",

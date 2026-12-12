@@ -89,8 +89,8 @@ fn trace_stream_read_refusal(
 #[cfg(feature = "conformance-harness")]
 fn diagnostic_stream_class(request: &StreamScanRequestBody) -> &'static str {
     match request.stream_ref {
-        arkret_wire::CommitStreamRef::Realm { .. } => "realm",
-        arkret_wire::CommitStreamRef::Sidecar { .. } => "sidecar",
+        arkret_wire::StreamRef::Realm { .. } => "realm",
+        arkret_wire::StreamRef::Sidecar { .. } => "sidecar",
         _ => "other",
     }
 }
@@ -1348,14 +1348,11 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
         return;
     }
     if session.agent_session().is_some()
-        && matches!(
-            &request.stream_ref,
-            arkret_wire::CommitStreamRef::Realm { .. }
-        )
+        && let arkret_wire::StreamRef::Realm { realm_id } = &request.stream_ref
     {
         match app_state
             .authority_commits()
-            .current_authority(&request.realm_id)
+            .current_authority(realm_id)
             .await
         {
             Ok(Some(authority)) if authority.service_id != app_state.service_core_id() => {
@@ -1395,17 +1392,14 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
         .await;
     tracing::debug!(target: "sync_network",
         after_position = match request.direction { arkret_wire::StreamScanDirection::After(position) => position, _ => None },
-        stream_kind = match request.stream_ref { arkret_wire::CommitStreamRef::Realm {..} => "realm", arkret_wire::CommitStreamRef::Sidecar {..} => "sidecar", _ => "unknown" },
+        stream_kind = match request.stream_ref { arkret_wire::StreamRef::Realm {..} => "realm", arkret_wire::StreamRef::Sidecar {..} => "sidecar", _ => "unknown" },
         "authorized stream scan direction");
     if session.agent_session().is_some()
-        && matches!(
-            &request.stream_ref,
-            arkret_wire::CommitStreamRef::Sidecar { .. }
-        )
+        && matches!(&request.stream_ref, arkret_wire::StreamRef::Sidecar { .. })
         && let Ok(coland_storage::AccountStreamScan::Page(page)) = &result
     {
         let input = coland_storage::AccountContentDeliveryInput {
-            realms: vec![request.realm_id.clone()],
+            realms: request.stream_ref.realm_id().cloned().into_iter().collect(),
             stream_scans: vec![(request.clone(), page.clone())],
             ..Default::default()
         };
@@ -1558,7 +1552,7 @@ pub(crate) async fn project_snapshot_guard(
     let denied = || crate::error::AppError::capability_denied("project history is unavailable");
     let basis = snapshot.history_basis.as_ref().ok_or_else(denied)?;
     if basis.account_id != *account
-        || !matches!(basis.stream_ref, arkret_wire::CommitStreamRef::Realm { .. })
+        || !matches!(basis.stream_ref, arkret_wire::StreamRef::Realm { .. })
     {
         return Err(denied());
     }
@@ -1583,7 +1577,6 @@ pub(crate) async fn project_snapshot_guard(
         input,
         snapshot: snapshot.clone(),
         scan: StreamScanRequestBody {
-            realm_id: snapshot.realm_id.clone(),
             stream_ref: basis.stream_ref.clone(),
             direction: arkret_wire::StreamScanDirection::Before(None),
             limit: 1,
@@ -1751,7 +1744,7 @@ async fn native_stream_scan(
         .validate_for_request(&request)
         .map_err(|_| unavailable())?;
     let input = coland_storage::AccountContentDeliveryInput {
-        realms: vec![request.realm_id.clone()],
+        realms: request.stream_ref.realm_id().cloned().into_iter().collect(),
         stream_scans: vec![(request, outcome.clone())],
         ..Default::default()
     };
@@ -1799,7 +1792,7 @@ fn render_stream_scan(
                 diagnostic_stream_class(request),
                 Some(ErrorCode::TemporarilyUnavailable),
             );
-            tracing::info!(realm_id = %request.realm_id, reason,
+            tracing::info!(stream_ref=?request.stream_ref, reason,
                 "stream scan interval is not provable at this cut");
             crate::error::render_error_code(
                 ErrorCode::TemporarilyUnavailable,
@@ -1853,7 +1846,7 @@ fn render_peer_stream_scan(
                 diagnostic_stream_class(request),
                 Some(ErrorCode::TemporarilyUnavailable),
             );
-            tracing::info!(realm_id = %request.realm_id, reason,
+            tracing::info!(stream_ref=?request.stream_ref, reason,
                 "stream scan interval is not provable at this cut");
             crate::error::render_error_code(
                 ErrorCode::TemporarilyUnavailable,
@@ -1894,15 +1887,13 @@ async fn peer_scan_stream(req: &mut Request, depot: &mut Depot, res: &mut Respon
         Err(error) => return error.write(req, depot, res).await,
     };
     use arkret_models_collaboration::authority_commit::PeerStreamScanRequestBody;
-    let Some(body) = parse_closed_body::<PeerStreamScanRequestBody>(req, res).await else {
+    let Some((body, raw)) = parse_exact_closed_body::<PeerStreamScanRequestBody>(req, res).await
+    else {
         return;
     };
     let request = match body {
         PeerStreamScanRequestBody::Replication(scan)
-            if matches!(
-                scan.stream_ref,
-                arkret_wire::CommitStreamRef::Sidecar { .. }
-            ) =>
+            if matches!(scan.stream_ref, arkret_wire::StreamRef::Sidecar { .. }) =>
         {
             return crate::error::render_error_code(
                 ErrorCode::CapabilityDenied,
@@ -1911,6 +1902,82 @@ async fn peer_scan_stream(req: &mut Request, depot: &mut Depot, res: &mut Respon
             );
         }
         PeerStreamScanRequestBody::Replication(scan) => scan,
+        PeerStreamScanRequestBody::HeadFreshness(query) => {
+            use arkret_models_collaboration::authority_commit::{
+                ProjectHead, ProjectHeadFreshnessUnsigned, ProjectHeadStatus,
+            };
+            no_store(res);
+            if raw.len() > 16 * 1024 || query.validate().is_err() {
+                return crate::error::render_error_code(
+                    ErrorCode::SchemaViolation,
+                    res,
+                    "invalid project head batch",
+                );
+            }
+            let governor = app_state.service_core_id();
+            let destination = &peer.source_service_id;
+            let evaluated_at = crate::wire::now();
+            let rows = match app_state
+                .authority_commits()
+                .project_heads(&query.realm_ids, destination, &governor)
+                .await
+            {
+                Ok(rows) => rows,
+                Err(error) => return render_service_error(res, error),
+            };
+            let heads = query
+                .realm_ids
+                .iter()
+                .cloned()
+                .zip(rows)
+                .map(|(realm_id, row)| match row {
+                    Some((governance_generation, head)) => ProjectHead::Visible {
+                        realm_id,
+                        governance_generation,
+                        stream_position: head.stream_position,
+                        commit_id: head.commit_id,
+                    },
+                    None => ProjectHead::Restricted {
+                        realm_id,
+                        status: ProjectHeadStatus::Restricted,
+                    },
+                })
+                .collect();
+            let body = ProjectHeadFreshnessUnsigned {
+                branch: query.branch,
+                request_nonce: query.request_nonce.clone(),
+                destination_station_id: destination.clone(),
+                evaluated_at,
+                expires_at: evaluated_at + chrono::Duration::seconds(60),
+                heads,
+            };
+            let method = match arkret_wire::DidUrl::new(
+                crate::routing::federation::federation_service_signature_key_id(
+                    app_state.service_did().as_str(),
+                ),
+            ) {
+                Ok(method) => method,
+                Err(error) => return render_service_error(res, invalid_application_output(error)),
+            };
+            let signature = match arkret_signatures::detached_object::sign_detached_object(
+                &body,
+                arkret_wire::DetachedSignatureContext::ProjectHeadFreshness,
+                method,
+                evaluated_at,
+                app_state.notary_signing_key().as_ref(),
+            ) {
+                Ok(signature) => signature,
+                Err(error) => return render_service_error(res, invalid_application_output(error)),
+            };
+            let response = body.into_signed(signature);
+            if let Err(error) =
+                response.validate_for_request(&query, &governor, destination, crate::wire::now())
+            {
+                return render_service_error(res, invalid_application_output(error));
+            }
+            res.render(Json(response));
+            return;
+        }
         PeerStreamScanRequestBody::OwnedAgent(agent) => {
             no_store(res);
             match app_state

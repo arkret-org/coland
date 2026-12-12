@@ -98,7 +98,13 @@ impl ProjectionState {
         operation: &Operation,
         kind: arkret_wire::EventKind,
     ) -> ProjectionEffect {
-        let realm_id = operation.realm_id.to_string();
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
+        let realm_id = operation_realm.to_string();
         let Some(root) = self.realm_authority_root(&realm_id).cloned() else {
             return ProjectionEffect::Rejected {
                 reason: "realm_authority_root_missing".to_owned(),
@@ -266,6 +272,12 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let payload = match serde_json::from_value::<
             arkret_models_collaboration::governance::membership_invite::MembershipPayload,
         >(operation.payload.clone())
@@ -284,7 +296,7 @@ impl ProjectionState {
             arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Ban => "ban",
         };
         let member = payload.member_id.to_string();
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         let current_state = self
             .member(&realm_id, &member)
             .map(|membership| membership.state.as_str())
@@ -335,6 +347,12 @@ impl ProjectionState {
         &mut self,
         operation: &Operation,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         if operation.event_kind != arkret_wire::EventKind::MemberState {
             return ProjectionEffect::Rejected {
                 reason: "out_of_order_bootstrap".to_owned(),
@@ -351,7 +369,7 @@ impl ProjectionState {
         if operation.context.sender != payload.member_id
             || payload.membership
                 != arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join
-            || self.member(operation.realm_id.as_str(), &member).is_some()
+            || self.member(operation_realm.as_str(), &member).is_some()
         {
             return ProjectionEffect::Rejected {
                 reason: "out_of_order_bootstrap".to_owned(),
@@ -374,8 +392,14 @@ impl ProjectionState {
         &mut self,
         operation: &Operation,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         if operation.event_kind != arkret_wire::EventKind::MemberState
-            || !self.realm_is_direct_conversation(operation.realm_id.as_str())
+            || !self.realm_is_direct_conversation(operation_realm.as_str())
         {
             return ProjectionEffect::Rejected {
                 reason: "out_of_order_bootstrap".to_owned(),
@@ -392,7 +416,7 @@ impl ProjectionState {
         if payload.membership
                 != arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join
             || payload.reason.as_deref() != Some("direct_conversation_bootstrap")
-            || self.member(operation.realm_id.as_str(), &member).is_some()
+            || self.member(operation_realm.as_str(), &member).is_some()
         {
             return ProjectionEffect::Rejected {
                 reason: "out_of_order_bootstrap".to_owned(),
@@ -413,6 +437,12 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let Ok(typed) = serde_json::from_value::<
             arkret_models_collaboration::governance::membership_invite::MembershipPayload,
         >(operation.payload.clone()) else {
@@ -431,7 +461,7 @@ impl ProjectionState {
             now,
             new_state.to_owned(),
             member,
-            operation.realm_id.to_string(),
+            operation_realm.to_string(),
         )
     }
 
@@ -545,7 +575,13 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
-        let realm_id = operation.realm_id.to_string();
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
+        let realm_id = operation_realm.to_string();
         let Some(strand_id) = operation
             .payload
             .get("strand_id")
@@ -619,12 +655,12 @@ impl ProjectionState {
     }
 
     /// Apply display and lifecycle caches from accepted Realm Events.
-    /// Protocol conflict and current selection remain bound to RealmCommit.
+    /// Protocol conflict and current selection remain bound to StreamCommit.
     /// Apply a `ak.realm.*` lifecycle event. Stream-F (Wave 1B) rewrite
     /// of the former Realm lifecycle reducer: the function is now
     /// restricted to the canonical Realm lifecycle kinds
     /// (`ak.realm.create`, `ak.realm.profile`, `ak.realm.archive`,
-    /// `ak.realm.tombstone`, `ak.realm.destroy`). Space-container lifecycle
+    /// `ak.realm.tombstone`). Space-container lifecycle
     /// (`ak.space.create` / `update` / `parent` / `archive` / `restore`
     /// / `tombstone`) is handled by `apply_space_container_*`
     /// in this same impl block — they were already separate methods
@@ -641,6 +677,12 @@ impl ProjectionState {
         now: chrono::DateTime<chrono::Utc>,
         kind: arkret_wire::EventKind,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         // Defensive: only canonical Realm-lifecycle kinds may
         // reach this function. The dispatch table enforces this; the
         // assertion keeps internal callers honest.
@@ -654,7 +696,6 @@ impl ProjectionState {
                     | arkret_wire::EventKind::RealmFreeze
                     | arkret_wire::EventKind::RealmUnfreeze
                     | arkret_wire::EventKind::RealmTombstone
-                    | arkret_wire::EventKind::RealmDestroy
             ),
             "apply_realm_lifecycle dispatched with non-realm kind: {kind}",
         );
@@ -668,14 +709,14 @@ impl ProjectionState {
         //   ak.realm.archive    → ak.component.realm.archive.v1 (registered state model, singleton)
         //   ak.realm.freeze     → ak.component.realm.freeze.v1 (registered state model, singleton)
         //   ak.realm.tombstone  → ak.component.realm.tombstone.v1 (registered state model,
-        // singleton)   ak.realm.destroy    → ak.component.realm.destroy.v1 (registered
+        // singleton)   ak.realm.tombstone    → ak.component.realm.destroy.v1 (registered
         // state model, singleton)
         //
         // Stream-F (Wave 1B): tombstone and destroy are both terminal but
         // write distinct cell families. Bottom = reject; a second
         // terminal-state write rejects with `realm_already_terminal`.
         let payload_object = operation.payload.get("object").and_then(Value::as_object);
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         let agent_status = if kind == arkret_wire::EventKind::RealmCreate
             && payload_object
                 .and_then(|object| object.get("purpose"))
@@ -697,7 +738,7 @@ impl ProjectionState {
             };
             let status = FacetRef::new(facet::AGENT_STATUS, actor_key.as_str());
             if self
-                .facet_value(operation.realm_id.as_str(), &status)
+                .facet_value(operation_realm.as_str(), &status)
                 .is_some()
                 || self.agent_lifecycles.contains_key(&actor_key)
             {
@@ -793,10 +834,7 @@ impl ProjectionState {
         // bottom=reject; the structured cache mirrors that).
         if let Some(existing) = self.realm_states.get(&realm_id)
             && existing.terminal_state.is_some()
-            && matches!(
-                &kind,
-                arkret_wire::EventKind::RealmTombstone | arkret_wire::EventKind::RealmDestroy
-            )
+            && matches!(&kind, arkret_wire::EventKind::RealmTombstone)
         {
             return ProjectionEffect::Rejected {
                 reason: "realm_already_terminal".to_owned(),
@@ -834,13 +872,6 @@ impl ProjectionState {
                 }
             }
         }
-        // ak.realm.destroy MUST NOT carry successor_realm_id (spec §2.5).
-        if kind == arkret_wire::EventKind::RealmDestroy && payload_successor_realm_id.is_some() {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-            };
-        }
-
         if kind == arkret_wire::EventKind::RealmCreate && self.realm_create_log(&realm_id).is_some()
         {
             return ProjectionEffect::Rejected {
@@ -906,20 +937,10 @@ impl ProjectionState {
         {
             realm.trust_domain = Some(td);
         }
-        // Stream-F (Wave 1B): both terminal-state events flip the
-        // summary `deleted` flag. The richer `terminal_state` /
-        // `successor_realm_id` fields are the source of truth.
-        if kind == arkret_wire::EventKind::RealmDestroy
-            || kind == arkret_wire::EventKind::RealmTombstone
-        {
-            realm.deleted = true;
-        }
         if kind == arkret_wire::EventKind::RealmTombstone {
+            realm.deleted = true;
             realm.terminal_state = Some("tombstoned".to_owned());
             realm.successor_realm_id = payload_successor_realm_id.clone();
-        } else if kind == arkret_wire::EventKind::RealmDestroy {
-            realm.terminal_state = Some("destroyed".to_owned());
-            realm.successor_realm_id = None;
         }
         if owner.is_some() {
             realm.owner.clone_from(&owner);
@@ -1009,18 +1030,6 @@ impl ProjectionState {
                 self.set_realm_facet(&realm_id, facet::REALM_TOMBSTONE, value);
                 self.cascade_realm_terminal(&realm_id);
             }
-            arkret_wire::EventKind::RealmDestroy => {
-                // Terminal facet: {destroyed: true, at: ts}.
-                let value = serde_json::json!({
-                    "terminal_kind": "destroy",
-                    "destroyed": true,
-                    "at": arkret_canonical::format_timestamp_canonical(now),
-                    "operation_id": operation.operation_id.as_str(),
-                });
-                self.set_realm_facet(&realm_id, facet::REALM_DESTROY, value);
-                // Destroy cascade per spec §2.5.1 ¶6 + ¶7.
-                self.cascade_realm_terminal(&realm_id);
-            }
             _ => {}
         }
 
@@ -1034,7 +1043,7 @@ impl ProjectionState {
         }
     }
 
-    /// Stream-F (Wave 1B + Wave 2C) — `ak.realm.destroy` child-cascade.
+    /// Stream-F (Wave 1B + Wave 2C) — `ak.realm.tombstone` child-cascade.
     /// Spec `realm-and-space.md` §2.5.1:
     ///   ¶6 child Space-container placement (same Realm) → mark
     ///      `realm_destroyed_orphan` (locked read-only projection).

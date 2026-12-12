@@ -1,11 +1,11 @@
 //! Durable encrypted exchange controls at one accepted native Sidecar cut.
 
-use arkret_models_collaboration::agent_sidecar::{
-    AgentSidecarExchangeControlAssertion, AgentSidecarExchangeControlsValue,
-};
-use arkret_models_collaboration::events_payloads::sidecar::AgentSidecarExchangeControlPayload;
+use arkret_models_collaboration::events_payloads::sidecar::SidecarExchangeControlPayload;
 use arkret_models_collaboration::exact_current_state::CanonicalEventDot;
-use arkret_wire::{CommitStreamRef, Event, EventKind, RealmCommit, ScopeRef};
+use arkret_models_collaboration::sidecar::{
+    SidecarExchangeControlAssertion, SidecarExchangeControlsValue,
+};
+use arkret_wire::{Event, EventKind, ScopeRef, StreamCommit, StreamRef};
 use coland_storage::{ConflictCode, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncPgConnection;
@@ -38,31 +38,26 @@ fn corrupt(detail: impl std::fmt::Display) -> PersistenceError {
 pub(crate) async fn commit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     authorize: bool,
 ) -> PersistenceResult<()> {
-    if event.kind != EventKind::AgentSidecarExchangeControl {
+    if event.kind != EventKind::SidecarExchangeControl {
         return Ok(());
     }
-    let payload: AgentSidecarExchangeControlPayload = serde_json::from_value(
+    let payload: SidecarExchangeControlPayload = serde_json::from_value(
         serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
     )
     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     payload
-        .encrypted_payload
         .validate()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let stream = CommitStreamRef::Sidecar {
-        realm_id: event.realm_id.clone(),
-        sidecar_id: payload.sidecar_id.clone(),
+    let ScopeRef::Sidecar { sidecar_id } = &event.scope_ref else {
+        return Err(corrupt("private stream required"));
     };
-    if event.scope_ref
-        != (ScopeRef::Sidecar {
-            realm_id: event.realm_id.clone(),
-            sidecar_id: payload.sidecar_id.clone(),
-        })
-        || commit.stream_ref != stream
-        || commit.realm_id != event.realm_id
+    let stream = StreamRef::Sidecar {
+        sidecar_id: sidecar_id.clone(),
+    };
+    if commit.stream_ref != stream
         || commit.event_ref != event.event_id
         || event.executed_by.is_some()
         || event.applet_id.is_some()
@@ -76,7 +71,7 @@ pub(crate) async fn commit_in_connection(
     let digest = arkret_canonical::canonical_sha256(&payload.source_context_ref)
         .map_err(PersistenceError::database)?;
     if authorize {
-        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+        let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
         let account = event.actor_id.as_account_id().ok_or_else(|| {
             refused(
                 ConflictCode::CapabilityDenied,
@@ -84,27 +79,23 @@ pub(crate) async fn commit_in_connection(
             )
         })?;
         if crate::sidecar_membership_provenance::controller_in_connection(
-            conn,
-            &event.realm_id,
-            &payload.sidecar_id,
+            conn, &project, sidecar_id,
         )
         .await?
         .as_ref()
             != Some(account)
-            || crate::human_account_identity::human_realm_in_connection(conn, account).await?
-                != event.realm_id
         {
             return Err(refused(
                 ConflictCode::CapabilityDenied,
                 "Sidecar controller is unavailable",
             ));
         }
+        crate::pcr_private_authority::require_active_human_account(conn, account).await?;
         let attached = diesel::sql_query(
             "SELECT context_ref FROM sidecar_context_current_states \
-             WHERE realm_id=$1 AND sidecar_id=$2 AND context_ref_digest=$3 FOR SHARE",
+             WHERE sidecar_id=$1 AND context_ref_digest=$2 FOR SHARE",
         )
-        .bind::<Text, _>(event.realm_id.as_str())
-        .bind::<Text, _>(payload.sidecar_id.as_str())
+        .bind::<Text, _>(sidecar_id.as_str())
         .bind::<Text, _>(&digest)
         .get_result::<Attached>(&mut *conn)
         .await
@@ -123,10 +114,9 @@ pub(crate) async fn commit_in_connection(
     let previous = diesel::sql_query(
         "SELECT value,source_stream_ref,current_stream_position \
          FROM sidecar_exchange_controls_current_states \
-         WHERE realm_id=$1 AND sidecar_id=$2 AND context_ref_digest=$3 FOR UPDATE",
+         WHERE sidecar_id=$1 AND context_ref_digest=$2 FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
-    .bind::<Text, _>(payload.sidecar_id.as_str())
+    .bind::<Text, _>(sidecar_id.as_str())
     .bind::<Text, _>(&digest)
     .get_result::<Current>(&mut *conn)
     .await
@@ -141,33 +131,31 @@ pub(crate) async fn commit_in_connection(
                     "Sidecar control does not extend its current stream",
                 ));
             }
-            serde_json::from_value::<AgentSidecarExchangeControlsValue>(previous.value)
+            serde_json::from_value::<SidecarExchangeControlsValue>(previous.value)
                 .map_err(corrupt)?
         }
-        None => AgentSidecarExchangeControlsValue::new(Vec::new()).map_err(corrupt)?,
+        None => SidecarExchangeControlsValue::new(Vec::new()).map_err(corrupt)?,
     };
     current
-        .validate_for_context(&payload.sidecar_id, &payload.source_context_ref)
+        .validate_for_context(&payload.source_context_ref)
         .map_err(corrupt)?;
     let current = current
-        .with_assertion(AgentSidecarExchangeControlAssertion {
+        .with_assertion(SidecarExchangeControlAssertion {
             tag_id: CanonicalEventDot::new(event.event_id.clone(), 0).map_err(corrupt)?,
             value: payload.clone(),
         })
         .map_err(corrupt)?;
     let changed = diesel::sql_query(
         "INSERT INTO sidecar_exchange_controls_current_states \
-         (realm_id,sidecar_id,context_ref_digest,context_ref,current_commit_id,current_stream_position,source_stream_ref,value,updated_at) \
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) \
+         (sidecar_id,context_ref_digest,context_ref,current_commit_id,current_stream_position,source_stream_ref,value,updated_at) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
          ON CONFLICT(sidecar_id,context_ref_digest) DO UPDATE SET \
          current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position, \
          value=EXCLUDED.value,updated_at=EXCLUDED.updated_at \
-         WHERE sidecar_exchange_controls_current_states.realm_id=EXCLUDED.realm_id \
-           AND sidecar_exchange_controls_current_states.context_ref=EXCLUDED.context_ref \
+         WHERE sidecar_exchange_controls_current_states.context_ref=EXCLUDED.context_ref \
            AND sidecar_exchange_controls_current_states.source_stream_ref=EXCLUDED.source_stream_ref",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
-    .bind::<Text, _>(payload.sidecar_id.as_str())
+    .bind::<Text, _>(sidecar_id.as_str())
     .bind::<Text, _>(digest)
     .bind::<Jsonb, _>(context)
     .bind::<Text, _>(commit.commit_id.as_str())
@@ -182,106 +170,6 @@ pub(crate) async fn commit_in_connection(
         return Err(refused(
             ConflictCode::FailedPrecondition,
             "Sidecar control changes its source identity",
-        ));
-    }
-    Ok(())
-}
-
-/// Install a complete source-signed set before its private native tail arrives.
-/// The set can only grow; a newer snapshot never retracts a held Event dot.
-pub(crate) async fn install_in_connection(
-    conn: &mut AsyncPgConnection,
-    realm: &arkret_wire::RealmId,
-    entry: &arkret_wire::CurrentState,
-    installed_at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<()> {
-    let arkret_wire::CurrentState::Value {
-        selector:
-            arkret_wire::CurrentSelector::AgentSidecarExchangeControls {
-                sidecar_id,
-                source_context_ref,
-            },
-        source_stream_ref,
-        revision,
-        value,
-    } = entry
-    else {
-        return Ok(());
-    };
-    let current: AgentSidecarExchangeControlsValue =
-        serde_json::from_value(value.clone()).map_err(corrupt)?;
-    current
-        .validate_for_context(sidecar_id, source_context_ref)
-        .map_err(corrupt)?;
-    if current.assertions().is_empty()
-        || source_stream_ref
-            != &(CommitStreamRef::Sidecar {
-                realm_id: realm.clone(),
-                sidecar_id: sidecar_id.clone(),
-            })
-    {
-        return Err(corrupt(
-            "snapshot controls have no assertion or cross their native stream",
-        ));
-    }
-    let digest = arkret_canonical::canonical_sha256(source_context_ref)
-        .map_err(PersistenceError::database)?;
-    let previous = diesel::sql_query(
-        "SELECT value,source_stream_ref,current_stream_position \
-         FROM sidecar_exchange_controls_current_states \
-         WHERE realm_id=$1 AND sidecar_id=$2 AND context_ref_digest=$3 FOR UPDATE",
-    )
-    .bind::<Text, _>(realm.as_str())
-    .bind::<Text, _>(sidecar_id.as_str())
-    .bind::<Text, _>(&digest)
-    .get_result::<Current>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?;
-    if let Some(previous) = previous {
-        let previous: AgentSidecarExchangeControlsValue =
-            serde_json::from_value(previous.value).map_err(corrupt)?;
-        if previous
-            .assertions()
-            .iter()
-            .any(|assertion| !current.assertions().contains(assertion))
-        {
-            return Err(refused(
-                ConflictCode::FailedPrecondition,
-                "Sidecar snapshot retracts a held control assertion",
-            ));
-        }
-    }
-    let changed = diesel::sql_query(
-        "INSERT INTO sidecar_exchange_controls_current_states \
-         (realm_id,sidecar_id,context_ref_digest,context_ref,current_commit_id,current_stream_position,source_stream_ref,value,updated_at) \
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(sidecar_id,context_ref_digest) DO UPDATE SET \
-         current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position, \
-         value=EXCLUDED.value,updated_at=EXCLUDED.updated_at \
-         WHERE sidecar_exchange_controls_current_states.realm_id=EXCLUDED.realm_id \
-           AND sidecar_exchange_controls_current_states.context_ref=EXCLUDED.context_ref \
-           AND sidecar_exchange_controls_current_states.source_stream_ref=EXCLUDED.source_stream_ref \
-           AND (sidecar_exchange_controls_current_states.current_stream_position<EXCLUDED.current_stream_position \
-             OR (sidecar_exchange_controls_current_states.current_stream_position=EXCLUDED.current_stream_position \
-               AND sidecar_exchange_controls_current_states.current_commit_id=EXCLUDED.current_commit_id \
-               AND sidecar_exchange_controls_current_states.value=EXCLUDED.value))",
-    )
-    .bind::<Text, _>(realm.as_str())
-    .bind::<Text, _>(sidecar_id.as_str())
-    .bind::<Text, _>(digest)
-    .bind::<Jsonb, _>(serde_json::to_value(source_context_ref).map_err(PersistenceError::database)?)
-    .bind::<Text, _>(revision.commit_id.as_str())
-    .bind::<BigInt, _>(i64::try_from(revision.stream_position).map_err(PersistenceError::database)?)
-    .bind::<Jsonb, _>(serde_json::to_value(source_stream_ref).map_err(PersistenceError::database)?)
-    .bind::<Jsonb, _>(value)
-    .bind::<Timestamptz, _>(installed_at)
-    .execute(conn)
-    .await
-    .map_err(PersistenceError::database)?;
-    if changed != 1 {
-        return Err(refused(
-            ConflictCode::FailedPrecondition,
-            "Sidecar snapshot control revision conflicts",
         ));
     }
     Ok(())

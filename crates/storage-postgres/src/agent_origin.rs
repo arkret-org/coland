@@ -45,11 +45,18 @@ pub(crate) async fn check_origin_cut(
     }
     crate::agent_current_states::lock_agent_producer_current(
         conn,
-        &state.pcr_genesis_event.realm_id,
+        &state
+            .pcr_genesis_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &account.principal_id,
     )
     .await?;
-    let realm = state.pcr_genesis_event.realm_id.as_str();
+    let realm = state
+        .pcr_genesis_event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let realm = realm.as_str();
     let owning = sql_query("SELECT p.value AS value FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id WHERE p.agent_id=$1 AND g.station_id=$2 AND p.value->>'controller_principal_id'=g.principal_id AND p.value->>'principal_control_realm_id'=$3 FOR SHARE OF p,g")
         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str()).bind::<Text,_>(realm)
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
@@ -63,13 +70,13 @@ pub(crate) async fn check_origin_cut(
         return Err(missing("Origin controller identity changed"));
     }
 
-    let actual_head = sql_query("SELECT commit_id AS value FROM realm_commits WHERE realm_id=$1 AND stream_ref=jsonb_build_object('kind','realm','realm_id',$1) ORDER BY stream_position DESC LIMIT 1 FOR SHARE")
+    let actual_head = sql_query("SELECT commit_id AS value FROM stream_commits WHERE realm_id=$1 AND stream_ref=jsonb_build_object('kind','realm','realm_id',$1) ORDER BY stream_position DESC LIMIT 1 FOR SHARE")
         .bind::<Text,_>(realm).get_result::<TextRow>(&mut *conn).await.optional()
         .map_err(PersistenceError::database)?.ok_or_else(|| missing("Origin source head missing"))?;
     if actual_head.value != state.source_commit_id.as_str() {
         return Err(missing("Origin source cut changed"));
     }
-    let status = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_status','agent_id',s.agent_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_status_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 FOR SHARE OF s,c")
+    let status = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_status','agent_id',s.agent_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_status_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 FOR SHARE OF s,c")
         .bind::<Text,_>(realm).bind::<Text,_>(account.principal_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| missing("Origin lifecycle current missing"))?;
@@ -78,7 +85,7 @@ pub(crate) async fn check_origin_cut(
     if actual_status != state.agent_lifecycle_witness.current_state {
         return Err(missing("Origin lifecycle witness changed"));
     }
-    let key = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_key','agent_id',s.agent_id,'agent_key_id',s.agent_key_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_key_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.agent_key_id=$3 FOR SHARE OF s,c")
+    let key = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_key','agent_id',s.agent_id,'agent_key_id',s.agent_key_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_key_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.agent_key_id=$3 FOR SHARE OF s,c")
         .bind::<Text,_>(realm).bind::<Text,_>(account.principal_id.as_str())
         .bind::<Text,_>(state.authorization.agent_key_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
@@ -91,11 +98,11 @@ pub(crate) async fn check_origin_cut(
     // Every immutable Event/Commit in the asserted state must be the original
     // accepted bytes in this Origin database; no today's projection can fill it.
     for commit in &state.commits {
-        let row = sql_query("SELECT commit_json AS value FROM realm_commits WHERE commit_id=$1 AND realm_id=$2 AND commit_json->>'event_ref'=$3 FOR SHARE")
+        let row = sql_query("SELECT commit_json AS value FROM stream_commits WHERE commit_id=$1 AND realm_id=$2 AND commit_json->>'event_ref'=$3 FOR SHARE")
             .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(realm)
             .bind::<Text,_>(commit.event_ref.as_str()).get_result::<JsonRow>(&mut *conn).await.optional()
             .map_err(PersistenceError::database)?.ok_or_else(|| missing("Origin accepted Commit unavailable"))?;
-        let stored: arkret_wire::RealmCommit =
+        let stored: arkret_wire::StreamCommit =
             serde_json::from_value(row.value).map_err(invalid)?;
         if stored != *commit {
             return Err(missing("Origin accepted Commit changed"));
@@ -214,7 +221,14 @@ fn validate_control_source(
     let event = &full.event;
     let commit = &full.commit;
     commit.validate_content_address().map_err(invalid)?;
-    if commit.event_ref != event.event_id || commit.realm_id != event.realm_id {
+    if commit.event_ref != event.event_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+    {
         return Err(invalid("control source Event/Commit mismatch"));
     }
     if dependency.computed_reference().map_err(invalid)? != *dependency.reference() {
@@ -363,7 +377,7 @@ fn validate_control_source(
     arkret_signatures::detached_object::verify_detached_object_signature(
         &commit.signature,
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).map_err(invalid)?,
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         &governance_key,
     )
     .map_err(invalid)?;
@@ -387,19 +401,24 @@ pub(crate) async fn stage_control_source_in_connection(
         return Err(missing("control candidate exceeds formal material bound"));
     }
     sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind::<Text, _>(format!("agent-origin-stage:{}", full.event.realm_id))
+        .bind::<Text, _>(format!(
+            "agent-origin-stage:{}",
+            full.event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+        ))
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
     sql_query("DELETE FROM agent_origin_control_source_candidates WHERE realm_id=$1 AND staged_at<=now()-interval '24 hours'")
-        .bind::<Text,_>(full.event.realm_id.as_str()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(full.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     #[derive(QueryableByName)]
     struct CandidateCount {
         #[diesel(sql_type=BigInt)]
         count: i64,
     }
     let count=sql_query("SELECT count(*) AS count FROM agent_origin_control_source_candidates WHERE realm_id=$1 AND NOT(event_id=$2 AND commit_id=$3)")
-        .bind::<Text,_>(full.event.realm_id.as_str()).bind::<Text,_>(full.event.event_id.as_str())
+        .bind::<Text,_>(full.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(full.event.event_id.as_str())
         .bind::<Text,_>(full.commit.commit_id.as_str()).get_result::<CandidateCount>(&mut *conn).await.map_err(PersistenceError::database)?;
     // This is a local storage budget, not an authorization or protocol limit.
     // It never evicts accepted evidence or an unexpired in-flight candidate.
@@ -408,7 +427,7 @@ pub(crate) async fn stage_control_source_in_connection(
     }
     sql_query("INSERT INTO agent_origin_control_source_candidates(event_id,commit_id,realm_id,source_json) VALUES($1,$2,$3,$4) ON CONFLICT(event_id,commit_id) DO NOTHING")
         .bind::<Text,_>(full.event.event_id.as_str()).bind::<Text,_>(full.commit.commit_id.as_str())
-        .bind::<Text,_>(full.event.realm_id.as_str()).bind::<Jsonb,_>(body.clone()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(full.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(body.clone()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     let stored = sql_query("SELECT source_json AS value FROM agent_origin_control_source_candidates WHERE event_id=$1 AND commit_id=$2 FOR SHARE")
         .bind::<Text,_>(full.event.event_id.as_str()).bind::<Text,_>(full.commit.commit_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -423,7 +442,7 @@ pub(crate) async fn stage_control_source_in_connection(
 pub(crate) async fn accept_staged_control_source_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     let candidate = sql_query("SELECT source_json AS value FROM agent_origin_control_source_candidates WHERE event_id=$1 AND commit_id=$2 FOR UPDATE")
         .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
@@ -494,9 +513,9 @@ pub(crate) async fn accept_staged_control_source_in_connection(
 
 async fn original_event(
     conn: &mut AsyncPgConnection,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<Event> {
-    let row=sql_query("SELECT e.envelope AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.commit_id=$1 AND e.id=$2 AND e.state='committed' FOR SHARE OF c,e")
+    let row=sql_query("SELECT e.envelope AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.commit_id=$1 AND e.id=$2 AND e.state='committed' FOR SHARE OF c,e")
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<Binary,_>(commit.event_ref.token_bytes().to_vec()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| missing("Agent original accepted Event unavailable"))?;
     let event: Event = serde_json::from_value(row.value).map_err(invalid)?;
@@ -551,12 +570,12 @@ pub(crate) async fn assemble_state_in_connection(
     let mut after = -1i64;
     let mut canonical_bytes = 0usize;
     loop {
-        let row=sql_query("SELECT commit_json AS value FROM realm_commits WHERE realm_id=$1 AND stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND stream_position>$2 ORDER BY stream_position LIMIT 1 FOR SHARE")
+        let row=sql_query("SELECT commit_json AS value FROM stream_commits WHERE realm_id=$1 AND stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND stream_position>$2 ORDER BY stream_position LIMIT 1 FOR SHARE")
             .bind::<Text,_>(realm.as_str()).bind::<BigInt,_>(after).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
         let Some(row) = row else {
             break;
         };
-        let commit: arkret_wire::RealmCommit =
+        let commit: arkret_wire::StreamCommit =
             serde_json::from_value(row.value).map_err(invalid)?;
         canonical_bytes = canonical_bytes.saturating_add(
             arkret_canonical::canonical_json_bytes(&commit)
@@ -582,7 +601,7 @@ pub(crate) async fn assemble_state_in_connection(
         .ok_or_else(|| missing("Agent source Commit missing"))?
         .clone();
     let genesis = (original_event(conn, &genesis_commit).await?, genesis_commit);
-    let key = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_key','agent_id',s.agent_id,'agent_key_id',s.agent_key_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_key_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.value->'authorizations') a WHERE a->'value'->>'verification_method'=$3) FOR SHARE OF s,c")
+    let key = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_key','agent_id',s.agent_id,'agent_key_id',s.agent_key_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_key_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.value->'authorizations') a WHERE a->'value'->>'verification_method'=$3) FOR SHARE OF s,c")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(account.principal_id.as_str())
         .bind::<Text,_>(proof.verification_method.as_str()).get_result::<JsonRow>(&mut *conn).await.optional()
         .map_err(PersistenceError::database)?.ok_or_else(|| missing("Agent runtime method is not active"))?;
@@ -645,7 +664,7 @@ pub(crate) async fn assemble_state_in_connection(
     {
         return Err(missing("Agent runtime and exact key witness differ"));
     }
-    let status = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_status','agent_id',s.agent_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_status_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.value='\"active\"'::jsonb FOR SHARE OF s,c")
+    let status = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_status','agent_id',s.agent_id),'source_stream_ref',c.stream_ref,'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_status_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.value='\"active\"'::jsonb FOR SHARE OF s,c")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(account.principal_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| missing("Agent current lifecycle is not active"))?;
@@ -719,7 +738,7 @@ pub(crate) async fn assemble_state_in_connection(
     // Select only an immutable history captured before an actual control
     // acceptance. It must independently verify every Commit at that Commit's
     // signature time. This never discovers today's DID to repair old material.
-    let stored = sql_query("SELECT h.history_json AS value FROM agent_origin_commit_histories h JOIN realm_commits c ON c.commit_id=h.commit_id WHERE c.realm_id=$1 ORDER BY c.stream_position DESC LIMIT 1 FOR SHARE OF h,c")
+    let stored = sql_query("SELECT h.history_json AS value FROM agent_origin_commit_histories h JOIN stream_commits c ON c.commit_id=h.commit_id WHERE c.realm_id=$1 ORDER BY c.stream_position DESC LIMIT 1 FOR SHARE OF h,c")
         .bind::<Text,_>(realm.as_str()).get_result::<JsonRow>(&mut *conn).await.optional()
         .map_err(PersistenceError::database)?.ok_or_else(|| missing("accepted governance history was never retained"))?;
     let history: AuthenticatedServiceResolution =
@@ -753,7 +772,7 @@ pub(crate) async fn assemble_state_in_connection(
             &commit.signature,
             &arkret_canonical::canonical::unsigned_value(commit, &["signature"])
                 .map_err(invalid)?,
-            arkret_wire::DetachedSignatureContext::RealmCommit,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
             &key,
         )
         .map_err(invalid)?;

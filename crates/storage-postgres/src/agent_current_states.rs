@@ -31,13 +31,13 @@ pub(crate) async fn read_agent_current_state(
 ) -> PersistenceResult<Option<arkret_wire::CurrentState>> {
     let (query, current_key) = match selector {
         arkret_wire::CurrentSelector::AgentInteraction { agent_account_id } => (
-            "SELECT result.current_commit_id,result.current_stream_position,result.value,COALESCE(covering.stream_ref,replica.source_stream_ref) AS source_stream_ref FROM agent_interaction_current_states result LEFT JOIN realm_commits covering ON covering.commit_id=result.current_commit_id AND covering.stream_position=result.current_stream_position AND covering.realm_id=result.realm_id LEFT JOIN replica_authorization_rows replica ON replica.realm_id=result.realm_id AND replica.selector=jsonb_build_object('kind','agent_interaction','agent_account_id',result.agent_account_id) AND replica.current_commit_id=result.current_commit_id AND replica.current_stream_position=result.current_stream_position AND replica.value=result.value WHERE result.realm_id=$1 AND result.current_key=$2",
+            "SELECT result.current_commit_id,result.current_stream_position,result.value,COALESCE(covering.stream_ref,replica.source_stream_ref) AS source_stream_ref FROM agent_interaction_current_states result LEFT JOIN stream_commits covering ON covering.commit_id=result.current_commit_id AND covering.stream_position=result.current_stream_position AND covering.realm_id=result.realm_id LEFT JOIN replica_authorization_rows replica ON replica.realm_id=result.realm_id AND replica.selector=jsonb_build_object('kind','agent_interaction','agent_account_id',result.agent_account_id) AND replica.current_commit_id=result.current_commit_id AND replica.current_stream_position=result.current_stream_position AND replica.value=result.value WHERE result.realm_id=$1 AND result.current_key=$2",
             arkret_wire::derive_agent_interaction_current_key(agent_account_id)
                 .map_err(|error| invalid(error.to_string()))?,
         ),
         arkret_wire::CurrentSelector::AgentStatus { agent_id } => (
             "SELECT result.current_commit_id,result.current_stream_position,result.value,covering.stream_ref AS source_stream_ref \
-             FROM agent_status_current_states result LEFT JOIN realm_commits covering \
+             FROM agent_status_current_states result LEFT JOIN stream_commits covering \
                ON covering.commit_id=result.current_commit_id \
               AND covering.stream_position=result.current_stream_position \
               AND covering.realm_id=result.realm_id \
@@ -49,7 +49,7 @@ pub(crate) async fn read_agent_current_state(
             agent_key_id,
         } => (
             "SELECT result.current_commit_id,result.current_stream_position,result.value,covering.stream_ref AS source_stream_ref \
-             FROM agent_key_current_states result LEFT JOIN realm_commits covering \
+             FROM agent_key_current_states result LEFT JOIN stream_commits covering \
                ON covering.commit_id=result.current_commit_id \
               AND covering.stream_position=result.current_stream_position \
               AND covering.realm_id=result.realm_id \
@@ -72,7 +72,7 @@ pub(crate) async fn read_agent_current_state(
             selector: selector.clone(),
             source_stream_ref: serde_json::from_value(row.source_stream_ref.ok_or_else(|| {
                 PersistenceError::Internal(
-                    "stored Agent current result has no covering RealmCommit".to_owned(),
+                    "stored Agent current result has no covering StreamCommit".to_owned(),
                 )
             })?)
             .map_err(|error| {
@@ -81,7 +81,7 @@ pub(crate) async fn read_agent_current_state(
                 ))
             })?,
             revision: arkret_wire::CurrentRevision {
-                commit_id: arkret_wire::RealmCommitId::new(row.current_commit_id)
+                commit_id: arkret_wire::StreamCommitId::new(row.current_commit_id)
                     .map_err(|error| invalid(error.to_string()))?,
                 stream_position: u64::try_from(row.current_stream_position)
                     .map_err(|_| invalid("stored Agent current stream position is negative"))?,
@@ -164,7 +164,7 @@ async fn load_key(
 async fn write_key(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     agent_id: &arkret_wire::DidCoreId,
     key_id: &arkret_wire::AgentKeyId,
     mut entries: Vec<Value>,
@@ -181,7 +181,7 @@ async fn write_key(
          current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position, \
          value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
     .bind::<Text, _>(&current_key)
     .bind::<Text, _>(agent_id.as_str())
     .bind::<Text, _>(key_id.as_str())
@@ -198,8 +198,11 @@ async fn write_key(
 pub(crate) async fn project_agent_key_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::events_payloads::agent::{
         AgentKeyAuthorizePayload, AgentKeyRevokePayload,
     };
@@ -207,11 +210,11 @@ pub(crate) async fn project_agent_key_in_connection(
         arkret_wire::EventKind::AgentKeyAuthorize => {
             let payload: AgentKeyAuthorizePayload = serde_json::from_value(json!(event.payload))
                 .map_err(|error| invalid(error.to_string()))?;
-            lock_agent_producer_current(conn, &event.realm_id, &payload.agent_id).await?;
+            lock_agent_producer_current(conn, &event_realm_id, &payload.agent_id).await?;
             let all = sql_query(
                 "SELECT value FROM agent_key_current_states WHERE realm_id=$1 AND agent_id=$2 FOR UPDATE",
             )
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .bind::<Text, _>(payload.agent_id.as_str())
             .load::<CurrentValueRow>(&mut *conn)
             .await
@@ -233,7 +236,7 @@ pub(crate) async fn project_agent_key_in_connection(
                 let key_id = agent_key_id(prior.key_id.as_str())?;
                 let key = arkret_wire::derive_agent_key_current_key(&payload.agent_id, &key_id)
                     .map_err(|error| invalid(error.to_string()))?;
-                let mut entries = load_key(conn, &event.realm_id, &key).await?;
+                let mut entries = load_key(conn, &event_realm_id, &key).await?;
                 if !remove_authorization(&mut entries, &prior.authorized_event_ref) {
                     return Err(invalid(
                         "Agent key supersedes names no active authorization dot",
@@ -244,7 +247,7 @@ pub(crate) async fn project_agent_key_in_connection(
             let key_id = agent_key_id(payload.key_id.as_str())?;
             let key = arkret_wire::derive_agent_key_current_key(&payload.agent_id, &key_id)
                 .map_err(|error| invalid(error.to_string()))?;
-            let mut entries = load_key(conn, &event.realm_id, &key).await?;
+            let mut entries = load_key(conn, &event_realm_id, &key).await?;
             entries.push(json!({"tag_id":format!("{}:1",event.event_id),"value":event.payload}));
             write_key(conn, event, commit, &payload.agent_id, &key_id, entries).await?;
             crate::security_transactions::retain_pairing(conn, event, commit).await?;
@@ -255,7 +258,7 @@ pub(crate) async fn project_agent_key_in_connection(
                     "reason_code": arkret_wire::ReasonCode::SUPERSEDED,
                     "event_id": event.event_id,
                     "commit_id": commit.commit_id,
-                    "realm_id": event.realm_id,
+                    "realm_id": event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?,
                     "agent_id": payload.agent_id,
                     "executed_by": event.executed_by,
                     "supersedes": payload.supersedes,
@@ -266,7 +269,7 @@ pub(crate) async fn project_agent_key_in_connection(
                 )
                 .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::now_v7())
                 .bind::<Text, _>(event.actor_id.to_string())
-                .bind::<Text, _>(event.realm_id.as_str())
+                .bind::<Text, _>(event_realm_id.as_str())
                 .bind::<Jsonb, _>(&audit)
                 .bind::<Timestamptz, _>(commit.committed_at)
                 .execute(&mut *conn)
@@ -277,11 +280,11 @@ pub(crate) async fn project_agent_key_in_connection(
         arkret_wire::EventKind::AgentKeyRevoke => {
             let payload: AgentKeyRevokePayload = serde_json::from_value(json!(event.payload))
                 .map_err(|error| invalid(error.to_string()))?;
-            lock_agent_producer_current(conn, &event.realm_id, &payload.agent_id).await?;
+            lock_agent_producer_current(conn, &event_realm_id, &payload.agent_id).await?;
             let key_id = agent_key_id(payload.key_id.as_str())?;
             let key = arkret_wire::derive_agent_key_current_key(&payload.agent_id, &key_id)
                 .map_err(|error| invalid(error.to_string()))?;
-            let mut entries = load_key(conn, &event.realm_id, &key).await?;
+            let mut entries = load_key(conn, &event_realm_id, &key).await?;
             let observed = entries.len();
             entries.retain(|entry| active_event_id(entry).is_none());
             if entries.len() == observed {
@@ -333,8 +336,11 @@ fn status_transition(current: Option<&str>, expected: &str, next: &str) -> Persi
 pub(crate) async fn project_agent_status_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let (expected, next) = match event.kind {
         arkret_wire::EventKind::RealmCreate
             if event
@@ -375,7 +381,7 @@ pub(crate) async fn project_agent_status_in_connection(
     let previous = sql_query(
         "SELECT value FROM agent_status_current_states WHERE realm_id=$1 AND current_key=$2 FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(&current_key)
     .get_result::<CurrentValueRow>(&mut *conn)
     .await
@@ -395,7 +401,7 @@ pub(crate) async fn project_agent_status_in_connection(
          current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position, \
          value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(&current_key)
     .bind::<Text, _>(agent_id.as_str())
     .bind::<Jsonb, _>(json!(event.actor_id))
@@ -425,7 +431,7 @@ pub(crate) async fn project_agent_status_in_connection(
     };
     sql_query(update)
         .bind::<Text, _>(agent_id.as_str())
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(event_realm_id.as_str())
         .bind::<Text, _>(next)
         .bind::<Timestamptz, _>(commit.committed_at)
         .execute(&mut *conn)

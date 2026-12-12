@@ -86,7 +86,11 @@ pub(super) async fn submit_self_agent_pcr_genesis(
     let pinned = crate::routing::identity::agent_pcr::agent_initial_resolution_for_record(&record)
         .map_err(|error| precondition(&error.message))?;
     if genesis.initial_resolution.as_ref() != Some(&pinned)
-        || record.principal_control_realm_id != event.realm_id.as_str()
+        || record.principal_control_realm_id
+            != event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+                .as_str()
     {
         return Err(precondition(
             "Agent PCR genesis differs from the inception its provision pinned",

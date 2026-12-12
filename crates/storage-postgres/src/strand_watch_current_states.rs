@@ -1,8 +1,8 @@
 //! Self watch preferences: canonical whole-value CAS at the accepting Commit cut.
 use arkret_models_collaboration::events_payloads::strand::StrandWatchSetPayload;
 use arkret_wire::{
-    ActorId, CommitStreamHead, CommitStreamRef, CurrentRevision, Event, EventKind, RealmCommit,
-    RealmId, ScopeRef, StrandId,
+    ActorId, CommitStreamHead, CurrentRevision, Event, EventKind, RealmId, ScopeRef, StrandId,
+    StreamCommit, StreamRef,
 };
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
@@ -62,7 +62,7 @@ pub(crate) async fn require_current_basis_in_connection(
         ));
     }
     let stream = serde_json::to_value(&head.stream_ref).map_err(PersistenceError::database)?;
-    let complete = sql_query("SELECT (count(*)=$3+1 AND count(e.pk)=count(*) AND count(*) FILTER (WHERE c.stream_position=0 AND c.commit_json->'previous_commit_ref' IS NULL OR c.stream_position=0 AND c.commit_json->'previous_commit_ref'='null'::jsonb)=1 AND count(*) FILTER (WHERE c.stream_position=$3 AND c.commit_id=$4)=1 AND bool_and(c.stream_position=0 OR EXISTS(SELECT 1 FROM realm_commits p WHERE p.realm_id=c.realm_id AND p.stream_ref=c.stream_ref AND p.stream_position=c.stream_position-1 AND p.commit_id=c.commit_json->>'previous_commit_ref'))) AS present FROM realm_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.realm_id=c.realm_id AND e.envelope->>'event_id'=c.commit_json->>'event_ref' WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<=$3")
+    let complete = sql_query("SELECT (count(*)=$3+1 AND count(e.pk)=count(*) AND count(*) FILTER (WHERE c.stream_position=0 AND c.commit_json->'previous_commit_ref' IS NULL OR c.stream_position=0 AND c.commit_json->'previous_commit_ref'='null'::jsonb)=1 AND count(*) FILTER (WHERE c.stream_position=$3 AND c.commit_id=$4)=1 AND bool_and(c.stream_position=0 OR EXISTS(SELECT 1 FROM stream_commits p WHERE p.realm_id=c.realm_id AND p.stream_ref=c.stream_ref AND p.stream_position=c.stream_position-1 AND p.commit_id=c.commit_json->>'previous_commit_ref'))) AS present FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.realm_id=c.realm_id AND e.envelope->>'event_id'=c.commit_json->>'event_ref' WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<=$3")
         .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(&stream)
         .bind::<BigInt,_>(i64::try_from(head.stream_position).map_err(PersistenceError::database)?).bind::<Text,_>(head.commit_id.as_str())
         .get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
@@ -71,7 +71,7 @@ pub(crate) async fn require_current_basis_in_connection(
             "revision_unavailable: watch accepted namespace is incomplete".to_owned(),
         ));
     }
-    let uncovered = sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e LEFT JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id AND c.commit_json->>'event_ref'=e.envelope->>'event_id' WHERE e.realm_id=$1 AND e.kind='ak.strand.watch.set' AND e.state='committed' AND e.envelope->'payload'->>'strand_id'=$2 AND e.envelope->'payload'->'watcher_actor_id'=$3::jsonb AND e.envelope->>'event_id'<>$4 AND (c.commit_id IS NULL OR c.stream_ref<>$5 OR c.stream_position>$6)) AS present")
+    let uncovered = sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e LEFT JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id AND c.commit_json->>'event_ref'=e.envelope->>'event_id' WHERE e.realm_id=$1 AND e.kind='ak.strand.watch.set' AND e.state='committed' AND e.envelope->'payload'->>'strand_id'=$2 AND e.envelope->'payload'->'watcher_actor_id'=$3::jsonb AND e.envelope->>'event_id'<>$4 AND (c.commit_id IS NULL OR c.stream_ref<>$5 OR c.stream_position>$6)) AS present")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(strand.as_str()).bind::<Text,_>(actor.to_string()).bind::<Text,_>(exclude)
         .bind::<Jsonb,_>(&stream).bind::<BigInt,_>(i64::try_from(head.stream_position).map_err(PersistenceError::database)?)
         .get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
@@ -92,7 +92,7 @@ pub(crate) async fn require_current_basis_in_connection(
         #[diesel(sql_type=Jsonb)]
         stream_ref: Value,
     }
-    let source = sql_query("SELECT e.envelope,c.commit_id,c.stream_position,c.stream_ref FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.realm_id=$1 AND e.kind='ak.strand.watch.set' AND e.state='committed' AND e.envelope->'payload'->>'strand_id'=$2 AND e.envelope->'payload'->'watcher_actor_id'=$3::jsonb AND e.envelope->>'event_id'<>$4 ORDER BY c.governance_generation DESC,c.stream_position DESC LIMIT 1")
+    let source = sql_query("SELECT e.envelope,c.commit_id,c.stream_position,c.stream_ref FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.realm_id=$1 AND e.kind='ak.strand.watch.set' AND e.state='committed' AND e.envelope->'payload'->>'strand_id'=$2 AND e.envelope->'payload'->'watcher_actor_id'=$3::jsonb AND e.envelope->>'event_id'<>$4 ORDER BY c.governance_generation DESC,c.stream_position DESC LIMIT 1")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(strand.as_str()).bind::<Text,_>(actor.to_string()).bind::<Text,_>(exclude)
         .get_result::<Source>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     #[derive(diesel::QueryableByName)]
@@ -164,7 +164,7 @@ mod tests {
         let strand =
             StrandId::new("ak:strand:AT3ARBdH1FM6GjXK9ulTx-YMvQOXys39dlUzZV6KyID9").unwrap();
         let revision = CurrentRevision {
-            commit_id: arkret_wire::RealmCommitId::from_digest([3; 32]),
+            commit_id: arkret_wire::StreamCommitId::from_digest([3; 32]),
             stream_position: 0,
         };
         let actor = ActorId::account(arkret_wire::AccountId::new(
@@ -174,7 +174,7 @@ mod tests {
         let mut conn = pool.get().await.unwrap();
         // The storage fold accepts an already verified Commit reference; a
         // chain node is enough to test its independent revision invariant.
-        sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,'{}',now())")
+        sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,'{}',now())")
             .bind::<Text,_>(revision.commit_id.as_str()).bind::<Text,_>(realm.as_str()).bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!({"kind":"realm","realm_id":realm})).execute(&mut *conn).await.unwrap();
         install_in_connection(
             &mut conn,
@@ -217,10 +217,13 @@ mod tests {
 pub(crate) async fn commit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != EventKind::StrandWatchSet {
         return Ok(());
     }
@@ -238,8 +241,8 @@ pub(crate) async fn commit_in_connection(
         conn, event, commit, prepared,
     )
     .await?;
-    let strand = sql_query("SELECT s.value FROM strand_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=$3 FOR SHARE OF s")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str())
+    let strand = sql_query("SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=$3 FOR SHARE OF s")
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
         .get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| refusal("watch target Strand has no confirmed current value in its effective stream"))?;
@@ -254,7 +257,7 @@ pub(crate) async fn commit_in_connection(
 
     if event.scope_ref != scope
         || commit.stream_ref
-            != CommitStreamRef::from_scope(&scope, None).map_err(PersistenceError::database)?
+            != StreamRef::from_scope(&scope, None).map_err(PersistenceError::database)?
     {
         return Err(refusal(
             "watch source differs from the Strand effective namespace",
@@ -263,7 +266,7 @@ pub(crate) async fn commit_in_connection(
 
     require_current_basis_in_connection(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &CommitStreamHead {
             stream_ref: commit.stream_ref.clone(),
             commit_id: commit.commit_id.clone(),
@@ -275,7 +278,7 @@ pub(crate) async fn commit_in_connection(
     )
     .await?;
     let current = sql_query("SELECT value FROM strand_watch_current_states WHERE realm_id=$1 AND strand_id=$2 AND watcher_actor_id=$3 FOR UPDATE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str()).bind::<Text,_>(payload.watcher_actor_id.to_string())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str()).bind::<Text,_>(payload.watcher_actor_id.to_string())
         .get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     // Omission asserts never-written. Explicit JSON null asserts a written,
     // cleared value and is never confused with the missing row.
@@ -291,7 +294,7 @@ pub(crate) async fn commit_in_connection(
     }
     install_in_connection(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &payload.strand_id,
         &payload.watcher_actor_id,
         &CurrentRevision {

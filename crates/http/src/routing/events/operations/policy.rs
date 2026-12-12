@@ -173,7 +173,14 @@ async fn validate_one_operation_policy(
         if kinds::operation_is_message_create(operation)
             && !message_operation_is_encrypted(operation)
             && !has_plaintext_service_binding
-            && known_realm_denies_plaintext_service(state, operation.realm_id.as_str()).await
+            && known_realm_denies_plaintext_service(
+                state,
+                operation
+                    .require_realm_id()
+                    .map_err(|_| "realm_required")?
+                    .as_str(),
+            )
+            .await
         {
             return Err(
                 "private plaintext message operations require this service in plaintext_visible_services",
@@ -231,6 +238,7 @@ async fn validate_agent_operation_membership(
     state: &AppState,
     operation: &Operation,
 ) -> Result<(), &'static str> {
+    let operation_realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
     let actor_id = operation.context.sender.signing_principal_id().as_str();
     let record = state
         .agent_pairings()
@@ -246,13 +254,13 @@ async fn validate_agent_operation_membership(
     // closed envelope gate. Requiring an effective Realm membership here
     // would create a cycle: the Agent PCR must exist before its first
     // controller-generation membership binding can be projected.
-    if operation.realm_id.as_str() == record.principal_control_realm_id
+    if operation_realm_id.as_str() == record.principal_control_realm_id
         && kinds::canonical_kind_for_operation(operation)
             == Some(arkret_wire::EventKind::RealmCreate)
     {
         return Ok(());
     }
-    let result = if operation.realm_id.as_str() == record.principal_control_realm_id {
+    let result = if operation_realm_id.as_str() == record.principal_control_realm_id {
         crate::routing::identity::agent_pcr::validate_agent_controller_binding(
             state,
             &record,
@@ -263,7 +271,7 @@ async fn validate_agent_operation_membership(
         crate::routing::identity::agent_pcr::validate_effective_agent_realm_membership(
             state,
             &record,
-            operation.realm_id.as_str(),
+            operation_realm_id.as_str(),
             operation.created_at,
         )
         .await
@@ -373,7 +381,10 @@ async fn validate_agent_grant_ceiling(
     crate::routing::identity::agent_pcr::validate_effective_agent_realm_membership(
         state,
         &record,
-        operation.realm_id.as_str(),
+        operation
+            .require_realm_id()
+            .map_err(|_| "realm_required")?
+            .as_str(),
         chrono::Utc::now(),
     )
     .await

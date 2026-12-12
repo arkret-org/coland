@@ -5,8 +5,9 @@ pub(super) fn validate_realm_lifecycle_write_gate(
     operation: &Operation,
     operations: &[Operation],
 ) -> Result<(), &'static str> {
+    let operation_realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
     let kind = kinds::canonical_kind(operation);
-    let realm_id = operation.realm_id.as_str();
+    let realm_id = operation_realm_id.as_str();
     let projection = state.projections().snapshot();
     if projection.realm_is_in_terminal_state(realm_id)
         && !arkret_wire::events::kinds::is_audit_kind(&kind)
@@ -25,7 +26,7 @@ pub(super) fn validate_realm_lifecycle_write_gate(
         && operations.iter().any(|candidate| {
             kinds::canonical_kind_for_operation(candidate)
                 == Some(arkret_wire::EventKind::RealmCreate)
-                && candidate.realm_id == operation.realm_id
+                && candidate.require_realm_id().as_ref().ok() == Some(&operation_realm_id)
         });
     let blocked = projection.realm_is_archived(realm_id)
         || projection.realm_is_frozen(realm_id)

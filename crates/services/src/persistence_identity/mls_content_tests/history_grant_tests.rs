@@ -490,7 +490,11 @@ async fn native_history_root_requires_a_real_closed_epoch_and_full_authorized_in
             .unwrap();
         let base = prepared.request.authority_commit.event.event_id.clone();
         let binding = MlsGovernanceBindingPayload::realm(
-            source.authority_commit.event.realm_id.clone(),
+            source
+                .authority_commit
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
             Some(base.clone()),
             0,
             1,

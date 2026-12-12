@@ -548,7 +548,7 @@ async fn try_advance_rotation_step(
 /// The prepared `ak.device.revoke` first enters the PCR as an immutable
 /// pending proposal: the registered storage unit rechecks, under the PCR
 /// authority lock, that the authorizing device is active and signed the Event
-/// with its current key, and commits Event, covering RealmCommit, proposal
+/// with its current key, and commits Event, covering StreamCommit, proposal
 /// dot and `revoke_proposal` in one PostgreSQL
 /// transaction. The terminal unit then commits `revoke_command_outcome`
 /// together with `accepted_steps[0]`. Between the two the target device is
@@ -1700,7 +1700,7 @@ fn recovery_receipt_validation_error(error: arkret_wire::WireError) -> AppError 
 }
 
 /// The replacement device submits the signed recovery receipt. The Station
-/// signs consecutive PCR RealmCommits for the prepared Events, then stores
+/// signs consecutive PCR StreamCommits for the prepared Events, then stores
 /// both Commits, session consumption and terminal result in one transaction.
 /// One signed R is the complete Recovery request. A first successful write
 /// publishes both native Events, their consecutive Commits and C atomically.

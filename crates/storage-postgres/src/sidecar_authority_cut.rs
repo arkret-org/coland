@@ -1,8 +1,8 @@
 //! H-owned participant inputs from native state and its accepted Realm member view.
 
-pub use arkret_models_collaboration::agent_sidecar::SidecarParticipantAuthorityCut;
+pub use arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut;
 use arkret_wire::{
-    AccountId, ActorId, CommitStreamHead, CommitStreamRef, DidCoreId, EventId, RealmId, SidecarId,
+    AccountId, ActorId, CommitStreamHead, DidCoreId, EventId, RealmId, SidecarId, StreamRef,
 };
 use serde_json::Value;
 
@@ -54,37 +54,61 @@ fn invalid(message: impl Into<String>) -> PersistenceError {
     PersistenceError::SchemaViolation(message.into())
 }
 
-fn remember(fact: &FactRow, streams: &mut Vec<CommitStreamRef>) -> PersistenceResult<()> {
+fn remember(fact: &FactRow, streams: &mut Vec<StreamRef>) -> PersistenceResult<()> {
     let _ = EventId::new(&fact.event_id).map_err(PersistenceError::database)?;
-    let stream: CommitStreamRef =
+    let stream: StreamRef =
         serde_json::from_value(fact.stream_ref.clone()).map_err(PersistenceError::database)?;
-    let _ = arkret_wire::RealmCommitId::new(&fact.commit_id).map_err(PersistenceError::database)?;
+    let _ =
+        arkret_wire::StreamCommitId::new(&fact.commit_id).map_err(PersistenceError::database)?;
     u64::try_from(fact.stream_position)
         .map_err(|_| invalid("negative Sidecar authority coordinate"))?;
     streams.push(stream);
     Ok(())
 }
 
-/// Latest accepted private choice on this exact Sidecar. It grants no parent membership.
+/// H resolves a private ID locally. This locator only identifies the source of
+/// project policy, never the stream on which a private operation is committed.
+pub(crate) async fn source_project(
+    conn: &mut AsyncPgConnection,
+    sidecar: &SidecarId,
+) -> PersistenceResult<RealmId> {
+    #[derive(QueryableByName)]
+    struct Source {
+        #[diesel(sql_type = Text)]
+        source_realm_id: String,
+    }
+    let row = sql_query("SELECT source_realm_id FROM sidecar_current_states WHERE sidecar_id=$1")
+        .bind::<Text, _>(sidecar.as_str())
+        .get_result::<Source>(conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+        .ok_or_else(|| PersistenceError::NotFound("Sidecar not found".into()))?;
+    RealmId::new(row.source_realm_id).map_err(PersistenceError::database)
+}
+
+/// Return the current, originally signed project join for one complete account.
 pub(crate) async fn enrollment(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     sidecar: &SidecarId,
     account: &AccountId,
 ) -> PersistenceResult<Option<FactRow>> {
-    let stream = CommitStreamRef::Sidecar {
-        realm_id: realm.clone(),
-        sidecar_id: sidecar.clone(),
-    };
-    sql_query("SELECT e.envelope->>'event_id' AS event_id,c.commit_id,c.stream_position,c.stream_ref,e.envelope->'payload' AS value
-        FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
-        WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.state='committed' AND e.kind='ak.sidecar.member.state'
-          AND e.envelope->'payload'->'agent_account_id'=$3 ORDER BY c.stream_position DESC LIMIT 1")
-        .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::json!(stream)).bind::<Jsonb,_>(serde_json::json!(account))
+    sql_query("SELECT e.envelope->>'event_id' AS event_id,c.commit_id,c.stream_position,c.stream_ref,
+        CASE WHEN e.kind='ak.member.state' THEN e.envelope->'payload' ELSE jsonb_build_object('membership','join','member_id',e.envelope->'actor_id') END AS value FROM member_state_current_states m
+        JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id
+            AND c.stream_position=m.current_stream_position AND c.stream_ref->>'kind'='realm'
+        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
+        JOIN sidecar_current_states s ON s.sidecar_id=$2 AND s.source_realm_id=m.realm_id
+        WHERE m.realm_id=$1 AND m.membership='join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id) AND (
+            (e.kind='ak.member.state' AND e.envelope->'payload'->>'membership'='join' AND e.envelope->'payload'->'member_id'=$3)
+            OR (e.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND e.envelope->'actor_id'=$3))")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(sidecar.as_str())
+        .bind::<Jsonb,_>(serde_json::json!(ActorId::account(account.clone())))
         .get_result(conn).await.optional().map_err(PersistenceError::database)
 }
 
-/// Resolve the signed private enrollment and current account, ownership and endpoint facts at H.
+/// Resolve project membership and current account, ownership and endpoint facts at H.
 pub(crate) async fn in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
@@ -102,10 +126,10 @@ async fn in_connection_for_state(
     require_active: bool,
 ) -> PersistenceResult<Option<SidecarParticipantAuthorityCut>> {
     let owner = sql_query("SELECT s.controller_account_id,s.create_event_id FROM sidecar_current_states s \
-        JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id \
+        JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.commit_id=s.current_commit_id \
           AND c.stream_position=s.current_stream_position AND c.stream_ref=s.source_stream_ref \
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.create' \
-        WHERE s.realm_id=$1 AND s.sidecar_id=$2 AND (NOT $3 OR s.value->>'state'='active')")
+        WHERE s.source_realm_id=$1 AND s.sidecar_id=$2 AND (NOT $3 OR s.value->>'state'='active')")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(sidecar.as_str()).bind::<diesel::sql_types::Bool,_>(require_active)
         .get_result::<OwnerRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(owner) = owner else {
@@ -125,7 +149,7 @@ async fn in_connection_for_state(
             "Sidecar Create source differs from its immutable ID",
         ));
     }
-    let mut streams = vec![CommitStreamRef::Realm {
+    let mut streams = vec![StreamRef::Realm {
         realm_id: realm.clone(),
     }];
 
@@ -149,15 +173,16 @@ async fn in_connection_for_state(
     };
     // The accepted controller PCR genesis fixes the complete Account identity;
     // a matching principal string in another Station's PCR is insufficient.
-    if controller_pcr.realm_id != realm.as_str() {
-        return Err(invalid(
-            "Sidecar governance differs from the controller PCR",
-        ));
-    }
+    let Some(join) = enrollment(conn, realm, sidecar, controller).await? else {
+        return Ok(None);
+    };
+    remember(&join, &mut streams)?;
+    let controller_join_event_ref =
+        EventId::new(join.event_id).map_err(PersistenceError::database)?;
     let agents = sql_query("SELECT p.agent_id,p.value->>'principal_control_realm_id' AS principal_control_realm_id, \
         e.envelope->>'event_id' AS event_id,c.commit_id,c.stream_position,c.stream_ref \
         FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id \
-        JOIN realm_commits c ON c.realm_id=p.realm_id AND c.commit_id=p.current_commit_id AND c.stream_position=p.current_stream_position \
+        JOIN stream_commits c ON c.realm_id=p.realm_id AND c.commit_id=p.current_commit_id AND c.stream_position=p.current_stream_position \
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
         WHERE g.principal_id=$1 AND g.station_id=$2 AND p.value->>'controller_principal_id'=$1 AND p.realm_id=$3 \
         ORDER BY p.agent_id")
@@ -184,7 +209,11 @@ async fn in_connection_for_state(
         else {
             continue;
         };
-        if member.value["membership"] != "join" {
+        let binding = &member.value["agent_controller_binding"];
+        if binding["controller_account_id"] != serde_json::json!(controller)
+            || binding["controller_membership_generation_ref"]
+                != serde_json::json!(controller_join_event_ref)
+        {
             continue;
         }
         let pcr =
@@ -200,7 +229,7 @@ async fn in_connection_for_state(
         remember(&ownership, &mut streams)?;
         let status = sql_query("SELECT e.envelope->>'event_id' AS event_id,c.commit_id,c.stream_position,c.stream_ref, \
             jsonb_build_object('state',s.value,'actor_id',s.actor_id) AS value \
-            FROM agent_status_current_states s JOIN realm_commits c \
+            FROM agent_status_current_states s JOIN stream_commits c \
               ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position \
             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
             WHERE s.realm_id=$1 AND s.agent_id=$2")
@@ -221,7 +250,7 @@ async fn in_connection_for_state(
         }
         let keys = sql_query("SELECT e.envelope->>'event_id' AS event_id,c.commit_id,c.stream_position,c.stream_ref, \
             k.value || jsonb_build_object('key_id',k.agent_key_id) AS value \
-            FROM agent_key_current_states k JOIN realm_commits c \
+            FROM agent_key_current_states k JOIN stream_commits c \
               ON c.realm_id=k.realm_id AND c.commit_id=k.current_commit_id AND c.stream_position=k.current_stream_position \
             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
             WHERE k.realm_id=$1 AND k.agent_id=$2 ORDER BY k.agent_key_id")
@@ -271,20 +300,34 @@ async fn in_connection_for_state(
             }
         }
         if status.value.get("state").and_then(Value::as_str) == Some("active") && authorized {
+            let agent_account_id = AccountId::new(agent_id, controller.station_id.clone());
+            #[derive(QueryableByName)]
+            struct Generation {
+                #[diesel(sql_type=BigInt)]
+                generation: i64,
+            }
+            let admission_generation=sql_query("SELECT generation FROM sidecar_admission_generations WHERE sidecar_id=$1 AND agent_account_id=$2")
+                .bind::<Text,_>(sidecar.as_str()).bind::<Jsonb,_>(serde_json::json!(agent_account_id))
+                .get_result::<Generation>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+                .map(|g|u64::try_from(g.generation).map_err(PersistenceError::database)).transpose()?.unwrap_or(1);
             desired.push(
-                arkret_models_collaboration::agent_sidecar::SidecarParticipantAuthorityAgent {
-                    agent_id,
-                    join_event_ref: EventId::new(member.event_id)
+                arkret_models_collaboration::sidecar::SidecarParticipantAuthorityAgent {
+                    agent_account_id,
+                    agent_join_event_ref: EventId::new(member.event_id)
                         .map_err(PersistenceError::database)?,
+                    admission_generation,
                 },
             );
         }
     }
-    let digest = arkret_models_collaboration::agent_sidecar::sidecar_participant_authority_digest(
-        sidecar, realm, controller, &desired,
+    let digest = arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
+        sidecar,
+        realm,
+        controller,
+        &controller_join_event_ref,
+        &desired,
     )
     .map_err(PersistenceError::database)?;
-    let desired = desired.into_iter().map(|pair| pair.agent_id).collect();
     streams.sort();
     streams.dedup();
     let mut heads = Vec::new();
@@ -292,7 +335,6 @@ async fn in_connection_for_state(
         let page = crate::authority_commit::stream_page_in_connection(
             conn,
             &arkret_wire::StreamScanRequestBody {
-                realm_id: stream.realm_id().clone(),
                 stream_ref: stream.clone(),
                 direction: arkret_wire::StreamScanDirection::Before(None),
                 limit: 1,
@@ -311,10 +353,11 @@ async fn in_connection_for_state(
         });
     }
     Ok(Some(SidecarParticipantAuthorityCut {
-        realm_id: realm.clone(),
+        source_realm_id: realm.clone(),
+        controller_join_event_ref,
         sidecar_id: sidecar.clone(),
         controller_account_id: controller.clone(),
-        desired_agent_ids: desired,
+        desired_agents: desired,
         participant_authority_digest: digest,
         visible_stream_heads: heads,
     }))
@@ -380,10 +423,10 @@ pub(crate) async fn controller_floor_in_connection(
         return Ok(None);
     };
     let owner = sql_query("SELECT s.controller_account_id,s.create_event_id FROM sidecar_current_states s \
-        JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id \
+        JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.commit_id=s.current_commit_id \
         AND c.stream_position=s.current_stream_position AND c.stream_ref=s.source_stream_ref \
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.create' \
-        WHERE s.realm_id=$1 AND s.sidecar_id=$2 AND s.value->>'state'='active'")
+        WHERE s.source_realm_id=$1 AND s.sidecar_id=$2 AND s.value->>'state'='active'")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(sidecar.as_str())
         .get_result::<OwnerRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(owner) = owner else { return Ok(None) };
@@ -393,19 +436,15 @@ pub(crate) async fn controller_floor_in_connection(
     {
         return Ok(None);
     }
-    if !crate::sidecar_access::is_owning_station_in_connection(conn, account).await?
-        || crate::human_account_identity::human_realm_in_connection(conn, account).await? != *realm
-    {
+    if !crate::sidecar_access::is_owning_station_in_connection(conn, account).await? {
         return Ok(None);
     }
-    let stream = CommitStreamRef::Sidecar {
-        realm_id: realm.clone(),
+    let stream = StreamRef::Sidecar {
         sidecar_id: sidecar.clone(),
     };
     let first = crate::authority_commit::stream_page_in_connection(
         conn,
         &arkret_wire::StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: stream,
             direction: arkret_wire::StreamScanDirection::After(None),
             limit: 1,
@@ -530,22 +569,18 @@ pub(crate) async fn locked_in_connection(
         .load::<RealmRow>(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    let scope = CommitStreamRef::Sidecar {
-        realm_id: realm.clone(),
-        sidecar_id: sidecar.clone(),
-    };
     sql_query("SELECT a.realm_id FROM realm_authorities a JOIN agent_provisioning_current_states p
         ON a.realm_id=p.value->>'principal_control_realm_id'
-        JOIN LATERAL (SELECT e.envelope->'payload'->>'membership' AS membership
-          FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
-          WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.state='committed' AND e.kind='ak.sidecar.member.state'
-            AND e.envelope->'payload'->'agent_account_id'=jsonb_build_object('principal_id',p.agent_id,'station_id',$3::text)
-          ORDER BY c.stream_position DESC LIMIT 1) choice ON choice.membership='join'
+        JOIN member_state_current_states m ON m.realm_id=$2 AND m.membership='join'
+            JOIN stream_commits c ON c.realm_id=m.realm_id AND c.commit_id=m.current_commit_id
+        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.member.state'
+            AND e.envelope->'payload'->'member_id'->'account_id'=jsonb_build_object('principal_id',p.agent_id,'station_id',$3::text)
         WHERE p.realm_id=$1 ORDER BY a.realm_id FOR SHARE OF a")
         .bind::<Text, _>(&pcr.realm_id)
-        .bind::<Jsonb, _>(serde_json::json!(scope))
+        .bind::<Text, _>(realm.as_str())
         .bind::<Text, _>(controller.station_id.as_str())
         .load::<RealmRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    crate::project_head::require_current(conn, realm, &controller.station_id).await?;
     in_connection(conn, realm, sidecar, controller).await
 }
 
@@ -556,15 +591,12 @@ pub(crate) async fn validate_mls_binding_in_connection(
     binding: &arkret_models_crypto::MlsGovernanceBindingPayload,
     controller: &AccountId,
 ) -> PersistenceResult<SidecarParticipantAuthorityCut> {
-    let arkret_wire::ScopeRef::Sidecar {
-        realm_id,
-        sidecar_id,
-    } = binding.effective_scope()
-    else {
+    let arkret_wire::ScopeRef::Sidecar { sidecar_id } = binding.effective_scope() else {
         return Err(invalid(
             "Sidecar authority verifier requires a native Sidecar scope",
         ));
     };
+    let realm_id = &source_project(conn, sidecar_id).await?;
     let cut = locked_in_connection(conn, realm_id, sidecar_id, controller)
         .await?
         .ok_or_else(|| {
@@ -591,18 +623,14 @@ pub(crate) async fn mls_authoring_is_current(
     pool: &PgPool,
     event: &arkret_wire::Event,
     actors: &std::collections::BTreeSet<ActorId>,
-    endpoints: &[(AccountId, arkret_wire::MlsWelcomeRecipientEndpoint, EventId)],
+    endpoints: &[(AccountId, arkret_wire::EndpointId, EventId)],
 ) -> PersistenceResult<bool> {
     use arkret_event_draft::EventPayloadExt as _;
 
-    let arkret_wire::ScopeRef::Sidecar {
-        realm_id,
-        sidecar_id,
-    } = &event.scope_ref
-    else {
+    let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &event.scope_ref else {
         return Ok(false);
     };
-    if realm_id != &event.realm_id || actors.is_empty() {
+    if actors.is_empty() {
         return Ok(false);
     }
     let binding = match event.kind {
@@ -630,6 +658,7 @@ pub(crate) async fn mls_authoring_is_current(
         sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *conn)
             .await?;
+        let realm_id = &source_project(conn, sidecar_id).await?;
         let Some(controller) =
             crate::sidecar_access::controller_account_in_connection(conn, realm_id, sidecar_id)
                 .await?
@@ -691,11 +720,10 @@ async fn access_for_cut(
         value: Value,
     }
     let scope = arkret_wire::ScopeRef::Sidecar {
-        realm_id: realm.clone(),
         sidecar_id: sidecar.clone(),
     };
     let key = crate::mls_group_current_states::scope_key(&scope)?;
-    let group = sql_query("SELECT g.value FROM mls_group_current_states g JOIN realm_commits c ON c.realm_id=g.realm_id \
+    let group = sql_query("SELECT g.value FROM mls_group_current_states g JOIN stream_commits c ON c.realm_id IS NULL \
             AND c.commit_id=g.current_commit_id AND c.stream_position=g.current_stream_position \
             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE g.scope_key=$1")
             .bind::<Text,_>(key).get_result::<GroupValue>(&mut *conn).await.optional().map_err(PersistenceError::database)?
@@ -718,44 +746,57 @@ pub(crate) async fn list_views(
     controller: &AccountId,
     realm: Option<&RealmId>,
     device: &arkret_wire::DeviceId,
-) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::AgentSidecarView>> {
-    use arkret_models_collaboration::agent_operations::AgentSidecarView;
-    use arkret_models_collaboration::agent_sidecar::*;
+) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>> {
+    use arkret_models_collaboration::agent_operations::SidecarView;
+    use arkret_models_collaboration::sidecar::*;
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *conn).await?;
         #[derive(QueryableByName)]
         struct Row { #[diesel(sql_type = Jsonb)] value: Value }
-        let rows = sql_query("SELECT s.value FROM sidecar_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=s.source_stream_ref JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE s.controller_account_id=$1 AND ($2 IS NULL OR s.realm_id=$2) ORDER BY s.sidecar_id COLLATE \"C\"")
+        let rows = sql_query("SELECT s.value FROM sidecar_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position AND c.stream_ref=s.source_stream_ref JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE s.controller_account_id=$1 AND ($2 IS NULL OR s.source_realm_id=$2) ORDER BY s.sidecar_id COLLATE \"C\"")
             .bind::<Jsonb,_>(serde_json::json!(controller)).bind::<diesel::sql_types::Nullable<Text>,_>(realm.map(RealmId::as_str)).load::<Row>(&mut *conn).await?;
         let mut views = Vec::with_capacity(rows.len());
         for row in rows {
-            let sidecar: AgentSidecar = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-            let cut = in_connection_for_state(conn, &sidecar.realm_id, &sidecar.id, controller, false).await?.ok_or_else(|| invalid("Sidecar list has no accepted owner cut"))?;
-            let (cut, mut effective, group, ready) = access_for_cut(conn, &sidecar.realm_id, &sidecar.id, device, cut).await?;
-            if sidecar.state != AgentSidecarState::Active { effective.clear(); }
+            let sidecar: Sidecar = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+            let cut = in_connection_for_state(conn, &sidecar.source_realm_id, &sidecar.id, controller, false).await?.ok_or_else(|| invalid("Sidecar list has no accepted owner cut"))?;
+            let (cut, mut effective, group, ready) = access_for_cut(conn, &sidecar.source_realm_id, &sidecar.id, device, cut).await?;
+            if sidecar.state != SidecarState::Active { effective.clear(); }
             let binding_current = if let Some(group) = &group {
-                let row = sql_query("SELECT e.envelope->'payload'->'governance_binding' AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND c.realm_id=$2 AND e.state='committed'")
-                    .bind::<diesel::sql_types::Binary,_>(group.current_mls_commit_event_ref.token_bytes().to_vec()).bind::<Text,_>(sidecar.realm_id.as_str()).get_result::<Row>(&mut *conn).await?;
+                let row = sql_query("SELECT e.envelope->'payload'->'governance_binding' AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND c.stream_ref->>'sidecar_id'=$2 AND e.state='committed'")
+                    .bind::<diesel::sql_types::Binary,_>(group.current_mls_commit_event_ref.token_bytes().to_vec()).bind::<Text,_>(sidecar.id.as_str()).get_result::<Row>(&mut *conn).await?;
                 let binding: arkret_models_crypto::MlsGovernanceBindingPayload = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
                 binding.sidecar_binding().as_ref().is_some_and(|binding| binding.sidecar_id==cut.sidecar_id && binding.participant_authority_digest==cut.participant_authority_digest)
             } else { false };
-            let pending = cut.desired_agent_ids.iter().filter(|agent| !effective.contains(agent)).cloned().map(|agent_id| PendingSidecarAccessReconciliation {
-                agent_id, provisioning_phase: if group.is_some() { SidecarAccessProvisioningPhase::EpochRotation } else { SidecarAccessProvisioningPhase::MlsWelcome }
-            }).collect::<Vec<_>>();
-            let view = AgentSidecarView {
-                sidecar,
-                desired_agent_ids: cut.desired_agent_ids,
-                effective_agent_ids: effective,
-                mls_context: AgentSidecarMlsContext {
-                    participant_authority_digest: cut.participant_authority_digest,
-                    mls_group_id: group.as_ref().map(|group| group.effective_scope.canonical_mls_group_id()).transpose().map_err(PersistenceError::database)?.map(|id| id.to_string()),
-                    epoch: group.as_ref().map(|group| group.epoch),
-                    genesis_event_ref: group.as_ref().map(|group| group.genesis_event_ref.to_string()),
-                    current_controller_device_ready: ready,
+            let pending=cut.desired_agents.iter().any(|agent|!effective.contains(&agent.agent_account_id.principal_id));
+            let mut effective_endpoints=Vec::new();
+            if sidecar.state==SidecarState::Active && binding_current {
+                effective_endpoints=crate::sidecar_effective_access::effective_endpoints_in_connection(conn,&cut,None).await?;
+            }
+            let audience_current=if let Some(group)=&group {
+                crate::sidecar_current_states::confirmed_audience(conn,&cut,&group.genesis_event_ref).await?
+            }else{false};
+            let access_readiness=if group.is_some() && !audience_current {
+                SidecarAccessReadiness::Opening
+            }else if group.is_some() && (!binding_current || pending) {
+                SidecarAccessReadiness::EpochUpdateRequired
+            }else if group.is_none() || !ready {
+                SidecarAccessReadiness::KeyMaterialPending
+            }else {SidecarAccessReadiness::Ready};
+            let mls_context=group.map(|group| -> PersistenceResult<_> {Ok(SidecarMlsContext {
+                participant_authority_digest:cut.participant_authority_digest.clone(),
+                mls_group_id:group.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?,
+                epoch:group.epoch,genesis_event_ref:group.genesis_event_ref,
+                current_controller_device_ready: ready,
+            })}).transpose()?;
+            let view=SidecarView {
+                sidecar, access_readiness, mls_context,
+                participant_authority:SidecarParticipantAuthorityPreimage {
+                    domain:SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN.to_owned(),
+                    sidecar_id:cut.sidecar_id,source_realm_id:cut.source_realm_id,controller_account_id:cut.controller_account_id,
+                    controller_join_event_ref:cut.controller_join_event_ref,desired_agents:cut.desired_agents,
                 },
-                access_readiness: if group.is_some() && !binding_current || pending.iter().any(|entry| entry.provisioning_phase==SidecarAccessProvisioningPhase::EpochRotation) { AgentSidecarAccessReadiness::EpochUpdateRequired } else if group.is_none() || !ready || !pending.is_empty() { AgentSidecarAccessReadiness::KeyMaterialPending } else { AgentSidecarAccessReadiness::Ready },
-                pending_access_reconciliations: pending,
+                effective_endpoints,
             };
             view.validate().map_err(PersistenceError::database)?;
             views.push(view);

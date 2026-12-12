@@ -12,9 +12,8 @@
 //!   `ak.self.agent.command.provision.v1`
 //! - `GET    /_arkret/self/agents`                             — `ak.self.agent.read.list.v1`
 //! - `GET    /_arkret/self/agents/{id}`                        — `ak.self.agent.resource.get.v1`
-//! - `POST   /_arkret/self/agent-sidecars/ensure`              —
-//!   `ak.self.agent.sidecar.command.ensure.v1`
-//! - `GET    /_arkret/self/agent-sidecars[/{sidecar_id}]`      — dedicated reads
+//! - `POST   /_arkret/self/sidecars/ensure`              — `ak.self.sidecar.command.ensure.v1`
+//! - `GET    /_arkret/self/sidecars[/{sidecar_id}]`      — dedicated reads
 //!
 //! Controller operations enforce the persisted `agent_principals.controller_principal_id`
 //! binding before they mutate state or emit fan-out. Each handler appends an
@@ -207,7 +206,7 @@ pub(super) fn protocol_router() -> Router {
                 .push(Router::with_path("{agent_id}/participation").get(get_agent_participation)),
         )
         .push(
-            Router::with_path("agent-sidecars")
+            Router::with_path("sidecars")
                 .get(list_sidecars)
                 .push(Router::with_path("ensure").post(ensure_sidecar))
                 .push(Router::with_path("{sidecar_id}").get(get_sidecar)),

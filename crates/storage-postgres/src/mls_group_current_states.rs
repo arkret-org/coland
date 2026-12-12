@@ -1,4 +1,4 @@
-//! The `mls_group` typed current at the RealmCommit cut.
+//! The `mls_group` typed current at the StreamCommit cut.
 //!
 //! One row per MLS effective scope (encryption-and-audit.md §2.5). The scope's
 //! accepted `ak.mls.genesis` creates it (§5.1), each winning `ak.mls.commit`
@@ -14,6 +14,7 @@
 //! Realm groups use their exact membership and authority cut. Sidecar
 //! groups need their own scope membership basis and stay closed.
 
+pub(crate) mod call;
 mod departures;
 mod leaf_replacement;
 
@@ -40,8 +41,6 @@ pub struct PgMlsGroupCurrentStore {
 
 #[derive(QueryableByName)]
 struct GroupRow {
-    #[diesel(sql_type = Text)]
-    realm_id: String,
     #[diesel(sql_type = Text)]
     current_commit_id: String,
     #[diesel(sql_type = BigInt)]
@@ -105,10 +104,8 @@ fn decode_row(row: GroupRow) -> PersistenceResult<MlsGroupCurrentRecord> {
         PersistenceError::Internal(format!("stored mls_group {what} is invalid: {error}"))
     };
     Ok(MlsGroupCurrentRecord {
-        realm_id: arkret_wire::RealmId::new(row.realm_id)
-            .map_err(|error| invalid("Realm id", &error))?,
         value: serde_json::from_value(row.value).map_err(|error| invalid("value", &error))?,
-        current_commit_id: arkret_wire::RealmCommitId::new(row.current_commit_id)
+        current_commit_id: arkret_wire::StreamCommitId::new(row.current_commit_id)
             .map_err(|error| invalid("covering Commit id", &error))?,
         current_stream_position: u64::try_from(row.current_stream_position)
             .map_err(|error| invalid("covering stream position", &error))?,
@@ -133,13 +130,264 @@ pub(crate) async fn locked_group(
     .transpose()
 }
 
+/// The native private stream accepts a device-authored Genesis on H. There
+/// is no Realm authority row, Realm MLS clock or forwarded peer transaction.
+pub(crate) async fn install_sidecar_genesis(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    position: &coland_storage::PrivatePosition,
+    sidecar: &arkret_models_collaboration::sidecar::Sidecar,
+) -> PersistenceResult<()> {
+    let Some(installation) = &position.mls_state else {
+        return Err(failed_precondition("private Genesis material missing"));
+    };
+    let Some(fact) = &position.fact else {
+        return Err(failed_precondition(
+            "a verified controller device is required",
+        ));
+    };
+    let payload = event
+        .as_mls_genesis()
+        .map_err(|e| failed_precondition(e.to_string()))?;
+    let key = scope_key(&event.scope_ref)?;
+    let scope = &payload.governance_binding;
+    if sidecar.encryption_mode
+        != arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired
+        || installation.base.is_some()
+        || installation.epoch != 0
+        || installation.recovery_source.is_some()
+        || !installation.consumed_proposals.is_empty()
+        || installation.effective_scope != event.scope_ref
+        || scope.effective_scope() != &event.scope_ref
+        || installation.member_principals.len() != 1
+        || !installation.member_principals.contains(&event.actor_id)
+        || event.actor_id.as_account_id() != Some(&sidecar.controller_account_id)
+        || payload.creator_leaf_authority.endpoint
+            != (arkret_wire::EndpointId::Device {
+                device_id: fact.device_id.clone(),
+            })
+        || payload.creator_leaf_authority.authorization_event_ref
+            != fact.key.authorization_ref.event_id
+    {
+        return Err(failed_precondition(
+            "private Genesis must bind the authorized controller device",
+        ));
+    }
+    if locked_group(conn, &key).await?.is_some() {
+        return Err(refused(
+            ConflictCode::MlsActivationIrreversible,
+            "private Genesis is already installed",
+        ));
+    }
+    crate::sidecar_authority_cut::validate_mls_binding_in_connection(
+        conn,
+        scope,
+        &sidecar.controller_account_id,
+    )
+    .await?;
+    let creation=sql_query("SELECT e.envelope->'payload' AS payload FROM sidecar_current_states s
+        JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.stream_ref=s.source_stream_ref AND c.stream_position=0
+        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
+        WHERE s.sidecar_id=$1").bind::<Text,_>(sidecar.id.as_str()).get_result::<crate::query_rows::JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
+    if payload.encryption_backup_strategy.is_some()
+        || creation
+            .payload
+            .get("encryption_backup_strategy")
+            .is_none_or(|v| v.is_null())
+    {
+        return Err(failed_precondition(
+            "only a plaintext upgrade declares a backup strategy at Genesis",
+        ));
+    }
+    let next = MlsGroupValue {
+        effective_scope: event.scope_ref.clone(),
+        genesis_event_ref: event.event_id.clone(),
+        cipher_suite: payload.cipher_suite,
+        current_mls_commit_event_ref: event.event_id.clone(),
+        epoch: scope.next_epoch(),
+        current_key_access_revision: scope.key_access_revision(),
+        covered_key_access_revision: scope.key_access_revision(),
+        public_tree_ref: payload.ratchet_tree_ref,
+    };
+    crate::sidecar_membership_provenance::freeze_original(
+        conn,
+        event,
+        &position.commit,
+        installation,
+    )
+    .await?;
+    write_group(
+        conn,
+        &key,
+        &next,
+        &installation.public_state,
+        &position.commit,
+    )
+    .await?;
+    store_public_blobs(conn, event, &installation.public_blobs, &position.commit).await?;
+    crate::content_endpoint_bindings::install_verified(conn, event, installation, &[]).await
+}
+
+/// Reconcile a controller-owned group on H. The source membership, accepted
+/// base, consumed Add claims, public material and all local deliveries are
+/// frozen in the same transaction as the new private stream position.
+pub(crate) async fn install_sidecar_commit(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    position: &coland_storage::PrivatePosition,
+    sidecar: &arkret_models_collaboration::sidecar::Sidecar,
+) -> PersistenceResult<()> {
+    let fail = || failed_precondition("private Commit has no matching live controller group");
+    let installation = position.mls_state.as_ref().ok_or_else(fail)?;
+    let fact = position.fact.as_ref().ok_or_else(fail)?;
+    let base = installation.base.as_ref().ok_or_else(fail)?;
+    let payload = event.as_mls_commit().map_err(binding_mismatch)?;
+    let binding = payload.governance_binding();
+    let cut = crate::sidecar_authority_cut::validate_mls_binding_in_connection(
+        conn,
+        binding,
+        &sidecar.controller_account_id,
+    )
+    .await?;
+    let key = scope_key(&event.scope_ref)?;
+    let prior = locked_group(conn, &key).await?.ok_or_else(fail)?.value;
+    if event.actor_id.as_account_id() != Some(&sidecar.controller_account_id)
+        || installation.recovery_source.is_some()
+        || payload.recovery_binding().is_some()
+        || installation.effective_scope != event.scope_ref
+        || binding.effective_scope() != &event.scope_ref
+        || base.current_mls_commit_event_ref != prior.current_mls_commit_event_ref
+        || base.epoch != prior.epoch
+        || payload.base_group_state_ref() != &prior.current_mls_commit_event_ref
+        || payload.base_epoch() != prior.epoch
+        || payload.next_epoch() != installation.epoch
+        || binding.key_access_revision() != prior.current_key_access_revision
+        || payload.covers_key_access_revision() != prior.current_key_access_revision
+        || !installation.member_principals.contains(&event.actor_id)
+    {
+        return Err(fail());
+    }
+    let endpoint = arkret_wire::EndpointId::Device {
+        device_id: fact.device_id.clone(),
+    };
+    let authorized = sql_query(
+        "SELECT EXISTS(SELECT 1 FROM mls_endpoint_current_bindings
+        WHERE scope_key=$1 AND actor_id=$2 AND current_event_ref=$3 AND binding->'endpoint'=$4
+          AND binding->>'authorization_event_ref'=$5) AS present",
+    )
+    .bind::<Text, _>(&key)
+    .bind::<Jsonb, _>(serde_json::json!(event.actor_id))
+    .bind::<Text, _>(prior.current_mls_commit_event_ref.as_str())
+    .bind::<Jsonb, _>(serde_json::json!(endpoint))
+    .bind::<Text, _>(fact.key.authorization_ref.event_id.as_str())
+    .get_result::<crate::query_rows::ExistsRow>(conn)
+    .await
+    .map_err(PersistenceError::database)?
+    .present;
+    if !authorized
+        || (!position.welcomes.is_empty()
+            && !crate::sidecar_current_states::confirmed_audience(
+                conn,
+                &cut,
+                &prior.genesis_event_ref,
+            )
+            .await?)
+    {
+        return Err(fail());
+    }
+    let next = MlsGroupValue {
+        current_mls_commit_event_ref: event.event_id.clone(),
+        epoch: installation.epoch,
+        covered_key_access_revision: payload.covers_key_access_revision(),
+        public_tree_ref: payload.ratchet_tree_ref().clone(),
+        ..prior
+    };
+    let commit = &position.commit;
+    crate::sidecar_membership_provenance::freeze_original(conn, event, commit, installation)
+        .await?;
+    freeze_consumed_proposals(conn, event, commit, installation, &key).await?;
+    freeze_add_claims(conn, event, commit, &position.welcomes, installation, &key).await?;
+    write_group(conn, &key, &next, &installation.public_state, commit).await?;
+    store_public_blobs(conn, event, &installation.public_blobs, commit).await?;
+    crate::content_endpoint_bindings::install_verified(
+        conn,
+        event,
+        installation,
+        &position.welcomes,
+    )
+    .await?;
+    if !crate::sidecar_mls_readiness::tree_authorized_in_connection(
+        conn,
+        &cut,
+        &next,
+        &installation.public_state,
+        None,
+    )
+    .await?
+    {
+        return Err(fail());
+    }
+    let event_pk = sql_query("SELECT pk FROM canonical_events WHERE id=$1 AND state='committed'")
+        .bind::<diesel::sql_types::Binary, _>(event.event_id.token_bytes().to_vec())
+        .get_result::<EventPkRow>(conn)
+        .await
+        .map_err(PersistenceError::database)?
+        .pk;
+    let mut deadlines = Vec::new();
+    for welcome in &position.welcomes {
+        let delivery = &welcome.delivery;
+        let account = delivery
+            .recipient_actor_id
+            .as_account_id()
+            .ok_or_else(fail)?;
+        let source = welcome.claim_source.as_ref().ok_or_else(fail)?;
+        let proof = &source.claim_attestation;
+        if account.station_id != sidecar.controller_account_id.station_id
+            || delivery.effective_scope != event.scope_ref
+            || delivery.commit_event_ref != event.event_id
+            || proof.endpoint != delivery.recipient_endpoint
+            || proof.actor_id != delivery.recipient_actor_id
+            || proof.claim_id != delivery.keypackage_claim_ref
+            || !crate::sidecar_mls_readiness::endpoint_current_in_connection(
+                conn,
+                account,
+                &proof.endpoint,
+                &proof.authorization_event_ref,
+            )
+            .await?
+        {
+            return Err(fail());
+        }
+        let claim = welcome.claim.as_ref().ok_or_else(fail)?;
+        require_native_welcome_target(conn, welcome).await?;
+        deadlines.push(
+            require_live_claim(conn, claim, None, false)
+                .await?
+                .min(proof.expires_at),
+        );
+        crate::devices::enqueue_mls_welcome_in_connection(
+            conn,
+            delivery,
+            event_pk,
+            commit.committed_at,
+            Some(position.recipient_queue_capacity),
+        )
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?;
+        bind_claim_welcome_in_connection(conn, claim, delivery).await?;
+        crate::realm_fanout::freeze_welcomes_in_connection(conn, event, commit, &[delivery])
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?;
+    }
+    require_live_claim_deadlines(conn, &deadlines).await
+}
+
 async fn write_group(
     conn: &mut AsyncPgConnection,
     key: &str,
-    realm_id: &arkret_wire::RealmId,
     value: &MlsGroupValue,
     public_state: &[u8],
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     let group_id = value
         .effective_scope
@@ -154,7 +402,7 @@ async fn write_group(
            current_stream_position=EXCLUDED.current_stream_position, \
            value=EXCLUDED.value, public_state=EXCLUDED.public_state, updated_at=EXCLUDED.updated_at",
     )
-    .bind::<Text, _>(realm_id.as_str())
+    .bind::<diesel::sql_types::Nullable<Text>, _>(value.effective_scope.realm_id().map(|id|id.as_str()))
     .bind::<Text, _>(key)
     .bind::<Text, _>(group_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
@@ -169,7 +417,7 @@ async fn write_group(
 }
 
 /// Install the transition of an accepted `ak.mls.genesis` or `ak.mls.commit`
-/// and queue every Welcome it carries, after its Event and RealmCommit were
+/// and queue every Welcome it carries, after its Event and StreamCommit were
 /// written in the same transaction.
 #[inline(never)]
 pub(crate) fn commit_mls_group_current_state_in_connection<'a>(
@@ -198,6 +446,9 @@ async fn commit_mls_group_current_state_in_connection_inner(
     prepared: Option<&coland_storage::EventApprovalCommit>,
     missing_approval: &mut Option<PersistenceError>,
 ) -> PersistenceResult<()> {
+    if matches!(transaction.event.scope_ref, ScopeRef::Call { .. }) {
+        return Box::pin(call::realm(conn, transaction)).await;
+    }
     let installation =
         crate::boxed_future(|| qualify_mls_group(conn, transaction, prepared, missing_approval))
             .await?;
@@ -233,8 +484,10 @@ async fn qualify_mls_group<'a>(
     if installation.recovery_source.is_some() {
         return Err(failed_precondition("unexpected recovery source"));
     }
-    if !matches!(&event.scope_ref, ScopeRef::Realm { realm_id } | ScopeRef::Sidecar { realm_id, .. } if realm_id == &event.realm_id)
-    {
+    if !matches!(
+        &event.scope_ref,
+        ScopeRef::Realm { .. } | ScopeRef::Sidecar { .. }
+    ) {
         return Err(PersistenceError::Internal(
             "the MLS effective scope has no supported authority cut".to_owned(),
         ));
@@ -245,7 +498,9 @@ async fn qualify_mls_group<'a>(
     } else if let ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref {
         crate::sidecar_membership_provenance::actor_is_member_in_connection(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             sidecar_id,
             &event.actor_id,
         )
@@ -253,7 +508,9 @@ async fn qualify_mls_group<'a>(
     } else {
         crate::scope_access::scope_member_in_connection(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             &event.scope_ref,
             &event.actor_id,
         )
@@ -268,7 +525,9 @@ async fn qualify_mls_group<'a>(
     let controller_reconciliation = if let ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref {
         crate::sidecar_membership_provenance::controller_in_connection(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             sidecar_id,
         )
         .await?
@@ -411,7 +670,9 @@ async fn install_authorized_mls_group(
     if let ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref {
         let controller = crate::sidecar_membership_provenance::controller_in_connection(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             sidecar_id,
         )
         .await?
@@ -462,7 +723,12 @@ async fn install_authorized_mls_group(
             "INSERT INTO mls_admission_clocks(realm_id,governance_generation,floor_at)
             VALUES ($1,$2,$3) ON CONFLICT (realm_id) DO NOTHING",
         )
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .bind::<BigInt, _>(
             i64::try_from(commit.governance_generation).map_err(PersistenceError::database)?,
         )
@@ -475,7 +741,12 @@ async fn install_authorized_mls_group(
             "UPDATE mls_admission_clocks SET floor_at=$3
             WHERE realm_id=$1 AND governance_generation=$2 AND floor_at<=$3",
         )
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .bind::<BigInt, _>(
             i64::try_from(commit.governance_generation).map_err(PersistenceError::database)?,
         )
@@ -489,18 +760,18 @@ async fn install_authorized_mls_group(
             ));
         }
     }
-    write_group(
-        conn,
-        &key,
-        &event.realm_id,
-        &next,
-        &installation.public_state,
-        commit,
-    )
-    .await?;
+    write_group(conn, &key, &next, &installation.public_state, commit).await?;
     if event.kind == EventKind::MlsCommit {
-        freeze_consumed_proposals(conn, transaction, installation, &key).await?;
-        freeze_add_claims(conn, transaction, installation, &key).await?;
+        freeze_consumed_proposals(conn, event, commit, installation, &key).await?;
+        freeze_add_claims(
+            conn,
+            event,
+            commit,
+            &transaction.welcomes,
+            installation,
+            &key,
+        )
+        .await?;
         crate::realm_actor_recovery::complete_mls_cleanup(conn, transaction, installation)
             .await
             .map_err(crate::PgTransactionError::into_persistence)?;
@@ -531,7 +802,9 @@ async fn install_authorized_mls_group(
     for welcome in &transaction.welcomes {
         require_joined_recipient(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             &event.scope_ref,
             &welcome.delivery.recipient_actor_id,
         )
@@ -568,7 +841,9 @@ async fn install_authorized_mls_group(
 /// Freeze the native H proof together with the accepted RFC leaf and MLS head.
 async fn freeze_add_claims(
     conn: &mut AsyncPgConnection,
-    transaction: &AuthorityCommitTransaction,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::StreamCommit,
+    welcomes: &[coland_storage::VerifiedMlsWelcome],
     installation: &coland_storage::MlsStateInstallation,
     scope: &str,
 ) -> PersistenceResult<()> {
@@ -577,13 +852,10 @@ async fn freeze_add_claims(
         .iter()
         .filter(|p| p.proposal_type == 1)
     {
-        let leaf = arkret_mls::verify_add_proposal_leaf_at(
-            &proposal.proposal_wire,
-            transaction.commit.committed_at,
-        )
-        .map_err(binding_mismatch)?;
-        let mut sources = transaction
-            .welcomes
+        let leaf =
+            arkret_mls::verify_add_proposal_leaf_at(&proposal.proposal_wire, commit.committed_at)
+                .map_err(binding_mismatch)?;
+        let mut sources = welcomes
             .iter()
             .filter_map(|w| w.claim_source.as_ref())
             .filter(|s| {
@@ -603,16 +875,16 @@ async fn freeze_add_claims(
             || claim.actor_id != leaf.actor_id
             || claim.keypackage_ref.as_str()
                 != arkret_canonical::sha256_digest(&leaf.key_package_bytes)
-            || claim.effective_scope != transaction.event.scope_ref
-            || transaction.commit.committed_at >= claim.expires_at
+            || claim.intended_scope != event.scope_ref
+            || commit.committed_at >= claim.expires_at
         {
             return Err(failed_precondition(
                 "Add claim differs from the accepted proposal or admission cut",
             ));
         }
         let record = arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Add {
-            commit_event_ref: transaction.event.event_id.clone(),
-            commit_stream_position: transaction.commit.stream_position,
+            commit_event_ref: event.event_id.clone(),
+            commit_stream_position: commit.stream_position,
             epoch: installation.epoch,
             consumed_proposal_ordinal: proposal.ordinal,
             sender_actor_id: proposal.sender_leaf.actor_id.clone(),
@@ -627,7 +899,7 @@ async fn freeze_add_claims(
         let stored = sql_query("INSERT INTO mls_roster_add_claims
             (scope_key,commit_event_ref,consumed_proposal_ordinal,claim_id,claim_attestation,claim_issuer_resolution)
             VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
-            .bind::<Text,_>(scope).bind::<Text,_>(transaction.event.event_id.as_str())
+            .bind::<Text,_>(scope).bind::<Text,_>(event.event_id.as_str())
             .bind::<BigInt,_>(i64::try_from(proposal.ordinal).map_err(PersistenceError::database)?)
             .bind::<Text,_>(claim.claim_id.as_str()).bind::<Jsonb,_>(serde_json::json!(claim))
             .bind::<Jsonb,_>(serde_json::json!(source.claim_issuer_resolution))
@@ -685,13 +957,20 @@ async fn qualified_pcr_genesis(
     if event.kind != EventKind::MlsGenesis
         || event.scope_ref
             != (ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
     {
         return Ok(false);
     }
-    let governance =
-        crate::pcr_private_authority::accepted_governance(conn, &event.realm_id).await?;
+    let governance = crate::pcr_private_authority::accepted_governance(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let (actor, endpoint, authorization) = match &governance {
         arkret_wire::GenesisGovernance::Human(_) => {
             crate::content_endpoint_bindings::home_human_device_producer(conn, transaction, None)
@@ -714,7 +993,9 @@ async fn qualified_pcr_genesis(
             let (controller_pcr, provision, _) =
                 crate::agent_provisioning::declared_agent_provision_in_connection(
                     conn,
-                    &event.realm_id,
+                    &event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
                 )
                 .await
                 .map_err(crate::PgTransactionError::into_persistence)?
@@ -723,7 +1004,10 @@ async fn qualified_pcr_genesis(
                 || agent == controller
                 || controller.station_id != agent.station_id
                 || provision.agent_id != agent.principal_id
-                || provision.principal_control_realm_id != event.realm_id
+                || provision.principal_control_realm_id
+                    != event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
                 || provision.controller_principal_id != controller.principal_id
                 || event.authorization_ref.as_ref().map(|r| r.as_str())
                     != Some(provision.controller_authorization_ref.as_str())
@@ -761,7 +1045,11 @@ async fn qualified_pcr_genesis(
                 &device.device_id,
                 &controller_pcr,
                 chrono::Utc::now(),
-                event.realm_id.digest_suite_code().digest_suite(),
+                event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .digest_suite_code()
+                    .digest_suite(),
                 "Agent PCR MLS Genesis",
             )
             .await
@@ -771,7 +1059,7 @@ async fn qualified_pcr_genesis(
             })?;
             (
                 arkret_wire::ActorId::account(controller.clone()),
-                arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                arkret_wire::EndpointId::Device {
                     device_id: device.device_id,
                 },
                 accepted.event_id,
@@ -818,12 +1106,11 @@ async fn qualified_pcr_genesis(
 
 async fn freeze_consumed_proposals(
     conn: &mut AsyncPgConnection,
-    transaction: &AuthorityCommitTransaction,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::StreamCommit,
     installation: &coland_storage::MlsStateInstallation,
     key: &str,
 ) -> PersistenceResult<()> {
-    let event = &transaction.event;
-    let commit = &transaction.commit;
     for proposal in &installation.consumed_proposals {
         let before = proposal.target_before.as_ref();
         let after = proposal.target_after.as_ref();
@@ -843,7 +1130,7 @@ async fn freeze_consumed_proposals(
               target_after_actor_id,target_after_leaf_index,target_after_signature_key,created_at) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
         )
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<diesel::sql_types::Nullable<Text>, _>(event.scope_ref.realm_id().map(|id|id.as_str()))
         .bind::<Text, _>(key)
         .bind::<Text, _>(event.event_id.as_str())
         .bind::<BigInt, _>(position(commit.stream_position)?)
@@ -884,7 +1171,7 @@ async fn freeze_consumed_proposals(
 pub(crate) async fn queue_replicated_welcomes_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     welcomes: &[coland_storage::VerifiedMlsWelcome],
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
@@ -943,23 +1230,32 @@ pub(crate) async fn queue_replicated_welcomes_in_connection(
 async fn queue_one_replicated_welcome(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     event_pk: i64,
     welcome: &coland_storage::VerifiedMlsWelcome,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let delivery = &welcome.delivery;
     let claim = welcome.claim.as_ref().ok_or_else(|| {
         PersistenceError::Internal("a replicated Welcome carries its local claim".to_owned())
     })?;
-    if delivery.commit_event_ref != event.event_id || delivery.realm_id != event.realm_id {
+    if delivery.commit_event_ref != event.event_id
+        || *delivery
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
+    {
         return Err(PersistenceError::SchemaViolation(
             "a replicated Welcome names another Commit".to_owned(),
         ));
     }
     require_joined_recipient(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &event.scope_ref,
         &delivery.recipient_actor_id,
     )
@@ -972,7 +1268,7 @@ async fn queue_one_replicated_welcome(
     if proof.claim_id != delivery.keypackage_claim_ref
         || proof.endpoint != delivery.recipient_endpoint
         || proof.actor_id != delivery.recipient_actor_id
-        || proof.effective_scope != event.scope_ref
+        || proof.intended_scope != event.scope_ref
         || proof.requester_actor_id != event.actor_id
         || commit.committed_at >= proof.expires_at
     {
@@ -1067,7 +1363,7 @@ async fn is_frozen_recovery_claim(
     let delivery = &welcome.delivery;
     if !matches!(
         delivery.recipient_endpoint,
-        arkret_wire::MlsWelcomeRecipientEndpoint::Device { .. }
+        arkret_wire::EndpointId::Device { .. }
     ) || !crate::content_recovery_fence::locked_active(conn, &delivery.recipient_actor_id)
         .await?
     {
@@ -1186,7 +1482,7 @@ async fn store_public_blobs(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     blobs: &[coland_storage::MlsPublicBlob],
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     for blob in blobs {
         if !blob.blob_ref.matches_bytes(&blob.bytes) {
@@ -1209,7 +1505,7 @@ async fn store_public_blobs(
         .bind::<Text, _>(blob.blob_ref.as_str())
         .bind::<Text, _>(arkret_canonical::sha256_hex(&blob.bytes))
         .bind::<Text, _>(event.actor_id.signing_principal_id().as_str())
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<diesel::sql_types::Nullable<Text>,_>(event.scope_ref.realm_id().map(|id|id.as_str()))
         .bind::<BigInt, _>(blob.bytes.len() as i64)
         .bind::<Text, _>(coland_storage::MLS_PUBLIC_STORAGE_BACKEND)
         .bind::<Text, _>(blob.storage_key())
@@ -1309,7 +1605,13 @@ pub(crate) async fn require_native_welcome_target(
     // inference. It remains native after revocation or package removal.
     let native = match &welcome.delivery.recipient_actor_id {
         actor if actor.as_realm_actor_id().is_some() => {
-            if actor.as_realm_actor_id().unwrap().realm_id != welcome.delivery.realm_id {
+            if actor.as_realm_actor_id().unwrap().realm_id
+                != *welcome
+                    .delivery
+                    .effective_scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+            {
                 return Err(failed_precondition(
                     "Realm Welcome recipient belongs to another Realm",
                 ));
@@ -1347,7 +1649,7 @@ pub(crate) async fn require_native_welcome_target(
         != package.effective_scope.unwrap()
         || welcome.delivery.effective_scope != guard.effective_scope
         || welcome.delivery.recipient_actor_id != guard.authority.actor_id.clone()
-        || !matches!(&welcome.delivery.recipient_endpoint,arkret_wire::MlsWelcomeRecipientEndpoint::Device{device_id} if device_id==&guard.authority.device_id)
+        || !matches!(&welcome.delivery.recipient_endpoint,arkret_wire::EndpointId::Device{device_id} if device_id==&guard.authority.device_id)
     {
         return Err(failed_precondition(
             "Welcome differs from its native recipient proof",
@@ -1475,7 +1777,12 @@ async fn require_realm_source_claim(
         "SELECT source_id,claim_request_id FROM realm_keypackage_claim_sources \
          WHERE governing_realm_id=$1 AND result @> $2 LIMIT 2 FOR SHARE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Jsonb, _>(serde_json::json!({
         "claim_outcome": {"claims": [{"claim_id": delivery.keypackage_claim_ref.as_str()}]}
     }))
@@ -1498,8 +1805,15 @@ async fn require_realm_source_claim(
         .result
         .ok_or_else(|| failed_precondition("Realm Add has no original claim result"))?;
     if result.state != arkret_models_crypto::PeerKeyPackagesClaimQueryState::Claimed
-        || original.request.effective_scope != event.scope_ref
-        || original.request.intended_realm_id != event.realm_id
+        || original.request.intended_scope != event.scope_ref
+        || *original
+            .request
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || original.request.mls_group_id
             != event
                 .scope_ref
@@ -1537,10 +1851,10 @@ async fn checked_claim_deadline(
     arkret_models_crypto::validate_target_claim_evidence(record, &outcome.claim_receipt)
         .map_err(|error| failed_precondition(format!("Add original target differs: {error}")))?;
     let endpoint_matches = match &delivery.recipient_endpoint {
-        arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } => {
+        arkret_wire::EndpointId::Device { device_id } => {
             record.device_id.as_ref() == Some(device_id)
         }
-        arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime {
+        arkret_wire::EndpointId::AgentRuntime {
             verification_method,
         } => record.agent_verification_method.as_ref() == Some(verification_method),
     };
@@ -1721,12 +2035,11 @@ pub(crate) async fn require_mls_send_gate_in_connection(
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
                 .encrypted_payload
                 .map(|envelope| vec![envelope]),
-            EventKind::AgentSidecarExchangeControl => Some(vec![
+            EventKind::SidecarExchangeControl =>
                 event
-                    .as_agent_sidecar_exchange_control()
+                    .as_sidecar_exchange_control()
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
-                    .encrypted_payload,
-            ]),
+                    .encrypted_payload.map(|v|vec![v]),
             _ if !registered.is_empty() => Some(registered),
             _ => return Ok(()),
         }
@@ -1750,7 +2063,9 @@ pub(crate) async fn require_mls_send_gate_in_connection(
         };
         if !crate::sidecar_membership_provenance::current_state_is_confirmed(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             sidecar_id,
             current,
         )
@@ -1795,9 +2110,11 @@ pub(crate) async fn held_current_value_in_connection(
             .map_err(PersistenceError::database)?
     {
         serde_json::from_value(row.value).map_err(invalid)?
+    } else if scope.realm_id().is_none() {
+        return Ok(None);
     } else {
-        let stream = arkret_wire::CommitStreamRef::from_scope(scope, None)
-            .map_err(PersistenceError::database)?;
+        let stream =
+            arkret_wire::StreamRef::from_scope(scope, None).map_err(PersistenceError::database)?;
         let selector = arkret_wire::CurrentSelector::MlsGroup {
             scope_ref: scope.clone(),
         };
@@ -1837,7 +2154,7 @@ impl MlsGroupCurrentStore for PgMlsGroupCurrentStore {
                 .execute(&mut *conn)
                 .await?;
             let value = held_current_value_in_connection(conn, effective_scope, None).await?;
-            if value.is_none() {
+            if value.is_none() && let Some(realm)=effective_scope.realm_id() {
                 #[derive(QueryableByName)]
                 struct KnownGroup {
                     #[diesel(sql_type = diesel::sql_types::Bool)]
@@ -1847,7 +2164,7 @@ impl MlsGroupCurrentStore for PgMlsGroupCurrentStore {
                     scope_ref: effective_scope.clone(),
                 };
                 let known = sql_query("SELECT EXISTS(SELECT 1 FROM replica_authorization_rows WHERE realm_id=$1 AND selector=$2) AS known")
-                    .bind::<Text, _>(effective_scope.realm_id().as_str())
+                    .bind::<Text, _>(realm.as_str())
                     .bind::<Jsonb, _>(serde_json::to_value(selector).map_err(PersistenceError::database)?)
                     .get_result::<KnownGroup>(&mut *conn).await?;
                 if known.known {
@@ -1919,7 +2236,7 @@ impl MlsGroupCurrentStore for PgMlsGroupCurrentStore {
                current_stream_position=EXCLUDED.current_stream_position, \
                value=EXCLUDED.value, public_state=EXCLUDED.public_state, updated_at=now()",
         )
-        .bind::<Text, _>(record.realm_id.as_str())
+        .bind::<diesel::sql_types::Nullable<Text>, _>(record.value.effective_scope.realm_id().map(|id|id.as_str()))
         .bind::<Text, _>(key)
         .bind::<Text, _>(group_id.as_str())
         .bind::<Text, _>(record.current_commit_id.as_str())
@@ -1964,8 +2281,8 @@ mod tests {
         .unwrap()
     }
 
-    fn commit(event: &arkret_wire::Event, position: u64) -> arkret_wire::RealmCommit {
-        arkret_wire::test_support::structural_realm_commit_at(
+    fn commit(event: &arkret_wire::Event, position: u64) -> arkret_wire::StreamCommit {
+        arkret_wire::test_support::structural_stream_commit_at(
             event,
             realm_id(),
             position,
@@ -1985,7 +2302,6 @@ mod tests {
         let genesis =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x62; 32]);
         let seeded = MlsGroupCurrentRecord {
-            realm_id: realm_id(),
             value: MlsGroupValue {
                 effective_scope: scope.clone(),
                 genesis_event_ref: genesis.clone(),
@@ -2003,7 +2319,7 @@ mod tests {
                 ))
                 .unwrap(),
             },
-            current_commit_id: arkret_wire::RealmCommitId::from_digest([0x05; 32]),
+            current_commit_id: arkret_wire::StreamCommitId::from_digest([0x05; 32]),
             current_stream_position: 5,
             public_state: vec![7],
         };
@@ -2148,7 +2464,7 @@ mod typed_application_envelope_tests {
     }
 
     async fn write_counts(conn: &mut AsyncPgConnection) -> WriteCounts {
-        sql_query("SELECT (SELECT COUNT(*) FROM canonical_events) AS events, (SELECT COUNT(*) FROM realm_commits) AS commits, (SELECT COUNT(*) FROM mls_group_current_states) AS groups, (SELECT COUNT(*) FROM space_current_states) AS spaces, (SELECT COUNT(*) FROM strand_current_states) AS strands")
+        sql_query("SELECT (SELECT COUNT(*) FROM canonical_events) AS events, (SELECT COUNT(*) FROM stream_commits) AS commits, (SELECT COUNT(*) FROM mls_group_current_states) AS groups, (SELECT COUNT(*) FROM space_current_states) AS spaces, (SELECT COUNT(*) FROM strand_current_states) AS strands")
             .get_result(conn).await.unwrap()
     }
 

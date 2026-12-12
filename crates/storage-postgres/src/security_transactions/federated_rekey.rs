@@ -4,7 +4,7 @@ use arkret_models_collaboration::content_history::ContentRecoverySource;
 use arkret_models_crypto::{
     ContentEndpoint, ContentRecoveryBinding, ContentRecoveryInventoryEntry,
 };
-use arkret_wire::{CommitStreamRef, CurrentSelector, CurrentState, Event, MlsGroupValue, ScopeRef};
+use arkret_wire::{CurrentSelector, CurrentState, Event, MlsGroupValue, ScopeRef, StreamRef};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
@@ -30,13 +30,19 @@ pub(crate) async fn origin_entry(
         .into_iter()
         .find(|e| e.effective_scope == event.scope_ref)
         .ok_or_else(|| invalid("target absent from inventory"))?;
-    if crate::replica_authorization::current_join_commit(conn, &event.realm_id, account)
-        .await?
-        .is_none()
+    if crate::replica_authorization::current_join_commit(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        account,
+    )
+    .await?
+    .is_none()
     {
         return Err(invalid("has no held current membership"));
     }
-    let stream = CommitStreamRef::from_scope(&event.scope_ref, None).map_err(invalid)?;
+    let stream = StreamRef::from_scope(&event.scope_ref, None).map_err(invalid)?;
     let selector = CurrentSelector::MlsGroup {
         scope_ref: event.scope_ref.clone(),
     };
@@ -115,7 +121,7 @@ pub(crate) async fn freeze_source(
         .ok_or_else(|| invalid("requires a native Account"))?;
     if matches!(
         recovery.replacement.endpoint,
-        arkret_wire::MlsWelcomeRecipientEndpoint::Device { .. }
+        arkret_wire::EndpointId::Device { .. }
     ) {
         crate::pcr_private_authority::require_active_account_owner(conn, account).await?;
     }
@@ -204,7 +210,9 @@ pub(super) async fn governor_entry(
         || event.authorization_ref.is_some()
         || !crate::scope_access::scope_member_in_connection(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             &event.scope_ref,
             &event.actor_id,
         )

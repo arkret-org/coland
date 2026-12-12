@@ -112,17 +112,18 @@ pub(super) async fn check_grants(
             ));
         }
         let positions=sql_query("SELECT jsonb_build_array(j.stream_position,g.stream_position) AS payload
-            FROM member_state_current_states m JOIN realm_commits j ON j.commit_id=m.current_commit_id
-            JOIN realm_commits g ON g.stream_key=j.stream_key AND g.commit_json->>'event_ref'=$4
+            FROM member_state_current_states m JOIN stream_commits j ON j.commit_id=m.current_commit_id
+            JOIN stream_commits g ON g.stream_key=j.stream_key AND g.commit_json->>'event_ref'=$4
             WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND m.current_commit_id=$3")
-            .bind::<Text,_>(tx.event.realm_id.as_str()).bind::<Text,_>(grant.target.actor_id.to_string())
+            .bind::<Text,_>(tx.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(grant.target.actor_id.to_string())
             .bind::<Text,_>(grant.target_membership_commit_id.as_str()).bind::<Text,_>(grant.genesis_event_ref.as_str())
             .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
             .ok_or_else(||failed_precondition("leaf allocation requires the current accepted join and Genesis"))?;
         let [join, genesis]: [u64; 2] =
             serde_json::from_value(positions.payload).map_err(PersistenceError::database)?;
         let selector = MlsRosterAuthorityReadRequestBody {
-            realm_id: tx.event.realm_id.clone(),
+            installation_nonce: None,
+            full_manifest_digest: None,
             effective_scope: group.effective_scope.clone(),
             mls_group_id: grant.mls_group_id.clone(),
             genesis_event_ref: group.genesis_event_ref.clone(),

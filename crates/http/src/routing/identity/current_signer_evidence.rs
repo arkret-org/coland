@@ -74,76 +74,68 @@ async fn self_query(
         &session,
         arkret_wire::ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
     )?;
-    let mut result = resolve_self_signer_keys(state, &session, &body).await?;
-    if (session.agent_session().is_some()
-        || body.queries.iter().any(|s| {
-            s.committed_event_ref().is_some_and(|r| {
-                matches!(r.stream_ref, arkret_wire::CommitStreamRef::Sidecar { .. })
-            })
-        }))
-        && let Some(account) = &body.recipient_account_id
-        && let Some(reader) = crate::routing::events::pcr_history::owner_reader(
-            state,
-            &session,
-            account,
-            &body.realm_id,
-        )
-        .await?
-    {
-        let events = body
+    if matches!(body.stream_ref, arkret_wire::StreamRef::Sidecar { .. }) {
+        let hidden = || AppError::not_found("signer key unavailable");
+        let account = body.recipient_account_id.as_ref().ok_or_else(hidden)?;
+        let (reader, home) =
+            crate::routing::events::pcr_history::private_reader(state, &session, account)
+                .await?
+                .ok_or_else(hidden)?;
+        let selectors: Vec<_> = body
             .queries
             .iter()
-            .filter_map(|q| match q {
-                SignerKeyQuerySelector::HistoricalEvent {
-                    sender:
-                        HistoricalSignerKeyQuerySender::AccountDevice {
-                            actor,
-                            committed_event_ref,
-                            ..
-                        },
-                } if session.agent_session().is_some()
-                    && actor.as_account_id() == Some(reader.controller())
-                    && committed_event_ref.stream_ref
-                        == (arkret_wire::CommitStreamRef::Realm {
-                            realm_id: body.realm_id.clone(),
-                        }) =>
-                {
-                    Some(committed_event_ref.event_id.clone())
-                }
-                _ => None,
+            .filter(|q| {
+                q.committed_event_ref()
+                    .is_some_and(|r| r.stream_ref == body.stream_ref)
             })
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let sidecar_selectors = body.queries.iter().filter(|s|
-            s.committed_event_ref().is_some_and(|r| matches!(&r.stream_ref, arkret_wire::CommitStreamRef::Sidecar { realm_id, .. } if realm_id == &body.realm_id))
-        ).cloned().collect::<Vec<_>>();
-        if (!events.is_empty() || !sidecar_selectors.is_empty())
-            && let Some((originals, guard)) = state
-                .authority_commits()
-                .private_sidecar_originals(
-                    &reader,
-                    &body.realm_id,
-                    &events,
-                    &sidecar_selectors,
-                    &state.service_core_id(),
-                )
-                .await
-                .map_err(|_| AppError::not_found("signer key unavailable"))?
-        {
-            for (selector, resolution) in body.queries.iter().zip(&mut result.resolutions) {
-                if let Some((_, key)) = originals.iter().find(|(_, key)| key.selector() == selector)
-                {
-                    *resolution = key.clone();
-                }
-            }
-            result
-                .validate_for_request(&body)
-                .map_err(self_result_error)?;
-            return guarded_json_ok(result, Some(guard));
-        }
+            .cloned()
+            .collect();
+        let events: Vec<_> = selectors
+            .iter()
+            .filter_map(|q| q.committed_event_ref())
+            .filter(|r| r.stream_position == 0)
+            .map(|r| r.event_id.clone())
+            .collect();
+        let (originals, guard) = state
+            .authority_commits()
+            .private_sidecar_originals(
+                &reader,
+                &home,
+                &events,
+                &selectors,
+                &state.service_core_id(),
+            )
+            .await
+            .map_err(|_| hidden())?
+            .ok_or_else(hidden)?;
+        let outcome = SignerKeyQueryResponseBody {
+            request_id: body.request_id.clone(),
+            stream_ref: body.stream_ref.clone(),
+            recipient_account_id: body.recipient_account_id.clone(),
+            recipient_actor_id: body.recipient_actor_id.clone(),
+            resolutions: body
+                .queries
+                .iter()
+                .map(|q| {
+                    originals
+                        .iter()
+                        .find(|(_, key)| key.selector() == q)
+                        .map(|(_, key)| key.clone())
+                        .unwrap_or_else(|| SignerKeyResolution::Unavailable {
+                            selector: q.clone(),
+                        })
+                })
+                .collect(),
+        };
+        outcome
+            .validate_for_request(&body)
+            .map_err(self_result_error)?;
+        return guarded_json_ok(outcome, Some(guard));
     }
-    guarded_json_ok(result, None)
+    guarded_json_ok(
+        resolve_self_signer_keys(state, &session, &body).await?,
+        None,
+    )
 }
 
 /// Historical dependencies disclose only a fact for an exact Full Event the
@@ -157,7 +149,7 @@ async fn native_self_query(
     if device.operation != arkret_wire::ServiceOperationId::SelfSignerKeysReadResolveV1
         || body.recipient_actor_id.as_ref() != Some(&device.authority.actor_id)
         || device.authority.governance_service_id != state.service_core_id()
-        || body.realm_id != *device.metadata.effective_scope.realm_id()
+        || body.stream_ref.scope_ref() != device.metadata.effective_scope
     {
         return Err(AppError::not_found("signer key unavailable"));
     }
@@ -180,7 +172,7 @@ async fn native_self_query(
             };
             let commit = view.commit();
             if let arkret_wire::CommittedEventView::Full(_) = &view
-                && commit.realm_id == body.realm_id
+                && commit.stream_ref == body.stream_ref
                 && commit.event_ref == reference.event_id
                 && commit.commit_id == reference.commit_id
                 && commit.stream_ref == reference.stream_ref
@@ -197,7 +189,12 @@ async fn native_self_query(
                 }
                 resolved = state
                     .authority_commits()
-                    .historical_producer_signer_key(&body.realm_id, selector)
+                    .historical_producer_signer_key(
+                        body.stream_ref
+                            .require_realm_id()
+                            .map_err(self_request_error)?,
+                        selector,
+                    )
                     .await
                     .ok()
                     .flatten();
@@ -229,7 +226,7 @@ async fn native_self_query(
     };
     let outcome = SignerKeyQueryResponseBody {
         request_id: body.request_id.clone(),
-        realm_id: body.realm_id.clone(),
+        stream_ref: body.stream_ref.clone(),
         recipient_account_id: body.recipient_account_id.clone(),
         recipient_actor_id: body.recipient_actor_id.clone(),
         resolutions: results,
@@ -272,13 +269,17 @@ pub(crate) async fn resolve_self_signer_keys(
         .recipient_account_id
         .as_ref()
         .ok_or_else(|| AppError::not_found("signer key unavailable"))?;
+    let realm = body
+        .stream_ref
+        .require_realm_id()
+        .map_err(self_request_error)?;
     let requester = arkret_wire::ActorId::account(recipient.clone());
     // Read the accepted typed state, including verified replica anchors below
     // the reader's since_join floor; legacy projection caches are not authority.
     let requester_is_member = observed_signer_lookup(
         state
             .authority_commits()
-            .accepted_current_member_joined(&body.realm_id, &requester)
+            .accepted_current_member_joined(realm, &requester)
             .await,
         "member_classification",
     )
@@ -286,7 +287,7 @@ pub(crate) async fn resolve_self_signer_keys(
     let ordinary = observed_signer_lookup(
         state
             .authority_commits()
-            .accepted_ordinary_realm(&body.realm_id)
+            .accepted_ordinary_realm(realm)
             .await,
         "realm_classification",
     )
@@ -321,12 +322,12 @@ pub(crate) async fn resolve_self_signer_keys(
         signer_query_diagnostic("selector_classification", category);
         let visible = ordinary
             && if let Some(reference) = selector.committed_event_ref() {
-                exact_visible_committed_event(state, session, &body.realm_id, reference).await
+                exact_visible_committed_event(state, session, realm, reference).await
             } else {
                 requester_is_member
                     && state
                         .authority_commits()
-                        .accepted_current_member_joined(&body.realm_id, selector.actor())
+                        .accepted_current_member_joined(realm, selector.actor())
                         .await
                         .ok()
                         .unwrap_or(false)
@@ -338,13 +339,13 @@ pub(crate) async fn resolve_self_signer_keys(
                 } => current_device_key(state, body, selector).await,
                 SignerKeyQuerySelector::CurrentAdmission {
                     sender: CurrentSignerKeyQuerySender::Agent { .. },
-                } => current_agent_key(state, &body.realm_id, selector).await,
+                } => current_agent_key(state, realm, selector).await,
                 SignerKeyQuerySelector::CurrentRealmDevice { .. } => {
                     current_realm_device_key(state, selector).await
                 }
                 SignerKeyQuerySelector::HistoricalRealmDevice { .. } => state
                     .authority_commits()
-                    .historical_producer_signer_key(&body.realm_id, selector)
+                    .historical_producer_signer_key(realm, selector)
                     .await
                     .ok()
                     .flatten(),
@@ -357,7 +358,7 @@ pub(crate) async fn resolve_self_signer_keys(
                     let found = observed_signer_lookup(
                         state
                             .authority_commits()
-                            .historical_producer_signer_key(&body.realm_id, selector)
+                            .historical_producer_signer_key(realm, selector)
                             .await,
                         "ordinary_historical",
                     );
@@ -370,14 +371,14 @@ pub(crate) async fn resolve_self_signer_keys(
         } else if !ordinary
             && self_recipient
             && selector.actor().as_account_id() == Some(recipient)
-            && !selector.committed_event_ref().is_some_and(|r| {
-                matches!(r.stream_ref, arkret_wire::CommitStreamRef::Sidecar { .. })
-            })
+            && !selector
+                .committed_event_ref()
+                .is_some_and(|r| matches!(r.stream_ref, arkret_wire::StreamRef::Sidecar { .. }))
         {
             let found = observed_signer_lookup(
                 state
                     .authority_commits()
-                    .historical_self_pcr_producer_signer_key(&body.realm_id, selector, recipient)
+                    .historical_self_pcr_producer_signer_key(realm, selector, recipient)
                     .await,
                 "restricted_self_pcr_historical",
             );
@@ -410,7 +411,7 @@ pub(crate) async fn resolve_self_signer_keys(
     }
     let outcome = SignerKeyQueryResponseBody {
         request_id: body.request_id.clone(),
-        realm_id: body.realm_id.clone(),
+        stream_ref: body.stream_ref.clone(),
         recipient_account_id: body.recipient_account_id.clone(),
         recipient_actor_id: body.recipient_actor_id.clone(),
         resolutions: results,
@@ -431,7 +432,7 @@ async fn current_device_key(
     let projection = super::keys::current_device_projection_for_signer(
         state,
         body.recipient_account_id.as_ref()?,
-        &body.realm_id,
+        body.stream_ref.realm_id()?,
         account,
         device,
     )
@@ -494,7 +495,7 @@ async fn exact_visible_committed_event(
         }
     };
     if record.event.event_id != reference.event_id
-        || record.event.realm_id != *realm_id
+        || record.event.realm_id().as_ref() != Some(realm_id)
         || record.commit.event_ref != reference.event_id
         || record.commit.commit_id != reference.commit_id
         || record.commit.stream_ref != reference.stream_ref
@@ -509,7 +510,7 @@ async fn exact_visible_committed_event(
             || record.event.kind != arkret_wire::EventKind::RealmCreate
             || record.event.scope_ref != arkret_wire::ScopeRef::RealmGenesis
             || record.commit.stream_ref
-                != (arkret_wire::CommitStreamRef::Realm {
+                != (arkret_wire::StreamRef::Realm {
                     realm_id: realm_id.clone(),
                 })
             || record.commit.stream_position != 0
@@ -667,7 +668,7 @@ async fn current_agent_key(
     )
     .ok()?;
     if record.event.event_id != event_id
-        || record.event.realm_id != pcr_realm_id
+        || record.event.require_realm_id().ok()? != pcr_realm_id
         || record.commit.event_ref != event_id
         || accepted_payload.agent_id != *agent_id
         || accepted_payload.key_id != payload.key_id

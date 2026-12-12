@@ -4,7 +4,7 @@
 //! invitation acceptances write the Realm membership
 //! (`common-fields.md` §4.5, `realm-and-space.md` §2.7,
 //! `governance-objects.md` §5.3). An ordinary transition is decided here,
-//! inside the Event's RealmCommit transaction and before any of its writes, against the locked
+//! inside the Event's StreamCommit transaction and before any of its writes, against the locked
 //! durable member row, the Realm's typed join rule and join policy and the
 //! writer's authorization from the same-cut evaluator in
 //! [`crate::realm_authorization_cut`]. The in-process reducer projection is
@@ -83,10 +83,10 @@ async fn require_agent_membership_keypackage(
          FROM mls_key_packages kp JOIN accounts a ON a.principal_id=kp.owner_actor_id->'account_id'->>'principal_id' AND a.station_id=kp.owner_actor_id->'account_id'->>'station_id' \
          JOIN canonical_events e ON e.id=kp.agent_key_authorize_event_id AND e.state='committed' \
            AND e.kind='ak.agent.key.authorize' \
-         JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=$1 \
+         JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=$1 \
          JOIN agent_key_current_states k ON k.realm_id=$1 AND k.agent_id=$2 \
            AND k.agent_key_id=e.envelope->'payload'->>'key_id' \
-         JOIN realm_commits kc ON kc.commit_id=k.current_commit_id AND kc.realm_id=k.realm_id \
+         JOIN stream_commits kc ON kc.commit_id=k.current_commit_id AND kc.realm_id=k.realm_id \
            AND kc.stream_position=k.current_stream_position \
          WHERE kp.actor_id=$2 AND a.principal_id=$6 AND a.station_id=$3 \
            AND kp.device_id IS NULL AND kp.device_authorize_event_id IS NULL \
@@ -114,7 +114,7 @@ async fn require_agent_membership_keypackage(
     .ok_or_else(|| failed_precondition("Agent has no claimable membership KeyPackage"))?;
     let event: arkret_wire::Event =
         serde_json::from_value(candidate.envelope).map_err(PersistenceError::database)?;
-    let commit: arkret_wire::RealmCommit =
+    let commit: arkret_wire::StreamCommit =
         serde_json::from_value(candidate.commit_json).map_err(PersistenceError::database)?;
     crate::authority_commit::check_agent_endpoint_current_in_connection(
         conn,
@@ -194,12 +194,14 @@ fn edge_writer(from: &str, to: &str) -> Option<EdgeWriter> {
 /// additionally close their identity and Service authorization at this cut.
 fn require_realm_stream_carrier(
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
-    if !matches!(&event.scope_ref, arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.realm_id)
+    if !matches!(&event.scope_ref, arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
     {
         return Err(unsupported(
@@ -239,7 +241,7 @@ async fn require_ordinary_realm(
     realm_id: &arkret_wire::RealmId,
 ) -> PersistenceResult<()> {
     let ordinary = sql_query(
-        "SELECT EXISTS (SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+        "SELECT EXISTS (SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE c.realm_id=$1 AND c.stream_position=0 AND e.kind='ak.realm.create' \
            AND e.state='committed' AND e.envelope->'payload'->'object'->>'purpose'='collaboration') AS present",
     )
@@ -291,7 +293,7 @@ async fn membership_at_cut(
     lock: bool,
 ) -> PersistenceResult<String> {
     let base = "SELECT m.membership FROM member_state_current_states m \
-         JOIN realm_commits c ON c.commit_id=m.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=m.current_commit_id \
          WHERE m.realm_id=$1 AND m.member_id=$2 \
            AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=m.realm_id";
@@ -317,7 +319,7 @@ pub(crate) async fn realm_current_value(
 ) -> PersistenceResult<Option<Value>> {
     Ok(sql_query(
         "SELECT b.value FROM realm_bootstrap_current_states b \
-         JOIN realm_commits c ON c.commit_id=b.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=b.current_commit_id \
          WHERE b.realm_id=$1 AND b.state_family=$2 \
            AND c.realm_id=b.realm_id AND c.stream_position=b.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=b.realm_id \
@@ -532,14 +534,14 @@ async fn verify_controller_generation(
 ) -> PersistenceResult<()> {
     let current = sql_query(
         "SELECT m.membership, e.envelope->>'event_id' AS event_id FROM member_state_current_states m \
-         JOIN realm_commits c ON c.commit_id=m.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=m.current_commit_id \
          JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE m.realm_id=$1 AND m.member_id=$2 \
            AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=m.realm_id \
          FOR SHARE OF m",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
     .bind::<Text, _>(event.actor_id.to_string())
     .get_result::<ControllerJoinRow>(&mut *conn)
     .await
@@ -560,6 +562,9 @@ pub(crate) async fn verify_forwarded_controller_target(
     author: &arkret_wire::AccountId,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind == arkret_wire::EventKind::AgentInteractionSet {
         use arkret_models_collaboration::agent_interaction::{
             AgentInteractionMode, AgentInteractionSetPayload,
@@ -577,7 +582,7 @@ pub(crate) async fn verify_forwarded_controller_target(
                 || event.applet_id.is_some()
                 || event.scope_ref
                     != (arkret_wire::ScopeRef::Realm {
-                        realm_id: event.realm_id.clone(),
+                        realm_id: event_realm_id.clone(),
                     })
             {
                 return Err(capability_denied(
@@ -612,7 +617,7 @@ pub(crate) async fn verify_forwarded_controller_target(
         || payload.membership_cause.is_some()
         || crate::realm_authorization_cut::is_owned_agent_in_connection(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             author,
         )
         .await?
@@ -620,7 +625,7 @@ pub(crate) async fn verify_forwarded_controller_target(
         return Err(capability_denied("invalid originating controller join"));
     }
     let join =
-        crate::replica_authorization::current_join_commit(conn, &event.realm_id, author).await?;
+        crate::replica_authorization::current_join_commit(conn, &event_realm_id, author).await?;
     if join.is_none_or(|commit| commit.event_ref != binding.controller_membership_generation_ref) {
         return Err(failed_precondition(
             "home Station lacks the controller's bound join",
@@ -631,15 +636,18 @@ pub(crate) async fn verify_forwarded_controller_target(
 }
 
 /// The ordinary-Realm controller carve-out is a caller-signed Agent join.
-/// Every input that authorizes it is read under this RealmCommit transaction.
+/// Every input that authorizes it is read under this StreamCommit transaction.
 async fn check_agent_controller_join(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     payload: &MembershipPayload,
     forwarded_controller: Option<&arkret_wire::AccountId>,
     review: Option<&crate::agent_management_review::ReviewAdmission>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let binding = payload
         .agent_controller_binding
         .as_ref()
@@ -664,7 +672,7 @@ async fn check_agent_controller_join(
     }
     if crate::realm_authorization_cut::is_owned_agent_in_connection(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         controller,
     )
     .await?
@@ -678,7 +686,7 @@ async fn check_agent_controller_join(
 
     crate::agent_management_admission::require_join_in_connection(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         controller,
         agent,
         commit.committed_at,
@@ -692,7 +700,7 @@ async fn check_agent_controller_join(
         "SELECT EXISTS(SELECT 1 FROM mls_group_current_states \
          WHERE realm_id=$1 AND value->'effective_scope'->>'kind'='realm') AS present",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .get_result::<PresentRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
@@ -703,7 +711,7 @@ async fn check_agent_controller_join(
         if mls_active.present {
             require_agent_membership_keypackage(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &pcr,
                 agent,
                 controller,
@@ -712,22 +720,39 @@ async fn check_agent_controller_join(
             .await?;
         }
     }
-    check_join_policy(conn, &event.realm_id, !payload.gate_proofs.is_empty()).await
+    check_join_policy(conn, &event_realm_id, !payload.gate_proofs.is_empty()).await
 }
 
 /// Decide one ordinary `ak.member.state` Event at its accepting cut.
 async fn admit_member_state(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     forwarded_controller: Option<&arkret_wire::AccountId>,
     review: Option<&crate::agent_management_review::ReviewAdmission>,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let payload: MembershipPayload = serde_json::from_value(
         serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
     )
     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    if let Some(cleanup) = &payload.cleanup {
+        return Box::pin(crate::member_disposition::admit(
+            conn,
+            &event_realm_id,
+            event,
+            commit,
+            &payload.member_id,
+            &cleanup.expected_commit_id,
+            prepared,
+        ))
+        .await;
+    }
+    crate::member_disposition::require_ordinary_target(conn, &event_realm_id, &payload.member_id)
+        .await?;
     if payload.membership == MembershipPayloadState::Knock && payload.reason.is_some() {
         return Err(PersistenceError::SchemaViolation(
             "an application to knock cannot carry free text".to_owned(),
@@ -736,7 +761,7 @@ async fn admit_member_state(
     if payload
         .realm_id
         .as_ref()
-        .is_some_and(|realm_id| realm_id != &event.realm_id)
+        .is_some_and(|realm_id| realm_id != &event_realm_id)
     {
         return Err(PersistenceError::SchemaViolation(
             "member_state realm_id differs from its Event Realm".to_owned(),
@@ -768,7 +793,7 @@ async fn admit_member_state(
                 "Direct Conversation membership requires its exact self profile",
             ));
         }
-        let from = locked_membership(conn, &event.realm_id, &payload.member_id).await?;
+        let from = locked_membership(conn, &event_realm_id, &payload.member_id).await?;
         let to = state_name(payload.membership);
         return match (from.as_str(), to) {
             ("join", "leave") | ("leave", "join") => Ok(()),
@@ -783,8 +808,8 @@ async fn admit_member_state(
                 "Agent controller binding currently admits only join",
             ));
         }
-        require_ordinary_realm(conn, &event.realm_id).await?;
-        let from = locked_membership(conn, &event.realm_id, &payload.member_id).await?;
+        require_ordinary_realm(conn, &event_realm_id).await?;
+        let from = locked_membership(conn, &event_realm_id, &payload.member_id).await?;
         if from != "leave" {
             return Err(invalid_membership_transition(
                 "Agent controller join requires the leave state",
@@ -810,11 +835,11 @@ async fn admit_member_state(
             MembershipPayloadState::Leave | MembershipPayloadState::Ban
         )
     {
-        require_ordinary_realm(conn, &event.realm_id).await?;
+        require_ordinary_realm(conn, &event_realm_id).await?;
     } else {
-        require_ordinary_member(conn, &event.realm_id, &payload.member_id).await?;
+        require_ordinary_member(conn, &event_realm_id, &payload.member_id).await?;
     }
-    let from = locked_membership(conn, &event.realm_id, &payload.member_id).await?;
+    let from = locked_membership(conn, &event_realm_id, &payload.member_id).await?;
     let to = state_name(payload.membership);
     let writer = edge_writer(&from, to).ok_or_else(|| {
         invalid_membership_transition("membership transition is not a listed edge")
@@ -827,7 +852,7 @@ async fn admit_member_state(
                     "only the target itself may enter a Realm by membership state",
                 ));
             }
-            check_self_entry(conn, &event.realm_id, to, !payload.gate_proofs.is_empty()).await
+            check_self_entry(conn, &event_realm_id, to, !payload.gate_proofs.is_empty()).await
         }
         EdgeWriter::SelfOrAdmin if self_authored => Ok(()),
         EdgeWriter::SelfOrAdmin | EdgeWriter::Admin => {
@@ -849,16 +874,19 @@ async fn admit_member_state(
 pub(crate) async fn admit_member_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     forwarded_controller: Option<&arkret_wire::AccountId>,
     review: Option<&crate::agent_management_review::ReviewAdmission>,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::MemberState {
         return Ok(());
     }
     require_realm_stream_carrier(event, commit)?;
-    lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    lock_realm_authorization_cut(conn, &event_realm_id).await?;
     crate::applets::require_revoke_member_current_in_connection(conn, event).await?;
     if event.applet_id.is_some() {
         crate::managed_message_actor::require_managed_actor_in_connection(
@@ -867,7 +895,7 @@ pub(crate) async fn admit_member_state_in_connection(
             commit.committed_at,
         )
         .await?;
-        RealmAuthorizationCut::read(conn, &event.realm_id, &event.actor_id)
+        RealmAuthorizationCut::read(conn, &event_realm_id, &event.actor_id)
             .await?
             .require_managed_self_action_in_connection(conn, event, commit, prepared)
             .await?;
@@ -880,10 +908,13 @@ pub(crate) async fn require_invitation_entry(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let absent = || PersistenceError::NotFound("Realm invite link not found".into());
-    require_ordinary_member(conn, &event.realm_id, &event.actor_id).await?;
-    let rule = realm_current_value(conn, &event.realm_id, "realm_join_rule").await?;
-    let current = locked_membership(conn, &event.realm_id, &event.actor_id).await?;
+    require_ordinary_member(conn, &event_realm_id, &event.actor_id).await?;
+    let rule = realm_current_value(conn, &event_realm_id, "realm_join_rule").await?;
+    let current = locked_membership(conn, &event_realm_id, &event.actor_id).await?;
     if !invitation_entry_open(rule.as_ref().and_then(Value::as_str), &current) {
         return Err(absent());
     }

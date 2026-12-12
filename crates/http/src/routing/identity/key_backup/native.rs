@@ -6,7 +6,7 @@ use arkret_models_integration::{
     RealmActorBackupGovernanceHistory, RealmActorBackupGovernanceOriginal,
     RealmActorBackupGovernanceTransition,
 };
-use arkret_wire::{Base64UrlString, Event, RealmCommit};
+use arkret_wire::{Base64UrlString, Event, StreamCommit};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use salvo::prelude::Request;
@@ -135,7 +135,7 @@ pub(super) async fn put(
 async fn original(
     state: &AppState,
     event: Event,
-    commit: RealmCommit,
+    commit: StreamCommit,
 ) -> Result<RealmActorBackupGovernanceOriginal, AppError> {
     let fact = state
         .authority_commits()
@@ -472,7 +472,11 @@ pub(super) async fn inventory(
         serde_json::from_value(bundle.current_route_record.clone()).map_err(unavailable)?;
     for commit in &commits {
         use arkret_identity::RealmAuthorityKeyDirectory as _;
-        if commit.realm_id != reader.actor.realm_id {
+        if *commit
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            != reader.actor.realm_id
+        {
             return Err(unavailable("inventory original belongs to another Realm"));
         }
         let expected_service = reader

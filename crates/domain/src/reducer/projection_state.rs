@@ -50,7 +50,7 @@ pub struct ProjectionState {
     /// transaction is the CAS authority; this rebuildable index keeps reducer
     /// replay on the same single-current-value model.
     pub relation_current: BTreeMap<(String, String), String>,
-    /// Exact authoritative domain and RealmCommit revision for current
+    /// Exact authoritative domain and StreamCommit revision for current
     /// Relation values loaded from durable storage. This is query metadata;
     /// the PostgreSQL authority row remains the only CAS source of truth.
     pub relation_current_metadata: BTreeMap<(String, String), RelationCurrentStateProjection>,
@@ -383,7 +383,7 @@ impl ProjectionState {
     /// explicit service-effect dispatch below and may not enter this shared
     /// projection path as a successful no-op.
     ///
-    /// Shared current is installed from accepted RealmCommit projections.
+    /// Shared current is installed from accepted StreamCommit projections.
     /// These local caches do not independently establish protocol authority.
     fn apply_once(&mut self, operation: &Operation, hlc: &ServerHlc) -> ProjectionEffect {
         let Some(kind) = crate::kinds::canonical_kind_for_operation(operation) else {
@@ -391,9 +391,10 @@ impl ProjectionState {
                 reason: "unknown_event_kind".to_owned(),
             };
         };
-        if kind == arkret_wire::EventKind::RealmDestroy
-            || (self.realm_is_in_terminal_state(operation.realm_id.as_str())
-                && !arkret_wire::events::kinds::is_audit_kind(&kind))
+        if operation
+            .require_realm_id()
+            .is_ok_and(|realm| self.realm_is_in_terminal_state(realm.as_str()))
+            && !arkret_wire::events::kinds::is_audit_kind(&kind)
         {
             return ProjectionEffect::Rejected {
                 reason: arkret_wire::ErrorCode::FAILED_PRECONDITION.to_owned(),

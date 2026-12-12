@@ -3,7 +3,7 @@
 //! Every Realm gets a short Realm stream and one hot Realm a long one; the
 //! matrix grows the number of Realms through 1, 100 and 1000. Each hot read
 //! is run under `EXPLAIN (ANALYZE, FORMAT JSON)`, and the rows its scans
-//! of `realm_commits` and `canonical_events` actually produced must stay
+//! of `stream_commits` and `canonical_events` actually produced must stay
 //! within a bound set by the page size or the stream count, never by the
 //! hot Realm's history or the number of Realms. A sequential scan of either
 //! table fails the matrix outright.
@@ -36,7 +36,7 @@ struct Measured {
 fn walk(node: &Value, rows: &mut f64, label: &str) {
     let relation = node.get("Relation Name").and_then(Value::as_str);
     let node_type = node.get("Node Type").and_then(Value::as_str).unwrap_or("");
-    if let Some(relation @ ("realm_commits" | "canonical_events")) = relation {
+    if let Some(relation @ ("stream_commits" | "canonical_events")) = relation {
         assert!(
             node_type != "Seq Scan",
             "{label}: sequential scan of {relation}"
@@ -122,7 +122,7 @@ async fn seed_history(
                 'committed', now() \
          FROM generate_series({first}, {last}) r, generate_series(0, {history} - 1) p, \
               LATERAL (SELECT sha256(convert_to(r || ':' || p, 'UTF8')) AS digest) d; \
-         INSERT INTO realm_commits \
+         INSERT INTO stream_commits \
            (commit_id, realm_id, stream_key, stream_ref, stream_position, previous_commit_ref, \
             event_pk, governance_generation, commit_json, committed_at) \
          SELECT 'capacity-' || r || '-' || p, 'ak:realm:capacity-' || r, 'stream-' || r, \
@@ -152,7 +152,7 @@ async fn per_stream_reads_stay_bounded_across_one_hundred_and_one_thousand_realm
             seeded = realms;
         }
         conn.batch_execute(
-            "ANALYZE canonical_events; ANALYZE realm_commits; ANALYZE realm_commit_event_kinds;",
+            "ANALYZE canonical_events; ANALYZE stream_commits; ANALYZE stream_commit_event_kinds;",
         )
         .await
         .unwrap();
@@ -299,16 +299,16 @@ async fn per_stream_reads_stay_bounded_across_one_hundred_and_one_thousand_realm
     // Two sparse withheld streams also prove that head enumeration needs
     // neither a position-zero Commit nor a retained canonical Event.
     conn.batch_execute(
-        "UPDATE realm_commits SET stream_key='zz-hot-stream' \
+        "UPDATE stream_commits SET stream_key='zz-hot-stream' \
          WHERE realm_id='ak:realm:capacity-1'; \
-         INSERT INTO realm_commits \
+         INSERT INTO stream_commits \
            (commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref, \
             event_pk,governance_generation,commit_json,committed_at) \
          VALUES ('head-sparse-a','ak:realm:capacity-1','aa-sparse-stream','{}',7, \
                  'head-unretained-a',NULL,0,'{}',now()), \
                 ('head-sparse-z','ak:realm:capacity-1','zzz-sparse-stream','{}',11, \
                  'head-unretained-z',NULL,0,'{}',now()); \
-         ANALYZE realm_commits;",
+         ANALYZE stream_commits;",
     )
     .await
     .unwrap();

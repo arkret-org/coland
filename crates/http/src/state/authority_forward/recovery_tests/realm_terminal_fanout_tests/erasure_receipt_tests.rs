@@ -150,7 +150,7 @@ async fn package(
     };
     let scope = ErasureScope {
         storage_boundary: ErasureStorageBoundary::ServiceDefined,
-        realm_id: Some(target.event.realm_id.clone()),
+        realm_id: Some(target.event.require_realm_id().expect("Realm fixture")),
         target_refs: vec![subject.subject_ref.clone()],
         retention_policy_id: None,
         service_scope: Some("independent receipt rail verification".into()),
@@ -214,7 +214,7 @@ async fn publish_audit(
     let mut event = historical_human::ordinary_realm::event_for_actor(
         EventKind::AuditErasureReceipt,
         arkret_wire::ScopeRef::Realm {
-            realm_id: previous.event.realm_id.clone(),
+            realm_id: previous.event.require_realm_id().expect("Realm fixture"),
         },
         ActorId::service(source.state.service_core_id()),
         serde_json::to_value(&package.receipt).unwrap(),
@@ -328,7 +328,7 @@ async fn run(departure: Option<&str>) {
         &owner,
         owner.unit.transactions.last().unwrap(),
         EventKind::MemberState,
-        serde_json::json!({"realm_id":owner.unit.transactions[0].event.realm_id,
+        serde_json::json!({"realm_id":owner.unit.transactions[0].event.require_realm_id().unwrap(),
             "member_id":actor,"membership":"join","reason":"independent erasure holder"}),
     ))
     .await;
@@ -348,7 +348,7 @@ async fn run(departure: Option<&str>) {
         &source.state,
         &join.authority_commit,
         EventKind::StrandCreate,
-        serde_json::json!({"object":{"schema":"ak.schema.strand.v1","realm_id":join.authority_commit.event.realm_id,
+        serde_json::json!({"object":{"schema":"ak.schema.strand.v1","realm_id":join.authority_commit.event.require_realm_id().unwrap(),
             "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},"metadata":{"title":"Receipt holder history"},
             "state":"active","created_by":owner.unit.transactions[0].event.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(join.authority_commit.commit.committed_at)}}),
     );
@@ -398,7 +398,7 @@ async fn run(departure: Option<&str>) {
             &source.state,
             &previous,
             EventKind::MemberState,
-            serde_json::json!({"realm_id":previous.event.realm_id,"member_id":actor,"membership":membership,"reason":"last hosted holder leaves"}),
+            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,"membership":membership,"reason":"last hosted holder leaves"}),
         );
         Box::pin(uow.commit_event(terminating.clone()))
             .await

@@ -21,7 +21,7 @@ use arkret_models_identity::{
 };
 use arkret_wire::{
     CommittedEventRef, DeviceId, DidUrl, EventKind, Hash, IdempotencyKey, PcrGenesisUnit,
-    RealmCommit, RealmCommitAuthorityRef, TrustDomainId, WebOrigin,
+    StreamCommit, StreamCommitAuthorityRef, TrustDomainId, WebOrigin,
 };
 use coland_storage::{
     AcceptedDeviceAuthorizationOutcome, AuthorityCommitTransaction, CurrentRealmAuthority,
@@ -58,7 +58,7 @@ fn accepted_selector(
     principal_id: arkret_wire::DidCoreId,
     station_id: arkret_wire::DidCoreId,
     device_id: &DeviceId,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> DeviceRevocationGateSelector {
     DeviceRevocationGateSelector {
         principal_id,
@@ -129,7 +129,7 @@ impl PcrGenesisFixture {
                     .expect("registration anchor digest"),
                 did_version_id: evidence.version_id.clone(),
                 control_key_digest: evidence.control_key_digest.clone(),
-                pcr_realm_id: create.realm_id.clone(),
+                pcr_realm_id: create.require_realm_id().expect("Realm fixture").clone(),
                 realm_create_payload_digest: create_digest,
                 founding_authorize_payload_digest: authorize_digest,
                 initial_session_request_digest: hash("fixture-initial-session"),
@@ -157,7 +157,7 @@ impl PcrGenesisFixture {
             account_authority_id: station.clone(),
             principal_id: history.account.principal_id.clone(),
             did: history.did.clone(),
-            pcr_realm_id: create.realm_id.clone(),
+            pcr_realm_id: create.require_realm_id().expect("Realm fixture").clone(),
             did_version_id: evidence.version_id.clone(),
             control_key_digest: evidence.control_key_digest.clone(),
             idempotency_key: IdempotencyKey::new(uuid::Uuid::now_v7().to_string()).unwrap(),
@@ -169,10 +169,10 @@ impl PcrGenesisFixture {
                 .expect("closed PCR genesis unit"),
         };
         let authority = CurrentRealmAuthority {
-            realm_id: create.realm_id.clone(),
+            realm_id: create.require_realm_id().expect("Realm fixture").clone(),
             generation: 0,
             service_id: station,
-            authority_ref: RealmCommitAuthorityRef::GenesisOrChangeEvent(create.event_id.clone()),
+            authority_ref: StreamCommitAuthorityRef::GenesisOrChangeEvent(create.event_id.clone()),
             last_handoff_ref: None,
         };
         let transactions = [

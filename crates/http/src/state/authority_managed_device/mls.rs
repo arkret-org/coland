@@ -2,7 +2,7 @@
 use arkret_models_collaboration::authority_commit::{
     SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
 };
-use arkret_wire::{ActorId, AuthoritySubmitResponseBody, RealmCommit, ServiceOperationId};
+use arkret_wire::{ActorId, AuthoritySubmitResponseBody, ServiceOperationId, StreamCommit};
 use coland_services::{ServiceError, ServiceResult};
 
 use super::AppState;
@@ -196,7 +196,7 @@ impl MlsRequest {
 
     pub(in crate::state) fn accepted_response(
         &self,
-        commit: &RealmCommit,
+        commit: &StreamCommit,
     ) -> ServiceResult<coland_services::events::IdempotentResponse> {
         self.response(&AuthoritySubmitResponseBody::Accepted {
             status: arkret_wire::AuthorityCommitStatus::Committed,
@@ -338,7 +338,7 @@ mod tests {
         let event = Event {
             event_id: base.clone(),
             kind: EventKind::MlsCommit,
-            realm_id: realm,
+
             scope_ref: scope,
             actor_id: controller,
             executed_by: Some(executor),

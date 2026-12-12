@@ -1,7 +1,7 @@
 //! Service recovery at one private Realm cut, independent of business grants.
 use arkret_models_crypto::DeviceGenerationState;
 use arkret_models_integration::*;
-use arkret_wire::{ActorId, CommittedEventRef, CurrentRevision, Event, EventKind, RealmCommit};
+use arkret_wire::{ActorId, CommittedEventRef, CurrentRevision, Event, EventKind, StreamCommit};
 use coland_storage::{AppletEventProducerGuard, AuthorityCommitTransaction, PersistenceError};
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
@@ -29,7 +29,7 @@ fn revision(source: &CommittedEventRef) -> CurrentRevision {
         stream_position: source.stream_position,
     }
 }
-fn reference(commit: &RealmCommit) -> CommittedEventRef {
+fn reference(commit: &StreamCommit) -> CommittedEventRef {
     CommittedEventRef {
         event_id: commit.event_ref.clone(),
         commit_id: commit.commit_id.clone(),
@@ -38,6 +38,9 @@ fn reference(commit: &RealmCommit) -> CommittedEventRef {
     }
 }
 fn target(event: &Event) -> Result<ActorId, PgTransactionError> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let actor = match event.kind {
         EventKind::RealmActorRecoveryBegin => {
             decode::<RealmActorRecoveryBeginPayload>(json!(event.payload))?.target_actor_id
@@ -49,10 +52,10 @@ fn target(event: &Event) -> Result<ActorId, PgTransactionError> {
     };
     if actor
         .as_realm_actor_id()
-        .is_none_or(|actor| actor.realm_id != event.realm_id)
+        .is_none_or(|actor| actor.realm_id != event_realm_id)
         || event.scope_ref
             != (arkret_wire::ScopeRef::RealmControl {
-                realm_id: event.realm_id.clone(),
+                realm_id: event_realm_id.clone(),
             })
         || event.authorization_ref.is_some()
         || event.executed_by.is_some()
@@ -70,10 +73,17 @@ pub(crate) async fn replay(
     event: &Event,
     digest: &arkret_wire::Hash,
     governor: &arkret_wire::DidCoreId,
-) -> Result<Option<RealmCommit>, PgTransactionError> {
+) -> Result<Option<StreamCommit>, PgTransactionError> {
     event.validate_for_submit_structural().map_err(invalid)?;
     let actor = target(event)?;
-    crate::realm_actor_control::require_current_governor(conn, &event.realm_id, governor).await?;
+    crate::realm_actor_control::require_current_governor(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        governor,
+    )
+    .await?;
     let Some(original) =
         crate::committed_disclosure::accepted_full_event_in_connection(conn, &event.event_id)
             .await?
@@ -112,7 +122,13 @@ pub(crate) async fn admit(
     let event = &transaction.event;
     let commit = &transaction.commit;
     let actor = target(event)?;
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     if let Some(commit) = replay(
         conn,
         event,
@@ -128,7 +144,9 @@ pub(crate) async fn admit(
     }
     let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &event.actor_id,
     )
     .await?;
@@ -188,7 +206,7 @@ pub(crate) async fn admit(
                 .as_ref()
                 .ok_or_else(|| invalid("recovery Applet absent"))?;
             let previous_request = sql_query("SELECT outcome AS value FROM realm_actor_recovery_intents WHERE realm_id=$1 AND actor_id=$2 AND manager_ref=$3 AND request_id=$4")
-                .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(manager_ref))
+                .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(manager_ref))
                 .bind::<Text,_>(payload.request_id.as_str()).get_result::<Row>(&mut *conn).await.optional()?;
             if previous_request.is_some() {
                 return Err(PersistenceError::Conflict("duplicate_conflict: recovery request_id already names another accepted original".into()).into());
@@ -228,7 +246,7 @@ pub(crate) async fn admit(
                 terminal_ref: None,
             };
             sql_query("INSERT INTO realm_actor_recovery_intents(realm_id,actor_id,manager_ref,request_id,begin_event_id,outcome) VALUES($1,$2,$3,$4,$5,$6)")
-                .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(manager_ref))
+                .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(manager_ref))
                 .bind::<Text,_>(payload.request_id.as_str()).bind::<Text,_>(event.event_id.as_str()).bind::<Jsonb,_>(json!(outcome)).execute(&mut *conn).await?;
             inventory(
                 conn,
@@ -410,13 +428,13 @@ pub(crate) async fn inventory_selected(
         .as_realm_actor_id()
         .ok_or_else(|| invalid("Realm actor required"))?
         .realm_id;
-    let groups = sql_query("SELECT g.mls_group_id,g.value,g.public_state,c.commit_json FROM mls_group_current_states g JOIN realm_commits c ON c.commit_id=g.current_commit_id AND c.realm_id=g.realm_id WHERE g.realm_id=$1 FOR SHARE OF g")
+    let groups = sql_query("SELECT g.mls_group_id,g.value,g.public_state,c.commit_json FROM mls_group_current_states g JOIN stream_commits c ON c.commit_id=g.current_commit_id AND c.realm_id=g.realm_id WHERE g.realm_id=$1 FOR SHARE OF g")
         .bind::<Text,_>(realm.as_str()).load::<Group>(&mut *conn).await?;
     let devices = sql_query("SELECT jsonb_build_object('selector',selector,'value',value) AS value FROM realm_actor_current_states WHERE realm_id=$1 AND actor_id=$2 AND selector->>'kind'='realm_actor_device_authorization'")
         .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(actor)).load::<Row>(&mut *conn).await?;
     for group in groups {
         let current: arkret_wire::MlsGroupValue = decode(group.value)?;
-        let group_commit: RealmCommit = decode(group.commit_json)?;
+        let group_commit: StreamCommit = decode(group.commit_json)?;
         let leaves = arkret_mls::MlsPublicGroupTracker::restore(
             &group.public_state,
             &group.mls_group_id,
@@ -500,9 +518,9 @@ pub(crate) async fn complete_mls_cleanup(
         .canonical_mls_group_id()
         .map_err(invalid)?;
     let mut pending = sql_query("SELECT to_jsonb(c)||jsonb_build_object('revoke_intent',false) AS value FROM realm_actor_mls_cleanup c WHERE realm_id=$1 AND mls_group_id=$2 AND queue_state='pending' FOR UPDATE")
-        .bind::<Text,_>(transaction.event.realm_id.as_str()).bind::<Text,_>(group.as_str()).load::<Row>(&mut *conn).await?;
+        .bind::<Text,_>(transaction.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(group.as_str()).load::<Row>(&mut *conn).await?;
     let inert = sql_query("SELECT to_jsonb(c)||jsonb_build_object('revoke_intent',true) AS value FROM realm_actor_device_revoke_cleanup c JOIN realm_actor_device_revoke_results r ON r.proposal_commit_id=c.proposal_commit_id WHERE c.realm_id=$1 AND c.mls_group_id=$2 AND c.completion_ref IS NULL AND r.command_result='pending' FOR UPDATE OF c")
-        .bind::<Text,_>(transaction.event.realm_id.as_str()).bind::<Text,_>(group.as_str()).load::<Row>(&mut *conn).await?;
+        .bind::<Text,_>(transaction.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(group.as_str()).load::<Row>(&mut *conn).await?;
     pending.extend(inert);
     if pending.is_empty() {
         return Ok(());
@@ -556,7 +574,7 @@ pub(crate) async fn complete_mls_cleanup(
                 let (source, _) = crate::realm_actor_control_source::original(conn, &begin).await?;
                 let device_revoke = source.kind == EventKind::DeviceRevoke;
                 let devices = sql_query("SELECT jsonb_build_object('selector',selector,'value',value) AS value FROM realm_actor_current_states WHERE realm_id=$1 AND actor_id=$2 AND selector->>'kind'='realm_actor_device_authorization'")
-                    .bind::<Text,_>(transaction.event.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).load::<Row>(&mut *conn).await?;
+                    .bind::<Text,_>(transaction.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(actor)).load::<Row>(&mut *conn).await?;
                 for device in devices {
                     let authorization: RealmActorDeviceAuthorizationValue =
                         decode(device.value["value"].clone())?;

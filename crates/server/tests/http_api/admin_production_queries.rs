@@ -510,7 +510,7 @@ fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisions() {
 }
 
 async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisions_body() {
-    use arkret_wire::{AccountId, ActorId, CurrentRevision, EventId, GrantId, RealmCommitId};
+    use arkret_wire::{AccountId, ActorId, CurrentRevision, EventId, GrantId, StreamCommitId};
     use coland_contracts::admin::AdminCapabilityList;
     use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
     use diesel_async::RunQueryDsl;
@@ -534,9 +534,9 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
         serde_json::to_value(&local).unwrap(),
     ];
     let commit_event = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x7a; 32]);
-    let commit = RealmCommitId::new(commit_event.as_str().replacen(
+    let commit = StreamCommitId::new(commit_event.as_str().replacen(
         "ak:event:",
-        "ak:realm_commit:",
+        "ak:stream_commit:",
         1,
     ))
     .unwrap();
@@ -609,7 +609,7 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
         let row = &page.capabilities[0];
         assert_eq!(row.selector.grant_id, row.value.id);
         assert_eq!(row.revision, revision);
-        assert_eq!(row.source_stream_ref.realm_id(), &realm);
+        assert_eq!(row.source_stream_ref.realm_id(), Some(&realm));
         seen.push(serde_json::to_value(&row.value.subject).unwrap());
         if !page.has_more {
             assert!(page.next_cursor.is_none());

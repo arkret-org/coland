@@ -2,7 +2,7 @@
 
 use arkret_models_identity::{PrincipalResolutionProjection, PrincipalResolutionUpdatePayload};
 use arkret_wire::{
-    AccountId, AuthorityCommitStatus, AuthoritySubmitResponseBody, Event, EventKind, RealmCommit,
+    AccountId, AuthorityCommitStatus, AuthoritySubmitResponseBody, Event, EventKind, StreamCommit,
 };
 use coland_storage::{
     AuthorityCommitWriteOutcome, ConflictCode, PrincipalResolutionRecord,
@@ -39,17 +39,17 @@ pub(crate) async fn current_in_connection(
     conn: &mut AsyncPgConnection,
     account: Option<&AccountId>,
     realm: Option<&arkret_wire::RealmId>,
-) -> Result<Option<(PrincipalResolutionRecord, RealmCommit)>, PgTransactionError> {
+) -> Result<Option<(PrincipalResolutionRecord, StreamCommit)>, PgTransactionError> {
     let row = sql_query(
         "SELECT r.principal_id,r.station_id,g.envelope AS genesis_event,e.envelope AS current_event,c.commit_json,r.value \
          FROM principal_resolution_current_states r \
-         JOIN realm_commits c ON c.commit_id=r.current_commit_id AND c.realm_id=r.pcr_realm_id AND c.stream_position=r.current_stream_position \
+         JOIN stream_commits c ON c.commit_id=r.current_commit_id AND c.realm_id=r.pcr_realm_id AND c.stream_position=r.current_stream_position \
          JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
          JOIN canonical_events g ON g.envelope->>'event_id'=r.genesis_event_id AND g.realm_id=r.pcr_realm_id AND g.state='committed' \
-         JOIN realm_commits gc ON gc.event_pk=g.pk AND gc.stream_position=0 \
+         JOIN stream_commits gc ON gc.event_pk=g.pk AND gc.stream_position=0 \
          WHERE ($1::text IS NULL OR r.principal_id=$1) AND ($2::text IS NULL OR r.station_id=$2) \
            AND ($3::text IS NULL OR r.pcr_realm_id=$3) \
-           AND NOT EXISTS(SELECT 1 FROM realm_commits newer JOIN canonical_events ne ON ne.pk=newer.event_pk \
+           AND NOT EXISTS(SELECT 1 FROM stream_commits newer JOIN canonical_events ne ON ne.pk=newer.event_pk \
                           WHERE newer.realm_id=r.pcr_realm_id AND newer.stream_position>r.current_stream_position \
                             AND ne.kind='ak.identity.resolution.update' AND ne.state='committed')",
     )
@@ -63,10 +63,13 @@ pub(crate) async fn current_in_connection(
         row.station_id.parse().map_err(corrupt)?,
     );
     let current: Event = serde_json::from_value(row.current_event).map_err(corrupt)?;
-    let commit: RealmCommit = serde_json::from_value(row.commit_json).map_err(corrupt)?;
+    let commit: StreamCommit = serde_json::from_value(row.commit_json).map_err(corrupt)?;
     let record = PrincipalResolutionRecord {
         account_id: account,
-        pcr_realm_id: current.realm_id.clone(),
+        pcr_realm_id: current
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .clone(),
         genesis_event: serde_json::from_value(row.genesis_event).map_err(corrupt)?,
         current_event: current,
         projection: serde_json::from_value(row.value).map_err(corrupt)?,
@@ -83,7 +86,12 @@ pub(crate) async fn current_in_connection(
     {
         crate::pcr_private_authority::accepted_governance(conn, &record.pcr_realm_id).await?;
     }
-    if record.current_event.event_id != commit.event_ref || commit.realm_id != record.pcr_realm_id {
+    if record.current_event.event_id != commit.event_ref
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != record.pcr_realm_id
+    {
         return Err(corrupt(
             "resolution current differs from its covering Commit",
         ));
@@ -122,7 +130,7 @@ pub(crate) async fn initialize_in_connection(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     projection: &PrincipalResolutionProjection,
 ) -> Result<(), PgTransactionError> {
     if event.kind != EventKind::RealmCreate
@@ -137,7 +145,7 @@ pub(crate) async fn initialize_in_connection(
     }
     sql_query("INSERT INTO principal_resolution_current_states(principal_id,station_id,pcr_realm_id,genesis_event_id,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(event.event_id.as_str())
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(corrupt)?)
         .bind::<Jsonb,_>(serde_json::to_value(projection).map_err(corrupt)?).bind::<Timestamptz,_>(commit.committed_at)
         .execute(conn).await?;
@@ -169,15 +177,22 @@ pub(crate) async fn admit_in_connection(
             }
             PcrSelfEventCut::Fresh(signer) => signer.confirmed_head,
         };
-    let (current, source) =
-        current_in_connection(conn, event.actor_id.as_account_id(), Some(&event.realm_id))
-            .await?
-            .ok_or_else(|| {
-                rejected(
-                    ConflictCode::TemporarilyUnavailable,
-                    "accepted resolution current unavailable",
-                )
-            })?;
+    let (current, source) = current_in_connection(
+        conn,
+        event.actor_id.as_account_id(),
+        Some(
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        ),
+    )
+    .await?
+    .ok_or_else(|| {
+        rejected(
+            ConflictCode::TemporarilyUnavailable,
+            "accepted resolution current unavailable",
+        )
+    })?;
     let payload: PrincipalResolutionUpdatePayload =
         serde_json::from_value(serde_json::to_value(&event.payload).map_err(corrupt)?)
             .map_err(corrupt)?;

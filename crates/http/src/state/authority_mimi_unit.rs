@@ -3,7 +3,7 @@ use arkret_models_collaboration::mimi_operations::{
     MimiSubmitMessageRequestBody, mimi_forward_body_digest,
 };
 use arkret_signatures::PublicKeyMaterial;
-use arkret_wire::{DidCoreId, ErrorCode, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{DidCoreId, EndpointId, ErrorCode};
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::{MimiMappingCommit, SelfProducerCommitGuard};
 
@@ -70,7 +70,7 @@ pub(crate) async fn commit_mimi_event(
             &request.sender_endpoint,
             event.actual_signer().as_account_id(),
         ) {
-            (MlsWelcomeRecipientEndpoint::Device { .. }, Some(account)) => {
+            (EndpointId::Device { .. }, Some(account)) => {
                 super::authority_producer_validation::account_device_producer_key(
                     state,
                     account,
@@ -79,7 +79,7 @@ pub(crate) async fn commit_mimi_event(
                 .await?
             }
             (
-                MlsWelcomeRecipientEndpoint::AgentRuntime {
+                EndpointId::AgentRuntime {
                     verification_method,
                 },
                 Some(account),
@@ -90,14 +90,20 @@ pub(crate) async fn commit_mimi_event(
                         bytes: key.to_vec(),
                     },
                     SelfProducerCommitGuard::Agent {
-                        pcr_realm_id: auth.stream_ref.realm_id().clone(),
+                        pcr_realm_id: auth
+                            .stream_ref
+                            .require_realm_id()
+                            .map_err(|e| {
+                                coland_services::ServiceError::SchemaViolation(e.to_string())
+                            })?
+                            .clone(),
                         agent_id: account.principal_id.clone(),
                         authorization_ref: auth,
                         verification_method: verification_method.clone(),
                     },
                 )
             }
-            (MlsWelcomeRecipientEndpoint::Device { device_id }, None) => {
+            (EndpointId::Device { device_id }, None) => {
                 let authority = state
                     .persistence()
                     .applet_managed_event_producer(event, chrono::Utc::now())
@@ -139,7 +145,11 @@ pub(crate) async fn commit_mimi_event(
             }
             _ => return Err(denied("invalid MIMI signer class")),
         };
-        let suite = event.realm_id.digest_suite_code().digest_suite();
+        let suite = event
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+            .digest_suite_code()
+            .digest_suite();
         event
             .verify_event_id_matches_content_with_digest_suite(suite)
             .map_err(denied)?;

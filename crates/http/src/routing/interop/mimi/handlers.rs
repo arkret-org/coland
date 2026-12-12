@@ -251,9 +251,15 @@ pub(super) async fn mimi_room_message(
     let event = &body.event_submission.event;
     if event.scope_ref
         != (arkret_wire::ScopeRef::Realm {
-            realm_id: event.realm_id.clone(),
+            realm_id: event
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
         })
-        || event.realm_id.as_str() != room_binding.realm_id
+        || event
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            .as_str()
+            != room_binding.realm_id
     {
         return Err(AppError::capability_denied(
             "MIMI Event is outside the bound Realm",
@@ -1479,7 +1485,7 @@ mod consent_proof_tests {
             value: Value,
         }
         let mut conn = pool.get().await.unwrap();
-        diesel::sql_query("SELECT jsonb_build_array((SELECT count(*) FROM canonical_events),(SELECT count(*) FROM realm_commits),(SELECT jsonb_agg(to_jsonb(r) ORDER BY peer_id) FROM consent_current_states r),(SELECT count(*) FROM consent_result_versions),(SELECT count(*) FROM account_data_changes),(SELECT count(*) FROM authority_forward_attempts),(SELECT count(*) FROM federation_outbox),(SELECT count(*) FROM event_federation_outbox)) AS value")
+        diesel::sql_query("SELECT jsonb_build_array((SELECT count(*) FROM canonical_events),(SELECT count(*) FROM stream_commits),(SELECT jsonb_agg(to_jsonb(r) ORDER BY peer_id) FROM consent_current_states r),(SELECT count(*) FROM consent_result_versions),(SELECT count(*) FROM account_data_changes),(SELECT count(*) FROM authority_forward_attempts),(SELECT count(*) FROM federation_outbox),(SELECT count(*) FROM event_federation_outbox)) AS value")
             .get_result::<Row>(&mut conn).await.unwrap().value
     }
 
@@ -1811,7 +1817,7 @@ mod consent_proof_tests {
         state: &AppState,
         fixture: &coland_test_support::pcr_genesis::PcrGenesisFixture,
         authorizer: &coland_test_support::pcr_genesis::AcceptedDevice,
-        source: &arkret_wire::RealmCommit,
+        source: &arkret_wire::StreamCommit,
     ) {
         use arkret_models_collaboration::events_payloads::{
             ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
@@ -2377,7 +2383,7 @@ mod consent_proof_tests {
                 value: Value,
             }
             let mut conn = pool.get().await.unwrap();
-            diesel::sql_query("SELECT jsonb_build_array((SELECT count(*) FROM canonical_events),(SELECT count(*) FROM realm_commits),(SELECT jsonb_agg(to_jsonb(r) ORDER BY peer_id) FROM consent_current_states r),(SELECT count(*) FROM consent_result_versions),(SELECT count(*) FROM account_data_changes)) AS value")
+            diesel::sql_query("SELECT jsonb_build_array((SELECT count(*) FROM canonical_events),(SELECT count(*) FROM stream_commits),(SELECT jsonb_agg(to_jsonb(r) ORDER BY peer_id) FROM consent_current_states r),(SELECT count(*) FROM consent_result_versions),(SELECT count(*) FROM account_data_changes)) AS value")
                 .get_result::<Row>(&mut conn).await.unwrap().value
         }
         for (decision, scope) in [
@@ -2792,7 +2798,7 @@ mod consent_proof_tests {
                         arkret_canonical::DigestSuite::Sha256,
                         [0x70; 32],
                     ),
-                    commit_id: arkret_wire::RealmCommitId::from_digest([0x71; 32]),
+                    commit_id: arkret_wire::StreamCommitId::from_digest([0x71; 32]),
                     stream_ref: selector.authorization_ref.stream_ref.clone(),
                     stream_position: selector.authorization_ref.stream_position + 1,
                 },

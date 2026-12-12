@@ -1349,7 +1349,11 @@ async fn read_principal_resolution_audit(
             .map_err(|e| AppError::internal(e.to_string()))?
             .ok_or_else(|| AppError::internal("audit predecessor Commit missing"))?;
         if accepted.commit.commit_id != payload.expected_commit_id
-            || accepted.commit.realm_id != record.pcr_realm_id
+            || *accepted
+                .commit
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                != record.pcr_realm_id
             || next.actor_id.as_account_id() != Some(&record.account_id)
         {
             return Err(AppError::internal(
@@ -1395,8 +1399,7 @@ async fn read_principal_resolution_audit(
     let genesis_page = state
         .authority_commits()
         .scan_stream(&arkret_wire::StreamScanRequestBody {
-            realm_id: record.pcr_realm_id.clone(),
-            stream_ref: arkret_wire::CommitStreamRef::Realm {
+            stream_ref: arkret_wire::StreamRef::Realm {
                 realm_id: record.pcr_realm_id.clone(),
             },
             direction: arkret_wire::StreamScanDirection::After(None),
@@ -1651,9 +1654,7 @@ async fn resolve_direct_peer(
             .and_then(|facts| facts.group_state_ref.clone());
         let mut group_state_ref = group_state.clone();
         let projection = state.projections().snapshot();
-        if projection.realm_is_destroyed(&binding.realm_id)
-            || projection.realm_is_tombstoned(&binding.realm_id)
-        {
+        if projection.realm_is_tombstoned(&binding.realm_id) {
             return json_ok(DirectConversationResolveResponseBody::Suspended {
                 coordinates,
                 blockers: vec![DirectConversationSendBlocker::RealmTerminalFault],
@@ -1745,9 +1746,7 @@ async fn resolve_direct_peer(
             });
         }
         let projection = state.projections().snapshot();
-        if projection.realm_is_destroyed(&binding.realm_id)
-            || projection.realm_is_tombstoned(&binding.realm_id)
-        {
+        if projection.realm_is_tombstoned(&binding.realm_id) {
             return json_ok(DirectConversationResolveResponseBody::Suspended {
                 coordinates,
                 blockers: vec![DirectConversationSendBlocker::RealmTerminalFault],

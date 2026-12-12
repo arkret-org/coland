@@ -3,7 +3,6 @@ use arkret_models_crypto::{
     ContentRecoveryScopeCleanupAuthorization as Authorization,
     ContentRecoveryScopeCleanupResponseBody as Response, ContentRecoveryScopeCleanupRetired,
     ContentRetiredScopeCleanup, ContentScopeRetirementDeliveryAttestation,
-    ContentScopeRetirementState,
 };
 use arkret_wire::{CommittedEventRef, DidCoreId};
 use coland_storage::{PersistenceResult, RecoveryScopeCleanupGovernor as Governor};
@@ -38,9 +37,9 @@ pub(super) fn retire(
 ) -> PersistenceResult<ContentRetiredScopeCleanup> {
     let entry = &auth.inventory_entry;
     let state = if terminal.is_some() {
-        ContentScopeRetirementState::Terminated
+        "terminated"
     } else {
-        ContentScopeRetirementState::Removed
+        "removed"
     };
     let mut body = json!({"state":state,"replacement":auth.replacement,"inventory_digest":auth.inventory_digest,
         "inventory_entry_digest":arkret_canonical::canonical_sha256(entry).map_err(unavailable)?,
@@ -58,9 +57,6 @@ pub(super) fn retire(
         body["remaining_old_leaf_count"] = json!(0);
     }
     let cleanup = ContentRetiredScopeCleanup {
-        state,
-        effective_scope: entry.effective_scope.clone(),
-        genesis_event_ref: entry.genesis_event_ref.clone(),
         retirement_proof: signed(governor, b"ak.mls.scope_retirement.v1\n", body)?,
     };
     cleanup.validate_shape().map_err(unavailable)?;
@@ -117,8 +113,8 @@ pub(crate) fn verify_original_retirement(
     )
     .map_err(unavailable)?;
     let encoded = serde_json::to_value(&cleanup.retirement_proof).map_err(unavailable)?;
-    if cleanup.effective_scope != a.inventory_entry.effective_scope
-        || cleanup.genesis_event_ref != a.inventory_entry.genesis_event_ref
+    if encoded["effective_scope"] != json!(a.inventory_entry.effective_scope)
+        || encoded["genesis_event_ref"] != json!(a.inventory_entry.genesis_event_ref)
         || encoded["replacement"] != json!(a.replacement)
         || encoded["inventory_digest"] != json!(a.inventory_digest)
         || encoded["inventory_entry_digest"]
@@ -212,11 +208,15 @@ pub(super) async fn verify_held(
         epoch,
         ..
     }) = &cleanup.retirement_proof;
-    let scope = &cleanup.effective_scope;
+    let scope = &source.attestation.inventory_entry.effective_scope;
     let (_, cut) = original_in_scope(conn, &scope_cut.event_id, scope).await?;
     let (head, commit) = original_in_scope(conn, group_state_ref, scope).await?;
     let head_epoch = match head.kind {
-        EventKind::MlsGenesis if head.event_id == cleanup.genesis_event_ref => 0,
+        EventKind::MlsGenesis
+            if head.event_id == source.attestation.inventory_entry.genesis_event_ref =>
+        {
+            0
+        }
         EventKind::MlsCommit => head.as_mls_commit().map_err(unavailable)?.next_epoch(),
         _ => {
             return Err(unavailable(
@@ -245,7 +245,7 @@ pub(super) async fn verify_held(
         let (upstream, event_cut) = original_in_scope(conn, &terminal.event_id, scope).await?;
         let mut bytes = b"ak.mls.scope_terminal_source.v1\n".to_vec();
         bytes.extend(arkret_canonical::canonical_json_bytes(&json!({"effective_scope":scope,
-            "genesis_event_ref":cleanup.genesis_event_ref,"terminal_event_ref":terminal,"nonce_base64url":source.attestation.nonce_base64url})).map_err(unavailable)?);
+            "genesis_event_ref":source.attestation.inventory_entry.genesis_event_ref,"terminal_event_ref":terminal,"nonce_base64url":source.attestation.nonce_base64url})).map_err(unavailable)?);
         if upstream.kind != EventKind::RealmTombstone
             || event_cut.commit_id != terminal.commit_id
             || event_cut.stream_ref != terminal.stream_ref

@@ -1,8 +1,6 @@
 //! Exact-scope native snapshots retain the shared Account disclosure proof.
 
-use arkret_wire::{
-    CommitStreamRef, CurrentSelector, CurrentState, RealmCommit, RealmStateSnapshot,
-};
+use arkret_wire::{CurrentSelector, CurrentState, RealmStateSnapshot, StreamCommit, StreamRef};
 use diesel::sql_types::Array;
 
 use super::*;
@@ -15,11 +13,11 @@ struct SnapshotSourceRow {
     event_json: serde_json::Value,
 }
 
-fn stream(endpoint: &AppletManagedDeviceScopeGuard) -> PersistenceResult<CommitStreamRef> {
+fn stream(endpoint: &AppletManagedDeviceScopeGuard) -> PersistenceResult<StreamRef> {
     if !matches!(endpoint.effective_scope, ScopeRef::Realm { .. }) {
         return Err(refused("native snapshot has no supported business scope"));
     }
-    CommitStreamRef::from_scope(&endpoint.effective_scope, None).map_err(PersistenceError::database)
+    StreamRef::from_scope(&endpoint.effective_scope, None).map_err(PersistenceError::database)
 }
 
 pub(super) async fn restrict_material(
@@ -30,7 +28,11 @@ pub(super) async fn restrict_material(
     mut material: coland_storage::RealmStateSnapshotMaterial,
 ) -> PersistenceResult<(coland_storage::RealmStateSnapshotMaterial, Vec<ReadProof>)> {
     let expected = stream(endpoint)?;
-    if &material.realm_id != expected.realm_id() {
+    if &material.realm_id
+        != expected
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+    {
         return Err(refused("native snapshot material belongs to another Realm"));
     }
     material
@@ -67,7 +69,13 @@ pub(super) async fn prepare(
     let material = coland_storage::RealmStateSnapshotMaterial {
         purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
         history_basis: None,
-        realm_id: snapshot.realm_id.clone(),
+        realm_id: snapshot
+            .realm_id
+            .as_ref()
+            .ok_or_else(|| {
+                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
+            })?
+            .clone(),
         governance_generation: snapshot.governance_generation,
         visible_stream_heads: snapshot.visible_stream_heads.clone(),
         current_state_entries: snapshot.current_state_entries.clone(),
@@ -161,7 +169,10 @@ async fn prepare_material(
     material: &coland_storage::RealmStateSnapshotMaterial,
 ) -> PersistenceResult<Vec<ReadProof>> {
     let expected = stream(endpoint)?;
-    if &material.realm_id != expected.realm_id()
+    if &material.realm_id
+        != expected
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
         || material.visible_stream_heads.len() != 1
         || material.visible_stream_heads[0].stream_ref != expected
         || material.retention_and_history_floor.stream_floors.len() != 1
@@ -197,7 +208,7 @@ async fn prepare_material(
             .into_iter()
             .collect();
         let rows = sql_query(
-            "SELECT c.commit_json, e.envelope AS event_json FROM realm_commits c \
+            "SELECT c.commit_json, e.envelope AS event_json FROM stream_commits c \
              JOIN canonical_events e ON e.pk=c.event_pk \
              WHERE c.realm_id=$1 AND c.commit_id=ANY($2) AND e.state='committed'",
         )
@@ -208,7 +219,7 @@ async fn prepare_material(
         .map_err(PersistenceError::database)?;
         let mut sources = BTreeMap::new();
         for row in rows {
-            let commit: RealmCommit =
+            let commit: StreamCommit =
                 serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
             let event: arkret_wire::Event =
                 serde_json::from_value(row.event_json).map_err(PersistenceError::database)?;

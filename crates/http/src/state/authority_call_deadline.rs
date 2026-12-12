@@ -82,7 +82,7 @@ async fn submit(state: &AppState, basis: CallDeadline) -> ServiceResult<()> {
     let event = Event {
         event_id: EventId::from_digest(suite, [0; 32]),
         kind: EventKind::CallState,
-        realm_id: basis.realm_id.clone(),
+
         scope_ref: ScopeRef::Realm {
             realm_id: basis.realm_id.clone(),
         },

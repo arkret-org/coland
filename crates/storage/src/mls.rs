@@ -544,7 +544,7 @@ pub fn apply_key_package_claim(
             return None;
         }
         if scope.canonical_mls_group_id().ok()?.as_str() != group_id
-            || claim.intended_realm_id != Some(scope.realm_id().as_str())
+            || claim.intended_realm_id != Some(scope.require_realm_id().ok()?.as_str())
         {
             return None;
         }
@@ -770,9 +770,8 @@ pub enum PeerKeyPackageClaimLedgerWriteResult {
 /// Commit of its current revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MlsGroupCurrentRecord {
-    pub realm_id: RealmId,
     pub value: arkret_wire::MlsGroupValue,
-    pub current_commit_id: arkret_wire::RealmCommitId,
+    pub current_commit_id: arkret_wire::StreamCommitId,
     pub current_stream_position: u64,
     /// Station-private public RFC 9420 tracker state at `value.epoch`, the
     /// base the next transition is verified from. Never a wire value.

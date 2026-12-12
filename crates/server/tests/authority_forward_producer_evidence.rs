@@ -147,8 +147,8 @@ fn core(station: &Station, now: DateTime<Utc>) -> ForwardDeviceProjectionAttesta
             authorization_ref: arkret_wire::CommittedEventRef {
                 event_id: EventId::new("ak:event:AfAnsJqSlM9bHVI7P1QBMOEW3p5P1PNQu7BBMpiSnD_e")
                     .unwrap(),
-                commit_id: arkret_wire::RealmCommitId::from_digest([0x31; 32]),
-                stream_ref: arkret_wire::CommitStreamRef::Realm {
+                commit_id: arkret_wire::StreamCommitId::from_digest([0x31; 32]),
+                stream_ref: arkret_wire::StreamRef::Realm {
                     realm_id: RealmId::from_event_id(&EventId::from_digest(
                         arkret_canonical::DigestSuite::Sha256,
                         [0x32; 32],
@@ -157,7 +157,7 @@ fn core(station: &Station, now: DateTime<Utc>) -> ForwardDeviceProjectionAttesta
                 stream_position: 1,
             },
             revision: arkret_wire::CurrentRevision {
-                commit_id: arkret_wire::RealmCommitId::from_digest([0x31; 32]),
+                commit_id: arkret_wire::StreamCommitId::from_digest([0x31; 32]),
                 stream_position: 1,
             },
             governance_generation: 0,
@@ -327,7 +327,7 @@ async fn governance_station() -> (AppState, RealmId) {
             realm_id: realm_id.clone(),
             generation: 0,
             service_id: state.service_core_id(),
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 realm_id.event_id(),
             ),
             last_handoff_ref: None,
@@ -613,7 +613,7 @@ fn exact_replay_returns_the_original_outcome_before_evidence_freshness() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(head.commit_id, commit.commit_id, "no second RealmCommit");
+        assert_eq!(head.commit_id, commit.commit_id, "no second StreamCommit");
     });
 }
 
@@ -814,7 +814,7 @@ fn genesis_event(
             // does not claim a successful PCR/MLS source admission.
             "creator_leaf_authority": arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority {
                 leaf_signature_key_base64url: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(SigningKey::from_bytes(&DEVICE_SEED).verifying_key().as_bytes())).unwrap(),
-                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id: DeviceId::new(DEVICE).unwrap() },
+                endpoint: arkret_wire::EndpointId::Device { device_id: DeviceId::new(DEVICE).unwrap() },
                 authorization_event_ref: core(station, created_at).device_authorize_event_id,
             },
             "governance_binding": arkret_models_crypto::MlsGovernanceBindingPayload::realm(
@@ -943,7 +943,7 @@ async fn agent_origin_cut(pool: &coland_storage_postgres::PgPool) -> serde_json:
         "SELECT jsonb_build_object(\
          'evidence',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)),'[]') FROM agent_origin_forward_evidence t),\
          'events',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)),'[]') FROM canonical_events t),\
-         'commits',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)),'[]') FROM realm_commits t)\
+         'commits',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)),'[]') FROM stream_commits t)\
          ) AS value",
     )
     .get_result::<Cut>(&mut *connection)
@@ -1111,7 +1111,12 @@ async fn setup_agent_origin_with_gate() -> (
     let mut agent_record = coland_storage::AgentPrincipalRecord::new(
         fixture.agent.principal_id.to_string(),
         fixture.controller.history.account.principal_id.to_string(),
-        fixture.genesis.event.realm_id.to_string(),
+        fixture
+            .genesis
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
+            .to_string(),
         DidUrl::new(format!("{}#managed-controller", fixture.agent_did)).unwrap(),
         arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
         fixture.genesis.commit.committed_at,
@@ -1140,7 +1145,11 @@ async fn setup_agent_origin_with_gate() -> (
     let event = arkret_wire::test_support::raw_event_for_actor_at(
         EventKind::RealmProfile.as_str(),
         ScopeRef::Realm {
-            realm_id: fixture.genesis.event.realm_id.clone(),
+            realm_id: fixture
+                .genesis
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
         },
         arkret_wire::ActorId::account(fixture.agent.clone()),
         arkret_models_collaboration::events_payloads::RealmProfile::new("connected Agent producer")

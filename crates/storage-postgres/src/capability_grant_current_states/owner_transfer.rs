@@ -2,7 +2,7 @@
 
 use arkret_models_collaboration::events_payloads::realm::RealmOwnerTransferPayload;
 use arkret_models_collaboration::objects::account_status::AccountStatus;
-use arkret_wire::{AccountId, ActorId, Event, EventKind, RealmCommit, RealmId};
+use arkret_wire::{AccountId, ActorId, Event, EventKind, RealmId, StreamCommit};
 use coland_storage::{
     AuthorityCommitTransaction, OwnerTransferSuccessorSource, PersistenceError, PersistenceResult,
 };
@@ -115,7 +115,13 @@ async fn require_ordinary_target(
     event: &Event,
 ) -> PersistenceResult<()> {
     if !matches!(
-        crate::pcr_private_authority::accepted_governance(conn, &event.realm_id).await?,
+        crate::pcr_private_authority::accepted_governance(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+        )
+        .await?,
         arkret_wire::GenesisGovernance::Collaboration
     ) {
         return Err(denied(
@@ -142,7 +148,9 @@ pub(crate) async fn candidate_realms(
     let successor = intent.successor_account().map_err(denied)?;
     let governor = crate::agent_producer_signer_keys::governor_for_lock_plan_in_connection(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
     )
     .await?
     .ok_or_else(|| unavailable("owner transfer governor is unavailable for lock planning"))?;
@@ -206,7 +214,7 @@ pub(crate) async fn require_author_current(
             &forwarded.evidence, event, &producer.account_id.station_id,
             &transaction.expected_authority.service_id,
             &core.event_authorization.forward_body_digest,
-            event.realm_id.digest_suite_code().digest_suite(), at,
+            event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(), at,
         ).map_err(|error| match error.error_code() {
             Some(arkret_wire::ErrorCode::DeviceUnauthorized) => {
                 unavailable("root controller forward observation does not cover the final acceptance cut")
@@ -234,7 +242,7 @@ pub(crate) async fn require_author_current(
 pub(crate) async fn require_creator(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
     let producer = event
         .account_device_producer()
@@ -320,7 +328,9 @@ pub(crate) async fn require_source(
     for actor in [&event.actor_id, &ActorId::account(account.clone())] {
         let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             actor,
         )
         .await?;
@@ -398,9 +408,9 @@ pub(crate) async fn retain_source(
     source: &OwnerTransferSuccessorSource,
 ) -> PersistenceResult<()> {
     let body = serde_json::to_value(source.evidence()).map_err(PersistenceError::database)?;
-    let written=sql_query("UPDATE canonical_events e SET successor_device_evidence_json=$1 WHERE e.envelope->>'event_id'=$2 AND e.realm_id=$3 AND e.kind='ak.realm.owner.transfer' AND e.state='committed' AND EXISTS(SELECT 1 FROM realm_commits c WHERE c.event_pk=e.pk AND c.commit_id=$4) AND (e.successor_device_evidence_json IS NULL OR e.successor_device_evidence_json=$1)")
+    let written=sql_query("UPDATE canonical_events e SET successor_device_evidence_json=$1 WHERE e.envelope->>'event_id'=$2 AND e.realm_id=$3 AND e.kind='ak.realm.owner.transfer' AND e.state='committed' AND EXISTS(SELECT 1 FROM stream_commits c WHERE c.event_pk=e.pk AND c.commit_id=$4) AND (e.successor_device_evidence_json IS NULL OR e.successor_device_evidence_json=$1)")
         .bind::<Jsonb,_>(body).bind::<Text,_>(transaction.event.event_id.as_str())
-        .bind::<Text,_>(transaction.event.realm_id.as_str()).bind::<Text,_>(transaction.commit.commit_id.as_str())
+        .bind::<Text,_>(transaction.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(transaction.commit.commit_id.as_str())
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if written != 1 {
         return Err(PersistenceError::Conflict(

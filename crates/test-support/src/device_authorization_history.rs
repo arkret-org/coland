@@ -3,9 +3,9 @@
 //! Every signature is real: the webvh principal inception, the
 //! device-possession signature over the authorize payload, the producer
 //! detached JWS on each Event, and the governance Station's detached signature
-//! on each `RealmCommit` (under the fixture authority key
+//! on each `StreamCommit` (under the fixture authority key
 //! [`STATION_AUTHORITY_SEED`]). Ordering is the authority-commit
-//! model -- the current governance Station appends exactly one `RealmCommit`
+//! model -- the current governance Station appends exactly one `StreamCommit`
 //! per Event on the Realm's stream -- so a consumer that has to prove a device
 //! authorization was accepted cites its `CommittedEventRef`.
 //!
@@ -170,8 +170,8 @@ pub struct DeviceHistoryFixture {
     pub inception: arkret_models_identity::DidOperationSubmitRequestBody,
     pub registration_anchor: PrincipalRegistrationAnchor,
     pub events: Vec<Event>,
-    /// One accepted `RealmCommit` per Event in `events`, in the same order.
-    pub commits: Vec<RealmCommit>,
+    /// One accepted `StreamCommit` per Event in `events`, in the same order.
+    pub commits: Vec<StreamCommit>,
     pub founding_device_id: DeviceId,
     pub founding_device_signing_seed: [u8; 32],
     /// The founding device's verification method; every Event the fixture
@@ -308,7 +308,7 @@ impl DeviceHistoryFixture {
         let authorize = fixture.raw_event(
             EventKind::DeviceAuthorize,
             serde_json::to_value(payload).unwrap(),
-            &create.realm_id,
+            &create.require_realm_id().expect("Realm fixture"),
         );
         let authorize = sign_event(
             authorize,
@@ -336,7 +336,11 @@ impl DeviceHistoryFixture {
     }
 
     pub fn event(&self, kind: EventKind, payload: serde_json::Value) -> Event {
-        let event = self.raw_event(kind, payload, &self.events[0].realm_id);
+        let event = self.raw_event(
+            kind,
+            payload,
+            &self.events[0].require_realm_id().expect("PCR genesis"),
+        );
         sign_event(
             event,
             self.device_verification_method.clone(),
@@ -345,11 +349,11 @@ impl DeviceHistoryFixture {
     }
 
     /// Accept `events` in order: each one takes the next position on the
-    /// Realm's commit stream and gets a `RealmCommit` chained to the current
+    /// Realm's commit stream and gets a `StreamCommit` chained to the current
     /// head.
     pub fn append(&mut self, events: Vec<Event>) {
         let genesis_event_ref = self.events.first().unwrap_or(&events[0]).event_id.clone();
-        let authority_ref = RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis_event_ref);
+        let authority_ref = StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis_event_ref);
         for event in events {
             // A fixture can resume after real native commits. Its next cut
             // must cover that accepted predecessor instead of backdating it.
@@ -358,16 +362,16 @@ impl DeviceHistoryFixture {
                     .last()
                     .map_or(self.created_at, |commit| commit.committed_at),
             );
-            let stream_ref =
-                CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
-                    .expect("a fixture Event scope always names one commit stream");
+            let stream_ref = event
+                .stream_ref()
+                .expect("a fixture Event scope always names one commit stream");
             let stream_position = self.commits.len() as u64;
-            let mut commit = RealmCommit {
+            let mut commit = StreamCommit {
                 producer_signer_fact_digest: None,
-                commit_id: RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+                commit_id: StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
                     format!("{}:{stream_position}", event.event_id).as_bytes(),
                 )),
-                realm_id: event.realm_id.clone(),
+
                 stream_ref,
                 stream_position,
                 previous_commit_ref: self.commits.last().map(|commit| commit.commit_id.clone()),
@@ -376,7 +380,7 @@ impl DeviceHistoryFixture {
                 authority_ref: authority_ref.clone(),
                 committed_at,
                 signature: DetachedObjectSignature {
-                    context: DetachedSignatureContext::RealmCommit,
+                    context: DetachedSignatureContext::StreamCommit,
                     signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
                     verification_method: self.authority_method(),
                     signed_digest: hash("unsigned"),
@@ -387,7 +391,7 @@ impl DeviceHistoryFixture {
             let identity =
                 arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"])
                     .expect("fixture Commit identity");
-            commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+            commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
                 arkret_canonical::canonical_json_bytes(&identity)
                     .expect("canonical fixture Commit identity"),
             ));
@@ -397,7 +401,7 @@ impl DeviceHistoryFixture {
                 .expect("fixture Commit exact content ID");
             commit
                 .validate_shape()
-                .expect("a fixture RealmCommit is well shaped");
+                .expect("a fixture StreamCommit is well shaped");
             self.commits.push(commit);
             self.events.push(event);
         }
@@ -411,16 +415,16 @@ impl DeviceHistoryFixture {
 
     /// The governance Station's detached signature over `commit`, made with
     /// [`STATION_AUTHORITY_SEED`] under [`Self::authority_method`].
-    fn authority_signature(&self, commit: &RealmCommit) -> DetachedObjectSignature {
+    fn authority_signature(&self, commit: &StreamCommit) -> DetachedObjectSignature {
         let unsigned = arkret_canonical::canonical::unsigned_value(commit, &["signature"])
-            .expect("a fixture RealmCommit serializes as an object");
+            .expect("a fixture StreamCommit serializes as an object");
         arkret_signatures::detached_object::sign_detached_object(
             &unsigned,
-            DetachedSignatureContext::RealmCommit,
+            DetachedSignatureContext::StreamCommit,
             self.authority_method(),
             commit.committed_at,
             &SigningKey::from_bytes(&STATION_AUTHORITY_SEED),
         )
-        .expect("fixture RealmCommit authority signature")
+        .expect("fixture StreamCommit authority signature")
     }
 }

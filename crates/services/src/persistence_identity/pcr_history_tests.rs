@@ -32,10 +32,12 @@ async fn fixture() -> (TestDatabase, RootFixture) {
 }
 
 fn request(fixture: &RootFixture, after: Option<u64>) -> StreamScanRequestBody {
-    let realm = fixture.pcr.history.events[0].realm_id.clone();
+    let realm = fixture.pcr.history.events[0]
+        .require_realm_id()
+        .expect("fixture Realm")
+        .clone();
     StreamScanRequestBody {
-        realm_id: realm.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Realm { realm_id: realm },
+        stream_ref: arkret_wire::StreamRef::Realm { realm_id: realm },
         direction: StreamScanDirection::After(after),
         limit: 256,
     }
@@ -56,7 +58,10 @@ pub(super) async fn status(
             schema: arkret_wire::SchemaId::ACCOUNT_STATUS_RECORD_V1.to_owned(),
             account_authority_id: account.station_id.clone(),
             account_id: account.clone(),
-            principal_control_realm_id: fixture.pcr.history.events[0].realm_id.clone(),
+            principal_control_realm_id: fixture.pcr.history.events[0]
+                .require_realm_id()
+                .expect("fixture Realm")
+                .clone(),
             binding_version: 1,
             status_sequence: previous.map_or(1, |old| old.status_sequence + 1),
             previous_account_status_record_id: previous
@@ -135,7 +140,7 @@ async fn add_public_profile_history(pool: &PgPool, fixture: &RootFixture) -> ark
     );
     let mut create = None;
     let mut last = None;
-    let mut previous: Option<arkret_wire::RealmCommit> = None;
+    let mut previous: Option<arkret_wire::StreamCommit> = None;
     for index in 0..260 {
         let (kind, payload) = if index == 0 {
             (
@@ -253,7 +258,7 @@ async fn own_pcr_archive_pages_all_native_originals_without_mls_or_membership() 
     }
     let mut conn = pool.get().await.unwrap();
     let counts=diesel::sql_query("SELECT (SELECT count(*) FROM mls_group_current_states WHERE realm_id=$1)+(SELECT count(*) FROM member_state_current_states WHERE realm_id=$1) AS count")
-        .bind::<Text,_>(fixture.pcr.history.events[0].realm_id.as_str()).get_result::<Counts>(&mut *conn).await.unwrap();
+        .bind::<Text,_>(fixture.pcr.history.events[0].require_realm_id().expect("fixture Realm").as_str()).get_result::<Counts>(&mut *conn).await.unwrap();
     assert_eq!(counts.count, 0);
 }
 
@@ -347,9 +352,14 @@ async fn own_pcr_archive_refuses_missing_original_instead_of_returning_a_partial
     let current = reader(&fixture, Some(status(&pool, &fixture, None).await));
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
-        "UPDATE realm_commits SET event_pk=NULL WHERE realm_id=$1 AND stream_position=2",
+        "UPDATE stream_commits SET event_pk=NULL WHERE realm_id=$1 AND stream_position=2",
     )
-    .bind::<Text, _>(fixture.pcr.history.events[0].realm_id.as_str())
+    .bind::<Text, _>(
+        fixture.pcr.history.events[0]
+            .require_realm_id()
+            .expect("fixture Realm")
+            .as_str(),
+    )
     .execute(&mut *conn)
     .await
     .unwrap();
@@ -376,7 +386,12 @@ async fn own_pcr_archive_does_not_trust_actor_fields_without_the_accepted_creati
     let current = reader(&fixture, Some(status(&pool, &fixture, None).await));
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("UPDATE pcr_genesis_units SET exact_request_body=$2 WHERE realm_id=$1")
-        .bind::<Text, _>(fixture.pcr.history.events[0].realm_id.as_str())
+        .bind::<Text, _>(
+            fixture.pcr.history.events[0]
+                .require_realm_id()
+                .expect("fixture Realm")
+                .as_str(),
+        )
         .bind::<Binary, _>(b"[]".as_slice())
         .execute(&mut *conn)
         .await
@@ -401,9 +416,14 @@ async fn missing_pcr_inception_never_reopens_ordinary_author_read_fallback() {
     let current = reader(&fixture, Some(status(&pool, &fixture, None).await));
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
-        "UPDATE realm_commits SET event_pk=NULL WHERE realm_id=$1 AND stream_position=0",
+        "UPDATE stream_commits SET event_pk=NULL WHERE realm_id=$1 AND stream_position=0",
     )
-    .bind::<Text, _>(fixture.pcr.history.events[0].realm_id.as_str())
+    .bind::<Text, _>(
+        fixture.pcr.history.events[0]
+            .require_realm_id()
+            .expect("fixture Realm")
+            .as_str(),
+    )
     .execute(&mut *conn)
     .await
     .unwrap();

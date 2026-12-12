@@ -34,28 +34,28 @@ async fn account_detail_unavailable_realm_does_not_block_an_independent_window()
     for _ in 0..2 {
         realms.push(CommittedRealm::bootstrap(&state, store.as_ref(), &genesis.history).await);
     }
-    realms.sort_by_key(|realm| realm.head.event.realm_id.clone());
+    realms.sort_by_key(|realm| realm.head.event.require_realm_id().expect("Realm fixture"));
     let broken = &realms[0].head;
     let healthy = &realms[1].head;
     let body: AccountSubscribeParameters = serde_json::from_value(json!({
-        "filter": {"realm_ids": [broken.event.realm_id, healthy.event.realm_id]},
+        "filter": {"realm_ids": [broken.event.require_realm_id().unwrap(), healthy.event.require_realm_id().unwrap()]},
         "catchup": true,
     }))
     .unwrap();
     let mut conn = pool.get().await.unwrap();
     let original =
-        diesel::sql_query("SELECT commit_json AS value FROM realm_commits WHERE commit_id=$1")
+        diesel::sql_query("SELECT commit_json AS value FROM stream_commits WHERE commit_id=$1")
             .bind::<Text, _>(broken.commit.commit_id.as_str())
             .get_result::<JsonRow>(&mut conn)
             .await
             .unwrap()
             .value;
-    diesel::sql_query("UPDATE realm_commits SET commit_json=jsonb_set(commit_json,'{event_ref}','null'::jsonb) WHERE commit_id=$1")
+    diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{event_ref}','null'::jsonb) WHERE commit_id=$1")
         .bind::<Text, _>(broken.commit.commit_id.as_str())
         .execute(&mut conn).await.unwrap();
     let result =
         super::build_sync_snapshot(&state, Some(&session), &body, &SyncCursor::default()).await;
-    diesel::sql_query("UPDATE realm_commits SET commit_json=$2 WHERE commit_id=$1")
+    diesel::sql_query("UPDATE stream_commits SET commit_json=$2 WHERE commit_id=$1")
         .bind::<Text, _>(broken.commit.commit_id.as_str())
         .bind::<Jsonb, _>(original)
         .execute(&mut conn)
@@ -64,17 +64,25 @@ async fn account_detail_unavailable_realm_does_not_block_an_independent_window()
     let frame = result.expect("one unavailable Realm must not starve another");
     frame.validate().unwrap();
     let entries = &frame.realms.as_ref().unwrap().entries;
-    let unavailable = &entries[broken.event.realm_id.as_str()];
+    let unavailable = &entries[broken
+        .event
+        .require_realm_id()
+        .expect("Realm fixture")
+        .as_str()];
     assert_eq!(unavailable.unavailable.as_ref().unwrap().error_code,
         arkret_models_collaboration::sync_frames::demand_sync::RealmDetailErrorCode::TemporarilyUnavailable);
     assert!(unavailable.current.is_none());
     assert!(unavailable.baseline.is_none());
     assert!(unavailable.streams.is_none());
-    let current = entries[healthy.event.realm_id.as_str()]
-        .current
-        .as_ref()
-        .unwrap();
-    assert_eq!(current.realm_id, healthy.event.realm_id);
+    let current = entries[healthy
+        .event
+        .require_realm_id()
+        .expect("Realm fixture")
+        .as_str()]
+    .current
+    .as_ref()
+    .unwrap();
+    assert_eq!(current.realm_id, healthy.event.require_realm_id().unwrap());
     assert!(!current.entries.is_empty());
     let token = frame.cursor.unwrap();
     let filter = sync_filter_value(body.filter.as_ref());
@@ -91,12 +99,12 @@ async fn account_detail_unavailable_realm_does_not_block_an_independent_window()
     assert!(
         !after
             .detail_positions
-            .contains_key(broken.event.realm_id.as_str())
+            .contains_key(broken.event.require_realm_id().unwrap().as_str())
     );
     assert!(
         after
             .detail_positions
-            .contains_key(healthy.event.realm_id.as_str())
+            .contains_key(healthy.event.require_realm_id().unwrap().as_str())
     );
     let mut resumed = body;
     resumed.after = Some(token);
@@ -105,7 +113,7 @@ async fn account_detail_unavailable_realm_does_not_block_an_independent_window()
         .unwrap();
     restored.validate().unwrap();
     assert!(
-        restored.realms.unwrap().entries[broken.event.realm_id.as_str()]
+        restored.realms.unwrap().entries[broken.event.require_realm_id().unwrap().as_str()]
             .current
             .is_some()
     );
@@ -156,7 +164,7 @@ async fn inconsistent_continuation_head_returns_503_without_issuing_or_resetting
     };
     let realm = CommittedRealm::bootstrap(&state, store.as_ref(), &genesis.history).await;
     let mut body: AccountSubscribeParameters = serde_json::from_value(json!({
-        "filter": {"realm_ids": [realm.head.event.realm_id]}, "catchup": true,
+        "filter": {"realm_ids": [realm.head.event.require_realm_id().unwrap()]}, "catchup": true,
     }))
     .unwrap();
     let initial = build_sync_snapshot(&state, Some(&session), &body, &SyncCursor::default()).await;
@@ -177,13 +185,13 @@ async fn inconsistent_continuation_head_returns_503_without_issuing_or_resetting
     body.after = Some(token.clone());
     let mut conn = pool.get().await.unwrap();
     let original =
-        diesel::sql_query("SELECT to_jsonb(c) AS value FROM realm_commits c WHERE commit_id=$1")
+        diesel::sql_query("SELECT to_jsonb(c) AS value FROM stream_commits c WHERE commit_id=$1")
             .bind::<Text, _>(realm.head.commit.commit_id.as_str())
             .get_result::<JsonRow>(&mut conn)
             .await
             .unwrap()
             .value;
-    diesel::sql_query("UPDATE realm_commits SET commit_json=jsonb_set(commit_json,'{event_ref}','null'::jsonb) WHERE commit_id=$1")
+    diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{event_ref}','null'::jsonb) WHERE commit_id=$1")
         .bind::<Text, _>(realm.head.commit.commit_id.as_str())
         .execute(&mut conn)
         .await
@@ -228,7 +236,7 @@ async fn inconsistent_continuation_head_returns_503_without_issuing_or_resetting
     .await
     .unwrap();
     assert_eq!(retained.detail_positions, before_cursor.detail_positions);
-    diesel::sql_query("UPDATE realm_commits SET commit_json=$2 WHERE commit_id=$1")
+    diesel::sql_query("UPDATE stream_commits SET commit_json=$2 WHERE commit_id=$1")
         .bind::<Text, _>(realm.head.commit.commit_id.as_str())
         .bind::<Jsonb, _>(original["commit_json"].clone())
         .execute(&mut conn)
@@ -238,9 +246,10 @@ async fn inconsistent_continuation_head_returns_503_without_issuing_or_resetting
         state
             .authority_commits()
             .account_continuation_heads_covered(
-                &realm.head.event.realm_id,
+                &realm.head.event.require_realm_id().unwrap(),
                 account,
-                &retained.detail_positions[realm.head.event.realm_id.as_str()].stream_heads,
+                &retained.detail_positions[realm.head.event.require_realm_id().unwrap().as_str()]
+                    .stream_heads,
             )
             .await
             .unwrap()
@@ -276,7 +285,7 @@ async fn accepted_leave_preserves_the_ordinary_unavailable_continuation() {
         .member_state(&state, store.as_ref(), &peer.history, account, "join")
         .await;
     let mut body: AccountSubscribeParameters = serde_json::from_value(json!({
-        "filter": {"realm_ids": [realm.head.event.realm_id]}, "catchup": true,
+        "filter": {"realm_ids": [realm.head.event.require_realm_id().unwrap()]}, "catchup": true,
     }))
     .unwrap();
     let initial = build_sync_snapshot(&state, Some(&session), &body, &SyncCursor::default()).await;
@@ -309,8 +318,12 @@ async fn accepted_leave_preserves_the_ordinary_unavailable_continuation() {
             .unwrap();
         frame.validate().unwrap();
         let value = serde_json::to_value(&frame).unwrap();
-        let code =
-            &value["realms"][realm.head.event.realm_id.as_str()]["unavailable"]["error_code"];
+        let code = &value["realms"][realm
+            .head
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
+            .as_str()]["unavailable"]["error_code"];
         if !code.is_null() {
             assert_eq!(*code, serde_json::to_value(
                 arkret_models_collaboration::sync_frames::demand_sync::RealmDetailErrorCode::NotFound
@@ -625,13 +638,12 @@ fn signal_envelope(
 ) -> arkret_wire::SignalEnvelope {
     let realm = arkret_identifiers::RealmId::new(realm_id.to_owned()).unwrap();
     let mut envelope = arkret_wire::SignalEnvelope {
-        realm_id: realm.clone(),
         scope_ref: arkret_wire::ScopeRef::Realm { realm_id: realm },
         sender_actor_id: roster_actor(sender_actor),
         sender_device_id: Some(
             arkret_identifiers::DeviceId::new(sender_device.to_owned()).unwrap(),
         ),
-        authority_commit_id: arkret_wire::RealmCommitId::from_digest([0xa; 32]),
+        authority_commit_id: arkret_wire::StreamCommitId::from_digest([0xa; 32]),
         signal_class: arkret_wire::SignalClass::Session,
         sent_at,
         expires_at: sent_at + chrono::Duration::seconds(ttl_seconds),
@@ -668,7 +680,7 @@ fn signal_record(
     position: u64,
 ) -> coland_storage::SignalRelayRecord {
     coland_storage::SignalRelayRecord {
-        realm_id: envelope.realm_id.as_str().to_owned(),
+        realm_id: envelope.scope_ref.require_realm_id().unwrap().to_string(),
         scope_ref: envelope.scope_ref.clone(),
         sender_actor_id: envelope.sender_actor_id.to_string(),
         sender_device_id: envelope.sender_device_id.as_ref().map(ToString::to_string),
@@ -1113,7 +1125,7 @@ impl CommittedRealm {
         store: &dyn coland_storage::PersistenceStore,
         authority: &coland_storage::CurrentRealmAuthority,
         event: arkret_wire::Event,
-        previous: Option<&arkret_wire::RealmCommit>,
+        previous: Option<&arkret_wire::StreamCommit>,
     ) -> coland_storage::AuthorityCommitTransaction {
         let at = event.created_at;
         let fact: Option<
@@ -1188,7 +1200,7 @@ impl CommittedRealm {
             }}),
             at,
         );
-        let realm_id = genesis.realm_id.clone();
+        let realm_id = genesis.require_realm_id().unwrap().clone();
         let scope = arkret_wire::ScopeRef::Realm {
             realm_id: realm_id.clone(),
         };
@@ -1231,7 +1243,7 @@ impl CommittedRealm {
             realm_id,
             generation: 0,
             service_id: founder.account.station_id.clone(),
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 events[0].event_id.clone(),
             ),
             last_handoff_ref: None,
@@ -1282,7 +1294,7 @@ impl CommittedRealm {
         let event = realm_fixture_event(
             arkret_wire::EventKind::MemberState,
             arkret_wire::ScopeRef::Realm {
-                realm_id: self.head.event.realm_id.clone(),
+                realm_id: self.head.event.require_realm_id().expect("Realm fixture"),
             },
             author,
             json!({"member_id":arkret_wire::ActorId::account(member.clone()),"membership":membership}),
@@ -1299,7 +1311,7 @@ impl CommittedRealm {
         let record = coland_storage::CanonicalEventRecord {
             event_id: event.event_id.to_string(),
             actor_id: event.actor_id.to_string(),
-            realm_id: Some(event.realm_id.to_string()),
+            realm_id: Some(event.require_realm_id().expect("Realm fixture").to_string()),
             kind: event.kind.as_str().to_owned(),
             schema_id: arkret_wire::SchemaId::EVENT_V1.to_owned(),
             digest_suite: arkret_canonical::DigestSuite::Sha256,

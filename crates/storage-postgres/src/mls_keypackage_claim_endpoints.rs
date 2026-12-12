@@ -311,7 +311,10 @@ pub(crate) async fn device(
         ));
     }
     Ok(ClaimEndpoint {
-        realm: full.event.realm_id.clone(),
+        realm: full
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         endpoint: Endpoint::Device {
             account: account.clone(),
             device: id.clone(),
@@ -339,7 +342,10 @@ async fn realm_device(
     if authority.authorization_ref.event_id != *event
         || authority.governance_service_id != *station
         || !authority.scopes.contains_scope(scope)
-        || &authority.realm_id != scope.realm_id()
+        || &authority.realm_id
+            != scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
     {
         return Err(denied(
             "Realm claim Device scope, governor or original changed",
@@ -375,7 +381,10 @@ async fn group_scope(
     let current: arkret_wire::MlsGroupValue = serde_json::from_value(row.value).map_err(denied)?;
     let scope = current.effective_scope;
     if &scope != expected_scope
-        || scope.realm_id() != realm
+        || scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
         || !matches!(scope, arkret_wire::ScopeRef::Realm { .. })
         || scope.canonical_mls_group_id().map_err(denied)? != *group
     {
@@ -403,7 +412,10 @@ pub(crate) async fn agent(
         ));
     }
     Ok(ClaimEndpoint {
-        realm: full.event.realm_id.clone(),
+        realm: full
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         endpoint: Endpoint::Agent {
             agent: id.clone(),
             method: method.clone(),
@@ -562,9 +574,12 @@ pub(crate) async fn prepare(
                 } => {
                     let scope = group_scope(
                         conn,
-                        &command.intended_realm_id,
+                        command
+                            .intended_scope
+                            .require_realm_id()
+                            .map_err(coland_storage::PersistenceError::wire_validation)?,
                         &command.mls_group_id,
-                        &command.effective_scope,
+                        &command.intended_scope,
                     )
                     .await?;
                     result.push(
@@ -604,9 +619,12 @@ pub(crate) async fn prepare(
             let request = &outcome.claim_receipt.request;
             let scope = group_scope(
                 conn,
-                &request.intended_realm_id,
+                request
+                    .intended_scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 &request.mls_group_id,
-                &request.effective_scope,
+                &request.intended_scope,
             )
             .await?;
             result.push(
@@ -634,7 +652,7 @@ pub(crate) async fn prepare(
                 .requester_actor_id
                 .as_ref()
                 .and_then(ActorId::as_realm_actor_id)
-                .is_none_or(|actor| actor.realm_id != request.intended_realm_id)
+                .is_none_or(|actor| Some(&actor.realm_id) != request.intended_scope.realm_id())
                 || command.is_none()
             {
                 return Err(denied(
@@ -643,7 +661,11 @@ pub(crate) async fn prepare(
             }
             let window = remote_device_window(claim, remote_devices)?;
             result.push(ClaimEndpoint {
-                realm: request.intended_realm_id.clone(),
+                realm: request
+                    .intended_scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .clone(),
                 endpoint: Endpoint::RemoteDevice,
                 window,
             });

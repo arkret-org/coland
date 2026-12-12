@@ -123,7 +123,11 @@ pub(super) async fn submit_provision_event(
         state.service_core_id().clone(),
     ));
     if event.actor_id != session_actor
-        || event.realm_id.as_str() != controller_realm_id
+        || event
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            .as_str()
+            != controller_realm_id
         || payload.agent_id != *agent_id
         || payload.controller_principal_id != session_core_id
         || payload.principal_control_realm_id != *principal_control_realm_id

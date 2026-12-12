@@ -62,7 +62,6 @@ pub(crate) async fn refresh(
             )
             .map_err(|error| error.to_string())?;
             let request = MlsMemberGroupStateMaterialReadRequestBody {
-                realm_id: realm.clone(),
                 effective_scope: ScopeRef::Realm {
                     realm_id: realm.clone(),
                 },
@@ -169,7 +168,7 @@ async fn public_genesis_material(
 async fn cache_public_genesis_material(
     state: &AppState,
     realm: &RealmId,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     genesis: &arkret_wire::Event,
     material: [(&arkret_wire::BlobRef, Vec<u8>); 2],
 ) -> Result<(), String> {
@@ -261,9 +260,9 @@ fn replay(
         return Err("Direct current scope or participant identity differs".into());
     }
     for (commit, event) in &input.history {
-        if commit.realm_id != input.realm_id
+        if *commit.require_realm_id().map_err(|e| e.to_string())? != input.realm_id
             || commit.stream_ref != input.head.stream_ref
-            || event.realm_id != input.realm_id
+            || event.require_realm_id().map_err(|e| e.to_string())? != input.realm_id
             || event.event_id != commit.event_ref
             || commit.governance_generation > input.generation
             || event.scope_ref != scope
@@ -447,8 +446,8 @@ mod tests {
     use arkret_mls::{ArkretMlsGroup, ArkretMlsIdentity, MlsPublicGroupTracker};
     use arkret_models_crypto::{MlsGovernanceBindingPayload, MlsKeyPackageState};
     use arkret_wire::{
-        AccountId, CommitStreamHead, CommitStreamRef, CurrentRevision, DeviceId, DidCoreId, Event,
-        EventId, RealmCommit, RealmCommitId,
+        AccountId, CommitStreamHead, CurrentRevision, DeviceId, DidCoreId, Event, EventId,
+        StreamCommit, StreamCommitId, StreamRef,
     };
 
     use super::*;
@@ -468,24 +467,24 @@ mod tests {
     fn id(seed: u8) -> EventId {
         EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [seed; 32])
     }
-    fn commit(event: &Event, position: u64) -> RealmCommit {
+    fn commit(event: &Event, position: u64) -> StreamCommit {
         let at = event.created_at;
-        RealmCommit {
+        StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: RealmCommitId::from_digest([position as u8 + 1; 32]),
-            realm_id: event.realm_id.clone(),
-            stream_ref: CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            commit_id: StreamCommitId::from_digest([position as u8 + 1; 32]),
+
+            stream_ref: StreamRef::Realm {
+                realm_id: event.require_realm_id().expect("Realm fixture"),
             },
             stream_position: position,
             previous_commit_ref: (position > 0)
-                .then(|| RealmCommitId::from_digest([position as u8; 32])),
+                .then(|| StreamCommitId::from_digest([position as u8; 32])),
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(id(99)),
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(id(99)),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new("did:web:governor.example#authority")
                     .unwrap(),
@@ -522,6 +521,7 @@ mod tests {
             MlsPublicGroupTracker::from_external(&group_info, &tree, group.group_id().as_str(), 0)
                 .unwrap();
         let payload = MlsGenesisPayload {
+            encryption_backup_strategy: None,
             cipher_suite: arkret_wire::NonEmptyString::new(
                 tracker.ciphersuite_canonical_id().unwrap(),
             )
@@ -541,7 +541,7 @@ mod tests {
                     leaf_signature_key_base64url: tracker.leaves().unwrap()[0]
                         .signature_key
                         .clone(),
-                    endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                    endpoint: arkret_wire::EndpointId::Device {
                         device_id: DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001")
                             .unwrap(),
                     },
@@ -777,7 +777,7 @@ mod tests {
                         }
                         5 => value["epoch"] = serde_json::json!(2),
                         6 => {
-                            *source_stream_ref = CommitStreamRef::Realm {
+                            *source_stream_ref = StreamRef::Realm {
                                 realm_id: RealmId::from_event_id(&id(96)),
                             }
                         }
@@ -815,7 +815,7 @@ mod tests {
         tail.history.clear();
         tail.base = Some(base);
         tail.head.stream_position = 1_000_000;
-        tail.head.commit_id = RealmCommitId::from_digest([55; 32]);
+        tail.head.commit_id = StreamCommitId::from_digest([55; 32]);
         tail.replay_head = tail.head.clone();
         assert!(replay(&tail, &[], &[]).unwrap().1);
     }
@@ -834,8 +834,8 @@ mod tests {
         // actual RFC MLS transition. Producer admission is tested elsewhere.
         for (commit, _) in &mut input.history {
             commit.stream_position += 1;
-            commit.commit_id = RealmCommitId::from_digest([commit.stream_position as u8 + 1; 32]);
-            commit.previous_commit_ref = Some(RealmCommitId::from_digest(
+            commit.commit_id = StreamCommitId::from_digest([commit.stream_position as u8 + 1; 32]);
+            commit.previous_commit_ref = Some(StreamCommitId::from_digest(
                 [commit.stream_position as u8; 32],
             ));
         }
@@ -879,7 +879,7 @@ mod tests {
             }
             let row=diesel::sql_query("INSERT INTO canonical_events(id,digest_suite,digest,actor_id,realm_id,scope_ref,kind,canonical_bytes,envelope,state,committed_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'committed',now()) RETURNING pk")
                 .bind::<Binary,_>(&bytes).bind::<SmallInt,_>(bytes[0] as i16).bind::<Binary,_>(&bytes[1..]).bind::<Text,_>(event.actor_id.to_string()).bind::<Text,_>(input.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&event.scope_ref).unwrap()).bind::<Text,_>(event.kind.as_str()).bind::<Binary,_>(arkret_canonical::canonical_json_bytes(event).unwrap()).bind::<Jsonb,_>(serde_json::to_value(event).unwrap()).get_result::<Pk>(&mut conn).await.unwrap();
-            diesel::sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,$5,$6,$7,0,$8,now())")
+            diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,$5,$6,$7,0,$8,now())")
                 .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(input.realm_id.as_str()).bind::<Text,_>(&stream_key).bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).unwrap()).bind::<BigInt,_>(commit.stream_position as i64).bind::<diesel::sql_types::Nullable<Text>,_>(commit.previous_commit_ref.as_ref().map(|id|id.as_str())).bind::<BigInt,_>(row.pk).bind::<Jsonb,_>(serde_json::to_value(commit).unwrap()).execute(&mut conn).await.unwrap();
         }
         diesel::sql_query("INSERT INTO realm_authorities(realm_id,generation,service_id,authority_ref) VALUES($1,0,$2,'{}')").bind::<Text,_>(input.realm_id.as_str()).bind::<Text,_>(input.service_id.as_str()).execute(&mut conn).await.unwrap();
@@ -1010,11 +1010,11 @@ mod tests {
             let mut bytes = [0u8; 32];
             bytes[..8].copy_from_slice(&(offset + 1000).to_le_bytes());
             let mut node = fixture.history.last().unwrap().0.clone();
-            node.commit_id = RealmCommitId::from_digest(bytes);
+            node.commit_id = StreamCommitId::from_digest(bytes);
             node.previous_commit_ref = Some(last.commit_id.clone());
             node.stream_position = input.head.stream_position + offset;
             node.event_ref = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, bytes);
-            diesel::sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,$5,$6,NULL,0,$7,now())")
+            diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,$5,$6,NULL,0,$7,now())")
                 .bind::<Text,_>(node.commit_id.as_str()).bind::<Text,_>(fixture.realm_id.as_str()).bind::<Text,_>(&stream_key).bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(&node.stream_ref).unwrap()).bind::<BigInt,_>(node.stream_position as i64).bind::<Text,_>(last.commit_id.as_str()).bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(&node).unwrap()).execute(&mut conn).await.unwrap();
             last = CommitStreamHead {
                 stream_ref: node.stream_ref,
@@ -1052,7 +1052,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        diesel::sql_query("DELETE FROM realm_commits WHERE stream_position>$1")
+        diesel::sql_query("DELETE FROM stream_commits WHERE stream_position>$1")
             .bind::<BigInt, _>(input.head.stream_position as i64)
             .execute(&mut conn)
             .await
@@ -1078,7 +1078,7 @@ mod tests {
             .await
             .unwrap();
         diesel::sql_query("UPDATE replica_authorization_cuts SET head_commit_id=$1")
-            .bind::<Text, _>(RealmCommitId::from_digest([99; 32]).as_str())
+            .bind::<Text, _>(StreamCommitId::from_digest([99; 32]).as_str())
             .execute(&mut conn)
             .await
             .unwrap();
@@ -1116,7 +1116,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        diesel::sql_query("UPDATE member_state_current_states SET current_commit_id=$1,current_stream_position=0 WHERE member_id=$2").bind::<Text,_>(RealmCommitId::from_digest([1;32]).as_str()).bind::<Text,_>(fixture.caller.to_string()).execute(&mut conn).await.unwrap();
+        diesel::sql_query("UPDATE member_state_current_states SET current_commit_id=$1,current_stream_position=0 WHERE member_id=$2").bind::<Text,_>(StreamCommitId::from_digest([1;32]).as_str()).bind::<Text,_>(fixture.caller.to_string()).execute(&mut conn).await.unwrap();
         diesel::sql_query("UPDATE realm_authorities SET service_id=$1")
             .bind::<Text, _>(fixture.caller.as_account_id().unwrap().station_id.as_str())
             .execute(&mut conn)
@@ -1158,7 +1158,7 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        diesel::sql_query("UPDATE realm_commits SET event_pk=NULL WHERE stream_position=1")
+        diesel::sql_query("UPDATE stream_commits SET event_pk=NULL WHERE stream_position=1")
             .execute(&mut conn)
             .await
             .unwrap();
@@ -1169,7 +1169,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        diesel::sql_query("UPDATE realm_commits c SET event_pk=e.pk FROM canonical_events e WHERE e.envelope->>'event_id'=c.commit_json->>'event_ref' AND c.event_pk IS NULL").execute(&mut conn).await.unwrap();
+        diesel::sql_query("UPDATE stream_commits c SET event_pk=e.pk FROM canonical_events e WHERE e.envelope->>'event_id'=c.commit_json->>'event_ref' AND c.event_pk IS NULL").execute(&mut conn).await.unwrap();
         diesel::sql_query("DELETE FROM replica_authorization_cuts")
             .execute(&mut conn)
             .await

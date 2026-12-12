@@ -57,6 +57,12 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         // Strong-typed parse. We never hand-roll the wire struct.
         let payload = match operation.typed_payload::<arkret_wire::event_spec::RealmOrganization>()
         {
@@ -71,7 +77,7 @@ impl ProjectionState {
         // The statement's `realm_id` MUST equal the enclosing event's
         // `realm_id`. The SDK verifier also checks this, but we resolve the
         // expected RealmId up front so a malformed envelope realm fails closed.
-        let expected_realm_id = operation.realm_id.clone();
+        let expected_realm_id = operation_realm.clone();
 
         // SOL-ORG-03 organization side: run the SDK fail-closed verifier with
         // the offline resolver. Delegated issuer roles
@@ -149,7 +155,7 @@ impl ProjectionState {
             expires_at: payload.expires_at,
             supersedes_statement_id: payload.supersedes_statement_id.clone(),
             revokes_statement_id: payload.revokes_statement_id.clone(),
-            realm_commit_ref: payload.realm_commit_ref.as_ref().map(ToString::to_string),
+            stream_commit_ref: payload.stream_commit_ref.as_ref().map(ToString::to_string),
             proof_digest: proof_digest(&payload.authorization.proof),
             delegation_ref: payload.authorization.delegation_ref.clone(),
             issuer_role: issuer_role_str(&payload).to_owned(),

@@ -220,7 +220,11 @@ pub(crate) async fn submit_recovery_policy(
         .map_err(|error| ServiceError::protocol(error.code, error.message))?;
     let origin = state
         .persistence()
-        .principal_resolution_for_realm(&event.realm_id)
+        .principal_resolution_for_realm(
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        )
         .await?
         .ok_or_else(|| {
             ServiceError::protocol(
@@ -314,7 +318,7 @@ pub(crate) async fn submit_recovery_policy(
         .ok_or_else(|| {
             ServiceError::protocol(
                 ErrorCode::RevisionUnavailable,
-                "accepted recovery policy RealmCommit is unavailable",
+                "accepted recovery policy StreamCommit is unavailable",
             )
         })?;
     Ok(AuthoritySubmitResponseBody::Accepted {

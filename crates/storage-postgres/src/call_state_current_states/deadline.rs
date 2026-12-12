@@ -20,7 +20,7 @@ const DEADLINES: &str = "
         AND g.state_family='realm_genesis'
         AND (g.value->>'purpose'='collaboration'
             OR (g.value->>'purpose'='direct_conversation' AND a.generation=0))
-    JOIN realm_commits gc ON gc.realm_id=s.realm_id AND gc.commit_id=g.current_commit_id
+    JOIN stream_commits gc ON gc.realm_id=s.realm_id AND gc.commit_id=g.current_commit_id
         AND gc.stream_position=g.current_stream_position AND gc.stream_ref=s.source_stream_ref
     JOIN canonical_events ce ON ce.id=CASE
         WHEN s.create_event_id ~ '^ak:event:[A-Za-z0-9_-]{44}$'
@@ -28,16 +28,16 @@ const DEADLINES: &str = "
         AND ce.realm_id=s.realm_id AND ce.kind='ak.call.create' AND ce.state='committed'
         AND ce.scope_ref=s.source_stream_ref AND ce.envelope->>'event_id'=s.create_event_id
         AND s.call_id='ak:call:' || split_part(s.create_event_id, ':', 3)
-    JOIN realm_commits cc ON cc.event_pk=ce.pk AND cc.realm_id=s.realm_id
+    JOIN stream_commits cc ON cc.event_pk=ce.pk AND cc.realm_id=s.realm_id
         AND cc.stream_ref=s.source_stream_ref AND cc.stream_position<=s.current_stream_position
         AND (g.value->>'purpose'<>'direct_conversation' OR cc.governance_generation=0)
-    JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id
+    JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id
         AND c.stream_ref=s.source_stream_ref AND c.stream_position=s.current_stream_position
     JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
     LEFT JOIN call_component_current_states r ON r.realm_id=s.realm_id AND r.call_id=s.call_id
         AND r.source_stream_ref=s.source_stream_ref
         AND r.selector=jsonb_build_object('kind','call_roster','call_id',s.call_id)
-    LEFT JOIN realm_commits rc ON rc.commit_id=r.current_commit_id AND rc.realm_id=r.realm_id
+    LEFT JOIN stream_commits rc ON rc.commit_id=r.current_commit_id AND rc.realm_id=r.realm_id
         AND rc.stream_ref=r.source_stream_ref AND rc.stream_position=r.current_stream_position
     LEFT JOIN canonical_events re ON re.pk=rc.event_pk AND re.state='committed'
     WHERE a.service_id=$1
@@ -54,7 +54,7 @@ const DEADLINES: &str = "
         AND (lifecycle.state_family='realm_tombstone'
             OR lifecycle.state_family='realm_archive' AND lifecycle.value->>'archived'='true'
             OR lifecycle.state_family='realm_freeze' AND lifecycle.value->>'frozen'='true'))
-      AND NOT EXISTS(SELECT 1 FROM realm_commits change_commit
+      AND NOT EXISTS(SELECT 1 FROM stream_commits change_commit
         JOIN canonical_events change_event ON change_event.pk=change_commit.event_pk
         WHERE change_commit.realm_id=a.realm_id AND change_commit.governance_generation=a.generation
           AND change_event.kind='ak.realm.governance_station.change')
@@ -126,20 +126,26 @@ pub(crate) async fn due_call_deadlines(
 pub(super) async fn commit(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     source: &CallDeadlineProducer,
 ) -> PersistenceResult<()> {
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let basis = &source.basis;
     let expected_stream =
-        CommitStreamRef::from_scope(&event.scope_ref, None).map_err(PersistenceError::database)?;
+        StreamRef::from_scope(&event.scope_ref, None).map_err(PersistenceError::database)?;
     if event.kind != EventKind::CallState
-        || event.realm_id != basis.realm_id
+        || event_realm_id != basis.realm_id
         || event.scope_ref
             != (ScopeRef::Realm {
                 realm_id: basis.realm_id.clone(),
             })
-        || commit.realm_id != basis.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != basis.realm_id
         || commit.stream_ref != expected_stream
         || commit.event_ref != event.event_id
         || commit.signature.verification_method != source.method
@@ -160,7 +166,7 @@ pub(super) async fn commit(
     arkret_signatures::detached_object::verify_detached_object_signature(
         &commit.signature,
         &unsigned,
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
             bytes: source.public_key.to_vec(),
         },

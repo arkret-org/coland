@@ -42,7 +42,9 @@ pub(crate) async fn admit(
         || event.authorization_ref.is_some()
         || event.scope_ref
             != (ScopeRef::RealmControl {
-                realm_id: event.realm_id.clone(),
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
     {
         return Err(invalid(
@@ -86,9 +88,14 @@ pub(crate) async fn admit(
             commit: original.commit,
         });
     }
-    let cut =
-        crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, &event.realm_id, actor)
-            .await?;
+    let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        actor,
+    )
+    .await?;
     cut.require_open_lifecycle(event)?;
     let creation = crate::realm_actor_control::creation_source(conn, actor).await?;
     if event.applet_id.as_ref() != Some(&creation.applet_id) {

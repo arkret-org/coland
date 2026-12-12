@@ -82,8 +82,11 @@ pub(crate) async fn dispatch_committed_event_notifications(
             return;
         }
     };
+    let Some(realm_id) = event.realm_id() else {
+        return;
+    };
     let source = CommittedSource {
-        realm_id: &event.realm_id,
+        realm_id: &realm_id,
         event_id: &event.event_id,
         sender: &event.actor_id,
         kind: &event.kind,
@@ -376,7 +379,7 @@ async fn mention_passes_agent_gate(
             },
         )
         .await;
-    let public = matches!(mode, Ok(Some(arkret_wire::CurrentState::Value { source_stream_ref: arkret_wire::CommitStreamRef::Realm { realm_id }, value, .. })) if realm_id == *source.realm_id && serde_json::from_value::<arkret_models_collaboration::agent_interaction::AgentInteractionCurrentValue>(value.clone()).is_ok_and(|v| v.controller_account_id == controller && v.interaction_mode == arkret_models_collaboration::agent_interaction::AgentInteractionMode::Public));
+    let public = matches!(mode, Ok(Some(arkret_wire::CurrentState::Value { source_stream_ref: arkret_wire::StreamRef::Realm { realm_id }, value, .. })) if realm_id == *source.realm_id && serde_json::from_value::<arkret_models_collaboration::agent_interaction::AgentInteractionCurrentValue>(value.clone()).is_ok_and(|v| v.controller_account_id == controller && v.interaction_mode == arkret_models_collaboration::agent_interaction::AgentInteractionMode::Public));
     if !public {
         return false;
     }
@@ -414,7 +417,7 @@ async fn put_notification(
                     .recipient
                     .as_account_id()
                     .ok_or("notification recipient must be an account")?,
-                source.realm_id,
+                &arkret_wire::ScopeRef::realm(source.realm_id.clone()),
                 source.event_id,
                 ordinary_kind,
             )
@@ -425,7 +428,7 @@ async fn put_notification(
             actor_id: planned.recipient,
             source: NotificationSource::Event(NotificationEventSource {
                 source_event_id: source.event_id.clone(),
-                realm_id: Some(source.realm_id.clone()),
+                scope_ref: arkret_wire::ScopeRef::realm(source.realm_id.clone()),
                 source_ref: Some(NotificationSourceRef::new(planned.source_ref).map_err(
                     |error| format!("notification source reference is invalid: {error}"),
                 )?),

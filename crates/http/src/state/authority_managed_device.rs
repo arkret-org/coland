@@ -60,7 +60,13 @@ async fn submit_inner(
     let event = &submission.event;
     unit::validate_replay_event_identity(event)?;
     event
-        .verify_producer_proof_self_consistency(event.realm_id.digest_suite_code().digest_suite())
+        .verify_producer_proof_self_consistency(
+            event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+                .digest_suite_code()
+                .digest_suite(),
+        )
         .map_err(|e| ServiceError::Conflict(format!("signature_invalid: {e}")))?;
     let proof = event
         .producer_proof
@@ -129,9 +135,14 @@ async fn submit_inner(
             "native Event kind has no accepting domain unit".into(),
         ));
     }
-    if super::authority_port::remote_governance(state, &event.realm_id)
-        .await?
-        .is_some()
+    if super::authority_port::remote_governance(
+        state,
+        &event
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+    )
+    .await?
+    .is_some()
     {
         return Err(ServiceError::Conflict(
             "stale_authority: submit Realm Device originals to the current governor".into(),

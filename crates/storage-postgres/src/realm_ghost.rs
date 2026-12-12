@@ -8,9 +8,9 @@ use arkret_models_integration::{
     RealmGhostMaterialSignatureInput, ghost_event_subject,
 };
 use arkret_wire::{
-    AccountId, ActorId, CapabilityActionId, CommitStreamHead, CommitStreamRef, CommittedEventRef,
-    CurrentRevision, CurrentState, DidCoreId, Event, EventKind, Hash, RealmCommit, RealmGhostId,
-    ScopeRef, WireResourceSelector,
+    AccountId, ActorId, CapabilityActionId, CommitStreamHead, CommittedEventRef, CurrentRevision,
+    CurrentState, DidCoreId, Event, EventKind, Hash, RealmGhostId, ScopeRef, StreamCommit,
+    StreamRef, WireResourceSelector,
 };
 use chrono::{DateTime, Utc};
 use coland_storage::{PersistenceError, PersistenceResult};
@@ -37,7 +37,9 @@ pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<RealmGhostCrea
         || event.authorization_ref.as_deref() != Some(payload.authorization_ref.as_str())
         || event.scope_ref
             != (ScopeRef::RealmControl {
-                realm_id: event.realm_id.clone(),
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
     {
         return Err(PersistenceError::Conflict(
@@ -50,13 +52,16 @@ pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<RealmGhostCrea
 pub(crate) async fn commit_creation(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     payload: RealmGhostCreatePayload,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if commit.event_ref != event.event_id
         || commit.stream_ref
-            != (CommitStreamRef::RealmControl {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::RealmControl {
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(PersistenceError::SchemaViolation(
@@ -64,7 +69,7 @@ pub(crate) async fn commit_creation(
         ));
     }
     let value = RealmGhostStatusValue {
-        realm_ghost_id: RealmGhostId::from_creation(event.realm_id.clone(), &event.event_id),
+        realm_ghost_id: RealmGhostId::from_creation(event_realm_id.clone(), &event.event_id),
         status: RealmGhostStatus::Active,
         external_ref: payload.external_ref,
         display_name: payload.display_name,
@@ -190,10 +195,10 @@ pub(crate) async fn read(
         tracing::debug!(phase = "expired", "Ghost audit refused");
         return Err(hidden());
     }
-    let stream = CommitStreamRef::RealmControl {
+    let stream = StreamRef::RealmControl {
         realm_id: realm.clone(),
     };
-    let head = sql_query("SELECT commit_json AS value FROM realm_commits WHERE realm_id=$1 AND stream_ref=$2 ORDER BY stream_position DESC LIMIT 1")
+    let head = sql_query("SELECT commit_json AS value FROM stream_commits WHERE realm_id=$1 AND stream_ref=$2 ORDER BY stream_position DESC LIMIT 1")
         .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(stream))
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let (purpose, material) = match request {
@@ -202,13 +207,13 @@ pub(crate) async fn read(
             ..
         } => {
             let row = sql_query("SELECT jsonb_build_object('current',g.value,'commit',c.commit_json) AS value
-                FROM realm_ghost_current_states g LEFT JOIN realm_commits c ON c.realm_id=g.realm_id AND c.commit_id=g.current_commit_id
+                FROM realm_ghost_current_states g LEFT JOIN stream_commits c ON c.realm_id=g.realm_id AND c.commit_id=g.current_commit_id
                 WHERE g.realm_id=$1 AND g.ghost_id=$2")
                 .bind::<Text,_>(realm.as_str()).bind::<Text,_>(ghost.ghost_id.as_str())
                 .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
             let Some(row) = row else {
                 let event_id = ghost.ghost_id.event_id();
-                let exists = sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk
+                let exists = sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk
                     WHERE e.kind='ak.realm.ghost.create' AND e.state='committed' AND c.realm_id=$1
                     AND c.stream_ref=$2 AND e.envelope->>'event_id'=$3) AS present")
                     .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(stream))
@@ -220,7 +225,7 @@ pub(crate) async fn read(
                     hidden()
                 });
             };
-            let commit: RealmCommit =
+            let commit: StreamCommit =
                 serde_json::from_value(row.value["commit"].clone()).map_err(unavailable)?;
             let source = CommittedEventRef {
                 event_id: commit.event_ref,
@@ -258,7 +263,7 @@ pub(crate) async fn read(
         }
         RealmGhostMaterialRequestBody::Event { target, .. } => {
             let position = i64::try_from(target.stream_position).map_err(|_| hidden())?;
-            let row = sql_query("SELECT e.envelope AS value FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
+            let row = sql_query("SELECT e.envelope AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
                 WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position=$3 AND c.commit_id=$4
                 AND e.state='committed' AND e.envelope->>'event_id'=$5")
                 .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(stream))
@@ -289,7 +294,7 @@ pub(crate) async fn read(
             )
         }
     };
-    let head: RealmCommit = serde_json::from_value(
+    let head: StreamCommit = serde_json::from_value(
         head.ok_or_else(|| unavailable("Ghost control head is missing"))?
             .value,
     )

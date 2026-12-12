@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::ContentEndpoint;
-use arkret_wire::{CommittedEventRef, EventId, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{CommittedEventRef, EndpointId, EventId};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text};
@@ -27,7 +27,10 @@ pub(super) async fn verify(
     prior_cut: &CommittedEventRef,
     parent_cut: &CommittedEventRef,
 ) -> PersistenceResult<()> {
-    let realm = prior_cut.stream_ref.realm_id();
+    let realm = prior_cut
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if prior_cut.stream_ref != parent_cut.stream_ref
         || prior_cut.stream_position >= parent_cut.stream_position
         || predecessor.authorization_event_ref != prior_cut.event_id
@@ -39,10 +42,10 @@ pub(super) async fn verify(
         .as_account_id()
         .ok_or_else(|| invalid("missing subject"))?;
     let kind = match &predecessor.endpoint {
-        MlsWelcomeRecipientEndpoint::Device { .. } => "ak.device.authorize",
-        MlsWelcomeRecipientEndpoint::AgentRuntime { .. } => "ak.agent.key.authorize",
+        EndpointId::Device { .. } => "ak.device.authorize",
+        EndpointId::AgentRuntime { .. } => "ak.agent.key.authorize",
     };
-    let rows = sql_query("SELECT e.envelope->'event_id' AS payload FROM realm_commits c
+    let rows = sql_query("SELECT e.envelope->'event_id' AS payload FROM stream_commits c
         JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND e.kind=$2
         AND e.state='committed' AND e.envelope->'actor_id'=$3
         AND c.stream_position BETWEEN $4 AND $5
@@ -78,7 +81,7 @@ pub(super) async fn verify(
             return Err(invalid("accepted original differs from its frozen cut"));
         }
         let endpoint = match &predecessor.endpoint {
-            MlsWelcomeRecipientEndpoint::Device { .. } => {
+            EndpointId::Device { .. } => {
                 let payload = event.as_device_authorize().map_err(invalid)?;
                 let device = payload.device_id.clone();
                 let authorization =
@@ -103,7 +106,7 @@ pub(super) async fn verify(
                 generation = Some(verified.new_model_generation_ref);
                 content_recovery_preparation::replacement(account, &event)?
             }
-            MlsWelcomeRecipientEndpoint::AgentRuntime { .. } => {
+            EndpointId::AgentRuntime { .. } => {
                 let (endpoint, _) = agent_recovery_episode::endpoint(&event)?;
                 let key = event.as_agent_key_authorize().map_err(invalid)?;
                 if agent_recovery_episode::receipt(conn, &event)

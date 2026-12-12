@@ -238,7 +238,10 @@ async fn load_realm_actors(state: &AppState, record: &mut AppletRecord) -> Resul
     let originals = state
         .authority_commits()
         .applet_realm_actor_creations(
-            record.effective_scope.realm_id(),
+            record
+                .effective_scope
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
             &record.applet_id,
             Some(&record.package.service_id),
         )

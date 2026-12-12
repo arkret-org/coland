@@ -1,12 +1,12 @@
 //! Realm committed-replication fanout planned in the accepting transaction
 //! (`federation.md` §4.1.1).
 //!
-//! After an Event's RealmCommit and its typed current results are written,
+//! After an Event's StreamCommit and its typed current results are written,
 //! the same transaction reads the accepted joined members of the Realm,
 //! projects each complete ActorId to its routing service, drops this Station
 //! and groups the rest by service. Every distinct remote Station gets one
 //! durable `committed_replication` intent that carries the exact source
-//! submission and source RealmCommit -- and, for an `ak.mls.commit`, the
+//! submission and source StreamCommit -- and, for an `ak.mls.commit`, the
 //! Welcomes of the recipients that Station hosts -- with the frozen
 //! `(realm_id, member_id, membership_event_ref)` bases that authorized it kept
 //! in the sender's outbox metadata. The Event's acceptance, the complete
@@ -69,8 +69,8 @@ struct GenesisEnvelopeRow {
 
 #[derive(diesel::QueryableByName)]
 struct FrozenRemoteWelcomeRow {
-    #[diesel(sql_type = Text)]
-    realm_id: String,
+    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+    realm_id: Option<String>,
     #[diesel(sql_type = Text)]
     scope_key: String,
     #[diesel(sql_type = Text)]
@@ -88,9 +88,10 @@ struct FrozenRemoteWelcomeRow {
 pub(crate) async fn freeze_welcomes_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     welcomes: &[&arkret_wire::MlsWelcomeDelivery],
 ) -> Result<(), PgTransactionError> {
+    let event_realm_id = event.realm_id();
     if welcomes.is_empty() {
         return Ok(());
     }
@@ -107,9 +108,7 @@ pub(crate) async fn freeze_welcomes_in_connection(
     .map_err(internal)?;
     for welcome in welcomes {
         welcome.validate_shape().map_err(internal)?;
-        if welcome.realm_id != event.realm_id
-            || welcome.effective_scope != event.scope_ref
-            || welcome.commit_event_ref != event.event_id
+        if welcome.effective_scope != event.scope_ref || welcome.commit_event_ref != event.event_id
         {
             return Err(PersistenceError::SchemaViolation(
                 "Welcome differs from its accepted Commit".into(),
@@ -128,7 +127,7 @@ pub(crate) async fn freeze_welcomes_in_connection(
                 .recipient_actor_id
                 .as_realm_actor_id()
                 .ok_or_else(|| internal("Welcome recipient has no route"))?;
-            if actor.realm_id != event.realm_id {
+            if Some(&actor.realm_id) != event_realm_id.as_ref() {
                 return Err(internal("Realm Welcome recipient belongs to another Realm").into());
             }
             realm_station = arkret_wire::project_did_to_core_id(
@@ -147,7 +146,7 @@ pub(crate) async fn freeze_welcomes_in_connection(
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
         )
         .bind::<Text, _>(welcome.welcome_id.as_str())
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<diesel::sql_types::Nullable<Text>, _>(event_realm_id.as_ref().map(|r| r.as_str()))
         .bind::<Text, _>(&key)
         .bind::<Text, _>(event.event_id.as_str())
         .bind::<Text, _>(station.as_str())
@@ -169,7 +168,7 @@ pub(crate) async fn freeze_welcomes_in_connection(
         .optional()
         .map_err(PersistenceError::database)?;
         if !frozen.is_some_and(|row| {
-            row.realm_id == event.realm_id.as_str()
+            row.realm_id.as_deref() == event_realm_id.as_ref().map(|r| r.as_str())
                 && row.scope_key == key
                 && row.commit_event_ref == event.event_id.as_str()
                 && row.recipient_station_id == station.as_str()
@@ -194,6 +193,9 @@ async fn accepted_mls_genesis_for_fanout(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
 ) -> Result<Option<arkret_wire::EventId>, PgTransactionError> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::MlsCommit {
         return Ok(None);
     }
@@ -229,7 +231,7 @@ async fn accepted_mls_genesis_for_fanout(
          AND kind='ak.mls.genesis' AND state='committed' FOR SHARE",
     )
     .bind::<Binary, _>(token.to_vec())
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .get_result::<GenesisEnvelopeRow>(&mut *conn)
     .await
     .optional()
@@ -243,7 +245,10 @@ async fn accepted_mls_genesis_for_fanout(
         serde_json::from_value(Value::Object(genesis.payload.clone().into_iter().collect()))
             .map_err(PersistenceError::database)?;
     if genesis.event_id != group.genesis_event_ref
-        || genesis.realm_id != event.realm_id
+        || genesis
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || genesis.scope_ref != event.scope_ref
         || payload.mls_group_id().map_err(internal)?
             != event.scope_ref.canonical_mls_group_id().map_err(internal)?
@@ -280,9 +285,9 @@ fn internal(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Internal(detail.to_string())
 }
 
-/// The idempotency key of the one intent a RealmCommit owes a peer Station.
+/// The idempotency key of the one intent a StreamCommit owes a peer Station.
 #[must_use]
-pub(crate) fn fanout_idempotency_key(commit_id: &arkret_wire::RealmCommitId) -> String {
+pub(crate) fn fanout_idempotency_key(commit_id: &arkret_wire::StreamCommitId) -> String {
     format!("realm-fanout:{commit_id}")
 }
 
@@ -323,7 +328,7 @@ async fn plaintext_message_services(
 ) -> PersistenceResult<Vec<String>> {
     let Some(row) = sql_query(
         "SELECT b.value FROM realm_bootstrap_current_states b \
-         JOIN realm_commits c ON c.commit_id=b.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=b.current_commit_id \
          WHERE b.realm_id=$1 AND b.state_family='realm_plaintext_visible_services' \
            AND c.realm_id=b.realm_id AND c.stream_position=b.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=b.realm_id",
@@ -377,13 +382,18 @@ async fn departing_member_target(
     let current = sql_query(
         "SELECT e.envelope->>'event_id' AS event_id \
          FROM member_state_current_states m \
-         JOIN realm_commits c ON c.commit_id=m.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=m.current_commit_id \
          JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE m.realm_id=$1 AND m.member_id=$2 \
            AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=m.realm_id",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Text, _>(&member_key)
     .get_result::<MembershipEventRow>(&mut *conn)
     .await
@@ -397,8 +407,8 @@ async fn departing_member_target(
     let prior = sql_query(
         "SELECT pe.kind, pe.envelope->'payload'->>'membership' AS membership \
          FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk \
-         JOIN realm_commits pc ON pc.stream_key=c.stream_key \
+         JOIN stream_commits c ON c.event_pk=e.pk \
+         JOIN stream_commits pc ON pc.stream_key=c.stream_key \
            AND pc.stream_position < c.stream_position \
          JOIN canonical_events pe ON pe.pk=pc.event_pk \
          WHERE e.id=$1 AND pe.state='committed' AND ( \
@@ -439,6 +449,9 @@ async fn remote_targets(
     authority_station: &arkret_wire::DidCoreId,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<BTreeMap<arkret_wire::DidCoreId, Vec<RealmFanoutAuthorityWitness>>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let proposed = membership_targets(conn, event, authority_station, at).await?;
     if proposed.is_empty() {
         return Ok(proposed);
@@ -454,11 +467,11 @@ async fn remote_targets(
         .ok_or_else(|| internal("fanout Event id is not canonical"))?;
     let accepted = sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-        JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
+        JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
         WHERE e.id=$1 AND e.realm_id=$2 AND e.state='committed'",
     )
     .bind::<Binary, _>(token.to_vec())
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .get_result::<AcceptedRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
@@ -492,13 +505,10 @@ async fn remote_targets(
                     Some("leave" | "ban")
                 );
             if !departing {
-                if matches!(
-                    row.commit.stream_ref,
-                    arkret_wire::CommitStreamRef::Realm { .. }
-                ) {
+                if matches!(row.commit.stream_ref, arkret_wire::StreamRef::Realm { .. }) {
                     match crate::account_stream_scan::caller_realm_floor_in_connection(
                         conn,
-                        &event.realm_id,
+                        &event_realm_id,
                         &witness.member_id,
                     )
                     .await
@@ -549,6 +559,9 @@ async fn membership_targets(
     authority_station: &arkret_wire::DidCoreId,
     _commit_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<BTreeMap<arkret_wire::DidCoreId, Vec<RealmFanoutAuthorityWitness>>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     // A joined-member witness cannot authorize private controller nonce or
     // PolicyRef source bytes. This carrier has no withheld Event branch.
     // RealmAction configuration and ordinary shared PolicySet remain shared.
@@ -563,7 +576,7 @@ async fn membership_targets(
     let rows = sql_query(
         "SELECT m.member_id, e.envelope->>'event_id' AS membership_event_id \
          FROM member_state_current_states m \
-         JOIN realm_commits c ON c.commit_id=m.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=m.current_commit_id \
          JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE m.realm_id=$1 AND m.membership='join' \
            AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
@@ -571,12 +584,12 @@ async fn membership_targets(
            AND e.state='committed' \
          ORDER BY m.member_id",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .load::<JoinedMemberRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
     let plaintext_services = if plaintext_message(event) {
-        Some(plaintext_message_services(conn, &event.realm_id).await?)
+        Some(plaintext_message_services(conn, &event_realm_id).await?)
     } else {
         None
     };
@@ -617,14 +630,14 @@ async fn membership_targets(
 /// A snapshot may precede the authenticated, recipient-specific original.
 pub(crate) async fn retain_winning_receipt(
     conn: &mut AsyncPgConnection,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     recipient: &arkret_wire::DidCoreId,
     digest: &arkret_wire::Hash,
 ) -> Result<(), PgTransactionError> {
     let kept = sql_query("INSERT INTO mls_join_winning_receipts AS w (realm_id,join_commit_id,recipient_station_id,receipt_digest)
         VALUES ($1,$2,$3,$4) ON CONFLICT (realm_id,join_commit_id) DO UPDATE SET receipt_digest=EXCLUDED.receipt_digest
         WHERE w.receipt_digest=EXCLUDED.receipt_digest AND w.recipient_station_id=EXCLUDED.recipient_station_id")
-        .bind::<Text,_>(commit.realm_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
+        .bind::<Text,_>(commit.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(commit.commit_id.as_str())
         .bind::<Text,_>(recipient.as_str()).bind::<Text,_>(digest.as_str()).execute(&mut *conn).await?;
     if kept != 1 {
         return Err(PersistenceError::Conflict(
@@ -638,7 +651,7 @@ pub(crate) async fn retain_winning_receipt(
 async fn activate_join(
     conn: &mut AsyncPgConnection,
     source: &arkret_wire::EventAdmissionSubmission,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> Result<Option<(arkret_wire::DidCoreId, arkret_wire::Hash)>, PgTransactionError> {
     let Some(delegation) = &source.membership_compensation_delegation else {
         return Ok(None);
@@ -722,12 +735,15 @@ pub(crate) async fn fanout_still_owed_in_connection(
 pub(crate) async fn plan_realm_fanout_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     authority_station: &arkret_wire::DidCoreId,
     source: Option<&arkret_wire::EventAdmissionSubmission>,
     welcomes: &[&arkret_wire::MlsWelcomeDelivery],
     created_at: i64,
 ) -> Result<usize, PgTransactionError> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind == arkret_wire::EventKind::SidecarCreate
         || matches!(&event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
     {
@@ -743,8 +759,8 @@ pub(crate) async fn plan_realm_fanout_in_connection(
         }
         return Ok(0);
     }
-    let realm_stream = arkret_wire::CommitStreamRef::Realm {
-        realm_id: event.realm_id.clone(),
+    let realm_stream = arkret_wire::StreamRef::Realm {
+        realm_id: event_realm_id.clone(),
     };
     if commit.stream_ref != realm_stream {
         if source.is_some() {
@@ -771,7 +787,7 @@ pub(crate) async fn plan_realm_fanout_in_connection(
         let required = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM realm_bootstrap_current_states r
             JOIN mls_group_current_states g ON g.realm_id=r.realm_id WHERE r.realm_id=$1
               AND r.state_family='realm_genesis' AND r.value->>'purpose'='collaboration' AND g.scope_key=$2)) AS payload")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(crate::mls_group_current_states::scope_key(&event.scope_ref)?)
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(crate::mls_group_current_states::scope_key(&event.scope_ref)?)
             .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         if required.payload == true
             && source.is_none_or(|s| {
@@ -813,11 +829,8 @@ pub(crate) async fn plan_realm_fanout_in_connection(
     }
     crate::organization_moderation_gate::require_organization_moderation_authority_in_connection(
         conn,
-        &event.realm_id,
-        if matches!(
-            commit.stream_ref,
-            arkret_wire::CommitStreamRef::Realm { .. }
-        ) {
+        &event_realm_id,
+        if matches!(commit.stream_ref, arkret_wire::StreamRef::Realm { .. }) {
             Some(commit.stream_position)
         } else {
             None
@@ -912,7 +925,7 @@ pub(crate) async fn plan_realm_fanout_in_connection(
             idempotency_key: idempotency_key.clone(),
             payload_json,
             binding: RealmFanoutBinding {
-                realm_id: event.realm_id.to_string(),
+                realm_id: event_realm_id.to_string(),
                 source_event_ids: vec![event.event_id.to_string()],
                 authority_witnesses,
             },

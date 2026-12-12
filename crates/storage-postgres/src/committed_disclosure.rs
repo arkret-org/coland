@@ -1,6 +1,6 @@
 //! Per-Event disclosure of committed rows on caller-scoped read surfaces.
 //!
-//! A surface that pairs a RealmCommit with its Event returns the closed
+//! A surface that pairs a StreamCommit with its Event returns the closed
 //! withheld branch `{commit, event_disclosure: {status: "withheld"}}` whenever
 //! the caller may not receive the complete canonical bytes
 //! (`service-http-binding.md` §3.1, `relation.md`). Every committed-event
@@ -62,7 +62,7 @@ pub(crate) async fn accepted_full_event_in_connection(
     }
     let token = crate::ids::parse_event_id(event_id.as_str())
         .ok_or_else(|| PersistenceError::SchemaViolation("Event id is not canonical".into()))?;
-    let row = sql_query("SELECT c.commit_json,e.envelope FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'")
+    let row = sql_query("SELECT c.commit_json,e.envelope FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'")
         .bind::<diesel::sql_types::Binary,_>(token.to_vec())
         .get_result::<Pair>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(row) = row else {
@@ -74,8 +74,11 @@ pub(crate) async fn accepted_full_event_in_connection(
     };
     if full.event.event_id != *event_id
         || full.commit.event_ref != *event_id
-        || full.commit.realm_id != full.event.realm_id
-        || full.commit.stream_ref.realm_id() != &full.event.realm_id
+        || full.commit.stream_ref
+            != full
+                .event
+                .stream_ref()
+                .map_err(PersistenceError::wire_validation)?
     {
         return Err(PersistenceError::Conflict(
             "revision_unavailable: accepted content pair differs".into(),
@@ -89,13 +92,8 @@ pub(crate) async fn accepted_full_event_in_connection(
 pub(crate) fn is_shared_realm_genesis(row: &CommittedEventFullView) -> bool {
     row.event.kind == arkret_wire::EventKind::RealmCreate
         && row.event.scope_ref == arkret_wire::ScopeRef::RealmGenesis
-        && row.event.event_id == row.event.realm_id.event_id()
         && row.commit.event_ref == row.event.event_id
-        && row.commit.realm_id == row.event.realm_id
-        && row.commit.stream_ref
-            == (arkret_wire::CommitStreamRef::Realm {
-                realm_id: row.event.realm_id.clone(),
-            })
+        && row.event.stream_ref().ok().as_ref() == Some(&row.commit.stream_ref)
         && row.commit.stream_position == 0
         && row.commit.previous_commit_ref.is_none()
         && row.commit.governance_generation == 0
@@ -181,16 +179,30 @@ async fn full_event_for_member(
 ) -> PersistenceResult<bool> {
     if matches!(
         row.commit.stream_ref,
-        arkret_wire::CommitStreamRef::RealmControl { .. }
+        arkret_wire::StreamRef::RealmControl { .. }
     ) {
         return Ok(false);
     }
-    let purpose = crate::account_stream_scan::realm_purpose(conn, &row.event.realm_id).await?;
+    if matches!(
+        row.commit.stream_ref,
+        arkret_wire::StreamRef::Sidecar { .. }
+    ) {
+        return member_event_visible_in_connection(conn, row, caller, at).await;
+    }
+    let purpose = crate::account_stream_scan::realm_purpose(
+        conn,
+        &row.event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     if ordinary_agent_read_ceiling(purpose)
         && let Some(controller) =
             crate::realm_authorization_cut::owned_controller_snapshot_in_connection(
                 conn,
-                &row.event.realm_id,
+                &row.event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 caller,
                 at,
             )
@@ -218,18 +230,20 @@ async fn full_event_for_member(
         let policy_snapshot = if let Some(reader) = replica_reader {
             crate::policy_current_states::read_replicated_mls_management_policies(
                 conn,
-                &row.event.realm_id,
+                &row.event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 reader,
             )
             .await
         } else {
-            crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(conn, &row.event.realm_id).await
+            crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(conn, &row.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?).await
         };
         policy_snapshot
             .and_then(|policies| {
                 crate::agent_management_admission::require_content_policy(
             &policies,
-            &row.event.realm_id,
+            &row.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?,
             owner,
             agent,
             arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation::Read,
@@ -244,13 +258,12 @@ async fn full_event_for_member(
                     "member disclosure check unavailable"
                 )
             })?;
-        if matches!(
-            row.commit.stream_ref,
-            arkret_wire::CommitStreamRef::Realm { .. }
-        ) {
+        if matches!(row.commit.stream_ref, arkret_wire::StreamRef::Realm { .. }) {
             let Some(floor) = crate::account_stream_scan::caller_realm_floor_in_connection(
                 conn,
-                &row.event.realm_id,
+                &row.event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 &controller,
             )
             .await
@@ -273,7 +286,9 @@ async fn full_event_for_member(
         let remote_source = if let MemberReadSite::GoverningMlsPeer(peer) = site {
             let pair = crate::realm_authorization_cut::foreign_project_read_pair(
                 conn,
-                &row.event.realm_id,
+                &row.event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 caller,
                 at,
             )
@@ -294,7 +309,9 @@ async fn full_event_for_member(
         for recipient in [caller, &controller] {
             let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
                 conn,
-                &row.event.realm_id,
+                &row.event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 recipient,
             )
             .await
@@ -338,7 +355,9 @@ async fn full_event_for_member(
         // can still withhold the canonical bytes while preserving their Commit.
         let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
             conn,
-            &row.event.realm_id,
+            &row.event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             caller,
         )
         .await?;
@@ -363,14 +382,15 @@ fn governing_mls_source(
     peer: &arkret_wire::DidCoreId,
     owner: &arkret_wire::AccountId,
     agent: &arkret_wire::AccountId,
-    target: &arkret_wire::RealmCommit,
+    target: &arkret_wire::StreamCommit,
     pair: Option<&crate::agent_interaction_current_states::GovernedJoinPair>,
 ) -> Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef> {
+    let target_realm_id = target.require_realm_id().ok()?.clone();
     use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
     let pair = pair?;
     if target.stream_ref
-        != (arkret_wire::CommitStreamRef::Realm {
-            realm_id: target.realm_id.clone(),
+        != (arkret_wire::StreamRef::Realm {
+            realm_id: target_realm_id.clone(),
         })
         || &agent.station_id != peer
         || &owner.station_id != peer
@@ -380,10 +400,10 @@ fn governing_mls_source(
         || [&pair.controller_commit, &pair.agent_commit]
             .iter()
             .any(|join| {
-                join.realm_id != target.realm_id
+                join.realm_id() != Some(&target_realm_id)
                     || join.stream_ref
-                        != (arkret_wire::CommitStreamRef::Realm {
-                            realm_id: target.realm_id.clone(),
+                        != (arkret_wire::StreamRef::Realm {
+                            realm_id: target_realm_id.clone(),
                         })
                     || join.governance_generation != target.governance_generation
                     || join.authority_ref != target.authority_ref
@@ -393,7 +413,7 @@ fn governing_mls_source(
         return None;
     }
     Some(IssuerAuthorityRef::OwnedAgent {
-        realm_id: target.realm_id.clone(),
+        realm_id: target_realm_id.clone(),
         controller_account_id: owner.clone(),
         controller_join_event_id: pair.controller_commit.event_ref.clone(),
         agent_join_event_id: pair.agent_commit.event_ref.clone(),
@@ -432,17 +452,23 @@ pub(crate) async fn member_event_visible_in_connection(
     {
         return Ok(false);
     }
-    if let arkret_wire::ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref
-        && !crate::sidecar_access::participant_in_connection(
-            conn,
-            &event.realm_id,
-            sidecar_id,
-            caller,
+    if let arkret_wire::StreamRef::Sidecar { sidecar_id } = &row.commit.stream_ref {
+        if row.commit.stream_ref
+            != event
+                .stream_ref()
+                .map_err(PersistenceError::wire_validation)?
+        {
+            return Ok(false);
+        }
+        let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+        let floor = crate::sidecar_authority_cut::caller_floor_in_connection(
+            conn, &project, sidecar_id, caller,
         )
-        .await?
-        && !crate::sidecar_access::handshake_event_in_connection(conn, event, caller).await?
-    {
-        return Ok(false);
+        .await?;
+        if let Some(floor) = floor {
+            return Ok(row.commit.stream_position >= floor.oldest_position);
+        }
+        return crate::sidecar_access::handshake_event_in_connection(conn, event, caller).await;
     }
     if author_private_source(event) {
         return Ok(&event.actor_id == caller);
@@ -476,7 +502,7 @@ pub(crate) async fn member_event_visible_in_connection(
 
 /// Commits among `$1` whose Event this Station withholds.
 pub(crate) const WITHHELD_COMMITS_SQL: &str = "\
-    SELECT commit_row.commit_id FROM realm_commits commit_row \
+    SELECT commit_row.commit_id FROM stream_commits commit_row \
     JOIN canonical_events event_row ON event_row.pk = commit_row.event_pk \
     CROSS JOIN LATERAL (SELECT CASE event_row.kind \
         WHEN 'ak.message.create' \
@@ -597,7 +623,7 @@ mod tests {
 
     #[test]
     fn governing_peer_mls_requires_both_current_joins_on_the_target_cut() {
-        use arkret_wire::{AccountId, RealmCommit};
+        use arkret_wire::{AccountId, StreamCommit};
 
         use crate::agent_interaction_current_states::GovernedJoinPair;
         let fixture = arkret_schema_conformance::spec_json_artifact(
@@ -610,8 +636,8 @@ mod tests {
         })).unwrap();
         let mut agent = owner.clone();
         agent.principal_id = "ak:did_core:web:agent.example".parse().unwrap();
-        let controller_commit: RealmCommit = serde_json::from_value(rows[0].clone()).unwrap();
-        let agent_commit: RealmCommit = serde_json::from_value(rows[1].clone()).unwrap();
+        let controller_commit: StreamCommit = serde_json::from_value(rows[0].clone()).unwrap();
+        let agent_commit: StreamCommit = serde_json::from_value(rows[1].clone()).unwrap();
         let target = agent_commit.clone();
         let mut pair = GovernedJoinPair {
             controller: owner.clone(),

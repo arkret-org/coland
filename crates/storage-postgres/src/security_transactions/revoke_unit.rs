@@ -3,7 +3,7 @@
 //! unit; this transaction rechecks their exact durable current dependencies.
 
 use arkret_models_collaboration::events_payloads::{DeviceOrPrincipalRef, DeviceRevokePayload};
-use arkret_wire::RealmCommit;
+use arkret_wire::StreamCommit;
 use coland_storage::{
     AuthorityCommitWriteOutcome, ConflictCode, PersistenceError, RevokeCommandTerminalWrite,
     RevokeProposalCommitWrite, SecurityTransactionRecord,
@@ -84,7 +84,7 @@ pub(super) async fn commit_revoke_command_terminal_in_connection(
         ));
     }
     let accepted = sql_query(
-        "SELECT c.commit_json,e.envelope FROM realm_commits c \
+        "SELECT c.commit_json,e.envelope FROM stream_commits c \
          JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1",
     )
     .bind::<Text, _>(proposal.covering_commit_id.as_str())
@@ -190,7 +190,7 @@ pub(super) async fn commit_revoke_command_terminal_in_connection(
 pub(super) async fn commit_revoke_proposal_in_connection(
     conn: &mut AsyncPgConnection,
     write: RevokeProposalCommitWrite,
-) -> Result<RealmCommit, PgTransactionError> {
+) -> Result<StreamCommit, PgTransactionError> {
     write.validate()?;
     let resource = write.transaction.rotation()?;
     let event = &write.commit.event;
@@ -237,12 +237,22 @@ pub(super) async fn commit_revoke_proposal_in_connection(
     // Reading device status after it prevents a stale authorization from being
     // used while this proposal advances the same Realm stream.
     let lock = sql_query("SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR UPDATE")
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .get_result::<RealmLockRow>(&mut *conn)
         .await
         .optional()?
         .ok_or_else(|| rejected(ConflictCode::FailedPrecondition, "PCR authority is absent"))?;
-    if lock.realm_id != event.realm_id.as_str() {
+    if lock.realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str()
+    {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
             "PCR authority lock differs from Event Realm",
@@ -263,7 +273,7 @@ pub(super) async fn commit_revoke_proposal_in_connection(
         && existing.canonical_request == write.transaction.canonical_request
     {
         let accepted = sql_query(
-            "SELECT c.commit_json,e.envelope FROM realm_commits c \
+            "SELECT c.commit_json,e.envelope FROM stream_commits c \
              JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1",
         )
         .bind::<Text, _>(commit.commit_id.as_str())
@@ -320,7 +330,11 @@ pub(super) async fn commit_revoke_proposal_in_connection(
             "rotation authorizing device has no authorization",
         )
     })?;
-    if status.authority.realm_id != event.realm_id || status.lifecycle != PcrDeviceLifecycle::Active
+    if status.authority.realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+        || status.lifecycle != PcrDeviceLifecycle::Active
     {
         return Err(rejected(
             authorizer_status_code(status.lifecycle),

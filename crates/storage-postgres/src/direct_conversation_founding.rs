@@ -217,7 +217,7 @@ async fn verify_agent_founding_authority(
         .ok_or_else(|| stale("the Agent provision Event id is invalid"))?;
     let accepted = sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk \
+         JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.state='committed'",
     )
     .bind::<Binary, _>(token.to_vec())
@@ -230,14 +230,19 @@ async fn verify_agent_founding_authority(
         serde_json::from_value(accepted.envelope).map_err(|error| {
             PersistenceError::Database(format!("stored Agent provision Event is invalid: {error}"))
         })?;
-    let provision_commit: arkret_wire::RealmCommit = serde_json::from_value(accepted.commit_json)
+    let provision_commit: arkret_wire::StreamCommit = serde_json::from_value(accepted.commit_json)
         .map_err(|error| {
-        PersistenceError::Database(format!("stored Agent provision Commit is invalid: {error}"))
-    })?;
+            PersistenceError::Database(format!("stored Agent provision Commit is invalid: {error}"))
+        })?;
     if provision_event.kind != arkret_wire::EventKind::AgentProvision
         || provision_event.event_id != *provision_ref
         || provision_commit.event_ref != *provision_ref
-        || provision_commit.realm_id != provision_event.realm_id
+        || *provision_commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != provision_event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
     {
         return Err(stale(
             "the accepted Agent provision Event/Commit binding is invalid",
@@ -270,7 +275,12 @@ async fn verify_agent_founding_authority(
          FROM agent_provisioning_current_states \
          WHERE realm_id=$1 AND agent_id=$2{lock_clause}",
     ))
-    .bind::<Text, _>(provision_event.realm_id.as_str())
+    .bind::<Text, _>(
+        provision_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Text, _>(agent.principal_id.as_str())
     .get_result::<AgentProvisionCurrentRow>(&mut *conn)
     .await
@@ -380,7 +390,7 @@ async fn verify_agent_founding_authority(
         .ok_or_else(|| stale("the Agent key authorization Event id is invalid"))?;
     let key_event = sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk \
+         JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.state='committed'",
     )
     .bind::<Binary, _>(key_token.to_vec())
@@ -395,7 +405,10 @@ async fn verify_agent_founding_authority(
         })?;
     if key_event.kind != arkret_wire::EventKind::AgentKeyAuthorize
         || key_event.event_id != *key_event_ref
-        || key_event.realm_id != payload.principal_control_realm_id
+        || key_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != payload.principal_control_realm_id
         || serde_json::to_value(&key_event.payload).map_err(PersistenceError::database)?
             != serde_json::to_value(key_payload).map_err(PersistenceError::database)?
     {
@@ -455,7 +468,7 @@ async fn agent_controller_pair_current_with_lock(
         };
         let accepted = sql_query(
             "SELECT e.envelope,c.commit_json FROM canonical_events e \
-             JOIN realm_commits c ON c.event_pk=e.pk \
+             JOIN stream_commits c ON c.event_pk=e.pk \
              WHERE e.id=$1 AND e.state='committed'",
         )
         .bind::<Binary, _>(token.to_vec())
@@ -694,7 +707,7 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
                 )
                 .into());
             }
-            let stored: [arkret_wire::RealmCommit; 4] =
+            let stored: [arkret_wire::StreamCommit; 4] =
                 serde_json::from_value(stored.commits_json).map_err(|error| {
                     PersistenceError::Database(format!(
                         "stored Direct Conversation founding Commits are invalid: {error}"
@@ -1045,7 +1058,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
         .await
         .optional()?;
         if let Some(occupied) = occupied {
-            let stored: [arkret_wire::RealmCommit; 4] =
+            let stored: [arkret_wire::StreamCommit; 4] =
                 serde_json::from_value(occupied.commits_json).map_err(PersistenceError::database)?;
             if occupied.founding_unit_digest == digest && stored == commits {
                 for transaction in &unit.transactions {

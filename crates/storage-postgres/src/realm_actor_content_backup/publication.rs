@@ -76,8 +76,8 @@ pub(crate) async fn put_native(
             .ok_or_else(||super::unavailable("native publisher Realm Genesis original is absent"))?;
         crate::content_dependencies::validate_root_basis(conn,root,&group.value,&genesis.event).await?;
         let authority_ref = context.governance_history.authority_transitions.last()
-            .map(|transition|arkret_wire::RealmCommitAuthorityRef::Handoff(transition.handoff.handoff_id.clone()))
-            .unwrap_or_else(||arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(context.governance_history.genesis.event.event_id.clone()));
+            .map(|transition|arkret_wire::StreamCommitAuthorityRef::Handoff(transition.handoff.handoff_id.clone()))
+            .unwrap_or_else(||arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(context.governance_history.genesis.event.event_id.clone()));
         let input=arkret_models_crypto::RealmActorContentBackupAdmissionSignatureInput{
             backup_id:backup.backup_id.clone(),
             envelope_digest:arkret_wire::Hash::new(arkret_canonical::canonical_sha256(backup).map_err(PersistenceError::database)?).map_err(PersistenceError::database)?,
@@ -136,20 +136,24 @@ pub(super) async fn require_publication_policy(
     let policies =
         crate::policy_current_states::read_scoped_applet_management_policies_for_delivery(
             conn,
-            scope.realm_id(),
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
         )
         .await?;
     let resources = vec![PolicyResourceSelector {
         kind: PolicyResourceKind::Realm,
-        realm_id: Some(scope.realm_id().clone()),
-        resource_ref: Some(scope.realm_id().to_string()),
+        realm_id: scope.realm_id().cloned(),
+        resource_ref: scope.realm_id().map(ToString::to_string),
     }];
     let service = arkret_wire::ActorId::service(registration.service_id.clone());
     let decision = arkret_policy::applet_management::select_applet_management(
         Some(&policies),
         &arkret_policy::applet_management::AppletManagementContext {
             device_control: None,
-            realm_id: scope.realm_id(),
+            realm_id: scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             requester_actor_id: &service,
             applet_id: &registration.applet_id,
             service_id: &registration.service_id,
@@ -263,7 +267,7 @@ pub(super) async fn recover_in_connection(
     .ok_or_else(|| super::unavailable("native PUT action is not registered"))?;
     if credential_expires_at <= now
         || backup.actor_id != credential.actor_id
-        || effective_scope.realm_id_opt() != Some(&credential.realm_id)
+        || effective_scope.realm_id() != Some(&credential.realm_id)
         || !credential.scopes.permits(effective_scope, &[action])
     {
         return Err(PersistenceError::Conflict(

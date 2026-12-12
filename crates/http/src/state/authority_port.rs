@@ -85,9 +85,11 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::RealmActorRecoverySet
         | EventKind::AppletBridgeError
         | EventKind::SidecarCreate
-        | EventKind::SidecarMemberState
+        | EventKind::SidecarAudienceConfirm
+        | EventKind::SidecarPermissionSet
+        | EventKind::SidecarEndpointConfirm
         | EventKind::SidecarContextAttach
-        | EventKind::AgentSidecarExchangeControl
+        | EventKind::SidecarExchangeControl
         | EventKind::RealmOrganization
         | EventKind::RealmOwnerTransfer
         | EventKind::RealmAuthorityReset
@@ -97,7 +99,6 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::StrandCreate
         | EventKind::RealmProfile
         | EventKind::RealmTombstone
-        | EventKind::RealmDestroy
         | EventKind::RealmArchive
         | EventKind::RealmRestore
         | EventKind::RealmFreeze
@@ -174,7 +175,7 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
 /// actor-private-effects.md §2.1: the self Event submit and the peer Event
 /// ingress admit only shared durable Events. Every `actor_private_event` kind
 /// is refused as `unsupported_event_kind` before any producer, forwarding or
-/// storage step, so it never enters RealmCommit coverage.
+/// storage step, so it never enters StreamCommit coverage.
 pub(super) fn refuse_actor_private_event(kind: &arkret_wire::EventKind) -> ServiceResult<()> {
     if kind.wire_scope() == arkret_wire::EventWireScope::ActorPrivateEvent {
         return Err(ServiceError::UnsupportedEventKind(format!(
@@ -204,7 +205,9 @@ pub(super) async fn refuse_unrouted_event(
             if !arkret_wire::events::kinds::is_audit_kind(&event.kind) {
                 let material = state
                     .authority_commits()
-                    .realm_state_snapshot_material(&event.realm_id)
+                    .realm_state_snapshot_material(&event.require_realm_id().map_err(|e| {
+                        coland_services::ServiceError::SchemaViolation(e.to_string())
+                    })?)
                     .await?;
                 if material.is_some_and(|snapshot| {
                     snapshot.current_state_entries.iter().any(|row| {
@@ -242,6 +245,8 @@ pub(super) fn require_guarded_unit_event(request: &EventAdmissionSubmission) -> 
         )));
     }
     if !matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
+        && !(matches!(event.scope_ref, arkret_wire::ScopeRef::Call { .. })
+            && event.kind == arkret_wire::EventKind::MlsGenesis)
         && !(matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })
             && event.actor_id.as_account_id().is_some()
             && event.executed_by.is_none()
@@ -254,11 +259,16 @@ pub(super) fn require_guarded_unit_event(request: &EventAdmissionSubmission) -> 
             && matches!(
                 event.kind,
                 arkret_wire::EventKind::SidecarContextAttach
-                    | arkret_wire::EventKind::SidecarMemberState
+                    | arkret_wire::EventKind::SidecarAudienceConfirm
+                    | arkret_wire::EventKind::SidecarPermissionSet
+                    | arkret_wire::EventKind::SidecarEndpointConfirm
                     | arkret_wire::EventKind::MlsHistoryRequest
                     | arkret_wire::EventKind::MlsHistoryGrant
                     | arkret_wire::EventKind::MessageCreate
-                    | arkret_wire::EventKind::AgentSidecarExchangeControl
+                    | arkret_wire::EventKind::CallCreate
+                    | arkret_wire::EventKind::CallState
+                    | arkret_wire::EventKind::CallRecordingStart
+                    | arkret_wire::EventKind::SidecarExchangeControl
             ))
     {
         return Err(ServiceError::Conflict(
@@ -368,7 +378,11 @@ impl AuthorityProtocolPort for AppState {
         let genesis = &request.events[0].event;
         let existing = self
             .authority_commits()
-            .current_authority(&genesis.realm_id)
+            .current_authority(
+                &genesis
+                    .require_realm_id()
+                    .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+            )
             .await?;
         let (producer_guards, staged) =
             super::authority_bootstrap_validation::verify_ordinary_realm_bootstrap(
@@ -384,10 +398,13 @@ impl AuthorityProtocolPort for AppState {
             "ordinary bootstrap execution boundary"
         );
         let expected_authority = coland_storage::CurrentRealmAuthority {
-            realm_id: genesis.realm_id.clone(),
+            realm_id: genesis
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+                .clone(),
             generation: 0,
             service_id: self.service_core_id(),
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 genesis.event_id.clone(),
             ),
             last_handoff_ref: None,
@@ -447,13 +464,13 @@ impl AuthorityProtocolPort for AppState {
             match staged {
                 Some(staged) => {
                     if let Err(error) = self.projections().install_staged_realm_bootstrap(staged) {
-                        tracing::error!(realm_id = %genesis.realm_id, reason = %error.reason,
+                        tracing::error!(realm_id = %genesis.require_realm_id().map_err(|e|coland_services::ServiceError::SchemaViolation(e.to_string()))?, reason = %error.reason,
                             "durably committed ordinary bootstrap needs local projection repair");
                         repair_needed = true;
                     }
                 }
                 None => {
-                    tracing::error!(realm_id = %genesis.realm_id,
+                    tracing::error!(realm_id = %genesis.require_realm_id().map_err(|e|coland_services::ServiceError::SchemaViolation(e.to_string()))?,
                         "durably committed ordinary bootstrap has no staged local projection");
                     repair_needed = true;
                 }
@@ -465,17 +482,21 @@ impl AuthorityProtocolPort for AppState {
             // Durable Commit/current rows remain the truth on read failure.
             match self
                 .persistence()
-                .hydrate_realm_directory_entry(&genesis.realm_id)
+                .hydrate_realm_directory_entry(
+                    &genesis.require_realm_id().map_err(|e| {
+                        coland_services::ServiceError::SchemaViolation(e.to_string())
+                    })?,
+                )
                 .await
             {
                 Ok(Some(entry)) => self.realm_directory().upsert(entry),
                 Ok(None) => {
-                    tracing::error!(realm_id = %genesis.realm_id,
+                    tracing::error!(realm_id = %genesis.require_realm_id().map_err(|e|coland_services::ServiceError::SchemaViolation(e.to_string()))?,
                         "durably committed ordinary bootstrap is absent from directory hydration");
                     repair_needed = true;
                 }
                 Err(error) => {
-                    tracing::error!(realm_id = %genesis.realm_id, %error,
+                    tracing::error!(realm_id = %genesis.require_realm_id().map_err(|e|coland_services::ServiceError::SchemaViolation(e.to_string()))?, %error,
                         "durably committed ordinary bootstrap directory hydration failed");
                     repair_needed = true;
                 }
@@ -536,6 +557,47 @@ impl AuthorityProtocolPort for AppState {
         super::authority_forward::refuse_bare_mls_commit(event)?;
         super::authority_self_event_unit::validate_replay_event_identity(event)?;
         refuse_actor_private_event(&event.kind)?;
+        if matches!(
+            event.scope_ref,
+            arkret_wire::ScopeRef::Sidecar { .. } | arkret_wire::ScopeRef::SidecarGenesis
+        ) || event.scope_ref.sidecar_id().is_some()
+            && event.kind == arkret_wire::EventKind::MlsGenesis
+        {
+            let guard = super::verify_self_event_producer(self, session, event).await?;
+            let method = arkret_wire::DidUrl::new(
+                crate::routing::federation::federation_service_signature_key_id(
+                    self.service_did().as_str(),
+                ),
+            )
+            .map_err(|e| ServiceError::Internal(e.to_string()))?;
+            let genesis = if event.kind == arkret_wire::EventKind::MlsGenesis {
+                Some(
+                    Box::pin(super::authority_mls_unit::verify_genesis(
+                        self,
+                        event,
+                        request.mls_group_state_material.as_ref(),
+                    ))
+                    .await?,
+                )
+            } else {
+                None
+            };
+            return self
+                .authority_commits()
+                .commit_sidecar_control(
+                    event,
+                    crate::routing::call_admission::check_answer_at_origin(self, event).await?,
+                    genesis,
+                    Vec::new(),
+                    None,
+                    guard,
+                    method,
+                    self.notary_signing_key().as_ref(),
+                    chrono::Utc::now(),
+                )
+                .await;
+        }
+
         if arkret_wire::recovery_policy_approval::is_recovery_policy_event(event) {
             return crate::boxed_future(|| {
                 crate::routing::identity::recovery::submit_recovery_policy(self, session, &request)
@@ -658,7 +720,14 @@ impl AuthorityProtocolPort for AppState {
             )
             .map_err(|_| denied("Agent session does not authorize this message"))?;
         }
-        if let Some(governance) = Box::pin(remote_governance(self, &event.realm_id)).await? {
+        if let Some(governance) = Box::pin(remote_governance(
+            self,
+            &event
+                .require_realm_id()
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+        ))
+        .await?
+        {
             let outcome = crate::boxed_future(|| {
                 super::authority_forward::forward_self_event_with_session(
                     self,
@@ -794,6 +863,12 @@ impl AuthorityProtocolPort for AppState {
         }
         let result = crate::boxed_future(|| async {
             let event = &request.commit_event;
+            if event.scope_ref.sidecar_id().is_some() {
+                return Box::pin(super::authority_mls_unit::admit_private_commit(
+                    self, session, &request, &retry,
+                ))
+                .await;
+            }
             let replay_request = SelfAuthoritySubmitRequestBody::MlsCommit(request.clone());
             if let Some(original) = crate::boxed_future(|| {
                 super::authority_forward::recover_forwarded_original(self, session, &replay_request)
@@ -817,7 +892,14 @@ impl AuthorityProtocolPort for AppState {
                 )
             })
             .await?;
-            if let Some(governance) = remote_governance(self, &event.realm_id).await? {
+            if let Some(governance) = remote_governance(
+                self,
+                &event
+                    .require_realm_id()
+                    .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
+            )
+            .await?
+            {
                 return crate::boxed_future(|| {
                     super::authority_forward::forward_self_mls(self, &governance, request, session)
                 })
@@ -940,7 +1022,7 @@ mod tests {
     #[test]
     fn authority_objects_keep_the_http_canonical_and_signature_contract() {
         let (commit, handoff) = arkret_test_kit::authority_objects::objects();
-        let commit: arkret_wire::RealmCommit =
+        let commit: arkret_wire::StreamCommit =
             serde_json::from_slice(&serde_json::to_vec(&commit).unwrap()).unwrap();
         let handoff: arkret_wire::RealmAuthorityHandoff =
             serde_json::from_slice(&serde_json::to_vec(&handoff).unwrap()).unwrap();
@@ -985,7 +1067,7 @@ mod tests {
             EventKind::MimiRoomBinding,
             EventKind::SidecarCreate,
             EventKind::SidecarContextAttach,
-            EventKind::AgentSidecarExchangeControl,
+            EventKind::SidecarExchangeControl,
             EventKind::SpaceUpdate,
             EventKind::SchemaDefine,
             EventKind::RealmPolicyBundle,
@@ -1008,7 +1090,6 @@ mod tests {
             EventKind::RealmPreviewPolicy,
             EventKind::RealmAssetPrivacyPolicy,
             EventKind::RealmTombstone,
-            EventKind::RealmDestroy,
             EventKind::RealmArchive,
             EventKind::RealmRestore,
             EventKind::RealmFreeze,
@@ -1091,7 +1172,6 @@ mod tests {
             EventKind::RealmPreviewPolicy,
             EventKind::RealmAssetPrivacyPolicy,
             EventKind::RealmTombstone,
-            EventKind::RealmDestroy,
             EventKind::RealmArchive,
             EventKind::RealmRestore,
             EventKind::RealmFreeze,
@@ -1149,9 +1229,11 @@ mod tests {
             EventKind::AgentActionApprove,
             EventKind::SchemaDefine,
             EventKind::SidecarContextAttach,
-            EventKind::AgentSidecarExchangeControl,
+            EventKind::SidecarExchangeControl,
             EventKind::SidecarCreate,
-            EventKind::SidecarMemberState,
+            EventKind::SidecarAudienceConfirm,
+            EventKind::SidecarPermissionSet,
+            EventKind::SidecarEndpointConfirm,
             EventKind::SpaceUpdate,
         ];
         let unique_routed: std::collections::BTreeSet<_> =
@@ -1210,13 +1292,12 @@ mod tests {
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [119; 32]);
         let realm_id = arkret_wire::RealmId::from_event_id(&event_id);
         let scope = arkret_wire::ScopeRef::Sidecar {
-            realm_id: realm_id.clone(),
             sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id),
         };
         let mut event = arkret_wire::Event {
             event_id,
             kind: EventKind::MessageCreate,
-            realm_id,
+
             scope_ref: scope,
             actor_id: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
                 arkret_wire::DidCoreId::new("ak:did_core:web:controller.example").unwrap(),
@@ -1234,7 +1315,7 @@ mod tests {
         for kind in [
             EventKind::MessageCreate,
             EventKind::SidecarContextAttach,
-            EventKind::AgentSidecarExchangeControl,
+            EventKind::SidecarExchangeControl,
             EventKind::MlsHistoryRequest,
             EventKind::MlsHistoryGrant,
         ] {
@@ -1264,7 +1345,7 @@ mod tests {
         for kind in [EventKind::MlsHistoryRequest, EventKind::MlsHistoryGrant] {
             event.kind = kind;
             event.scope_ref = arkret_wire::ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event.require_realm_id().expect("Realm fixture"),
             };
             assert!(
                 require_guarded_unit_event(&arkret_wire::EventAdmissionSubmission::new(
@@ -1273,7 +1354,7 @@ mod tests {
                 .is_ok()
             );
             event.scope_ref = arkret_wire::ScopeRef::RealmControl {
-                realm_id: event.realm_id.clone(),
+                realm_id: event.require_realm_id().expect("Realm fixture"),
             };
             assert!(
                 require_guarded_unit_event(&arkret_wire::EventAdmissionSubmission::new(

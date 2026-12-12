@@ -126,9 +126,8 @@ mod tests {
         state
             .mls_groups()
             .seed_test_current(&coland_storage::MlsGroupCurrentRecord {
-                realm_id: scope.realm_id().clone(),
                 value,
-                current_commit_id: arkret_wire::RealmCommitId::from_digest([7; 32]),
+                current_commit_id: arkret_wire::StreamCommitId::from_digest([7; 32]),
                 current_stream_position: 7,
                 public_state: vec![1],
             })
@@ -210,7 +209,7 @@ mod tests {
         Event {
             event_id: event_ref(0x42),
             kind: arkret_wire::EventKind::MessageCreate,
-            realm_id: scope.realm_id().clone(),
+
             scope_ref: scope.clone(),
             actor_id: ActorId::service(DidCoreId::new(LEADER).unwrap()),
             executed_by: None,

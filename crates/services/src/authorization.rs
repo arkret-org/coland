@@ -166,7 +166,7 @@ mod tests {
                 (
                     grant.id.clone(),
                     arkret_wire::CurrentRevision {
-                        commit_id: "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4"
+                        commit_id: "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4"
                             .parse()
                             .unwrap(),
                         stream_position: 3,
@@ -264,7 +264,7 @@ mod tests {
         assert!(matches!(
             evaluate(
                 &root,
-                &[CapabilityActionId::AGENT_ENSURE_SIDECAR],
+                &[CapabilityActionId::SELF_AGENT_PAUSE],
                 &realm(),
                 &OperationFacts::default()
             ),
@@ -320,7 +320,7 @@ mod tests {
                 std::collections::BTreeMap::from([(
                     id.clone(),
                     arkret_wire::CurrentRevision {
-                        commit_id: arkret_wire::RealmCommitId::from_digest([1; 32]),
+                        commit_id: arkret_wire::StreamCommitId::from_digest([1; 32]),
                         stream_position: 3,
                     },
                 )]),

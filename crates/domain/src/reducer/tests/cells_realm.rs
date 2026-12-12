@@ -459,56 +459,6 @@ fn realm_profile_writes_the_profile_facet_and_nothing_else() {
 }
 
 #[test]
-fn realm_destroy_refuses_without_a_registered_confirmation_carrier() {
-    let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-    apply_projected_create(
-        &mut state,
-        realm_id,
-        serde_json::json!({"object": {
-            "schema": "ak.schema.realm_genesis.v1",
-            "purpose": "collaboration",
-            "genesis_salt": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            "trust_domain": "ak:trust_domain:example.net",
-            "schema_refs": ["ak.schema.realm.v1"],
-            "digest_algorithm": "sha256",
-            "security_class": "standard",
-            "governance_station_id": FIXTURE_GOVERNANCE_STATION,
-            "initial_join_rule": "invite",
-            "initial_history_access": "since_join",
-            "initial_discoverability": "invite_only"
-        }}),
-        &hlc,
-    );
-    assert!(state.realm_genesis_value(realm_id).is_some());
-    assert!(!state.realm_is_destroyed("ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb"));
-
-    // ...then destroy.
-    let effect = state.apply(
-        &make_operation(
-            arkret_wire::EventKind::RealmDestroy,
-            "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
-            serde_json::json!({"action": "destroy"}),
-        ),
-        &hlc,
-    );
-
-    assert!(
-        matches!(effect, ProjectionEffect::Rejected { reason } if reason == "failed_precondition")
-    );
-    assert!(!state.realm_is_destroyed("ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb"));
-    assert!(
-        state
-            .realm_facet_value(
-                "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
-                facet::REALM_DESTROY,
-            )
-            .is_none()
-    );
-}
-
-#[test]
 fn realm_tombstone_writes_the_tombstone_facet_and_successor() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new("test");
@@ -550,7 +500,6 @@ fn realm_tombstone_writes_the_tombstone_facet_and_successor() {
         Some("tombstone")
     );
     assert!(state.realm_is_in_terminal_state(realm_id));
-    assert!(!state.realm_is_destroyed(realm_id));
 }
 
 #[test]
@@ -821,7 +770,6 @@ fn realm_genesis_and_profile_facets_return_none_for_uncreated_realm() {
     assert!(state.realm_genesis_value(realm_id).is_none());
     assert!(state.realm_profile_value(realm_id).is_none());
     assert!(state.realm_create_log(realm_id).is_none());
-    assert!(!state.realm_is_destroyed(realm_id));
 }
 
 #[test]
@@ -1099,12 +1047,12 @@ fn read_receipt_policy_value_helper_extracts_only_its_exact_scope() {
     let mut state = ProjectionState::new();
     let value = serde_json::json!({"disclosure":"required","visibility":"members"});
     state.set_facet(
-        scope.realm_id().as_str(),
+        scope.require_realm_id().expect("Realm fixture").as_str(),
         FacetRef::singleton(facet::SCOPE_READ_RECEIPT_POLICY),
         value.clone(),
     );
     assert_eq!(
-        state.read_receipt_policy_value(scope.realm_id().as_str()),
+        state.read_receipt_policy_value(scope.require_realm_id().expect("Realm receipt").as_str()),
         Some(&value)
     );
 }
@@ -1767,7 +1715,10 @@ fn read_receipt_policy_is_independent_per_realm() {
         serde_json::json!({"visibility":"private"}),
     ];
     for (scope, value) in scopes.iter().zip(values.iter()) {
-        let mut operation = receipt_policy_operation(scope.realm_id().as_str(), value.clone());
+        let mut operation = receipt_policy_operation(
+            scope.require_realm_id().expect("Realm fixture").as_str(),
+            value.clone(),
+        );
         operation.context.accepted_scope_ref = scope.clone();
         assert!(matches!(
             state.apply(&operation, &ServerHlc::new("test")),
@@ -1776,7 +1727,9 @@ fn read_receipt_policy_is_independent_per_realm() {
     }
     for (scope, value) in scopes.iter().zip(values.iter()) {
         assert_eq!(
-            state.read_receipt_policy_value(scope.realm_id().as_str()),
+            state.read_receipt_policy_value(
+                scope.require_realm_id().expect("Realm receipt").as_str()
+            ),
             Some(value)
         );
     }

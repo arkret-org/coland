@@ -53,13 +53,12 @@ async fn get_committed_event(
             .await
             .map_err(|e| AppError::internal(e.to_string()))?
         && raw.event.kind == arkret_wire::EventKind::SidecarCreate
-        && let Some(reader) = super::super::pcr_history::owner_reader(
+        && let Some((reader, home)) = super::super::pcr_history::private_reader(
             state,
             &session,
             caller
                 .as_account_id()
                 .ok_or_else(|| AppError::not_found("committed event not found"))?,
-            &raw.event.realm_id,
         )
         .await?
     {
@@ -72,7 +71,7 @@ async fn get_committed_event(
             .authority_commits()
             .private_sidecar_originals(
                 &reader,
-                &raw.event.realm_id,
+                &home,
                 std::slice::from_ref(&event_id),
                 &[],
                 &state.service_core_id(),

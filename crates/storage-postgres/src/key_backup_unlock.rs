@@ -451,7 +451,7 @@ pub(crate) async fn validate_active_basis(
     }
     let reference = basis_committed_ref(basis)?;
     let present = sql_query(
-        "SELECT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+        "SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE c.commit_id=$1 AND e.id=$2 AND c.stream_ref=$3 AND c.stream_position=$4 \
            AND e.state='committed') AS present",
     )

@@ -68,7 +68,7 @@ async fn source_from_public_replica(
     let stored = diesel::sql_query(
         "SELECT to_jsonb(g) AS payload FROM mls_group_current_states g WHERE realm_id=$1",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event.require_realm_id().expect("Realm fixture").as_str())
     .get_result::<BindingRow>(&mut *conn)
     .await
     .unwrap()
@@ -82,7 +82,6 @@ async fn source_from_public_replica(
             .unwrap();
     let (info, tree) = prepared.group.public_group_state_bytes().unwrap();
     let request = MlsMemberGroupStateMaterialReadRequestBody {
-        realm_id: event.realm_id.clone(),
         effective_scope: scope.clone(),
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         epoch: group.epoch,
@@ -99,7 +98,6 @@ async fn source_from_public_replica(
         group,
         realm_declaration: prepared.strategy_event.clone(),
         material: MlsGroupStateMaterialResponseBody {
-            realm_id: request.realm_id.clone(),
             effective_scope: scope.clone(),
             mls_group_id: request.mls_group_id.clone(),
             epoch: request.epoch,
@@ -117,16 +115,16 @@ async fn source_from_public_replica(
     };
     // Trusted adapter fixtures model an already verified replica cut. The
     // material itself remains the real RFC publication from native admission.
-    diesel::sql_query("INSERT INTO replica_authorization_rows(realm_id,selector,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) SELECT g.realm_id,$2,c.stream_ref,g.current_commit_id,g.current_stream_position,g.value,g.updated_at FROM mls_group_current_states g JOIN realm_commits c ON c.commit_id=g.current_commit_id WHERE g.realm_id=$1")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(arkret_wire::CurrentSelector::MlsGroup { scope_ref: scope.clone() }).unwrap()).execute(&mut *conn).await.unwrap();
-    diesel::sql_query("INSERT INTO replica_authorization_cuts(realm_id,source_stream_ref,head_commit_id,head_stream_position,verified_at) SELECT realm_id,stream_ref,commit_id,stream_position,committed_at FROM realm_commits WHERE realm_id=$1 ORDER BY stream_position DESC LIMIT 1")
-        .bind::<Text,_>(event.realm_id.as_str()).execute(&mut *conn).await.unwrap();
-    diesel::sql_query("INSERT INTO replica_stream_anchors(stream_key,realm_id,join_commit_id,member_account_id,anchor_commit_id,anchor_stream_position,anchored_at) SELECT c.stream_key,c.realm_id,m.current_commit_id,$3,c.commit_id,c.stream_position,c.committed_at FROM realm_commits c JOIN member_state_current_states m ON m.realm_id=c.realm_id AND m.member_id=$2 WHERE c.realm_id=$1 ORDER BY c.stream_position DESC LIMIT 1")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.actual_signer().to_string())
+    diesel::sql_query("INSERT INTO replica_authorization_rows(realm_id,selector,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) SELECT g.realm_id,$2,c.stream_ref,g.current_commit_id,g.current_stream_position,g.value,g.updated_at FROM mls_group_current_states g JOIN stream_commits c ON c.commit_id=g.current_commit_id WHERE g.realm_id=$1")
+        .bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str()).bind::<Jsonb,_>(serde_json::to_value(arkret_wire::CurrentSelector::MlsGroup { scope_ref: scope.clone() }).unwrap()).execute(&mut *conn).await.unwrap();
+    diesel::sql_query("INSERT INTO replica_authorization_cuts(realm_id,source_stream_ref,head_commit_id,head_stream_position,verified_at) SELECT realm_id,stream_ref,commit_id,stream_position,committed_at FROM stream_commits WHERE realm_id=$1 ORDER BY stream_position DESC LIMIT 1")
+        .bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str()).execute(&mut *conn).await.unwrap();
+    diesel::sql_query("INSERT INTO replica_stream_anchors(stream_key,realm_id,join_commit_id,member_account_id,anchor_commit_id,anchor_stream_position,anchored_at) SELECT c.stream_key,c.realm_id,m.current_commit_id,$3,c.commit_id,c.stream_position,c.committed_at FROM stream_commits c JOIN member_state_current_states m ON m.realm_id=c.realm_id AND m.member_id=$2 WHERE c.realm_id=$1 ORDER BY c.stream_position DESC LIMIT 1")
+        .bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str()).bind::<Text,_>(event.actual_signer().to_string())
         .bind::<Jsonb,_>(serde_json::to_value(event.actual_signer().as_account_id().unwrap()).unwrap())
         .execute(&mut *conn).await.unwrap();
     diesel::sql_query("DELETE FROM mls_group_current_states WHERE realm_id=$1")
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(event.require_realm_id().expect("Realm fixture").as_str())
         .execute(&mut *conn)
         .await
         .unwrap();
@@ -140,7 +138,7 @@ async fn source_from_public_replica(
     let mut conn = pool.get().await.unwrap();
     assert_eq!(
         diesel::sql_query("DELETE FROM replica_authorization_cuts WHERE realm_id=$1")
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event.require_realm_id().expect("fixture Realm").as_str())
             .execute(&mut *conn)
             .await
             .unwrap(),
@@ -158,8 +156,8 @@ async fn source_from_public_replica(
     );
     assert_eq!(original_audit(pool, event).await, before);
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("INSERT INTO replica_authorization_cuts(realm_id,source_stream_ref,head_commit_id,head_stream_position,verified_at) SELECT realm_id,stream_ref,commit_id,stream_position,committed_at FROM realm_commits WHERE realm_id=$1 ORDER BY stream_position DESC LIMIT 1")
-        .bind::<Text,_>(event.realm_id.as_str()).execute(&mut *conn).await.unwrap();
+    diesel::sql_query("INSERT INTO replica_authorization_cuts(realm_id,source_stream_ref,head_commit_id,head_stream_position,verified_at) SELECT realm_id,stream_ref,commit_id,stream_position,committed_at FROM stream_commits WHERE realm_id=$1 ORDER BY stream_position DESC LIMIT 1")
+        .bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str()).execute(&mut *conn).await.unwrap();
     drop(conn);
     let mut bad_authority = evidence.clone();
     bad_authority.expected_authority.generation += 1;
@@ -513,7 +511,7 @@ async fn foreign_original_requires_signed_native_custody_without_copying_foreign
     .await;
     Box::pin(uow.commit_event(change)).await.unwrap();
     let (manifest, bytes) = store
-        .export_management_private_state(&event.realm_id)
+        .export_management_private_state(&event.require_realm_id().expect("Realm fixture"))
         .await
         .unwrap();
     let archive: Value = serde_json::from_slice(&bytes).unwrap();
@@ -551,7 +549,7 @@ async fn foreign_original_requires_signed_native_custody_without_copying_foreign
         .await
         .unwrap();
     let (_, reexported) = store
-        .export_management_private_state(&event.realm_id)
+        .export_management_private_state(&event.require_realm_id().expect("Realm fixture"))
         .await
         .unwrap();
     assert_eq!(bytes, reexported);

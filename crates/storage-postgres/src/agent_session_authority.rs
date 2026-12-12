@@ -4,7 +4,7 @@ use arkret_models_collaboration::events_payloads::agent::{
     AgentKeyAuthorizePayload, AgentKeyScope,
 };
 use arkret_wire::{
-    ActorId, CapabilityActionId, CommitStreamRef, Event, RealmCommit, RealmId, ScopeRef,
+    ActorId, CapabilityActionId, Event, RealmId, ScopeRef, StreamCommit, StreamRef,
     WireResourceSelector,
 };
 
@@ -58,17 +58,20 @@ async fn content_target(
             WireResourceSelector::realm(realm.clone()),
         ),
         ([], [strand]) => {
-            let row = sql_query("SELECT p.value,c.commit_json FROM strand_current_states p JOIN realm_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE p.strand_id=$1")
+            let row = sql_query("SELECT p.value,c.commit_json FROM strand_current_states p JOIN stream_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE p.strand_id=$1")
                 .bind::<Text,_>(strand.as_str()).get_result::<Row>(&mut *conn).await.optional()
                 .map_err(PersistenceError::database)?.ok_or_else(||unavailable("exact current Strand is absent"))?;
             let current: arkret_models_collaboration::objects::strand::Strand =
                 serde_json::from_value(row.value).map_err(unavailable)?;
-            let covering: RealmCommit =
+            let covering: StreamCommit =
                 serde_json::from_value(row.commit_json).map_err(unavailable)?;
             covering.validate_content_address().map_err(unavailable)?;
             if current.id.as_ref() != Some(strand)
                 || current.state != Some(arkret_wire::ObjectState::Active)
-                || covering.realm_id != current.realm_id
+                || *covering
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    != current.realm_id
                 || request
                     .resource_scope
                     .track_names
@@ -80,7 +83,7 @@ async fn content_target(
                 ));
             }
             let scope = match covering.stream_ref {
-                CommitStreamRef::Realm { ref realm_id } if realm_id == &current.realm_id => {
+                StreamRef::Realm { ref realm_id } if realm_id == &current.realm_id => {
                     ScopeRef::Realm {
                         realm_id: realm_id.clone(),
                     }
@@ -183,10 +186,8 @@ async fn read_source(
                 .await?
                 .is_some()
         }
-        ScopeRef::Sidecar {
-            realm_id,
-            sidecar_id,
-        } => {
+        ScopeRef::Sidecar { sidecar_id } => {
+            let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
             let Some(cut) =
                 crate::sidecar_access::cut_in_connection(conn, realm_id, sidecar_id).await?
             else {
@@ -224,14 +225,14 @@ async fn bound_native_key_scope(
     method: &arkret_wire::DidUrl,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<(AgentKeyAuthorizePayload, AgentKeyScope)> {
-    let source = sql_query("SELECT e.envelope,c.commit_json,a.requested_scope,EXISTS(SELECT 1 FROM agent_key_current_states k CROSS JOIN LATERAL jsonb_array_elements(k.value->'authorizations') d WHERE k.realm_id=a.principal_control_realm_id AND d->>'tag_id'=$3||':1' AND d->'value'=e.envelope->'payload') AS active FROM agent_principals a JOIN agent_status_current_states s ON s.realm_id=a.principal_control_realm_id AND s.agent_id=a.id JOIN canonical_events e ON e.envelope->>'event_id'=$3 AND e.state='committed' JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=a.principal_control_realm_id WHERE a.id=$1 AND a.controller_principal_id=$2 AND a.requested_scope IS NOT NULL AND s.value='\"active\"'::jsonb")
+    let source = sql_query("SELECT e.envelope,c.commit_json,a.requested_scope,EXISTS(SELECT 1 FROM agent_key_current_states k CROSS JOIN LATERAL jsonb_array_elements(k.value->'authorizations') d WHERE k.realm_id=a.principal_control_realm_id AND d->>'tag_id'=$3||':1' AND d->'value'=e.envelope->'payload') AS active FROM agent_principals a JOIN agent_status_current_states s ON s.realm_id=a.principal_control_realm_id AND s.agent_id=a.id JOIN canonical_events e ON e.envelope->>'event_id'=$3 AND e.state='committed' JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=a.principal_control_realm_id WHERE a.id=$1 AND a.controller_principal_id=$2 AND a.requested_scope IS NOT NULL AND s.value='\"active\"'::jsonb")
         .bind::<Text,_>(agent.principal_id.as_str())
         .bind::<Text,_>(controller.principal_id.as_str())
         .bind::<Text,_>(authorization.as_str())
         .get_result::<Source>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(||unavailable("current Agent/key binding is absent"))?;
     let event: Event = serde_json::from_value(source.envelope).map_err(unavailable)?;
-    let commit: RealmCommit = serde_json::from_value(source.commit_json).map_err(unavailable)?;
+    let commit: StreamCommit = serde_json::from_value(source.commit_json).map_err(unavailable)?;
     commit.validate_content_address().map_err(unavailable)?;
     let key = AgentKeyAuthorizePayload::try_from(&event).map_err(unavailable)?;
     if !key.agent_key_scope.constraints.is_empty() {
@@ -242,7 +243,12 @@ async fn bound_native_key_scope(
     if !source.active
         || event.event_id != *authorization
         || commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || event.actor_id != ActorId::account(agent.clone())
         || event.executed_by != Some(ActorId::account(controller.clone()))
         || key.verification_method != *method
@@ -255,7 +261,9 @@ async fn bound_native_key_scope(
     let (_, provision_payload, provision_ref) =
         crate::agent_provisioning::declared_agent_provision_snapshot_in_connection(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
         )
         .await
         .map_err(crate::PgTransactionError::into_persistence)?
@@ -324,6 +332,9 @@ pub(crate) async fn require_forwarded_message_source(
     session: &arkret_models_identity::SessionGrantMetadata,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let verified = arkret_identity::agent_authority_evidence::verify_forwarded_agent_producer(
         event,
         evidence,
@@ -378,11 +389,11 @@ pub(crate) async fn require_forwarded_message_source(
     .await?;
     let (target, facts) = coland_storage::agent_message_content_target(event)?;
     let scopes = vec![
-        format!("realm:{}", event.realm_id),
+        format!("realm:{}", event_realm_id),
         target
             .strand_id
             .as_ref()
-            .map(|strand| format!("strand:{}:{strand}", event.realm_id))
+            .map(|strand| format!("strand:{}:{strand}", event_realm_id))
             .ok_or_else(|| unavailable("missing message Strand"))?,
     ];
     let agent = session.account_id.principal_id.as_str();
@@ -581,15 +592,16 @@ async fn read_at_cut(
     let mut enabled_private_read = false;
     let mut private_reply = false;
     if personal {
-        let rows=sql_query("SELECT to_jsonb(sidecar_id) AS payload FROM sidecar_current_states WHERE realm_id=$1 AND controller_account_id=$2 AND value->>'state'='active' ORDER BY sidecar_id")
+        let rows=sql_query("SELECT to_jsonb(sidecar_id) AS payload FROM sidecar_current_states WHERE source_realm_id=$1 AND controller_account_id=$2 AND value->>'state'='active' ORDER BY sidecar_id")
             .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::to_value(&request.controller_account_id).map_err(unavailable)?)
             .load::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         for row in rows {
             let id = serde_json::from_value(row.payload).map_err(unavailable)?;
             if let Some(cut) = crate::sidecar_access::cut_in_connection(conn, realm, &id).await?
                 && cut
-                    .desired_agent_ids
-                    .contains(&request.agent_account_id.principal_id)
+                    .desired_agents
+                    .iter()
+                    .any(|a| a.agent_account_id == request.agent_account_id)
             {
                 enabled_private_read = true;
                 private_reply |= crate::sidecar_authority_cut::enrollment(
@@ -645,7 +657,7 @@ async fn read_at_cut(
         if accepted.event.kind != arkret_wire::EventKind::CapabilityGrant
             || accepted.event.actor_id != ActorId::account(request.controller_account_id.clone())
             || accepted.event.executed_by.is_some()
-            || accepted.event.realm_id != target.realm
+            || accepted.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)? != target.realm
             || !authorization.current_grant_record(&arkret_wire::GrantId::from_event_id(reference)).is_some_and(|grant| {
                 grant.issuer_id == accepted.event.actor_id
                     && matches!(&grant.subject, arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(subject) if subject == &actor)

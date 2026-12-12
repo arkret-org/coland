@@ -404,7 +404,7 @@ fn select_page(
 
 #[cfg(test)]
 mod tests {
-    use arkret_wire::{CommitStreamRef, ReadableFloor, ReadableFloorReason};
+    use arkret_wire::{ReadableFloor, ReadableFloorReason, StreamRef};
 
     use super::*;
 
@@ -412,8 +412,8 @@ mod tests {
         let realm: RealmId = "ak:realm:AUGIFvQctz4TjQTmvvO4Wdy-xdc5XP2ZnJ5Qpbh4s8Ru"
             .parse()
             .unwrap();
-        let head: arkret_wire::RealmCommitId =
-            "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4"
+        let head: arkret_wire::StreamCommitId =
+            "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4"
                 .parse()
                 .unwrap();
         let mut rows = (0u64..3)
@@ -422,8 +422,7 @@ mod tests {
                 bytes[0] = 1;
                 bytes[1..9].copy_from_slice(&index.to_be_bytes());
                 RealmStreamView {
-                    stream_ref: CommitStreamRef::Sidecar {
-                        realm_id: realm.clone(),
+                    stream_ref: StreamRef::Sidecar {
                         sidecar_id: arkret_wire::SidecarId::from_event_id(
                             &arkret_wire::EventId::from_token_bytes(bytes).unwrap(),
                         ),

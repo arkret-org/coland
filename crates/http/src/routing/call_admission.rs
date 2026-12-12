@@ -371,7 +371,10 @@ async fn admission_at_authority(
         .consent_current_cut(
             &request.invitation.holder_account_id,
             &peer,
-            Some(&request.subject_device_id),
+            Some(match &request.subject_endpoint {
+                arkret_wire::EndpointId::Device { device_id } => device_id,
+                _ => return Err(invalid("human consent requires a device endpoint")),
+            }),
         )
         .await
         .map_err(unavailable)?;
@@ -550,7 +553,11 @@ pub(crate) async fn fresh_admission(
         let current = state
             .authority_commits()
             .call_current_cut(
-                request.invitation.scope_ref.realm_id(),
+                request
+                    .invitation
+                    .scope_ref
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
                 &request.invitation.call_id,
                 &request.subject_actor_id,
             )
@@ -558,7 +565,11 @@ pub(crate) async fn fresh_admission(
             .map_err(unavailable)?
             .ok_or_else(|| unavailable("holder Call scope is unavailable"))?;
         if current.scope_ref != request.invitation.scope_ref || matches!(current.lifecycle,arkret_models_collaboration::events_payloads::call::CallLifecycleState::Ended|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Missed|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Cancelled|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Failed) {return Err(AppError::capability_denied("holder Call scope or lifecycle changed"));}
-        let resource = current.scope_ref.realm_id().as_str();
+        let resource = current
+            .scope_ref
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            .as_str();
         for action in [
             Some(arkret_wire::CapabilityActionId::CALL_JOIN),
             request.desired_media.as_ref().and_then(|m| {
@@ -571,7 +582,11 @@ pub(crate) async fn fresh_admission(
         {
             if !crate::authz::authorize(
                 state,
-                current.scope_ref.realm_id().as_str(),
+                current
+                    .scope_ref
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                    .as_str(),
                 &request.subject_actor_id,
                 &[action],
                 resource,
@@ -600,7 +615,12 @@ pub(crate) async fn fresh_admission(
         }
         let descriptor = state
             .authority_commits()
-            .realm_media_service_current(current.scope_ref.realm_id())
+            .realm_media_service_current(
+                current
+                    .scope_ref
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
+            )
             .await
             .map_err(unavailable)?
             .ok_or_else(|| unavailable("media issuer binding is unavailable"))?;
@@ -673,7 +693,12 @@ async fn peer_admission(
         || request.audience_actor_id != ActorId::service(peer.source_service_id.clone())
         || super::interop::webrtc::media_service_epoch_for_realm(
             state,
-            request.invitation.scope_ref.realm_id().as_str(),
+            request
+                .invitation
+                .scope_ref
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                .as_str(),
         )
         .await?
         .service_id
@@ -695,14 +720,14 @@ fn require_invitation_scope(
     invitation: &CallInvitationEnvelope,
     envelope: &arkret_wire::SignalEnvelope,
 ) -> Result<(), AppError> {
-    if matches!(&invitation.scope_ref, arkret_wire::ScopeRef::Realm { realm_id }
-        if realm_id == &envelope.realm_id && invitation.scope_ref == envelope.scope_ref)
+    if matches!(
+        &invitation.scope_ref,
+        arkret_wire::ScopeRef::Realm { .. } | arkret_wire::ScopeRef::Sidecar { .. }
+    ) && invitation.scope_ref == envelope.scope_ref
     {
         return Ok(());
     }
-    Err(invalid(
-        "Call invitation requires the same ordinary Realm scope",
-    ))
+    Err(invalid("Call invitation requires the same parent scope"))
 }
 
 pub(crate) async fn validate_relation(
@@ -755,12 +780,40 @@ pub(crate) async fn validate_relation(
             &key,
         )
         .map_err(invalid)?;
-    if !state
-        .authority_commits()
-        .has_accepted_call_creation(&request.envelope.realm_id, &request.invitation.call_id)
-        .await
-        .map_err(unavailable)?
-    {
+    let invite = &request.invitation;
+    let accepted = match &invite.scope_ref {
+        arkret_wire::ScopeRef::Realm { realm_id } => state
+            .authority_commits()
+            .has_accepted_call_creation(realm_id, &invite.call_id)
+            .await
+            .map_err(unavailable)?,
+        arkret_wire::ScopeRef::Sidecar { sidecar_id } => {
+            let stream = arkret_wire::StreamRef::Sidecar {
+                sidecar_id: sidecar_id.clone(),
+            };
+            invite.holder_account_id.station_id == state.service_core_id()
+                && invite
+                    .inviter_actor_id
+                    .as_account_id()
+                    .is_some_and(|a| a.station_id == state.service_core_id())
+                && state
+                    .authority_commits()
+                    .committed_event(
+                        &arkret_wire::EventId::from_token_bytes(invite.call_id.token_bytes())
+                            .map_err(invalid)?,
+                    )
+                    .await
+                    .map_err(unavailable)?
+                    .is_some_and(|full| {
+                        full.event.kind == arkret_wire::EventKind::CallCreate
+                            && full.event.scope_ref == invite.scope_ref
+                            && full.commit.stream_ref == stream
+                            && full.commit.event_ref == full.event.event_id
+                    })
+        }
+        _ => false,
+    };
+    if !accepted {
         return Err(AppError::capability_denied(
             "invitation Call is not accepted in exact scope",
         ));
@@ -773,33 +826,42 @@ pub(crate) async fn validate_relation(
 pub(crate) async fn check_answer_at_origin(
     state: &AppState,
     event: &arkret_wire::Event,
-) -> coland_services::ServiceResult<()> {
+) -> coland_services::ServiceResult<Option<CallInvitationEnvelope>> {
     use arkret_models_collaboration::events_payloads::call::{
         CallAnswerInvitation, CallRosterDelta, CallStatePayload,
     };
     use coland_services::ServiceError;
     if event.kind != arkret_wire::EventKind::CallState {
-        return Ok(());
+        return Ok(None);
     }
     let payload: CallStatePayload = serde_json::from_value(serde_json::json!(event.payload))
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
     let Some(CallRosterDelta::Join { participant }) = payload.roster_delta else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(binding) = &participant.answer_invitation else {
-        return Ok(());
+        return Ok(None);
     };
     let denied =
         || ServiceError::Conflict("P2P answer invitation is unavailable or unauthorized".into());
-    let producer = event
-        .account_device_producer()
-        .map_err(|_| denied())?
-        .ok_or_else(denied)?;
-    if producer.account_id.station_id != state.service_core_id()
+    let holder = event.actor_id.as_account_id().ok_or_else(denied)?;
+    let signer_matches = match &participant.endpoint {
+        arkret_wire::EndpointId::Device { device_id } => event
+            .account_device_producer()
+            .map_err(|_| denied())?
+            .is_some_and(|p| &p.account_id == holder && &p.device_id == device_id),
+        arkret_wire::EndpointId::AgentRuntime {
+            verification_method,
+        } => event
+            .producer_proof
+            .as_ref()
+            .is_some_and(|proof| &proof.verification_method == verification_method),
+    };
+    if holder.station_id != state.service_core_id()
+        || !signer_matches
         || event.executed_by.is_some()
         || event.applet_id.is_some()
-        || participant.actor_id != ActorId::account(producer.account_id.clone())
-        || participant.device_id != producer.device_id.as_str()
+        || participant.actor_id != event.actor_id
         || binding.expires_at <= Utc::now()
     {
         return Err(denied());
@@ -811,7 +873,7 @@ pub(crate) async fn check_answer_at_origin(
         .values()
         .find(|record| {
             let invite = &record.invitation;
-            invite.holder_account_id == producer.account_id
+            &invite.holder_account_id == holder
                 && invite.call_id == payload.call_id
                 && invite.scope_ref == event.scope_ref
                 && desired.is_subset_of(&invite.media)
@@ -825,7 +887,7 @@ pub(crate) async fn check_answer_at_origin(
         admission_phase: CallInvitationAdmissionPhase::ProductDelivery,
         audience_actor_id: ActorId::service(state.service_core_id()),
         subject_actor_id: participant.actor_id,
-        subject_device_id: producer.device_id,
+        subject_endpoint: participant.endpoint,
         nonce: nonce(),
         focus_id: None,
         desired_media: None,
@@ -836,7 +898,7 @@ pub(crate) async fn check_answer_at_origin(
     if !decision.admitted || decision.expires_at <= Utc::now() {
         return Err(denied());
     }
-    Ok(())
+    Ok(Some(request.invitation))
 }
 
 fn deferred() -> CallInvitationSendResponseBody {
@@ -1005,7 +1067,9 @@ pub(crate) async fn delivery_for_device(
         admission_phase: CallInvitationAdmissionPhase::ProductDelivery,
         audience_actor_id: ActorId::service(state.service_core_id()),
         subject_actor_id: ActorId::account(holder.clone()),
-        subject_device_id: device.clone(),
+        subject_endpoint: arkret_wire::EndpointId::Device {
+            device_id: device.clone(),
+        },
         nonce: nonce(),
         focus_id: None,
         desired_media: None,

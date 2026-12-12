@@ -76,7 +76,7 @@ pub(crate) async fn prepare(
             WHERE realm_id=$1 AND event_id=$2 AND (comparison_hash<>$3 OR NOT $8))
         OR EXISTS(SELECT 1 FROM idempotency_keys
             WHERE actor_key=$4 AND operation_id=$5 AND idempotency_key=$6 AND request_hash<>$7) AS changed")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(event.event_id.as_str())
         .bind::<Text,_>(&attempt.comparison_hash).bind::<Text,_>(actor)
         .bind::<Text,_>(&attempt.operation_id).bind::<Text,_>(&attempt.idempotency_key)
         .bind::<Text,_>(&attempt.request_hash).bind::<Bool,_>(attempt.carries_approvals)
@@ -113,7 +113,7 @@ pub(crate) async fn retain(
     sql_query("INSERT INTO mls_approval_shortfalls
         (realm_id,event_id,actor_key,operation_id,idempotency_key,request_hash,comparison_hash,problem)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(event.event_id.as_str())
         .bind::<Text,_>(crate::idempotency::actor_key(event.actual_signer())?)
         .bind::<Text,_>(&attempt.operation_id).bind::<Text,_>(&attempt.idempotency_key)
         .bind::<Text,_>(&attempt.request_hash).bind::<Text,_>(&attempt.comparison_hash)

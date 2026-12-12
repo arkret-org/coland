@@ -11,7 +11,7 @@ use arkret_models_collaboration::events_payloads::call::{
 };
 use arkret_models_collaboration::governance::grant_constraint::{CapabilityGrant, GrantConstraint};
 use arkret_wire::{
-    ApprovalContext, ApprovalSignature, CapabilityActionId, Event, EventKind, GrantId, RealmCommit,
+    ApprovalContext, ApprovalSignature, CapabilityActionId, Event, EventKind, GrantId, StreamCommit,
 };
 use chrono::{DateTime, Utc};
 use coland_storage::{
@@ -74,7 +74,10 @@ pub(super) async fn require_source(
     cited: &GrantId,
     now: DateTime<Utc>,
 ) -> PersistenceResult<CapabilityGrant> {
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &start.realm_id).await?;
+    let start_realm_id = start
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &start_realm_id).await?;
     if start.kind != EventKind::CallRecordingStart
         || start.authorization_ref.as_ref().map(|value| value.as_str()) != Some(cited.as_str())
     {
@@ -88,13 +91,13 @@ pub(super) async fn require_source(
         RecordingCaptureKind::Recording => CapabilityActionId::CallRecord,
         RecordingCaptureKind::Transcript => CapabilityActionId::CallTranscribe,
     };
-    let original = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.envelope->>'event_id'=$2 AND e.state='committed'")
-        .bind::<Text,_>(start.realm_id.as_str()).bind::<Text,_>(start.event_id.as_str())
+    let original = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.envelope->>'event_id'=$2 AND e.state='committed'")
+        .bind::<Text,_>(start_realm_id.as_str()).bind::<Text,_>(start.event_id.as_str())
         .get_result::<OriginalStart>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("has no retained accepting Start Commit"))?;
     let original_event: Event =
         serde_json::from_value(original.envelope).map_err(PersistenceError::database)?;
-    let commit: RealmCommit =
+    let commit: StreamCommit =
         serde_json::from_value(original.commit_json).map_err(PersistenceError::database)?;
     validate_original(start, &original_event, &commit, now)?;
     // This shared reader checks the exact Commit fact digest and verifies the
@@ -144,18 +147,23 @@ pub(super) async fn require_source(
 fn validate_original(
     start: &Event,
     original: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     now: DateTime<Utc>,
 ) -> PersistenceResult<()> {
     commit
         .validate_content_address()
         .map_err(PersistenceError::database)?;
-    let stream = arkret_wire::CommitStreamRef::from_scope(&start.scope_ref, None)
+    let stream = arkret_wire::StreamRef::from_scope(&start.scope_ref, None)
         .map_err(PersistenceError::database)?;
     if arkret_canonical::canonical_json_bytes(start).map_err(PersistenceError::database)?
         != arkret_canonical::canonical_json_bytes(original).map_err(PersistenceError::database)?
         || commit.event_ref != start.event_id
-        || commit.realm_id != start.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != start
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || commit.stream_ref != stream
         || commit.committed_at > now
     {
@@ -215,19 +223,19 @@ fn find_grant<'a>(
 async fn read_accepted_approvals(
     conn: &mut AsyncPgConnection,
     start: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     action: CapabilityActionId,
     authorization: &ActorRealmAuthorization,
 ) -> PersistenceResult<Vec<VerifiedGrantApproval>> {
     let audits = sql_query("SELECT event_digest,accepted_commit_id,accepted_at,approval_context,approver_did,nonce,evidence,accepted_basis FROM event_approval_private_audit WHERE realm_id=$1 AND event_id=$2")
-        .bind::<Text,_>(start.realm_id.as_str()).bind::<Text,_>(start.event_id.as_str())
+        .bind::<Text,_>(start.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(start.event_id.as_str())
         .load::<ApprovalAudit>(&mut *conn).await.map_err(PersistenceError::database)?;
     accepted_approvals(start, commit, action, authorization, &audits)
 }
 
 fn accepted_approvals(
     start: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     action: CapabilityActionId,
     authorization: &ActorRealmAuthorization,
     audits: &[ApprovalAudit],
@@ -251,7 +259,10 @@ fn accepted_approvals(
                 .map_err(PersistenceError::database)?
             || row.approver_did != vote.input.approver_did.as_str()
             || row.nonce != vote.input.nonce
-            || vote.input.realm_id != start.realm_id
+            || vote.input.realm_id
+                != start
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
             || vote.input.initiating_actor_id != start.actor_id
         {
             return Err(denied("approval audit changed its exact original vote"));

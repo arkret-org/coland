@@ -70,8 +70,8 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
     // PCR originals use the separately registered native control provenance;
     // the ordinary Realm account-device source carrier does not apply here.
     assert!(fact.is_none());
-    let stream = arkret_wire::CommitStreamRef::Realm {
-        realm_id: event.realm_id.clone(),
+    let stream = arkret_wire::StreamRef::Realm {
+        realm_id: event.require_realm_id().expect("Realm fixture"),
     };
     let head = persistence
         .authority_commits()
@@ -137,7 +137,7 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
         storage_key: "retained-profile-fixture".into(),
         media_type: "application/octet-stream".into(),
         filename: None,
-        realm_id: Some(event.realm_id.to_string()),
+        realm_id: Some(event.require_realm_id().expect("Realm fixture").to_string()),
         encryption: None,
         legal_hold: false,
         redacted: false,
@@ -243,7 +243,7 @@ async fn seed_retained_original(pool: &PgPool, fixture: &RootFixture, package: &
         blob_refs: vec![],
     };
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("INSERT INTO content_originals(event_id,event_pk,commit_id,scope_key,coverage,retain_full_history) SELECT $1,c.event_pk,c.commit_id,$3,$4,true FROM realm_commits c WHERE c.commit_id=$2 ON CONFLICT(event_id) DO UPDATE SET coverage=EXCLUDED.coverage")
+    diesel::sql_query("INSERT INTO content_originals(event_id,event_pk,commit_id,scope_key,coverage,retain_full_history) SELECT $1,c.event_pk,c.commit_id,$3,$4,true FROM stream_commits c WHERE c.commit_id=$2 ON CONFLICT(event_id) DO UPDATE SET coverage=EXCLUDED.coverage")
         .bind::<Text,_>(source.event_ref.as_str()).bind::<Text,_>(source.commit_id.as_str())
         .bind::<Text,_>(arkret_canonical::canonical_json_string(&fixture.pcr.history.events[0].scope_ref).unwrap())
         .bind::<Jsonb,_>(serde_json::to_value(coverage).unwrap()).execute(&mut *conn).await.unwrap();

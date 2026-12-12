@@ -46,17 +46,20 @@ fn refused(code: &str, detail: &str) -> PersistenceError {
 pub(crate) async fn commit_rsvp_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::RsvpSet {
         return Ok(());
     }
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if commit.stream_ref
-        != (arkret_wire::CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        != (arkret_wire::StreamRef::Realm {
+            realm_id: event_realm_id.clone(),
         })
     {
         return Err(refused(
@@ -95,7 +98,7 @@ pub(crate) async fn commit_rsvp_current_state_in_connection(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(|| refused("not_found", "RSVP target is unavailable"))?;
-    if target.realm_id != event.realm_id.as_str()
+    if target.realm_id != event_realm_id.as_str()
         || target.value.get("state").and_then(Value::as_str) != Some("active")
         || !target
             .value
@@ -120,7 +123,7 @@ pub(crate) async fn commit_rsvp_current_state_in_connection(
     let basis_id = &payload.entry.schedule_basis_refs[0];
     let basis = diesel::sql_query(
         "SELECT e.realm_id,e.kind,e.envelope,c.stream_ref,c.stream_position \
-         FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+         FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.state='committed'",
     )
     .bind::<Binary, _>(
@@ -134,7 +137,7 @@ pub(crate) async fn commit_rsvp_current_state_in_connection(
     let position = i64::try_from(commit.stream_position).map_err(|_| {
         PersistenceError::SchemaViolation("RSVP stream position exceeds BIGINT".to_owned())
     })?;
-    if basis.realm_id != event.realm_id.as_str()
+    if basis.realm_id != event_realm_id.as_str()
         || basis.stream_position >= position
         || basis.stream_ref
             != serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?
@@ -155,7 +158,7 @@ pub(crate) async fn commit_rsvp_current_state_in_connection(
         "SELECT EXISTS(SELECT 1 FROM mls_group_current_states WHERE scope_key=$1 AND realm_id=$2) AS present",
     )
     .bind::<Text, _>(&scope_key)
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .get_result::<PresentRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?
@@ -199,7 +202,7 @@ pub(crate) async fn commit_rsvp_current_state_in_connection(
            updated_at=EXCLUDED.updated_at \
          WHERE rsvp_current_states.current_stream_position < EXCLUDED.current_stream_position",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(payload.event_ref.as_str())
     .bind::<Jsonb, _>(&occurrence)
     .bind::<Jsonb, _>(&actor)
@@ -221,17 +224,23 @@ pub(crate) async fn commit_rsvp_current_state_in_connection(
 }
 
 /// A member Station folds only an already verified, consecutive source
-/// RealmCommit. The governing Station has decided capability, schedule basis
+/// StreamCommit. The governing Station has decided capability, schedule basis
 /// and lifecycle admission; the replica retains the signed entry and order.
 pub(crate) async fn project_verified_rsvp_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::RsvpSet
-        || event.realm_id != commit.realm_id
+        || event_realm_id
+            != *commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || event.event_id != commit.event_ref
-        || arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, None)
+        || arkret_wire::StreamRef::from_scope(&event.scope_ref, None)
             .map_err(PersistenceError::database)?
             != commit.stream_ref
     {
@@ -275,7 +284,7 @@ pub(crate) async fn project_verified_rsvp_in_connection(
                AND rsvp_current_states.current_commit_id=EXCLUDED.current_commit_id \
                AND rsvp_current_states.value=EXCLUDED.value))",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(payload.event_ref.as_str())
     .bind::<Jsonb, _>(&occurrence)
     .bind::<Jsonb, _>(&actor)
@@ -308,12 +317,16 @@ pub(crate) async fn install_verified_rsvp_in_connection(
     event_ref: &arkret_wire::StrandId,
     occurrence: &Option<String>,
     responder_actor_id: &arkret_wire::ActorId,
-    source_stream_ref: &arkret_wire::CommitStreamRef,
+    source_stream_ref: &arkret_wire::StreamRef,
     revision: &arkret_wire::CurrentRevision,
     value: &Value,
     installed_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
-    if source_stream_ref.realm_id() != realm_id {
+    if source_stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != realm_id
+    {
         return Err(PersistenceError::SchemaViolation(
             "RSVP snapshot row belongs to another Realm".to_owned(),
         ));
@@ -383,7 +396,11 @@ fn basis_names_target(
         })?;
     if event.event_id != *basis_id
         || event.kind.as_str() != basis.kind
-        || event.realm_id.as_str() != basis.realm_id
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str()
+            != basis.realm_id
     {
         return Err(PersistenceError::SchemaViolation(
             "RSVP basis row differs from its Event".to_owned(),

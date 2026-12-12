@@ -7,7 +7,7 @@ pub use coland_storage::{MemberIdentityEventRecord, MemberIdentitySubjectKey};
 use serde_json::Value;
 
 /// Disposable Realm/member identity projection. Hydration rebuilds every
-/// assertion from accepted canonical Events joined to their RealmCommits.
+/// assertion from accepted canonical Events joined to their StreamCommits.
 /// The accepting domain writer owns the expected-state guard; inner display
 /// proofs and replacement edges remain consumer verification semantics.
 #[derive(Clone, Debug, Default)]

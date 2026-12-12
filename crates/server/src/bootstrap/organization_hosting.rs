@@ -60,7 +60,7 @@ pub async fn accept(config: &AppConfig, db: Db, input: &str) -> anyhow::Result<s
     // This stdout is a local operator report, not a new protocol response.
     Ok(serde_json::json!({
         "holder_account_id": request.event.actor_id.as_account_id(),
-        "realm_id": request.event.realm_id,
+        "realm_id": request.event.realm_id(),
         "outcome": outcome,
     }))
 }

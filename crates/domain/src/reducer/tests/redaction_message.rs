@@ -218,19 +218,27 @@ fn accepted_reaction(kind: arkret_wire::EventKind, position: u64) -> Operation {
     );
     operation.context.event_id = derived_event_id_at_seq(
         &kind,
-        operation.realm_id.as_str(),
+        operation
+            .require_realm_id()
+            .expect("Realm operation")
+            .as_str(),
         position,
         &operation.payload,
     );
     operation.context.accepted_event_id = operation.context.event_id.clone();
     let source = arkret_wire::CommittedEventRef {
         event_id: operation.context.event_id.clone(),
-        commit_id: arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        commit_id: arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             format!("reaction:{position}").as_bytes(),
         )),
-        stream_ref: arkret_wire::CommitStreamRef::from_scope(
+        stream_ref: arkret_wire::StreamRef::from_scope(
             &operation.context.accepted_scope_ref,
-            Some(operation.realm_id.clone()),
+            Some(
+                operation
+                    .require_realm_id()
+                    .expect("Realm operation")
+                    .clone(),
+            ),
         )
         .unwrap(),
         stream_position: position,

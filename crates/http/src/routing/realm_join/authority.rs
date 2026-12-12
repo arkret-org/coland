@@ -191,13 +191,13 @@ impl LocatedRealmAuthority {
     pub(crate) fn current_authority(&self) -> coland_storage::CurrentRealmAuthority {
         let (authority_ref, last_handoff_ref) = match self.bundle.authority_transitions.last() {
             Some(transition) => (
-                arkret_wire::RealmCommitAuthorityRef::Handoff(
+                arkret_wire::StreamCommitAuthorityRef::Handoff(
                     transition.handoff.handoff_id.clone(),
                 ),
                 Some(transition.handoff.handoff_id.clone()),
             ),
             None => (
-                arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     self.bundle.genesis_event.event_id.clone(),
                 ),
                 None,

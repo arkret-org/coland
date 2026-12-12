@@ -881,21 +881,21 @@ impl crate::identity::AgentPairingPort for PersistenceAgentPairing {
 impl crate::identity::SidecarPort for PersistenceSidecars {
     async fn ensure_sidecar(
         &self,
-        sidecar: crate::identity::AgentSidecarState,
-    ) -> crate::ServiceResult<crate::identity::AgentSidecarState> {
+        sidecar: crate::identity::SidecarState,
+    ) -> crate::ServiceResult<crate::identity::SidecarState> {
         Ok(self.0.sidecars().insert_or_get(sidecar).await?)
     }
     async fn sidecar(
         &self,
         sidecar_id: &str,
-    ) -> crate::ServiceResult<Option<crate::identity::AgentSidecarState>> {
+    ) -> crate::ServiceResult<Option<crate::identity::SidecarState>> {
         Ok(self.0.sidecars().get(sidecar_id).await?)
     }
     async fn sidecar_for_realm_controller(
         &self,
         realm_id: &str,
         controller_account_id: &arkret_wire::AccountId,
-    ) -> crate::ServiceResult<Option<crate::identity::AgentSidecarState>> {
+    ) -> crate::ServiceResult<Option<crate::identity::SidecarState>> {
         Ok(self
             .0
             .sidecars()
@@ -906,7 +906,7 @@ impl crate::identity::SidecarPort for PersistenceSidecars {
         &self,
         controller_account_id: &arkret_wire::AccountId,
         realm_id: Option<&str>,
-    ) -> crate::ServiceResult<Vec<crate::identity::AgentSidecarState>> {
+    ) -> crate::ServiceResult<Vec<crate::identity::SidecarState>> {
         Ok(self
             .0
             .sidecars()
@@ -915,15 +915,15 @@ impl crate::identity::SidecarPort for PersistenceSidecars {
     }
     async fn ensure_context(
         &self,
-        context: crate::identity::AgentSidecarContextState,
-    ) -> crate::ServiceResult<crate::identity::AgentSidecarContextState> {
+        context: crate::identity::SidecarContextState,
+    ) -> crate::ServiceResult<crate::identity::SidecarContextState> {
         Ok(self.0.sidecars().insert_or_get_context(context).await?)
     }
     async fn context(
         &self,
         sidecar_id: &str,
         digest: &str,
-    ) -> crate::ServiceResult<Option<crate::identity::AgentSidecarContextState>> {
+    ) -> crate::ServiceResult<Option<crate::identity::SidecarContextState>> {
         Ok(self.0.sidecars().get_context(sidecar_id, digest).await?)
     }
 }
@@ -1543,7 +1543,7 @@ impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransaction
     async fn commit_revoke_proposal(
         &self,
         write: crate::identity::RevokeProposalCommitWrite,
-    ) -> crate::ServiceResult<arkret_wire::RealmCommit> {
+    ) -> crate::ServiceResult<arkret_wire::StreamCommit> {
         Ok(self
             .0
             .security_transactions()

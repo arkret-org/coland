@@ -303,13 +303,7 @@ fn apply_realm_tombstone_dispatch(
 ) -> ProjectionEffect {
     s.apply_realm_lifecycle(op, op.created_at, arkret_wire::EventKind::RealmTombstone)
 }
-fn apply_realm_destroy_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_realm_lifecycle(op, op.created_at, arkret_wire::EventKind::RealmDestroy)
-}
+
 fn apply_realm_owner_transfer_dispatch(
     s: &mut ProjectionState,
     op: &Operation,

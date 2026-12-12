@@ -17,7 +17,13 @@ pub(super) fn event_target(request: &ManagementReviewRequestBody) -> Persistence
     let ManagementReviewTarget::Event { event } = &request.target;
     if crate::applet_scope_profiles::is_profile(event) {
         if request.management_operation != ManagementOperation::Publish
-            || request.effective_scope.realm_id() != &event.realm_id
+            || request
+                .effective_scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != &event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
             || !matches!(request.requester_actor_id, ActorId::Service { .. })
         {
             return Err(hidden());
@@ -56,7 +62,13 @@ pub(super) async fn event_pins(
 ) -> PersistenceResult<(Value, Vec<ManagementReviewRequirement>)> {
     let event = event_target(request)?;
     if crate::applet_scope_profiles::is_profile(event) {
-        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+        crate::realm_authorization_cut::lock_realm_authorization_cut(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+        .await?;
         let admission = crate::applet_scope_profiles::prepare_control(conn, event, at).await?;
         if admission.publish_scope.as_ref() != Some(&request.effective_scope) {
             return Err(hidden());
@@ -69,7 +81,12 @@ pub(super) async fn event_pins(
         let authority = sql_query(
             "SELECT to_jsonb(service_id) AS value FROM realm_authorities WHERE realm_id=$1",
         )
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .get_result::<JsonRow>(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
@@ -107,7 +124,9 @@ pub(super) async fn event_pins(
         crate::applet_device_admission::installation(conn, event, &guard, at).await?;
     let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &event.actor_id,
     )
     .await?;
@@ -134,11 +153,20 @@ pub(super) async fn event_pins(
     let (policies, decision) =
         crate::applet_device_admission::select_management(conn, event, &registration, at).await?;
     let revisions = evidence::policy_revisions(conn, &policies).await?;
-    let membership = evidence::membership(conn, &event.realm_id, &event.actor_id).await?;
+    let membership = evidence::membership(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        &event.actor_id,
+    )
+    .await?;
 
     let grants = grant_chain(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         event
             .authorization_ref
             .as_ref()
@@ -146,7 +174,14 @@ pub(super) async fn event_pins(
             .to_string(),
     )
     .await?;
-    let root = evidence::authority_root(conn, &event.realm_id, true).await?;
+    let root = evidence::authority_root(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        true,
+    )
+    .await?;
     let identity = crate::realm_actor_control_source::current(conn, &authority.actor_id).await?;
     let profile = crate::realm_actor_control::optional_current_source(
         conn,
@@ -203,7 +238,12 @@ pub(super) async fn require_creation_original(
              AND request_body#>>'{target,event,payload,request_id}'=$3 AND target_digest<>$5
          )) AS value",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .bind::<Text, _>(candidate.applet_id.as_str())
     .bind::<Text, _>(candidate.request_id.as_str())
     .bind::<Text, _>(event.event_id.as_str())
@@ -294,7 +334,13 @@ pub(super) async fn lock(
 ) -> PersistenceResult<()> {
     if creation(request) {
         let (event, _) = creation_target(request)?;
-        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+        crate::realm_authorization_cut::lock_realm_authorization_cut(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -312,13 +358,25 @@ pub(super) async fn pins(
             "creation Service resolver material is unavailable",
         )
     })?;
-    if material.realm_id != event.realm_id {
+    if material.realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+    {
         return Err(hidden());
     }
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &event.actor_id,
     )
     .await?;
@@ -335,7 +393,12 @@ pub(super) async fn pins(
     .await?;
     let authority =
         sql_query("SELECT to_jsonb(service_id) AS value FROM realm_authorities WHERE realm_id=$1")
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(
+                event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .as_str(),
+            )
             .get_result::<JsonRow>(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
@@ -353,11 +416,20 @@ pub(super) async fn pins(
     let revisions = evidence::policy_revisions(conn, &policies).await?;
     let grants = grant_chain(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         candidate.creation_authorization_ref.to_string(),
     )
     .await?;
-    let root = evidence::authority_root(conn, &event.realm_id, true).await?;
+    let root = evidence::authority_root(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        true,
+    )
+    .await?;
     // Signing time is not a mutable security pin. Keep the verified original
     // producer key and its exact registration/grant source coordinates instead.
     let mut signer = json!(signer);
@@ -393,19 +465,23 @@ pub(super) async fn select_current_creation(
     let policies =
         crate::policy_current_states::read_scoped_applet_management_policies_in_connection(
             conn,
-            scope.realm_id(),
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
         )
         .await?;
     let resources = vec![PolicyResourceSelector {
         kind: PolicyResourceKind::Realm,
-        realm_id: Some(scope.realm_id().clone()),
-        resource_ref: Some(scope.realm_id().to_string()),
+        realm_id: scope.realm_id().cloned(),
+        resource_ref: scope.realm_id().map(ToString::to_string),
     }];
     let decision = arkret_policy::applet_management::select_applet_management(
         Some(&policies),
         &arkret_policy::applet_management::AppletManagementContext {
             device_control: None,
-            realm_id: scope.realm_id(),
+            realm_id: scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             requester_actor_id: &event.actor_id,
             applet_id: &candidate.applet_id,
             service_id: &candidate.service_id,

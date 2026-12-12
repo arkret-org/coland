@@ -1,6 +1,6 @@
 //! The shared authority lock for native PCR state and its coupled private effects.
 
-use arkret_wire::{AccountId, ActorId, CommitStreamHead, DidCoreId, RealmCommit, RealmId};
+use arkret_wire::{AccountId, ActorId, CommitStreamHead, DidCoreId, RealmId, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Bool, Jsonb, Text};
@@ -67,15 +67,21 @@ pub(crate) async fn accepted_governance(
         #[diesel(sql_type=diesel::sql_types::Nullable<Jsonb>)]
         result_json: Option<serde_json::Value>,
     }
-    let row = sql_query("SELECT e.envelope,c.commit_json,g.exact_request_body,g.result_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk LEFT JOIN pcr_genesis_units g ON g.realm_id=c.realm_id WHERE c.realm_id=$1 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text) AND c.stream_position=0 AND e.kind='ak.realm.create' AND e.state='committed'")
+    let row = sql_query("SELECT e.envelope,c.commit_json,g.exact_request_body,g.result_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk LEFT JOIN pcr_genesis_units g ON g.realm_id=c.realm_id WHERE c.realm_id=$1 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text) AND c.stream_position=0 AND e.kind='ak.realm.create' AND e.state='committed'")
         .bind::<Text,_>(realm.as_str()).get_result::<Genesis>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| refused("accepted inception original is missing"))?;
     let event: arkret_wire::Event =
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
-    let commit: RealmCommit =
+    let commit: StreamCommit =
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
-    if event.realm_id != *realm
-        || commit.realm_id != *realm
+    if event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != *realm
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm
         || commit.event_ref != event.event_id
         || RealmId::from_event_id(&event.event_id) != *realm
     {
@@ -148,7 +154,7 @@ pub(crate) async fn validate_agent_current(
         #[diesel(sql_type = Bool)]
         present: bool,
     }
-    let origin = sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text) AND c.stream_position=0 AND e.kind='ak.realm.create' AND e.state='committed' AND e.envelope#>>'{payload,object,purpose}'='agent_control') AS present")
+    let origin = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text) AND c.stream_position=0 AND e.kind='ak.realm.create' AND e.state='committed' AND e.envelope#>>'{payload,object,purpose}'='agent_control') AS present")
         .bind::<Text,_>(current.realm_id.as_str()).get_result::<AgentOrigin>(&mut *conn).await.map_err(PersistenceError::database)?;
     if origin.present {
         accepted_governance(conn, &current.realm_id)
@@ -202,7 +208,13 @@ pub(crate) async fn admit_governance_change(
 ) -> Result<coland_storage::AuthorityCommitWriteOutcome, crate::PgTransactionError> {
     use crate::actor_profiles::{PcrSelfEventCut, verify_pcr_self_event};
     let event = &transaction.event;
-    require_transferable(conn, &event.realm_id).await?;
+    require_transferable(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     if event.kind != arkret_wire::EventKind::RealmGovernanceStationChange
         || transaction.commit.producer_signer_fact_digest.is_some()
     {
@@ -228,7 +240,11 @@ pub(crate) async fn admit_governance_change(
         Some(&transaction.expected_authority.service_id),
     )
     .await?;
-    if cut.realm_id != event.realm_id {
+    if cut.realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+    {
         return Err(unavailable("change is outside the holder inception PCR").into());
     }
     #[derive(diesel::QueryableByName)]
@@ -239,13 +255,25 @@ pub(crate) async fn admit_governance_change(
     let root = sql_query(
         "SELECT authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
     .get_result::<Root>(&mut *conn)
     .await?;
     if root.authority_event_ref != auth {
         return Err(unavailable("change root reference is stale").into());
     }
-    crate::pcr_private_archive::validate_export_ready(conn, holder, &event.realm_id).await?;
+    crate::pcr_private_archive::validate_export_ready(
+        conn,
+        holder,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let historical = crate::agent_producer_signer_keys::prepare_admitted_own_pcr_in_connection(
         conn,
         event,
@@ -316,7 +344,7 @@ async fn lock_holder_mode(
     expected_acceptor: Option<&DidCoreId>,
     require_frozen: bool,
 ) -> PersistenceResult<PrivateAuthorityCut> {
-    let authority=sql_query("SELECT a.realm_id,a.generation,a.service_id FROM principal_resolutions p JOIN realm_authorities a ON a.realm_id=p.pcr_realm_id JOIN realm_authority_root_current_states root ON root.realm_id=a.realm_id WHERE p.principal_id=$1 AND p.station_id=$2 AND root.controller_actor_id=$3 AND (EXISTS(SELECT 1 FROM pcr_genesis_units g WHERE g.realm_id=p.pcr_realm_id AND g.principal_id=p.principal_id AND g.station_id=p.station_id) OR EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk JOIN agent_producer_signer_keys s ON s.commit_id=c.commit_id WHERE e.envelope->>'event_id'=p.genesis_event_id AND e.state='committed' AND e.kind='ak.realm.create' AND e.envelope->'actor_id'=$3 AND e.envelope->'payload'->'object'->>'purpose'='agent_control' AND c.realm_id=p.pcr_realm_id AND c.stream_position=0 AND c.governance_generation=0 AND s.self_admission_kind='agent_pcr_genesis') OR EXISTS(SELECT 1 FROM organization_pcr_genesis_sources o JOIN canonical_events e ON e.pk=o.event_pk JOIN realm_commits c ON c.commit_id=o.accepted_commit_id AND c.event_pk=e.pk WHERE o.realm_id=p.pcr_realm_id AND o.principal_id=p.principal_id AND o.station_id=p.station_id AND e.envelope->>'event_id'=p.genesis_event_id AND e.envelope->'actor_id'=$3 AND e.state='committed' AND c.stream_position=0 AND c.governance_generation=0)) FOR UPDATE OF a")
+    let authority=sql_query("SELECT a.realm_id,a.generation,a.service_id FROM principal_resolutions p JOIN realm_authorities a ON a.realm_id=p.pcr_realm_id JOIN realm_authority_root_current_states root ON root.realm_id=a.realm_id WHERE p.principal_id=$1 AND p.station_id=$2 AND root.controller_actor_id=$3 AND (EXISTS(SELECT 1 FROM pcr_genesis_units g WHERE g.realm_id=p.pcr_realm_id AND g.principal_id=p.principal_id AND g.station_id=p.station_id) OR EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk JOIN agent_producer_signer_keys s ON s.commit_id=c.commit_id WHERE e.envelope->>'event_id'=p.genesis_event_id AND e.state='committed' AND e.kind='ak.realm.create' AND e.envelope->'actor_id'=$3 AND e.envelope->'payload'->'object'->>'purpose'='agent_control' AND c.realm_id=p.pcr_realm_id AND c.stream_position=0 AND c.governance_generation=0 AND s.self_admission_kind='agent_pcr_genesis') OR EXISTS(SELECT 1 FROM organization_pcr_genesis_sources o JOIN canonical_events e ON e.pk=o.event_pk JOIN stream_commits c ON c.commit_id=o.accepted_commit_id AND c.event_pk=e.pk WHERE o.realm_id=p.pcr_realm_id AND o.principal_id=p.principal_id AND o.station_id=p.station_id AND e.envelope->>'event_id'=p.genesis_event_id AND e.envelope->'actor_id'=$3 AND e.state='committed' AND c.stream_position=0 AND c.governance_generation=0)) FOR UPDATE OF a")
         .bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(ActorId::account(holder.clone())).map_err(PersistenceError::database)?)
         .get_result::<AuthorityRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
@@ -342,7 +370,7 @@ async fn lock_holder_mode(
         #[diesel(sql_type=Bool)]
         frozen: bool,
     }
-    let frozen=sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.governance_generation=$2 AND e.kind='ak.realm.governance_station.change') AS frozen")
+    let frozen=sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.governance_generation=$2 AND e.kind='ak.realm.governance_station.change') AS frozen")
         .bind::<Text,_>(&authority.realm_id).bind::<BigInt,_>(authority.generation)
         .get_result::<Frozen>(&mut *conn).await.map_err(PersistenceError::database)?;
     if frozen.frozen != require_frozen {
@@ -357,15 +385,18 @@ async fn lock_holder_mode(
         #[diesel(sql_type=Jsonb)]
         commit_json: serde_json::Value,
     }
-    let head=sql_query("SELECT commit_json FROM realm_commits WHERE realm_id=$1 AND stream_ref->>'kind'='realm' ORDER BY stream_position DESC LIMIT 1")
+    let head=sql_query("SELECT commit_json FROM stream_commits WHERE realm_id=$1 AND stream_ref->>'kind'='realm' ORDER BY stream_position DESC LIMIT 1")
         .bind::<Text,_>(&authority.realm_id).get_result::<Head>(&mut *conn).await.optional()
         .map_err(PersistenceError::database)?.ok_or_else(|| unavailable("head is missing"))?;
-    let head: RealmCommit =
+    let head: StreamCommit =
         serde_json::from_value(head.commit_json).map_err(PersistenceError::database)?;
     let realm_id = RealmId::new(authority.realm_id).map_err(unavailable)?;
-    if head.realm_id != realm_id
+    if *head
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != realm_id
         || head.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
+            != (arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             })
     {
@@ -493,7 +524,7 @@ pub(crate) async fn validate_installed_governance(
         #[diesel(sql_type = Bool)]
         has_inception_original: bool,
     }
-    let row = sql_query("SELECT a.generation,a.service_id,EXISTS(SELECT 1 FROM realm_authority_handoffs h WHERE h.realm_id=a.realm_id) AS has_handoffs,EXISTS(SELECT 1 FROM realm_commits c WHERE c.realm_id=a.realm_id AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',a.realm_id) AND c.stream_position=0 AND c.event_pk IS NOT NULL) AS has_inception_original FROM realm_authorities a WHERE a.realm_id=$1")
+    let row = sql_query("SELECT a.generation,a.service_id,EXISTS(SELECT 1 FROM realm_authority_handoffs h WHERE h.realm_id=a.realm_id) AS has_handoffs,EXISTS(SELECT 1 FROM stream_commits c WHERE c.realm_id=a.realm_id AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',a.realm_id) AND c.stream_position=0 AND c.event_pk IS NOT NULL) AS has_inception_original FROM realm_authorities a WHERE a.realm_id=$1")
         .bind::<Text,_>(realm.as_str()).get_result::<Current>(&mut *conn).await.map_err(PersistenceError::database)?;
     // A withheld position-zero Commit contains no Genesis Event. If a Full
     // original is present, however, its corruption must never fall back to the
@@ -531,7 +562,7 @@ async fn accepted_replica_governance(
     }
     let row = sql_query("SELECT g.value FROM realm_bootstrap_current_states g WHERE g.realm_id=$1 AND g.state_family='realm_genesis' AND g.current_stream_position=0 AND EXISTS(SELECT 1 FROM replica_stream_anchors a WHERE a.realm_id=g.realm_id AND a.stream_key=$2 AND a.anchor_stream_position>=g.current_stream_position)")
         .bind::<Text,_>(realm.as_str())
-        .bind::<Text,_>(crate::authority_commit::stream_key(&arkret_wire::CommitStreamRef::Realm { realm_id: realm.clone() })?)
+        .bind::<Text,_>(crate::authority_commit::stream_key(&arkret_wire::StreamRef::Realm { realm_id: realm.clone() })?)
         .get_result::<Genesis>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| refused("accepted inception original or verified replica genesis is missing"))?;
     let genesis: RealmGenesis = serde_json::from_value(row.value).map_err(refused)?;

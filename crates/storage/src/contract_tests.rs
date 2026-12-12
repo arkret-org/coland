@@ -1159,14 +1159,14 @@ fn contract_genesis_authority(realm_id: &arkret_identifiers::RealmId) -> Current
         generation: 0,
         service_id: DidCoreId::new("ak:did_core:web:station.example")
             .expect("contract authority service id"),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             genesis_event_ref,
         ),
         last_handoff_ref: None,
     }
 }
 
-/// The current Station's detached signature over a contract `RealmCommit`.
+/// The current Station's detached signature over a contract `StreamCommit`.
 ///
 /// The adapter authenticates the signer by projecting the verification
 /// method's controller to a service id, so the method has to name the same
@@ -1175,7 +1175,7 @@ fn contract_authority_signature(
     created_at: chrono::DateTime<Utc>,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::RealmCommit,
+        context: arkret_wire::DetachedSignatureContext::StreamCommit,
         signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: DidUrl::new("did:web:station.example#authority")
             .expect("contract authority verification method"),
@@ -1189,7 +1189,7 @@ fn contract_authority_signature(
 
 /// One independent commit stream a contract drives.
 ///
-/// A `RealmCommit` orders exactly one Event, so a contract that commits
+/// A `StreamCommit` orders exactly one Event, so a contract that commits
 /// several Events into one Realm owes a chained sequence: consecutive
 /// `stream_position`s and a `previous_commit_ref` naming the current stream
 /// head. Attempts the contract expects the adapter to roll back never advance
@@ -1197,7 +1197,7 @@ fn contract_authority_signature(
 struct ContractCommitStream {
     authority: CurrentRealmAuthority,
     next_position: u64,
-    previous_commit_ref: Option<arkret_wire::RealmCommitId>,
+    previous_commit_ref: Option<arkret_wire::StreamCommitId>,
 }
 
 impl ContractCommitStream {
@@ -1226,20 +1226,18 @@ impl ContractCommitStream {
     fn order(&self, record: &CanonicalEventRecord) -> AuthorityCommitTransaction {
         let event: arkret_wire::Event = serde_json::from_value(record.envelope.clone())
             .expect("contract canonical record carries its wire Event");
-        let stream_ref = arkret_wire::CommitStreamRef::from_scope(
-            &event.scope_ref,
-            Some(event.realm_id.clone()),
-        )
-        .expect("contract Event scope names one commit stream");
-        let commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        let stream_ref = event
+            .stream_ref()
+            .expect("contract Event scope names one commit stream");
+        let commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             format!("{}:{}", event.event_id, self.next_position).as_bytes(),
         ));
         AuthorityCommitTransaction {
             expected_authority: self.authority.clone(),
-            commit: arkret_wire::RealmCommit {
+            commit: arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
                 commit_id,
-                realm_id: event.realm_id.clone(),
+
                 stream_ref,
                 stream_position: self.next_position,
                 previous_commit_ref: self.previous_commit_ref.clone(),
@@ -1330,7 +1328,8 @@ fn canonical_wire_event_record(
     let decoded: arkret_wire::Event =
         serde_json::from_value(envelope.clone()).expect("contract Event decodes");
     assert_eq!(
-        event.realm_id, decoded.realm_id,
+        event.realm_id(),
+        decoded.realm_id(),
         "wire Realm identity must round-trip"
     );
     let canonical_bytes = arkret_canonical::canonical_json_bytes(
@@ -1340,7 +1339,7 @@ fn canonical_wire_event_record(
     CanonicalEventRecord {
         event_id: event.event_id.as_str().to_owned(),
         actor_id: event.actor_id.to_string(),
-        realm_id: Some(event.realm_id.to_string()),
+        realm_id: Some(event.require_realm_id().expect("Realm fixture").to_string()),
         kind: event_kind.to_owned(),
         schema_id: arkret_wire::EventKind::try_new(event_kind)
             .and_then(|kind| kind.descriptor())
@@ -1505,13 +1504,18 @@ pub async fn assert_applet_formal_commit_transaction_contract(
     // An ordinary batch must not be able to acquire the private verified tag.
     let current = stores
         .authority
-        .current_authority(events[0].scope_ref.realm_id())
+        .current_authority(
+            events[0]
+                .scope_ref
+                .require_realm_id()
+                .expect("Realm fixture"),
+        )
         .await
         .unwrap()
         .unwrap();
     let head = stores
         .authority
-        .stream_head(&arkret_wire::CommitStreamRef::Realm {
+        .stream_head(&arkret_wire::StreamRef::Realm {
             realm_id: current.realm_id.clone(),
         })
         .await
@@ -1538,7 +1542,7 @@ pub async fn assert_applet_formal_commit_transaction_contract(
             verified_media_participant: None,
             verified_livekit_stop: None,
             event: CanonicalEventRecord { event_id: event.event_id.to_string(), actor_id: event.actor_id.to_string(),
-                realm_id: Some(event.realm_id.to_string()), kind: event.kind.as_str().to_owned(),
+                realm_id: Some(event.require_realm_id().expect("Realm fixture").to_string()), kind: event.kind.as_str().to_owned(),
                 schema_id: event.kind.descriptor().and_then(|descriptor| descriptor.payload_schema_ref).unwrap_or(arkret_wire::SchemaId::EVENT_PAYLOAD_V1).to_owned(),
                 digest_suite: arkret_canonical::DigestSuite::Sha256,
                 canonical_digest: event.event_digest_with_digest_suite(arkret_canonical::DigestSuite::Sha256).unwrap(),
@@ -1911,7 +1915,7 @@ pub async fn assert_atomic_event_admission_contract(
     let failed_event_id = arkret_wire::EventId::new(failed_event.event_id.clone()).unwrap();
     let mut broken_transaction = atomic_stream.order(&failed_event);
     broken_transaction.commit.previous_commit_ref =
-        Some(arkret_wire::RealmCommitId::from_digest([0xfe; 32]));
+        Some(arkret_wire::StreamCommitId::from_digest([0xfe; 32]));
     assert!(
         authority
             .admit_event_transaction(&broken_transaction, now)

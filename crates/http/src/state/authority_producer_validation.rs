@@ -224,7 +224,11 @@ async fn verify_self_event_producer_key_inner(
                     bytes: current.to_vec(),
                 },
                 SelfProducerCommitGuard::Agent {
-                    pcr_realm_id: current_authorization.stream_ref.realm_id().clone(),
+                    pcr_realm_id: current_authorization
+                        .stream_ref
+                        .require_realm_id()
+                        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+                        .clone(),
                     agent_id: agent_id.clone(),
                     authorization_ref: current_authorization,
                     verification_method: verification_method.clone(),
@@ -233,9 +237,10 @@ async fn verify_self_event_producer_key_inner(
         }
         _ => return Err(rejected("self Event grant holder cannot sign this Event")),
     };
-    let digest_suite = state
-        .projections()
-        .realm_digest_suite(event.realm_id.as_str());
+    let digest_suite = match event.realm_id() {
+        Some(realm) => state.projections().realm_digest_suite(realm.as_str()),
+        None => arkret_canonical::DigestSuite::Sha256,
+    };
     event
         .verify_event_id_matches_content_with_digest_suite(digest_suite)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
@@ -612,7 +617,10 @@ mod tests {
             .await
             .expect("second device accepted by the founding device");
         let account = fixture.history.account.clone();
-        let realm_id = fixture.history.events[0].realm_id.clone();
+        let realm_id = fixture.history.events[0]
+            .require_realm_id()
+            .unwrap()
+            .clone();
         let session = human_session(
             &account,
             &fixture.history.founding_device_id,

@@ -596,7 +596,7 @@ pub(super) async fn reconcile_accepted_agent_authorization(
             "pairing controller Account belongs to another Station",
         ));
     }
-    // The exact frozen command either has a covering RealmCommit or the
+    // The exact frozen command either has a covering StreamCommit or the
     // pairing stays awaiting it; a cached Event row alone proves nothing.
     let pending_event_id = EventId::new(pending_authorize_event_id.clone()).map_err(|error| {
         AppError::internal(format!("pending authorize Event id is invalid: {error}"))
@@ -620,7 +620,12 @@ pub(super) async fn reconcile_accepted_agent_authorization(
         && envelope_actor(&envelope, "executed_by").as_ref() == Some(&controller_actor)
         && envelope.get("authorization_ref").and_then(Value::as_str)
             == Some(expected_authorization_ref.as_str())
-        && accepted.event.realm_id.as_str() == expected_realm_id
+        && accepted
+            .event
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            .as_str()
+            == expected_realm_id
         && payload.get("agent_id").and_then(Value::as_str) == Some(agent_id.as_str())
         && payload.get("verification_method").and_then(Value::as_str)
             == Some(verification_method.as_str())
@@ -728,7 +733,6 @@ pub(super) async fn reconcile_accepted_agent_authorization(
             (None, None)
         };
 
-    let terminal_notification = account_notification_context(&agent_record);
     let activation = coland_services::identity::ActivateAgentRuntimeCommand {
         agent_id: agent_id.clone(),
         approval_request_id: approval_request_id.clone(),
@@ -778,7 +782,6 @@ pub(super) async fn reconcile_accepted_agent_authorization(
                 AppError::internal("Agent disappeared during authorization reconciliation")
             });
     }
-    let _ = terminal_notification;
     tracing::info!(
         agent_id,
         approval_request_id = %approval_request_id,
@@ -819,10 +822,6 @@ pub(super) fn agent_runtime_key_request_status_outcome(
     if agent_record.id != body.agent_id.as_str() {
         return Err(agent_pairing_not_found());
     }
-    // Two orthogonal axes (key-management.md §3.6.1): the lifecycle intent and
-    // the derived runtime readiness. An expired bootstrap handle projects
-    // pairing_expired; an expired replacement handle projects ready with no
-    // authorized fields for this request, which the runtime treats as expired.
     let lifecycle = agent_lifecycle_from_record(agent_record);
     let bindings = agent_record.runtime_bindings().map_err(|error| {
         AppError::internal(format!(
@@ -834,12 +833,13 @@ pub(super) fn agent_runtime_key_request_status_outcome(
         .open_handle
         .as_ref()
         .is_some_and(|handle| handle.is_live_at(now));
-    let runtime_state = AgentRuntimeState::derive(has_active_authorization, handle_live);
-    let approval_request_id = if runtime_state == AgentRuntimeState::PendingRuntimeKey {
-        agent_record.approval_request_id.clone()
-    } else {
-        None
-    };
+    let runtime_state = AgentRuntimeState::derive(has_active_authorization);
+    let approval_request_id =
+        if handle_live && runtime_state == AgentRuntimeState::PendingRuntimeKey {
+            agent_record.approval_request_id.clone()
+        } else {
+            None
+        };
     // Replacement pairing keeps the previous authorization active until the
     // new request is approved. Do not expose that previous binding as the
     // outcome for this handle: runtimes may reuse the same key digest, which
@@ -1457,7 +1457,11 @@ fn ensure_controller_pairing_authorization(
         || event.executed_by.as_ref() != Some(&pairing_account_actor(controller, service_id)?)
         || event.authorization_ref.as_ref().map(|value| value.as_str())
             != Some(record.controller_authorization_ref.as_str())
-        || event.realm_id.as_str() != record.principal_control_realm_id
+        || event
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            .as_str()
+            != record.principal_control_realm_id
         || payload.accountable_principal_id.as_str() != controller
     {
         return Err(AppError::capability_denied(
@@ -1485,35 +1489,6 @@ fn ensure_controller_pairing_authorization(
     Ok(())
 }
 
-pub(super) struct AccountNotificationContext {
-    notification_id: arkret_wire::NotificationId,
-    recipient_actor_id: arkret_wire::ActorId,
-    controller_account_pk: coland_storage::AccountPk,
-    recipient_id: arkret_wire::DidCoreId,
-    approval_request_id: arkret_wire::OpaqueLocalId,
-}
-
-pub(super) fn account_notification_context(
-    agent_record: &AgentPrincipalRecord,
-) -> Option<AccountNotificationContext> {
-    Some(AccountNotificationContext {
-        notification_id: arkret_wire::NotificationId::new(ids::format_typed_uuid(
-            "notification",
-            &agent_record.approval_notification_id?,
-        ))
-        .ok()?,
-        recipient_actor_id: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-            arkret_identifiers::DidCoreId::new(agent_record.controller_principal_id.clone())
-                .ok()?,
-            arkret_identifiers::DidCoreId::new(agent_record.recipient_id.clone()?).ok()?,
-        )),
-        controller_account_pk: agent_record.controller_account_pk?,
-        recipient_id: arkret_identifiers::DidCoreId::new(agent_record.recipient_id.clone()?)
-            .ok()?,
-        approval_request_id: agent_record.approval_request_id.clone()?,
-    })
-}
-
 /// Admit the exact controller-signed `ak.agent.key.authorize` in the Agent
 /// PCR. The Agent control unit rechecks the provision binding, the
 /// controller's active device, a non-terminal lifecycle and the exact active
@@ -1527,7 +1502,11 @@ pub(super) async fn submit_production_key_authorize_event(
 ) -> Result<String, AppError> {
     let event = &submission.event;
     if event.kind != arkret_wire::EventKind::AgentKeyAuthorize
-        || event.realm_id.as_str() != agent_record.principal_control_realm_id
+        || event
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            .as_str()
+            != agent_record.principal_control_realm_id
         || event.authorization_ref.as_deref()
             != Some(agent_record.controller_authorization_ref.as_str())
     {
@@ -2123,27 +2102,6 @@ mod requested_scope_tests {
     }
 
     #[test]
-    fn account_notification_context_restores_typed_ids_from_persisted_uuids() {
-        let mut record = agent_record(None);
-        record.approval_notification_id = Some(
-            uuid::Uuid::parse_str("019f6131-3dc4-76f1-ade6-00f4225a8528")
-                .expect("valid notification uuid"),
-        );
-        record.controller_account_pk = Some(coland_storage::AccountPk(1));
-        record.recipient_id = Some("ak:did_core:web:coland.example".to_owned());
-        record.approval_request_id =
-            Some(arkret_wire::OpaqueLocalId::new("agent_runtime_approval:test").unwrap());
-
-        let context = account_notification_context(&record).expect("complete notification context");
-
-        assert_eq!(
-            context.notification_id.as_str(),
-            "ak:notification:019f6131-3dc4-76f1-ade6-00f4225a8528"
-        );
-        assert_eq!(context.controller_account_pk.get(), 1);
-    }
-
-    #[test]
     fn active_and_paused_agents_complete_pairing_without_forced_pause() {
         let now = chrono::Utc::now();
         let mut record = agent_record(None);
@@ -2251,7 +2209,14 @@ fn validate_custody_material(
     validate_agent_runtime_key_scope(&payload.agent_key_scope)?;
     if payload.agent_id != disclosure.agent_id
         || payload.accountable_principal_id != disclosure.controller_principal_id
-        || event.realm_id != *binding.pcr_genesis_ref.stream_ref.realm_id()
+        || event
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            != *binding
+                .pcr_genesis_ref
+                .stream_ref
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
         || event
             .executed_by
             .as_ref()
@@ -2609,12 +2574,17 @@ pub(crate) async fn qualified_agent_scope_evidence(
         })?;
     if authorization.event != material.command.authorize_event.event
         || authorization.commit.event_ref != authorization.event.event_id
-        || authorization.commit.realm_id != guard.pcr_realm_id
+        || *authorization
+            .commit
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            != guard.pcr_realm_id
         || material
             .accepted_binding
             .pcr_genesis_ref
             .stream_ref
-            .realm_id()
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
             != &guard.pcr_realm_id
         || receipts.agent_id != guard.agent_id.as_str()
         || receipts.controller_principal_id != controller.principal_id.as_str()

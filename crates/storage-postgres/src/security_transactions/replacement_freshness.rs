@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
 use arkret_models_crypto::ContentEndpoint;
-use arkret_wire::{ActorId, EventId, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{ActorId, EndpointId, EventId};
 use coland_storage::{PersistenceError, PersistenceResult, RecoveryUnitCommitWrite};
 use diesel::sql_types::{Jsonb, Nullable, Text};
 use diesel::{QueryableByName, sql_query};
@@ -37,7 +37,7 @@ struct Publication {
 fn check_binding(
     binding: &ContentEndpoint,
     actor: &ActorId,
-    authorizations: &BTreeMap<EventId, MlsWelcomeRecipientEndpoint>,
+    authorizations: &BTreeMap<EventId, EndpointId>,
     new_key: &str,
 ) -> PersistenceResult<()> {
     binding.validate().map_err(unavailable)?;
@@ -80,8 +80,8 @@ pub(super) async fn require_fresh(
         ))
     };
     let new_key = decode(&authorize)?;
-    let rows = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND c.realm_id=$1 AND e.kind='ak.device.authorize' AND e.envelope->'actor_id'=$2 ORDER BY c.stream_position")
-        .bind::<Text,_>(write.commits[1].event.realm_id.as_str()).bind::<Jsonb,_>(&actor_json)
+    let rows = sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND c.realm_id=$1 AND e.kind='ak.device.authorize' AND e.envelope->'actor_id'=$2 ORDER BY c.stream_position")
+        .bind::<Text,_>(write.commits[1].event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(&actor_json)
         .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut authorizations = BTreeMap::new();
     for row in rows {
@@ -96,7 +96,7 @@ pub(super) async fn require_fresh(
         }
         authorizations.insert(
             event.event_id,
-            MlsWelcomeRecipientEndpoint::Device {
+            EndpointId::Device {
                 device_id: payload.device_id,
             },
         );
@@ -110,7 +110,7 @@ pub(super) async fn require_fresh(
 pub(super) async fn check_mls_history(
     conn: &mut AsyncPgConnection,
     account: &arkret_wire::AccountId,
-    authorizations: &BTreeMap<EventId, MlsWelcomeRecipientEndpoint>,
+    authorizations: &BTreeMap<EventId, EndpointId>,
     new_key: &str,
 ) -> PersistenceResult<()> {
     let actor = ActorId::account(account.clone());
@@ -123,7 +123,7 @@ pub(super) async fn check_mls_history(
     }
     // An Agent package can be kept under its controller. The original native
     // authorization identifies the actual publishing Agent and its Station.
-    let published = sql_query("SELECT p.keypackage_digest,h.publication_digest,h.binding FROM mls_key_packages p LEFT JOIN content_keypackage_signature_history h ON h.keypackage_id=p.id WHERE p.actor_id=$2 AND (p.owner_actor_id=$1 OR EXISTS (SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=p.agent_key_authorize_event_id AND e.kind='ak.agent.key.authorize' AND e.envelope->'actor_id'=$1 AND e.state='committed')) FOR SHARE OF p")
+    let published = sql_query("SELECT p.keypackage_digest,h.publication_digest,h.binding FROM mls_key_packages p LEFT JOIN content_keypackage_signature_history h ON h.keypackage_id=p.id WHERE p.actor_id=$2 AND (p.owner_actor_id=$1 OR EXISTS (SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=p.agent_key_authorize_event_id AND e.kind='ak.agent.key.authorize' AND e.envelope->'actor_id'=$1 AND e.state='committed')) FOR SHARE OF p")
         .bind::<Jsonb,_>(&actor_json).bind::<Text,_>(account.principal_id.as_str())
         .get_results::<Publication>(conn).await.map_err(PersistenceError::database)?;
     for publication in published {

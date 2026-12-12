@@ -81,7 +81,7 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
     // These pure relay/coordinate cases do not assert an accepted PCR source.
     // Independent source coordinates avoid treating the target as its authorizer.
     let source_event = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x72; 32]);
-    let source_commit = arkret_wire::RealmCommitId::from_digest([0x73; 32]);
+    let source_commit = arkret_wire::StreamCommitId::from_digest([0x73; 32]);
     let device_public = ed25519_dalek::SigningKey::from_bytes(&[0x71; 32])
         .verifying_key()
         .to_bytes();
@@ -116,7 +116,7 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
             authorization_ref: arkret_wire::CommittedEventRef {
                 event_id: source_event.clone(),
                 commit_id: source_commit.clone(),
-                stream_ref: arkret_wire::CommitStreamRef::Realm {
+                stream_ref: arkret_wire::StreamRef::Realm {
                     realm_id: RealmId::from_event_id(&source_event),
                 },
                 stream_position: 1,
@@ -160,31 +160,27 @@ fn commit_event(request: &PeerAuthoritySubmitRequestBody) -> Event {
     request.event_submission.event.clone()
 }
 
-fn commit_for(request: &PeerAuthoritySubmitRequestBody) -> arkret_wire::RealmCommit {
+fn commit_for(request: &PeerAuthoritySubmitRequestBody) -> arkret_wire::StreamCommit {
     let PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(request) = request else {
         unreachable!("fixture forwards one ordinary Event")
     };
     let event = &request.event_submission.event;
     let at = event.created_at;
-    arkret_wire::RealmCommit {
+    arkret_wire::StreamCommit {
         producer_signer_fact_digest: None,
-        commit_id: arkret_wire::RealmCommitId::from_digest([0x33; 32]),
-        realm_id: event.realm_id.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::from_scope(
-            &event.scope_ref,
-            Some(event.realm_id.clone()),
-        )
-        .unwrap(),
+        commit_id: arkret_wire::StreamCommitId::from_digest([0x33; 32]),
+
+        stream_ref: event.stream_ref().unwrap(),
         stream_position: 4,
-        previous_commit_ref: Some(arkret_wire::RealmCommitId::from_digest([0x32; 32])),
+        previous_commit_ref: Some(arkret_wire::StreamCommitId::from_digest([0x32; 32])),
         event_ref: event.event_id.clone(),
         governance_generation: 0,
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
-            event.realm_id.event_id(),
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
+            event.require_realm_id().expect("Realm fixture").event_id(),
         ),
         committed_at: at,
         signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::RealmCommit,
+            context: arkret_wire::DetachedSignatureContext::StreamCommit,
             signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: arkret_wire::DidUrl::new("did:web:governance.example#notary-key")
                 .unwrap(),
@@ -346,6 +342,7 @@ fn forwarded_mls_publication_matches_signed_genesis_and_commit_references() {
     assert_eq!(leaves[0].actor_id, creator);
     let at = Utc::now();
     let payload = arkret_models_collaboration::events_payloads::MlsGenesisPayload {
+        encryption_backup_strategy: None,
         cipher_suite: arkret_wire::NonEmptyString::new(
             "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
         )
@@ -355,7 +352,7 @@ fn forwarded_mls_publication_matches_signed_genesis_and_commit_references() {
         creator_leaf_authority:
             arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority {
                 leaf_signature_key_base64url: leaves[0].signature_key.clone(),
-                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id: device },
+                endpoint: arkret_wire::EndpointId::Device { device_id: device },
                 // This transport test does not install or admit PCR authority.
                 authorization_event_ref: arkret_wire::EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
@@ -388,7 +385,7 @@ fn forwarded_mls_publication_matches_signed_genesis_and_commit_references() {
     verify_mls_public_material(&genesis, &material).unwrap();
 
     let next_binding = arkret_models_crypto::MlsGovernanceBindingPayload::realm(
-        genesis.realm_id.clone(),
+        genesis.require_realm_id().unwrap().clone(),
         Some(genesis.event_id.clone()),
         0,
         1,
@@ -535,7 +532,7 @@ fn forwarded_target_original_gate_rejects_same_position_fork_before_install() {
     let event = commit_event(&request);
     let commit = commit_for(&request);
     let mut fork = commit.clone();
-    fork.commit_id = arkret_wire::RealmCommitId::from_digest([0x76; 32]);
+    fork.commit_id = arkret_wire::StreamCommitId::from_digest([0x76; 32]);
     fork.event_ref =
         arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x77; 32]);
     let full = arkret_wire::CommittedEventView::Full(arkret_wire::CommittedEventFullView {

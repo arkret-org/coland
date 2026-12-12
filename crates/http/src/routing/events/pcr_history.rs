@@ -82,6 +82,42 @@ pub(crate) async fn current_reader(
 
 /// The accepted Account-to-PCR binding routes only the owner's local request.
 /// The PG read still proves device, status, private definition and coverage.
+pub(crate) async fn private_reader(
+    state: &AppState,
+    session: &SessionIdentityState,
+    account: &arkret_wire::AccountId,
+) -> Result<
+    Option<(
+        coland_storage::OwnerSidecarHistoryReader,
+        arkret_wire::RealmId,
+    )>,
+    AppError,
+> {
+    let controller = match session.agent_session() {
+        Some(agent) => {
+            let Some(details) = &agent.metadata.scope_details else {
+                return Ok(None);
+            };
+            arkret_wire::AccountId::new(
+                details.controller_principal_id.clone(),
+                account.station_id.clone(),
+            )
+        }
+        None => account.clone(),
+    };
+    let coland_storage::CurrentPrincipalRead::Ready { pcr_realm_id, .. } = state
+        .persistence()
+        .current_principal(&controller)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    Ok(owner_reader(state, session, account, &pcr_realm_id)
+        .await?
+        .map(|reader| (reader, pcr_realm_id)))
+}
+
 pub(crate) async fn owner_reader(
     state: &AppState,
     session: &SessionIdentityState,

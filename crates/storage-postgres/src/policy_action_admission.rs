@@ -90,7 +90,17 @@ pub(crate) async fn current_quorum(
     facts: &coland_storage::OperationFacts,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<Option<u64>> {
-    current_operation_quorum(conn, &event.realm_id, action, target, facts, at).await
+    current_operation_quorum(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        action,
+        target,
+        facts,
+        at,
+    )
+    .await
 }
 
 /// Governance approval for a real non-Event operation at its locked Realm cut.

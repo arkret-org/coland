@@ -1,4 +1,4 @@
-//! The three Invite typed current writers at the accepting RealmCommit cut.
+//! The three Invite typed current writers at the accepting StreamCommit cut.
 //!
 //! `models/governance-objects.md` §5.3 splits one directed Invite into three
 //! registered families, all written in the transaction that installs the
@@ -67,7 +67,7 @@ fn live_target_key(invitee: &AccountId) -> PersistenceResult<String> {
     String::from_utf8(bytes).map_err(schema_violation)
 }
 
-fn stream_position(commit: &arkret_wire::RealmCommit) -> PersistenceResult<i64> {
+fn stream_position(commit: &arkret_wire::StreamCommit) -> PersistenceResult<i64> {
     i64::try_from(commit.stream_position)
         .map_err(|_| schema_violation("Invite stream position exceeds BIGINT"))
 }
@@ -90,13 +90,15 @@ fn typed_payload<T: serde::de::DeserializeOwned>(
 /// [`commit_invite_accept`]. No other Invite Event admits an executor.
 fn require_realm_stream_carrier(
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     arkret_schema::validate_event_for_submit(event).map_err(schema_violation)?;
-    let realm_stream = arkret_wire::CommitStreamRef::Realm {
-        realm_id: event.realm_id.clone(),
+    let realm_stream = arkret_wire::StreamRef::Realm {
+        realm_id: event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
     };
-    if !matches!(&event.scope_ref, arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.realm_id)
+    if !matches!(&event.scope_ref, arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)
         || commit.stream_ref != realm_stream
         || commit.event_ref != event.event_id
     {
@@ -205,7 +207,7 @@ async fn inviter(
     let token = crate::ids::parse_event_id(create_event_id.as_str())
         .ok_or_else(|| corrupt("InviteId does not retype to a canonical Event token"))?;
     let row = diesel::sql_query(
-        "SELECT e.actor_id FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+        "SELECT e.actor_id FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.realm_id=$2 AND e.kind=$3 AND e.state='committed'",
     )
     .bind::<diesel::sql_types::Binary, _>(token.to_vec())
@@ -225,7 +227,7 @@ async fn upsert(
     realm_id: &str,
     subject: &str,
     value: &Value,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<usize> {
     diesel::sql_query(sql)
         .bind::<Text, _>(realm_id)
@@ -244,7 +246,7 @@ async fn set_live_target(
     realm_id: &str,
     key: &str,
     value: &InviteLiveTargetValue,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     let value = serde_json::to_value(value).map_err(PersistenceError::database)?;
     upsert(
@@ -269,7 +271,7 @@ async fn set_lifecycle(
     realm_id: &str,
     invite_id: &InviteId,
     state: InviteState,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     let updated = upsert(
         conn,
@@ -296,7 +298,7 @@ async fn release_live_target(
     realm_id: &str,
     invite_id: &InviteId,
     invitee: &AccountId,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     let key = live_target_key(invitee)?;
     let occupant = locked_live_target(conn, realm_id, &key).await?;
@@ -341,7 +343,7 @@ async fn accepted_invite_create(
     realm: &str,
     event_id: &arkret_wire::EventId,
 ) -> PersistenceResult<InviteCreatePayload> {
-    let source = diesel::sql_query("SELECT e.envelope FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.id=$1 AND e.realm_id=$2 AND e.kind='ak.invite.create' AND e.state='committed'")
+    let source = diesel::sql_query("SELECT e.envelope FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.id=$1 AND e.realm_id=$2 AND e.kind='ak.invite.create' AND e.state='committed'")
         .bind::<diesel::sql_types::Binary,_>(event_id.token_bytes().to_vec()).bind::<Text,_>(realm)
         .get_result::<EnvelopeRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let source: arkret_wire::Event = serde_json::from_value(source.envelope).map_err(corrupt)?;
@@ -354,7 +356,7 @@ async fn accepted_invite_create(
 async fn commit_invite_create(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     authorize_capability_gated_event_with_approvals(conn, event, commit, prepared).await?;
@@ -365,7 +367,10 @@ async fn commit_invite_create(
         .invitee_account_id
         .validate()
         .map_err(schema_violation)?;
-    let realm_id = event.realm_id.as_str();
+    let realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let realm_id = realm_id.as_str();
     let invite_id = InviteId::from_event_id(&event.event_id);
     let key = live_target_key(&payload.invitee_account_id)?;
     if let Some(occupant) = locked_live_target(conn, realm_id, &key).await? {
@@ -436,13 +441,16 @@ async fn commit_invite_create(
 async fn commit_invite_revoke(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     authorize_capability_gated_event_with_approvals(conn, event, commit, prepared).await?;
     let payload: InviteRevokePayload = typed_payload(event)?;
     payload.validate().map_err(schema_violation)?;
-    let realm_id = event.realm_id.as_str();
+    let realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let realm_id = realm_id.as_str();
     let stored = locked_lifecycle(conn, realm_id, &payload.invite_id)
         .await?
         .ok_or_else(|| PersistenceError::NotFound("invite not found".to_owned()))?;
@@ -486,10 +494,13 @@ async fn authorize_invite_cancel(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     payload: &InviteCancelPayload,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
-    lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    lock_realm_authorization_cut(conn, &event_realm_id).await?;
     match payload.target_state {
         InviteCancelTargetState::Rejected => {
             if event.actor_id.as_account_id() == Some(&payload.invitee_account_id) {
@@ -502,8 +513,8 @@ async fn authorize_invite_cancel(
             }
         }
         InviteCancelTargetState::Revoked => {
-            let cut = RealmAuthorizationCut::read(conn, &event.realm_id, &event.actor_id).await?;
-            let inviter = inviter(conn, event.realm_id.as_str(), &payload.invite_id).await?;
+            let cut = RealmAuthorizationCut::read(conn, &event_realm_id, &event.actor_id).await?;
+            let inviter = inviter(conn, event_realm_id.as_str(), &payload.invite_id).await?;
             if inviter == event.actor_id && cut.actor_is_joined() {
                 return Ok(());
             }
@@ -519,7 +530,7 @@ async fn authorize_invite_cancel(
 async fn commit_invite_cancel(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     let payload: InviteCancelPayload = typed_payload(event)?;
@@ -527,7 +538,10 @@ async fn commit_invite_cancel(
         .invitee_account_id
         .validate()
         .map_err(schema_violation)?;
-    let realm_id = event.realm_id.as_str();
+    let realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let realm_id = realm_id.as_str();
     let stored = locked_lifecycle(conn, realm_id, &payload.invite_id)
         .await?
         .ok_or_else(|| PersistenceError::NotFound("invite not found".to_owned()))?;
@@ -582,7 +596,10 @@ pub(crate) async fn check_accept(
     payload: &InviteAcceptPayload,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
-    let realm_id = event.realm_id.as_str();
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let realm_id = event_realm_id.as_str();
     let stored = locked_lifecycle(conn, realm_id, &payload.invite_id)
         .await?
         .ok_or_else(|| PersistenceError::NotFound("invite not found".to_owned()))?;
@@ -612,11 +629,11 @@ pub(crate) async fn check_accept(
     let token = crate::ids::parse_event_id(payload.invite_id.event_id().as_str())
         .ok_or_else(|| corrupt("invalid Invite ID"))?;
     let source = diesel::sql_query(
-        "SELECT e.envelope FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+        "SELECT e.envelope FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
         WHERE e.id=$1 AND e.realm_id=$2 AND e.kind='ak.invite.create' AND e.state='committed'",
     )
     .bind::<diesel::sql_types::Binary, _>(token.to_vec())
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .get_result::<EnvelopeRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
@@ -631,11 +648,14 @@ pub(crate) async fn check_accept(
 async fn commit_invite_accept(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let payload: InviteAcceptPayload = typed_payload(event)?;
     payload.validate().map_err(schema_violation)?;
-    lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    lock_realm_authorization_cut(conn, &event_realm_id).await?;
     if event.applet_id.is_some() {
         // The Applet producer guard has already bound the Service proof,
         // active exact install, revoke fence and the actor's own
@@ -651,7 +671,7 @@ async fn commit_invite_accept(
         .await?;
     }
     check_accept(conn, event, &payload, commit.committed_at).await?;
-    let realm_id = event.realm_id.as_str();
+    let realm_id = event_realm_id.as_str();
     set_lifecycle(
         conn,
         realm_id,
@@ -675,7 +695,7 @@ async fn commit_invite_accept(
 pub(crate) async fn commit_invite_current_states_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if !matches!(
@@ -884,7 +904,7 @@ async fn open_directed_invite(
     let token = crate::ids::parse_event_id(create_event_id.as_str())
         .ok_or_else(|| corrupt("InviteId does not retype to a canonical Event token"))?;
     let envelope = diesel::sql_query(
-        "SELECT e.envelope FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+        "SELECT e.envelope FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.realm_id=$2 AND e.kind=$3 AND e.state='committed'",
     )
     .bind::<diesel::sql_types::Binary, _>(token.to_vec())

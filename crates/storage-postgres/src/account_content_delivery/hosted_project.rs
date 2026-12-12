@@ -3,9 +3,7 @@ use arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBo
 use arkret_models_collaboration::governance::realm_join_intake::{
     OwnedAgentContentAction, OwnedAgentContentIntent,
 };
-use arkret_wire::{
-    CommitStreamRef, RealmStateSnapshot, StreamScanRequestBody, StreamScanResponseBody,
-};
+use arkret_wire::{RealmStateSnapshot, StreamRef, StreamScanRequestBody, StreamScanResponseBody};
 use coland_storage::HostedAgentHistoryRead;
 use diesel::sql_types::{BigInt, Jsonb};
 
@@ -19,7 +17,7 @@ struct HostedRead {
     held: Box<DeliveryGuard>,
     query: OwnedAgentStreamScanRequestBody,
     generation: u64,
-    accepted_floor: Option<(u64, arkret_wire::RealmCommitId, u64)>,
+    accepted_floor: Option<(u64, arkret_wire::StreamCommitId, u64)>,
     checked_page: bool,
 }
 
@@ -37,10 +35,11 @@ pub(crate) async fn prepare(
     let missing = |source: &str| {
         PersistenceError::Conflict(format!("capability_denied: project history lacks {source}"))
     };
-    let realm = &scan.realm_id;
-    if !matches!(scan.stream_ref, CommitStreamRef::Realm { .. })
-        || !input.future_materials.is_empty()
-    {
+    let realm = scan
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    if !matches!(scan.stream_ref, StreamRef::Realm { .. }) || !input.future_materials.is_empty() {
         return Err(denied());
     }
     let endpoint = input
@@ -78,7 +77,7 @@ pub(crate) async fn prepare(
         generation: i64,
     }
     let tenure = sql_query("SELECT generation FROM realm_authorities a WHERE realm_id=$1 AND service_id<>$2
-        AND NOT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
+        AND NOT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
             WHERE c.realm_id=a.realm_id AND c.governance_generation=a.generation AND e.kind='ak.realm.governance_station.change')")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(station.as_str()).get_result::<Tenure>(held.connection())
         .await.optional().map_err(PersistenceError::database)?.ok_or_else(|| missing("the current foreign governing tenure"))?;
@@ -193,7 +192,7 @@ impl HostedAgentHistoryRead for HostedRead {
         let conn = self.held.connection();
         let present = sql_query("SELECT EXISTS(SELECT 1 FROM realm_state_snapshots s JOIN realm_state_snapshot_issuances i USING(snapshot_id)
             WHERE s.snapshot_id=$1 AND s.realm_id=$2 AND i.account_id=$3 AND s.snapshot_json=$4) AS present")
-            .bind::<Text,_>(snapshot.snapshot_id.as_str()).bind::<Text,_>(snapshot.realm_id.as_str())
+            .bind::<Text,_>(snapshot.snapshot_id.as_str()).bind::<Text,_>(snapshot.realm_id.as_ref().ok_or_else(|| coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into()))?.as_str())
             .bind::<Text,_>(account.canonical_key().map_err(PersistenceError::database)?)
             .bind::<Jsonb,_>(serde_json::json!(snapshot)).get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?;
         if !present.present {
@@ -209,7 +208,7 @@ impl HostedAgentHistoryRead for HostedRead {
                     || session.constraints.allowed_strand_ids.is_some()
             });
         if restricted {
-            let realm = &snapshot.realm_id;
+            let realm = snapshot.realm_id.as_ref().ok_or_else(denied)?;
             let actor = ActorId::account(account.clone());
             let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
                 self.held.connection(),
@@ -261,7 +260,7 @@ impl HostedAgentHistoryRead for HostedRead {
             || basis.account_id != *account
             || basis.stream_ref != scan.stream_ref
             || snapshot.governance_generation != self.generation
-            || snapshot.realm_id != scan.realm_id
+            || snapshot.realm_id.as_ref() != scan.stream_ref.realm_id()
             || snapshot
                 .active_realm_member_revision(&ActorId::account(account.clone()))
                 .is_none_or(|r| r.commit_id != self.query.membership_commit_id)
@@ -288,9 +287,9 @@ impl HostedAgentHistoryRead for HostedRead {
         // covered streams, its own membership, and the originals it retained.
         for covered in &snapshot.visible_stream_heads {
             let exact = sql_query("SELECT EXISTS(SELECT 1 FROM (
-                SELECT commit_id,stream_position FROM realm_commits WHERE realm_id=$1 AND stream_ref=$2
+                SELECT commit_id,stream_position FROM stream_commits WHERE realm_id=$1 AND stream_ref=$2
                 ORDER BY stream_position DESC LIMIT 1) h WHERE h.commit_id=$3 AND h.stream_position=$4) AS present")
-                .bind::<Text,_>(scan.realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(covered.stream_ref))
+                .bind::<Text,_>(scan.stream_ref.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(serde_json::json!(covered.stream_ref))
                 .bind::<Text,_>(covered.commit_id.as_str()).bind::<BigInt,_>(i64::try_from(covered.stream_position).map_err(PersistenceError::database)?)
                 .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?;
             if !exact.present {
@@ -303,7 +302,9 @@ impl HostedAgentHistoryRead for HostedRead {
         for subject in [account, &self.query.content_intent.controller_account_id] {
             let covered = crate::account_stream_scan::hosted_project_member_floor(
                 conn,
-                &scan.realm_id,
+                scan.stream_ref
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 &ActorId::account(subject.clone()),
             )
             .await?
@@ -316,13 +317,7 @@ impl HostedAgentHistoryRead for HostedRead {
             .retention_and_history_floor
             .stream_floors
             .iter()
-            .any(|f| {
-                f.stream_ref
-                    == (CommitStreamRef::Realm {
-                        realm_id: scan.realm_id.clone(),
-                    })
-                    && f.oldest_position == parent_floor
-            })
+            .any(|f| f.stream_ref == scan.stream_ref && f.oldest_position == parent_floor)
         {
             return Err(denied());
         }
@@ -345,18 +340,20 @@ impl HostedAgentHistoryRead for HostedRead {
         }
         let chain = sql_query("WITH chain AS (
             SELECT commit_id,stream_position,previous_commit_ref,lag(commit_id) OVER (ORDER BY stream_position) AS prior
-            FROM realm_commits WHERE realm_id=$1 AND stream_ref=$2 AND stream_position BETWEEN $3 AND $4
+            FROM stream_commits WHERE realm_id=$1 AND stream_ref=$2 AND stream_position BETWEEN $3 AND $4
         ) SELECT min(commit_id) FILTER (WHERE stream_position=$3) AS id FROM chain
           HAVING count(*)=$4-$3+1 AND bool_and(stream_position=$3 OR previous_commit_ref IS NOT DISTINCT FROM prior)
             AND count(*) FILTER (WHERE stream_position=$4 AND commit_id=$5)=1")
-            .bind::<Text,_>(scan.realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(scan.stream_ref))
+            .bind::<Text,_>(scan.stream_ref.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(serde_json::json!(scan.stream_ref))
             .bind::<BigInt,_>(i64::try_from(floor).map_err(PersistenceError::database)?)
             .bind::<BigInt,_>(i64::try_from(head.stream_position).map_err(PersistenceError::database)?)
             .bind::<Text,_>(head.commit_id.as_str()).get_result::<Floor>(&mut *conn).await.optional()
             .map_err(PersistenceError::database)?.ok_or_else(denied)?;
         let held_rows = crate::replica_authorization::snapshot_current_evidence(
             conn,
-            &scan.realm_id,
+            scan.stream_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             &snapshot.visible_stream_heads,
         )
         .await?;
@@ -381,13 +378,23 @@ impl HostedAgentHistoryRead for HostedRead {
         }
         crate::replica_authorization::guard_current_rows(
             conn,
-            &scan.realm_id,
+            scan.stream_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             &snapshot.current_state_entries,
         )
         .await?;
         coland_storage::enforce_inline_realm_state_snapshot_capacity(snapshot)?;
         let material = coland_storage::RealmStateSnapshotMaterial {
-            realm_id: snapshot.realm_id.clone(),
+            realm_id: snapshot
+                .realm_id
+                .as_ref()
+                .ok_or_else(|| {
+                    coland_storage::PersistenceError::SchemaViolation(
+                        "Realm snapshot required".into(),
+                    )
+                })?
+                .clone(),
             governance_generation: snapshot.governance_generation,
             purpose: snapshot.purpose,
             history_basis: snapshot.history_basis.clone(),
@@ -404,7 +411,7 @@ impl HostedAgentHistoryRead for HostedRead {
         .await?;
         self.accepted_floor = Some((
             floor,
-            arkret_wire::RealmCommitId::new(chain.id).map_err(PersistenceError::database)?,
+            arkret_wire::StreamCommitId::new(chain.id).map_err(PersistenceError::database)?,
             head.stream_position,
         ));
         Ok(())
@@ -429,15 +436,19 @@ impl HostedAgentHistoryRead for HostedRead {
         let actor = ActorId::account(self.query.member_account_id.clone());
         let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
             self.held.connection(),
-            &self.query.scan.realm_id,
+            self.query
+                .scan
+                .stream_ref
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             &actor,
         )
         .await?;
         for item in &page.committed_events {
             let original = sql_query(
-                "SELECT commit_json AS value FROM realm_commits WHERE realm_id=$1 AND commit_id=$2",
+                "SELECT commit_json AS value FROM stream_commits WHERE realm_id=$1 AND commit_id=$2",
             )
-            .bind::<Text, _>(self.query.scan.realm_id.as_str())
+            .bind::<Text, _>(self.query.scan.stream_ref.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
             .bind::<Text, _>(item.commit().commit_id.as_str())
             .get_result::<ValueRow>(self.held.connection())
             .await
@@ -453,7 +464,11 @@ impl HostedAgentHistoryRead for HostedRead {
                 }
                 event
                     .verify_event_id_matches_content_with_digest_suite(
-                        event.realm_id.digest_suite_code().digest_suite(),
+                        event
+                            .require_realm_id()
+                            .map_err(coland_storage::PersistenceError::wire_validation)?
+                            .digest_suite_code()
+                            .digest_suite(),
                     )
                     .map_err(PersistenceError::database)?;
                 let (target, facts) =

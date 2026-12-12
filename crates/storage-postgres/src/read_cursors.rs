@@ -13,7 +13,7 @@
 use arkret_models_collaboration::objects::read_receipts::{
     ReadCursor, ReadCursorCausalRelation, ReadMarkerResponseBody, merge_read_cursors,
 };
-use arkret_wire::{AccountId, ActorId, CommitStreamRef, RealmId};
+use arkret_wire::{AccountId, ActorId, RealmId, StreamRef};
 use coland_storage::{
     ReadCursorAdvance, ReadCursorAdvanceOutcome, ReadCursorAdvanceRefusal, ReadCursorStore,
 };
@@ -154,7 +154,7 @@ async fn prove_position(
         })?;
     let Some(position) = sql_query(
         "SELECT c.realm_id, c.stream_key, c.stream_ref, c.stream_position FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'",
+         JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'",
     )
     .bind::<Binary, _>(token.to_vec())
     .get_result::<PositionRow>(&mut *conn)
@@ -166,8 +166,11 @@ async fn prove_position(
     if position.realm_id != realm_id {
         return Ok(Err(ReadCursorAdvanceRefusal::PositionNotInRealm));
     }
-    let stream: CommitStreamRef = decode(position.stream_ref, "read cursor position stream")?;
-    if stream.realm_id() != &advance.cursor.realm_id
+    let stream: StreamRef = decode(position.stream_ref, "read cursor position stream")?;
+    if stream
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != &advance.cursor.realm_id
         || crate::authority_commit::stream_key(&stream)? != position.stream_key
     {
         return Err(PersistenceError::SchemaViolation(
@@ -177,7 +180,7 @@ async fn prove_position(
     }
     let caller = ActorId::account(advance.owner.clone());
     let floor = match &stream {
-        CommitStreamRef::Realm { realm_id } => {
+        StreamRef::Realm { realm_id } => {
             sql_query("SELECT 1 FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_history_access' FOR SHARE")
                 .bind::<Text, _>(realm_id.as_str()).execute(&mut *conn).await?;
             crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm_id, &caller)
@@ -357,7 +360,11 @@ impl ReadCursorStore for PgReadCursorStore {
     ) -> PersistenceResult<ReadCursorAdvanceOutcome> {
         if advance.cursor.actor_id != ActorId::account(advance.owner.clone())
             || advance.event.actor_id != advance.cursor.actor_id
-            || advance.event.realm_id != advance.cursor.realm_id
+            || advance
+                .event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != advance.cursor.realm_id
             || advance.event.kind != arkret_wire::EventKind::ReadCursorAdvance
         {
             return Err(PersistenceError::SchemaViolation(

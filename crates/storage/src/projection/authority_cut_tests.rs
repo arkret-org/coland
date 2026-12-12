@@ -78,7 +78,7 @@ fn cut(rows: Vec<CapabilityGrant>, controller: ActorId) -> Arc<GrantAuthorityCut
             (
                 grant.id.clone(),
                 CurrentRevision {
-                    commit_id: arkret_wire::RealmCommitId::from_digest(
+                    commit_id: arkret_wire::StreamCommitId::from_digest(
                         arkret_canonical::sha256_bytes(grant.id.as_str().as_bytes()),
                     ),
                     stream_position: index as u64 + 2,

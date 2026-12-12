@@ -11,7 +11,7 @@ mod ordinary_realm;
 
 use arkret_mls::{ArkretMlsGroup, ArkretMlsIdentity, ArkretMlsSigner, MlsPublicGroupTracker};
 use arkret_models_crypto::{ContentEndpoint, MlsCommitPayload, MlsGovernanceBindingPayload};
-use arkret_wire::{ActorId, BlobRef, EventKind, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{ActorId, BlobRef, EndpointId, EventKind};
 use coland_storage::{
     AuthorityCommitStore as _, DeliveryPolicyStoreRegistry as _, EventCommitRequest,
     EventCommitUnitOfWork as _, MlsGroupCurrentStore as _, MlsInstalledBase, MlsPublicBlob,
@@ -101,7 +101,7 @@ async fn prepared_group_from_discussion(
     assert_ne!(leaf.signature_key, source.key.public_key_base64url);
     let endpoint = ContentEndpoint {
         actor_id: source.actor.clone(),
-        endpoint: MlsWelcomeRecipientEndpoint::Device {
+        endpoint: EndpointId::Device {
             device_id: source.device_id.clone(),
         },
         authorization_event_ref: source.key.authorization_ref.event_id.clone(),
@@ -402,7 +402,12 @@ async fn independent_mls_leaf_key_binds_to_native_device_and_survives_member_upd
         .unwrap();
 
     let base = prepared.request.authority_commit.event.event_id.clone();
-    let realm = prepared.request.authority_commit.event.realm_id.clone();
+    let realm = prepared
+        .request
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let binding = MlsGovernanceBindingPayload::realm(realm, Some(base.clone()), 0, 1, 0).unwrap();
     let envelope = prepared
         .group
@@ -675,7 +680,10 @@ async fn prepared_own_pcr_group(
     fixture: &RootFixture,
     wrong_creator: Option<&str>,
 ) -> (EventCommitRequest, ArkretMlsGroup, ContentEndpoint) {
-    let realm = fixture.pcr.history.events[0].realm_id.clone();
+    let realm = fixture.pcr.history.events[0]
+        .require_realm_id()
+        .expect("fixture Realm")
+        .clone();
     let scope = arkret_wire::ScopeRef::Realm {
         realm_id: realm.clone(),
     };
@@ -698,7 +706,7 @@ async fn prepared_own_pcr_group(
     let leaf = tracker.leaves().unwrap().remove(0);
     let endpoint = ContentEndpoint {
         actor_id: actor,
-        endpoint: MlsWelcomeRecipientEndpoint::Device {
+        endpoint: EndpointId::Device {
             device_id: fixture.pcr.history.founding_device_id.clone(),
         },
         authorization_event_ref: fixture.pcr.history.events[1].event_id.clone(),
@@ -712,7 +720,7 @@ async fn prepared_own_pcr_group(
             declared.authorization_event_ref = fixture.pcr.history.events[0].event_id.clone()
         }
         Some("device") => {
-            declared.endpoint = MlsWelcomeRecipientEndpoint::Device {
+            declared.endpoint = EndpointId::Device {
                 device_id: arkret_wire::DeviceId::new(format!(
                     "ak:device:{}",
                     uuid::Uuid::now_v7()
@@ -854,7 +862,7 @@ async fn recover_encrypted_profile(unresolved_claim: bool) {
     let mut fixture = Box::pin(RootFixture::new_with_recovery_words(pool.clone())).await;
     let mut conn = pool.get().await.unwrap();
     let history=diesel::sql_query("SELECT value AS payload FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_history_access'")
-        .bind::<Text,_>(fixture.pcr.history.events[0].realm_id.as_str()).get_result::<BindingRow>(&mut *conn).await.unwrap();
+        .bind::<Text,_>(fixture.pcr.history.events[0].require_realm_id().expect("fixture Realm").as_str()).get_result::<BindingRow>(&mut *conn).await.unwrap();
     assert_eq!(history.payload, json!("since_join"));
     drop(conn);
     let (genesis, group, endpoint) = Box::pin(own_pcr_group(&pool, &fixture)).await;
@@ -1053,7 +1061,7 @@ async fn recover_encrypted_profile(unresolved_claim: bool) {
     let count = diesel::sql_query(
         "SELECT to_jsonb(count(*)) AS payload FROM member_state_current_states WHERE realm_id=$1",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event.require_realm_id().expect("Realm fixture").as_str())
     .get_result::<BindingRow>(&mut *conn)
     .await
     .unwrap();

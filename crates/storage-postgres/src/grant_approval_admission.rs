@@ -4,7 +4,7 @@ use arkret_models_collaboration::governance::grant_constraint::{
 };
 use arkret_policy::grant_authority::approval_not_before;
 use arkret_wire::{
-    ApprovalContext, CapabilityActionId, Event, GrantId, RealmCommit, WireResourceSelector,
+    ApprovalContext, CapabilityActionId, Event, GrantId, StreamCommit, WireResourceSelector,
 };
 use coland_storage::{EventApprovalCommit, OperationFacts, PersistenceError, PersistenceResult};
 use diesel_async::AsyncPgConnection;
@@ -93,7 +93,7 @@ pub(crate) fn grant_vote_is_current(
 pub(crate) async fn require_grant_approvals(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     prepared: Option<&EventApprovalCommit>,
     grant: &CapabilityGrant,
     action: CapabilityActionId,

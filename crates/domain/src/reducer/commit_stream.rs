@@ -1,20 +1,20 @@
 //! Independent commit-stream head tracking for authority-ordered Events.
 //!
 //! Producers do not declare predecessors. Ordering is supplied exclusively by
-//! a governance Station's [`arkret_wire::RealmCommit`]. Realm and
+//! a governance Station's [`arkret_wire::StreamCommit`]. Realm and
 //! Sidecar streams are checked independently; this module deliberately has no
 //! cross-stream position or merge rule.
 
 use std::collections::BTreeMap;
 
 use arkret_wire::{
-    CommitStreamHead, CommitStreamRef, CommittedEventFullView, CurrentState, Event, EventId,
-    RealmStateSnapshot,
+    CommitStreamHead, CommittedEventFullView, CurrentState, Event, EventId, RealmStateSnapshot,
+    StreamRef,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CommitStreamProjection {
-    stream_heads: BTreeMap<CommitStreamRef, CommitStreamHead>,
+    stream_heads: BTreeMap<StreamRef, CommitStreamHead>,
     committed_items: BTreeMap<EventId, CommittedEventFullView>,
     current_state_entries: Vec<CurrentState>,
 }
@@ -56,7 +56,7 @@ impl CommitStreamProjection {
                     || item.commit.previous_commit_ref.as_ref() != Some(&previous.commit_id)
                 {
                     return Err(arkret_wire::WireError::Protocol(
-                        "RealmCommit does not extend this independent stream head".to_owned(),
+                        "StreamCommit does not extend this independent stream head".to_owned(),
                     ));
                 }
             }
@@ -64,7 +64,7 @@ impl CommitStreamProjection {
                 && item.commit.previous_commit_ref.is_none() => {}
             None => {
                 return Err(arkret_wire::WireError::Protocol(
-                    "first observed RealmCommit for a stream must be position zero".to_owned(),
+                    "first observed StreamCommit for a stream must be position zero".to_owned(),
                 ));
             }
         }
@@ -92,7 +92,7 @@ impl CommitStreamProjection {
             || snapshot
                 .visible_stream_heads
                 .iter()
-                .any(|head| head.stream_ref.realm_id() != &snapshot.realm_id)
+                .any(|head| head.stream_ref.realm_id() != snapshot.realm_id.as_ref())
         {
             return Err(arkret_wire::WireError::Protocol(
                 "snapshot stream heads must be sorted, unique, and belong to its Realm".to_owned(),
@@ -109,12 +109,12 @@ impl CommitStreamProjection {
     }
 
     #[must_use]
-    pub fn stream_head(&self, stream_ref: &CommitStreamRef) -> Option<&CommitStreamHead> {
+    pub fn stream_head(&self, stream_ref: &StreamRef) -> Option<&CommitStreamHead> {
         self.stream_heads.get(stream_ref)
     }
 
     #[must_use]
-    pub fn stream_heads(&self) -> &BTreeMap<CommitStreamRef, CommitStreamHead> {
+    pub fn stream_heads(&self) -> &BTreeMap<StreamRef, CommitStreamHead> {
         &self.stream_heads
     }
 
@@ -134,8 +134,8 @@ mod tests {
     use arkret_canonical::DigestSuite;
     use arkret_wire::{
         Base64UrlString, DetachedObjectSignature, DetachedSignatureAlgorithm,
-        DetachedSignatureContext, DidCoreId, DidUrl, EventKind, RealmCommit,
-        RealmCommitAuthorityRef, RealmCommitId, RealmId, ScopeRef, test_support,
+        DetachedSignatureContext, DidCoreId, DidUrl, EventKind, RealmId, ScopeRef, StreamCommit,
+        StreamCommitAuthorityRef, StreamCommitId, test_support,
     };
     use chrono::{TimeZone, Utc};
     use serde_json::json;
@@ -148,7 +148,7 @@ mod tests {
 
     fn signature() -> DetachedObjectSignature {
         DetachedObjectSignature {
-            context: DetachedSignatureContext::RealmCommit,
+            context: DetachedSignatureContext::StreamCommit,
             signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
             verification_method: DidUrl::new("did:web:station.example#key-1").unwrap(),
             signed_digest: arkret_identifiers::Hash::new(format!("sha256:{}", "11".repeat(32)))
@@ -174,23 +174,22 @@ mod tests {
         )
         .unwrap();
         CommittedEventFullView {
-            commit: RealmCommit {
+            commit: StreamCommit {
                 producer_signer_fact_digest: None,
-                commit_id: RealmCommitId::from_digest([seed.wrapping_add(position as u8); 32]),
-                realm_id: realm_id.clone(),
-                stream_ref: CommitStreamRef::Realm { realm_id },
+                commit_id: StreamCommitId::from_digest([seed.wrapping_add(position as u8); 32]),
+
+                stream_ref: StreamRef::Realm { realm_id },
                 stream_position: position,
                 previous_commit_ref: (position > 0).then(|| {
-                    RealmCommitId::from_digest(
+                    StreamCommitId::from_digest(
                         [seed.wrapping_add(position as u8).wrapping_sub(1); 32],
                     )
                 }),
                 event_ref: event.event_id.clone(),
                 governance_generation: 0,
-                authority_ref: RealmCommitAuthorityRef::GenesisOrChangeEvent(EventId::from_digest(
-                    DigestSuite::Sha256,
-                    [0x55; 32],
-                )),
+                authority_ref: StreamCommitAuthorityRef::GenesisOrChangeEvent(
+                    EventId::from_digest(DigestSuite::Sha256, [0x55; 32]),
+                ),
                 committed_at: Utc
                     .timestamp_opt(1_800_000_100 + position as i64, 0)
                     .unwrap(),
@@ -227,7 +226,7 @@ mod tests {
     fn duplicate_requires_the_exact_same_commit_binding() {
         let item = realm_item(0x20, 0);
         let mut conflicting = item.clone();
-        conflicting.commit.commit_id = RealmCommitId::from_digest([0x77; 32]);
+        conflicting.commit.commit_id = StreamCommitId::from_digest([0x77; 32]);
         let mut state = CommitStreamProjection::new();
 
         state.apply_committed(item.clone()).unwrap();

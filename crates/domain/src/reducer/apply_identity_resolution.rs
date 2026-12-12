@@ -13,12 +13,18 @@ impl ProjectionState {
         &mut self,
         operation: &Operation,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let actor_id = operation.context.sender.to_string();
         let principal_id = operation.context.sender.signing_principal_id();
-        if !self.realm_is_principal_control(operation.realm_id.as_str())
+        if !self.realm_is_principal_control(operation_realm.as_str())
             || self
                 .realm_states
-                .get(operation.realm_id.as_str())
+                .get(operation_realm.as_str())
                 .and_then(|realm| realm.owner.as_deref())
                 != Some(actor_id.as_str())
         {
@@ -26,7 +32,7 @@ impl ProjectionState {
                 reason: "identity_resolution_wrong_realm".to_owned(),
             };
         }
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         let resolution = FacetRef::singleton(facet::IDENTITY_RESOLUTION);
         if self.facet_value(&realm_id, &resolution).is_none() {
             return ProjectionEffect::Rejected {

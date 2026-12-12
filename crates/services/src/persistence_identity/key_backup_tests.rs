@@ -108,7 +108,7 @@ impl RootFixture {
             pcr.history.device_verification_method.clone();
         package.signature_proof.device_authorize_event_id =
             Some(pcr.history.events[1].event_id.clone());
-        package.source_commit_ref.as_mut().unwrap().realm_commit_id =
+        package.source_commit_ref.as_mut().unwrap().stream_commit_id =
             pcr.history.commits[1].commit_id.clone();
         package.created_at = pcr.history.events[1].created_at;
         let now = package

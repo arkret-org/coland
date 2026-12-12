@@ -6,7 +6,7 @@
 use arkret_models_collaboration::events_payloads::DeviceAuthorizationBindingKind;
 use arkret_models_crypto::SecurityTransactionCreateRequestBody;
 use arkret_wire::{
-    CommittedEventRef, Event, EventId, RealmCommit, RealmId, RecoveryCompletionAttestation,
+    CommittedEventRef, Event, EventId, RealmId, RecoveryCompletionAttestation, StreamCommit,
 };
 use coland_storage::{HumanPcrHistoryReader, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Binary, Jsonb, Text};
@@ -38,7 +38,7 @@ pub(super) async fn original(
     conn: &mut AsyncPgConnection,
     event_id: &EventId,
     realm: &RealmId,
-) -> PersistenceResult<(Event, RealmCommit)> {
+) -> PersistenceResult<(Event, StreamCommit)> {
     original_in_scope(
         conn,
         event_id,
@@ -53,15 +53,15 @@ pub(super) async fn original_in_scope(
     conn: &mut AsyncPgConnection,
     event_id: &EventId,
     scope: &arkret_wire::ScopeRef,
-) -> PersistenceResult<(Event, RealmCommit)> {
+) -> PersistenceResult<(Event, StreamCommit)> {
     let realm = scope
-        .realm_id_opt()
+        .realm_id()
         .ok_or_else(|| unavailable("original has no effective Realm"))?;
     let token = crate::ids::parse_event_id(event_id.as_str())
         .ok_or_else(|| unavailable("Event ID is invalid"))?;
     let row = sql_query(
         "SELECT e.envelope,c.commit_json,e.canonical_bytes FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'",
+         JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'",
     )
     .bind::<Binary, _>(token.to_vec())
     .get_result::<SourceRow>(&mut *conn)
@@ -70,17 +70,23 @@ pub(super) async fn original_in_scope(
     .map_err(PersistenceError::database)?
     .ok_or_else(|| unavailable("accepted original is absent"))?;
     let event: Event = serde_json::from_value(row.envelope).map_err(unavailable)?;
-    let commit: RealmCommit = serde_json::from_value(row.commit_json).map_err(unavailable)?;
+    let commit: StreamCommit = serde_json::from_value(row.commit_json).map_err(unavailable)?;
     let suite = realm.digest_suite_code().digest_suite();
     let preimage =
         arkret_canonical::canonical_json_bytes(&event.digest_payload().map_err(unavailable)?)
             .map_err(unavailable)?;
     if event.event_id != *event_id
-        || event.realm_id != *realm
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm
         || &event.scope_ref != scope
-        || commit.realm_id != *realm
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm
         || commit.stream_ref
-            != arkret_wire::CommitStreamRef::from_scope(scope, None).map_err(unavailable)?
+            != arkret_wire::StreamRef::from_scope(scope, None).map_err(unavailable)?
         || event
             .derive_event_id_with_digest_suite(suite)
             .map_err(unavailable)?
@@ -206,7 +212,11 @@ pub(super) async fn archived_completion(
         || authorization.payload.recovery_session_id.as_ref() != Some(&receipt.recovery_session_id)
         || authorization.payload.authorized_generation_ref != receipt.new_model_generation_ref
         || authorization.source_commit_id != completion.device_authorization_event_ref.commit_id
-        || &receipt.recovery_unit.events[0].event.realm_id != realm
+        || &receipt.recovery_unit.events[0]
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
     {
         return Err(unavailable(
             "replacement, generation or original authorization differs",
@@ -231,7 +241,7 @@ pub(super) async fn archived_completion(
         .map_err(unavailable)?;
     let reanchor = original(conn, &receipt.recovery_unit.events[0].event.event_id, realm).await?;
     let authorize = original(conn, &receipt.recovery_unit.events[1].event.event_id, realm).await?;
-    let committed_ref = |item: &(Event, RealmCommit)| CommittedEventRef {
+    let committed_ref = |item: &(Event, StreamCommit)| CommittedEventRef {
         event_id: item.0.event_id.clone(),
         commit_id: item.1.commit_id.clone(),
         stream_ref: item.1.stream_ref.clone(),
@@ -289,7 +299,7 @@ pub(super) async fn archived_completion(
         .map_err(unavailable)?;
     }
     let predecessor = sql_query(
-        "SELECT commit_json AS payload FROM realm_commits WHERE commit_id=$1 AND realm_id=$2",
+        "SELECT commit_json AS payload FROM stream_commits WHERE commit_id=$1 AND realm_id=$2",
     )
     .bind::<Text, _>(receipt.recovery_unit.predecessor_ref.as_str())
     .bind::<Text, _>(realm.as_str())
@@ -298,7 +308,7 @@ pub(super) async fn archived_completion(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(|| unavailable("accepted independent predecessor disappeared"))?;
-    let predecessor: RealmCommit =
+    let predecessor: StreamCommit =
         serde_json::from_value(predecessor.payload).map_err(unavailable)?;
     if predecessor.stream_ref != reanchor.1.stream_ref
         || predecessor.stream_position + 1 != reanchor.1.stream_position

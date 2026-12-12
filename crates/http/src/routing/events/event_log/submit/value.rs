@@ -3,7 +3,7 @@ use super::*;
 /// Submit only the caller-signed Event effects listed in an Applet revoke
 /// plan. The Applet endpoint has already bound each submission to the current
 /// plan; the ordinary self authority port still verifies its producer and
-/// commits the Event, covering RealmCommit, and current result together.
+/// commits the Event, covering StreamCommit, and current result together.
 pub(in crate::routing) fn submit_applet_revoke_event_submission<'a>(
     state: &'a AppState,
     session: &'a SessionRecord,
@@ -25,10 +25,8 @@ pub(in crate::routing) fn submit_applet_revoke_event_submission<'a>(
         if !matches!(
             event.kind,
             arkret_wire::EventKind::CapabilityRevoke | arkret_wire::EventKind::MemberState
-        ) || !matches!(
-            &event.scope_ref,
-            arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.realm_id
-        ) {
+        ) || !matches!(&event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
+        {
             return Err(SubmitOneError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "schema_violation",

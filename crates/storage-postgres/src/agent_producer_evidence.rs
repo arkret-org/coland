@@ -1,6 +1,6 @@
 //! Immutable verified Agent producer closure retained at the accepting cut.
 use arkret_identity::agent_authority_evidence::VerifiedAgentProducer;
-use arkret_wire::{Event, RealmCommit};
+use arkret_wire::{Event, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{Jsonb, Text};
@@ -10,7 +10,7 @@ use horme::RunQueryDsl;
 pub(crate) async fn retain_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     producer: &VerifiedAgentProducer,
 ) -> PersistenceResult<()> {
     if event.actual_signer().as_account_id() != Some(producer.account())

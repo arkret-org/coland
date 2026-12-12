@@ -136,10 +136,16 @@ pub(crate) fn require_member_event_read(
 pub(crate) fn event_content_resources(
     event: &arkret_wire::Event,
 ) -> PersistenceResult<Vec<PolicyResourceSelector>> {
+    let resolved_event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let mut resources = vec![PolicyResourceSelector {
         kind: PolicyResourceKind::Realm,
-        realm_id: Some(event.realm_id.clone()),
-        resource_ref: Some(event.realm_id.to_string()),
+        realm_id: Some(resolved_event_realm_id.clone()),
+        resource_ref: Some(resolved_event_realm_id.to_string()),
     }];
     let mut objects = std::collections::BTreeSet::from([event.event_id.to_string()]);
     objects.extend(arkret_schema::derived_object_ids_for_kind(
@@ -182,7 +188,7 @@ pub(crate) fn event_content_resources(
         if let Some(kind) = kind {
             resources.push(PolicyResourceSelector {
                 kind,
-                realm_id: Some(event.realm_id.clone()),
+                realm_id: Some(event_realm_id.clone()),
                 resource_ref: Some(reference.to_owned()),
             });
         }
@@ -207,7 +213,7 @@ pub(crate) fn event_content_resources(
         if let Some(kind) = kind {
             let selector = PolicyResourceSelector {
                 kind,
-                realm_id: Some(event.realm_id.clone()),
+                realm_id: Some(event_realm_id.clone()),
                 resource_ref: Some(reference.clone()),
             };
             if !resources.contains(&selector) {
@@ -217,7 +223,7 @@ pub(crate) fn event_content_resources(
     }
     resources.extend(objects.into_iter().map(|reference| PolicyResourceSelector {
         kind: PolicyResourceKind::Object,
-        realm_id: Some(event.realm_id.clone()),
+        realm_id: Some(event_realm_id.clone()),
         resource_ref: Some(reference),
     }));
     Ok(resources)
@@ -606,8 +612,7 @@ pub(crate) async fn require_authorization_in_connection(
         .map_err(unavailable)?;
     }
     for (policy, source) in domains {
-        if !matches!(source, arkret_wire::CommitStreamRef::Realm { ref realm_id } if realm_id == realm)
-        {
+        if !matches!(source, arkret_wire::StreamRef::Realm { ref realm_id } if realm_id == realm) {
             return Err(unavailable(
                 "Agent authorization governance carrier is unavailable",
             ));
@@ -975,8 +980,11 @@ fn require_execution_event_scope(
     operation: &AuthorizationOperation<'_>,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<()> {
-    if event.realm_id != *realm
-        || event.scope_ref.realm_id_opt() != Some(realm)
+    if event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != *realm
+        || event.scope_ref.realm_id() != Some(realm)
         || (operation.actor != &event.actor_id && operation.actor != event.actual_signer())
     {
         return Err(unavailable("Agent execution differs from its signed scope"));
@@ -1254,10 +1262,13 @@ pub(crate) async fn require_policy_write_with_approvals(
     cut: &crate::realm_authorization_cut::RealmAuthorizationCut,
     conn: &mut diesel_async::AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
     new_target: &arkret_wire::WireResourceSelector,
 ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::governance::operation_wire::PolicySetStatePayload;
 
     use crate::policy_current_states::ManagementPolicyCurrentRead;
@@ -1268,10 +1279,10 @@ pub(crate) async fn require_policy_write_with_approvals(
                 .map_err(unavailable)?;
         payload.validate().map_err(unavailable)?;
         if let Some(expected) = payload.expected_commit_id {
-            let source = arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, None)
-                .map_err(unavailable)?;
+            let source =
+                arkret_wire::StreamRef::from_scope(&event.scope_ref, None).map_err(unavailable)?;
             let actual = crate::policy_current_states::management_policy_scope_target(
-                &event.realm_id,
+                &event_realm_id,
                 &source,
             )?;
             if actual != *new_target {
@@ -1279,7 +1290,7 @@ pub(crate) async fn require_policy_write_with_approvals(
             }
             match crate::policy_current_states::read_management_policy_exact_in_connection(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &payload.policy_id,
             )
             .await?
@@ -1289,7 +1300,7 @@ pub(crate) async fn require_policy_write_with_approvals(
                     source, revision, ..
                 } if expected.as_ref() == Some(&revision.commit_id) => {
                     let previous = crate::policy_current_states::management_policy_scope_target(
-                        &event.realm_id,
+                        &event_realm_id,
                         &source,
                     )?;
                     if !targets.contains(&previous) {

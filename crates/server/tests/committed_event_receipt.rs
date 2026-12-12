@@ -8,7 +8,7 @@
 //! an immutable fact bound by the true Gov Commit. Every rejection writes nothing.
 
 use arkret_canonical::DigestSuite;
-use arkret_wire::{DidCoreId, DidUrl, Event, EventKind, RealmCommit, ScopeRef};
+use arkret_wire::{DidCoreId, DidUrl, Event, EventKind, ScopeRef, StreamCommit};
 use chrono::{Duration, Utc};
 use coland_http::state::AppState;
 use coland_services::ServiceError;
@@ -55,7 +55,7 @@ async fn receive(
     receiver: &AppState,
     chain: &GovernanceChain,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     continuity: CommitContinuity<'_>,
     fact: Option<&arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
 ) -> Result<ReceivedProducer, ServiceError> {
@@ -110,7 +110,7 @@ fn seal_fact(
     source: &arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
     signer: GovernanceSigner,
 ) -> (
-    RealmCommit,
+    StreamCommit,
     arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
 ) {
     let mut fact = source.clone();
@@ -141,8 +141,8 @@ fn non_governance_service_receipt_verifies_frozen_source_and_fails_closed_withou
             arkret_wire::AppletId::new("ak:applet:018f0f51-7b44-7a2e-8c2f-9b1d6e3a4c5d").unwrap();
         let coordinate = |byte| arkret_wire::CommittedEventRef {
             event_id: arkret_wire::EventId::from_digest(suite, [byte; 32]),
-            commit_id: arkret_wire::RealmCommitId::from_digest([byte; 32]),
-            stream_ref: arkret_wire::CommitStreamRef::Realm {
+            commit_id: arkret_wire::StreamCommitId::from_digest([byte; 32]),
+            stream_ref: arkret_wire::StreamRef::Realm {
                 realm_id: chain.realm_id.clone(),
             },
             stream_position: 0,

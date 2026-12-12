@@ -60,14 +60,20 @@ pub(super) fn validate_admin_install_events(
     install_actor: &ActorId,
 ) -> Result<ValidatedAdminInstallEvents, AppError> {
     validate_applet_controller_principal(package)?;
-    let realm_id = basis.effective_scope.realm_id();
+    let realm_id = basis
+        .effective_scope
+        .require_realm_id()
+        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?;
     let registration = &basis.registration_event;
     if &basis.install_actor_id != install_actor
         || registration.kind != arkret_wire::EventKind::AppletRegistration
         || &registration.actor_id != install_actor
         || registration.actor_id.as_account_id().map(|a| &a.station_id)
             != Some(&basis.target_station_id)
-        || &registration.realm_id != realm_id
+        || &registration
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            != realm_id
         || registration.scope_ref != ScopeRef::realm(realm_id.clone())
         || registration.producer_proof.is_none()
     {
@@ -124,7 +130,10 @@ pub(super) fn validate_admin_install_events(
             || &event.actor_id != install_actor
             || event.actor_id.as_account_id().map(|a| &a.station_id)
                 != Some(&basis.target_station_id)
-            || &event.realm_id != realm_id
+            || &event
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                != realm_id
             || event.scope_ref != ScopeRef::realm(realm_id.clone())
             || event.producer_proof.is_none()
             || !event_ids.insert(event.event_id.clone())
@@ -833,7 +842,7 @@ pub(super) async fn build_install_plan(
     registration_epoch_evidence: &AppletRegistrationEpochEvidence,
     scope: &ScopeRef,
     approved_scopes: Vec<ScopeGrant>,
-    expected_commit_id: Option<arkret_wire::RealmCommitId>,
+    expected_commit_id: Option<arkret_wire::StreamCommitId>,
 ) -> Result<AppletInstallPlan, AppError> {
     let namespace_conflicts =
         namespace_conflicts_for(state, package.applet_id.as_str(), &package.namespaces).await?;
@@ -891,7 +900,7 @@ pub(super) async fn build_install_plan(
 pub(super) fn registration_payload_from_package(
     package: &AppletPackage,
     registration_epoch_evidence: &AppletRegistrationEpochEvidence,
-    expected_commit_id: Option<arkret_wire::RealmCommitId>,
+    expected_commit_id: Option<arkret_wire::StreamCommitId>,
 ) -> Result<Value, AppError> {
     let registration = package
         .to_registration(registration_epoch_evidence, expected_commit_id)
@@ -1057,7 +1066,7 @@ pub(super) fn ghost_actors_allowed_for_install(
 
 pub(super) fn registration_revision_from_event(
     event: &Event,
-) -> Result<Option<arkret_wire::RealmCommitId>, AppError> {
+) -> Result<Option<arkret_wire::StreamCommitId>, AppError> {
     let payload: arkret_models_integration::AppletRegistrationPayload = serde_json::from_value(
         serde_json::to_value(&event.payload)
             .map_err(|e| AppError::schema_violation(e.to_string()))?,

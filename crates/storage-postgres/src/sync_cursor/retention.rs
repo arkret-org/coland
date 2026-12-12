@@ -422,11 +422,11 @@ mod tests {
             retained_revision,
             governance_generation: 0,
             stream_heads: vec![arkret_wire::CommitStreamHead {
-                stream_ref: arkret_wire::CommitStreamRef::Realm {
+                stream_ref: arkret_wire::StreamRef::Realm {
                     realm_id: realm_id.clone(),
                 },
                 stream_position: 8,
-                commit_id: arkret_wire::RealmCommitId::from_digest([0x62; 32]),
+                commit_id: arkret_wire::StreamCommitId::from_digest([0x62; 32]),
             }],
             streams_limited: false,
         };

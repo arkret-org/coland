@@ -385,19 +385,14 @@ async fn current_read_inputs(
         }
         WebSocketOpenParameters::Events(p) => {
             if let Some(after) = p.after.as_deref() {
-                let realms = p
-                    .realm_ids
-                    .iter()
-                    .flatten()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>();
+                let streams = p.stream_refs.as_deref().unwrap_or_default();
                 let actors = p
                     .actor_ids
                     .iter()
                     .flatten()
                     .map(ToString::to_string)
                     .collect::<BTreeSet<_>>();
-                let digest = super::events_query::events_subscribe_filter_digest(&realms, &actors);
+                let digest = super::events_query::events_subscribe_filter_digest(streams, &actors);
                 super::cursor::parse_committed_stream_cursor(
                     state,
                     &credential.session,
@@ -534,16 +529,28 @@ async fn current_delivery(
                 .committed_event()
                 .ok_or(ErrorCode::SchemaViolation)?
                 .commit();
-            let rows = state
-                .authority_commits()
-                .list_realm_streams_for_account(&commit.realm_id, account, &state.service_core_id())
+            let row = match commit.stream_ref.realm_id() {
+                None => super::committed_subscription::private_stream(
+                    state,
+                    &credential.session,
+                    account,
+                    &commit.stream_ref,
+                )
                 .await
-                .map_err(|_| ErrorCode::TemporarilyUnavailable)?;
-            let coland_storage::AccountRealmStreamList::Listed(rows) = rows else {
-                return Err(ErrorCode::CapabilityDenied);
-            };
-            let Some(row) = rows.iter().find(|r| r.stream_ref == commit.stream_ref) else {
-                return Err(ErrorCode::CapabilityDenied);
+                .map_err(|_| ErrorCode::CapabilityDenied)?,
+                Some(realm) => {
+                    let coland_storage::AccountRealmStreamList::Listed(rows) = state
+                        .authority_commits()
+                        .list_realm_streams_for_account(realm, account, &state.service_core_id())
+                        .await
+                        .map_err(|_| ErrorCode::TemporarilyUnavailable)?
+                    else {
+                        return Err(ErrorCode::CapabilityDenied);
+                    };
+                    rows.into_iter()
+                        .find(|r| r.stream_ref == commit.stream_ref)
+                        .ok_or(ErrorCode::CapabilityDenied)?
+                }
             };
             if row
                 .readable_floor
@@ -558,20 +565,7 @@ async fn current_delivery(
             ..
         } => {
             let account = actor.as_account_id().ok_or(ErrorCode::CapabilityDenied)?;
-            let private_detail = account_frame
-                .realms
-                .as_ref()
-                .filter(|realms| realms.entries.len() == 1)
-                .and_then(|realms| realms.entries.iter().next())
-                .and_then(|(id, detail)| {
-                    let windows = detail.streams.as_ref()?;
-                    windows
-                        .iter()
-                        .any(|w| {
-                            matches!(w.stream_ref, arkret_wire::CommitStreamRef::Sidecar { .. })
-                        })
-                        .then_some((id, detail, windows))
-                });
+            let private_detail = account_frame.sidecar_windows.as_deref();
             let positions = if credential.session.agent_session().is_some()
                 || private_detail.is_some()
             {
@@ -601,96 +595,64 @@ async fn current_delivery(
             } else {
                 None
             };
-            if let (Some((id, detail, windows)), Some(positions)) = (private_detail, positions) {
-                let realm =
-                    arkret_wire::RealmId::new(id).map_err(|_| ErrorCode::SchemaViolation)?;
-                if crate::routing::events::pcr_history::owner_reader(
+            if let (Some([entry]), Some(positions)) = (private_detail, positions) {
+                let WebSocketOpenParameters::Account(p) = parameters else {
+                    return Err(ErrorCode::SchemaViolation);
+                };
+                let window = &entry.window;
+                let arkret_wire::StreamRef::Sidecar { sidecar_id } = &window.stream_ref else {
+                    return Err(ErrorCode::SchemaViolation);
+                };
+                if !p
+                    .filter
+                    .as_ref()
+                    .and_then(|f| f.stream_refs.as_ref())
+                    .is_some_and(|refs| refs.contains(&window.stream_ref))
+                {
+                    return Err(ErrorCode::CapabilityDenied);
+                }
+                let pos = positions
+                    .detail_positions
+                    .get(sidecar_id.as_str())
+                    .ok_or(ErrorCode::StreamResyncRequired)?;
+                if !pos.stream_heads.iter().any(|h| {
+                    h.stream_ref == window.stream_ref
+                        && h.commit_id == window.head_commit_ref
+                        && h.stream_position.checked_add(1) == Some(window.next_position)
+                }) {
+                    return Err(ErrorCode::StreamResyncRequired);
+                }
+                let Some((_, realm)) = crate::routing::events::pcr_history::private_reader(
                     state,
                     &credential.session,
                     account,
-                    &realm,
                 )
                 .await
                 .map_err(|_| ErrorCode::CapabilityDenied)?
-                .is_some()
-                {
-                    let WebSocketOpenParameters::Account(p) = parameters else {
-                        return Err(ErrorCode::SchemaViolation);
-                    };
-                    let filter = p.filter.as_ref().ok_or(ErrorCode::SchemaViolation)?;
-                    let selected = filter.stream_refs.as_ref().map(|refs| {
-                        refs.iter()
-                            .filter(|s| s.realm_id() == &realm)
-                            .collect::<Vec<_>>()
-                    });
-                    if !filter.realm_ids.iter().flatten().any(|r| r == &realm)
-                        || !windows.iter().all(|w| {
-                            matches!(w.stream_ref, arkret_wire::CommitStreamRef::Sidecar { .. })
-                        })
-                        || credential.session.agent_session().is_some() && selected.is_none()
-                        || selected
-                            .as_ref()
-                            .is_some_and(|refs| refs.len() != windows.len())
-                    {
-                        return Err(ErrorCode::CapabilityDenied);
-                    }
-                    let pos = positions
-                        .detail_positions
-                        .get(id)
-                        .ok_or(ErrorCode::StreamResyncRequired)?;
-                    let rows = detail
-                        .committed_events
-                        .as_deref()
-                        .ok_or(ErrorCode::SchemaViolation)?;
-                    let mut streams = Vec::new();
-                    for window in windows {
-                        if selected
-                            .as_ref()
-                            .is_some_and(|refs| !refs.contains(&&window.stream_ref))
-                            || !pos.stream_heads.iter().any(|h| {
-                                h.stream_ref == window.stream_ref
-                                    && h.commit_id == window.head_commit_ref
-                                    && h.stream_position.checked_add(1)
-                                        == Some(window.next_position)
-                            })
-                        {
-                            return Err(ErrorCode::StreamResyncRequired);
-                        }
-                        let count = rows
-                            .iter()
-                            .filter(|r| r.commit().stream_ref == window.stream_ref)
-                            .count();
-                        let start = window
-                            .next_position
-                            .checked_sub(count as u64)
-                            .ok_or(ErrorCode::SchemaViolation)?;
-                        if window
-                            .window_start_basis
-                            .as_ref()
-                            .is_some_and(|b| b.anchor_position.checked_add(1) != Some(start))
-                        {
-                            return Err(ErrorCode::SchemaViolation);
-                        }
-                        streams.push((window.clone(), start));
-                    }
-                    let publication = coland_storage::OwnerSidecarWindowPublication {
-                        account: account.clone(),
-                        realm,
-                        cursor: pos.window_cursor.as_str().to_owned(),
-                        expires_at_ms: pos.expires_at_ms,
-                        streams,
-                    };
-                    current_read_inputs(state, credential, parameters).await?;
-                    return Box::pin(super::account_frame_delivery_guard(
-                        state,
-                        &credential.session,
-                        account_frame,
-                        Some(&publication),
-                    ))
-                    .await
-                    .map(Delivery::Admit)
-                    .map_err(|_| ErrorCode::CapabilityDenied);
-                }
+                else {
+                    return Err(ErrorCode::CapabilityDenied);
+                };
+                let start = window
+                    .next_position
+                    .checked_sub(entry.committed_events.len() as u64)
+                    .ok_or(ErrorCode::SchemaViolation)?;
+                let publication = coland_storage::OwnerSidecarWindowPublication {
+                    account: account.clone(),
+                    realm,
+                    cursor: pos.window_cursor.as_str().to_owned(),
+                    expires_at_ms: pos.expires_at_ms,
+                    streams: vec![(window.clone(), start)],
+                };
+                current_read_inputs(state, credential, parameters).await?;
+                return Box::pin(super::account_frame_delivery_guard(
+                    state,
+                    &credential.session,
+                    account_frame,
+                    Some(&publication),
+                ))
+                .await
+                .map(Delivery::Admit)
+                .map_err(|_| ErrorCode::CapabilityDenied);
             }
             if let Some(realms) = &account_frame.realms {
                 for (id, detail) in &realms.entries {

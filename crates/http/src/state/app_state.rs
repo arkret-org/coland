@@ -1983,7 +1983,10 @@ mod committed_event_hydration_tests {
             .admit_ordinary_realm_bootstrap_unit(&unit, unit.transactions[0].commit.committed_at)
             .await
             .unwrap();
-        let realm = unit.transactions[0].event.realm_id.clone();
+        let realm = unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let expected_policy = unit
             .transactions
             .iter()

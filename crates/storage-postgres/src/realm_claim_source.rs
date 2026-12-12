@@ -47,7 +47,12 @@ pub(crate) async fn read(
             .as_ref()
             .and_then(|a| a.as_realm_actor_id())
             .is_none_or(|a| a.realm_id.as_str() != row.governing_realm_id)
-        || request.intended_realm_id.as_str() != row.governing_realm_id
+        || request
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str()
+            != row.governing_realm_id
         || arkret_canonical::canonical_sha256(&request).map_err(invalid)? != row.request_digest
     {
         return Err(invalid("stored original identity or digest differs"));
@@ -85,13 +90,16 @@ async fn require_issuer(
     conn: &mut AsyncPgConnection,
     request: &Request,
     issuer: &DidCoreId,
-    reference: Option<&arkret_wire::RealmCommitAuthorityRef>,
+    reference: Option<&arkret_wire::StreamCommitAuthorityRef>,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     if request.target_actor_id.is_some() {
         crate::realm_management_history::require_issuer(
             conn,
-            &request.intended_realm_id,
+            request
+                .intended_scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             issuer,
             reference,
             at,
@@ -186,7 +194,14 @@ async fn validate_result(
             || consume.claim_id.as_str() != claim.claim_id
             || durable.recipient_id != outcome.claim_receipt.destination_id
             || durable.keypackage_ref.as_str() != claim.keypackage_ref
-            || durable.realm_id != request.intended_realm_id
+            || *durable
+                .effective_scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != *request
+                    .intended_scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
             || durable.mls_group_id != request.mls_group_id
             || durable.durable_at > consume.consumed_at
             || consume.consumed_at < outcome.claim_receipt.claimed_at
@@ -221,7 +236,7 @@ async fn validate_result(
                 .and_then(arkret_wire::ActorId::as_realm_actor_id)
                 .ok_or_else(|| invalid("fixed recipient cannot change Station"))?;
             let predecessor = sql_query("SELECT to_jsonb(EXISTS(
-                SELECT 1 FROM realm_authority_handoffs h JOIN realm_commits c
+                SELECT 1 FROM realm_authority_handoffs h JOIN stream_commits c
                   ON c.realm_id=h.realm_id AND c.commit_id=h.handoff_json->>'change_commit_id'
                 WHERE h.realm_id=$1 AND h.handoff_json->>'from_service_id'=$2 AND c.committed_at<=$3)) AS payload")
                 .bind::<Text,_>(realm.realm_id.as_str()).bind::<Text,_>(terminal.destination_id.as_str())
@@ -264,7 +279,10 @@ pub(crate) async fn retain(
     governor: &DidCoreId,
 ) -> PersistenceResult<Outcome> {
     request.validate_shape().map_err(invalid)?;
-    let realm = &request.intended_realm_id;
+    let realm = request
+        .intended_scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
     crate::realm_management_archive::require_unfrozen(conn, realm).await?;
     let current = sql_query(

@@ -3,7 +3,7 @@
 //! An actor-private Event is admitted by its owner's Station into the
 //! account-private store only: the producer is verified against the local PCR,
 //! the exact signed bytes enter the actor-private ledger, and the effect is
-//! written in one private transaction. No RealmCommit covers it, no Realm
+//! written in one private transaction. No StreamCommit covers it, no Realm
 //! reducer sees it and it never enters federation. Sibling devices observe the
 //! accepted value as an actor-private DeviceMessage update.
 

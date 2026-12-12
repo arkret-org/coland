@@ -1458,7 +1458,11 @@ pub(crate) async fn local_requester_current_proof(
     }
     let Some(resolution) = state
         .persistence()
-        .principal_resolution_for_realm(&request_event.realm_id)
+        .principal_resolution_for_realm(
+            &request_event
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
+        )
         .await
         .map_err(|error| {
             AppError::internal(format!("Contact requester_id authority lookup: {error}"))
@@ -1467,7 +1471,10 @@ pub(crate) async fn local_requester_current_proof(
         return Ok(None);
     };
     if resolution.account_id.principal_id != *request_event.actor_id.signing_principal_id()
-        || resolution.pcr_realm_id != request_event.realm_id
+        || resolution.pcr_realm_id
+            != request_event
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
         || resolution.account_id.station_id.as_str() != state.service_id()
     {
         return Ok(None);

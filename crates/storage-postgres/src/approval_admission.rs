@@ -1,6 +1,6 @@
 //! Detached evidence qualification and private consumption at the accepting cut.
 use arkret_wire::{
-    ActorId, ApprovalSignature, CapabilityActionId, Event, RealmCommit, WireResourceSelector,
+    ActorId, ApprovalSignature, CapabilityActionId, Event, StreamCommit, WireResourceSelector,
 };
 use coland_storage::{
     EventApprovalCommit, GrantEvaluation, OperationFacts, PersistenceError, PersistenceResult,
@@ -90,7 +90,7 @@ fn error(code: &str, detail: impl std::fmt::Display) -> PersistenceError {
 /// requirement. Extra evidence cannot smuggle malformed or unrelated signatures.
 pub(crate) fn validate_candidate<'a>(
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     prepared: Option<&'a EventApprovalCommit>,
 ) -> PersistenceResult<&'a [coland_storage::ApprovalHistoricalMethod]> {
     validate_candidate_with_operation_digest(event, commit, prepared, None)
@@ -146,7 +146,7 @@ pub(crate) fn validate_bootstrap_candidate(
 
 fn validate_candidate_with_operation_digest<'a>(
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     prepared: Option<&'a EventApprovalCommit>,
     operation_digest: Option<&str>,
 ) -> PersistenceResult<&'a [coland_storage::ApprovalHistoricalMethod]> {
@@ -232,7 +232,10 @@ fn validate_candidate_with_operation_digest<'a>(
                     signature.proof.verification_method.as_str(),
                 )
                 .map_err(|e| error("schema_violation", e))?;
-                if signature.input.realm_id != event.realm_id
+                if signature.input.realm_id
+                    != event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
                     || signature.input.initiating_actor_id != event.actor_id
                     || signature.input.request_canonical_digest.as_str() != digest
                     || (method.native_control.is_none()
@@ -324,17 +327,20 @@ fn historical_key(
 #[inline(never)]
 fn rejects_managed_self_join_context(event: Option<&Event>, facts: &OperationFacts) -> bool {
     event.is_none_or(|event| {
+        let Some(event_realm_id) = event.realm_id() else {
+            return true;
+        };
         event
             .actor_id
             .as_realm_actor_id()
-            .is_none_or(|actor| actor.realm_id != event.realm_id)
+            .is_none_or(|actor| actor.realm_id != event_realm_id)
             || event.executed_by.is_some()
             || event.applet_id.is_none()
             // Realm producers legitimately return no AccountDevice projection;
             // same-cut facts already require their accepted Realm Device.
             || event
                 .verify_producer_proof_self_consistency(
-                    event.realm_id.digest_suite_code().digest_suite(),
+                    event_realm_id.digest_suite_code().digest_suite(),
                 )
                 .is_err()
             || facts.applet_id.as_deref() != event.applet_id.as_ref().map(|id| id.as_str())
@@ -392,11 +398,14 @@ pub(crate) async fn qualify_principal(
     at: chrono::DateTime<chrono::Utc>,
     allow_owner: bool,
 ) -> PersistenceResult<Option<serde_json::Value>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     crate::boxed_future(|| {
         qualify_principal_or_actor(
             conn,
             Some(event),
-            &event.realm_id,
+            &event_realm_id,
             principal,
             action,
             target,
@@ -423,7 +432,9 @@ pub(crate) async fn qualify_management_administrator(
     qualify_principal_or_actor(
         conn,
         None,
-        scope.realm_id(),
+        scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         actor.signing_principal_id(),
         CapabilityActionId::RealmAdmin,
         &target,
@@ -527,7 +538,7 @@ async fn qualify_principal_or_actor(
 pub(crate) async fn consume_and_audit(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     methods: &[QualifiedApproval],
     accepted_basis: &serde_json::Value,
 ) -> PersistenceResult<()> {
@@ -583,7 +594,7 @@ pub(crate) async fn consume_and_audit(
         let inserted = sql_query("INSERT INTO event_approval_private_audit (approval_context,approver_did,nonce,event_id,event_digest,realm_id,accepted_commit_id,evidence,accepted_basis,accepted_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(approval_context,approver_did,nonce) DO UPDATE SET accepted_basis=jsonb_set(event_approval_private_audit.accepted_basis,'{qualifications}',(SELECT jsonb_agg(DISTINCT q) FROM jsonb_array_elements((event_approval_private_audit.accepted_basis->'qualifications') || (EXCLUDED.accepted_basis->'qualifications')) AS q)) WHERE event_approval_private_audit.xmin=pg_current_xact_id()::xid AND event_approval_private_audit.event_id=EXCLUDED.event_id AND event_approval_private_audit.event_digest=EXCLUDED.event_digest AND event_approval_private_audit.accepted_commit_id=EXCLUDED.accepted_commit_id AND event_approval_private_audit.evidence=EXCLUDED.evidence AND event_approval_private_audit.accepted_basis->'public_key'=EXCLUDED.accepted_basis->'public_key' AND event_approval_private_audit.accepted_basis->'native_control_history'=EXCLUDED.accepted_basis->'native_control_history' ")
             .bind::<Text,_>(&context).bind::<Text,_>(vote.input.approver_did.as_str())
             .bind::<Text,_>(&vote.input.nonce).bind::<Text,_>(event.event_id.as_str())
-            .bind::<Text,_>(&event_digest).bind::<Text,_>(event.realm_id.as_str())
+            .bind::<Text,_>(&event_digest).bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
             .bind::<Text,_>(commit.commit_id.as_str()).bind::<Jsonb,_>(&evidence).bind::<Jsonb,_>(&basis)
             .bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
         if inserted != 1 {
@@ -601,13 +612,18 @@ pub(crate) async fn consume_and_audit(
 pub(crate) async fn require_list_wip(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     prepared: Option<&EventApprovalCommit>,
     list: &arkret_wire::SpaceId,
     revision: &arkret_wire::CurrentRevision,
 ) -> PersistenceResult<Vec<QualifiedApproval>> {
     let methods = validate_candidate(event, commit, prepared)?;
-    let target = WireResourceSelector::space(event.realm_id.clone(), list.clone());
+    let target = WireResourceSelector::space(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        list.clone(),
+    );
     let facts = OperationFacts {
         object_kind: Some("space".to_owned()),
         space_id: Some(list.to_string()),
@@ -673,7 +689,7 @@ pub(crate) async fn require_list_wip(
 pub(crate) async fn require_governance(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     prepared: Option<&EventApprovalCommit>,
     action: CapabilityActionId,
     target: &WireResourceSelector,
@@ -704,7 +720,7 @@ pub(crate) async fn require_governance(
             arkret_wire::ApprovalContext::RealmGovernance {} => {}
             arkret_wire::ApprovalContext::Grant { grant_id } if dependencies.contains(grant_id) => {
                 let row = sql_query("SELECT realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=$2")
-                    .bind::<Text, _>(event.realm_id.as_str())
+                    .bind::<Text, _>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
                     .bind::<Text, _>(grant_id.as_str())
                     .get_result::<crate::capability_grant_current_states::CapabilityGrantCurrentStateReadRow>(&mut *conn)
                     .await.map_err(PersistenceError::database)?;

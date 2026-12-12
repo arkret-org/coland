@@ -39,7 +39,7 @@ opt-level = 1
 debug = "line-tables-only"
 opt-level = 1
 
-# The development Station verifies producer proofs and signs every RealmCommit.
+# The development Station verifies producer proofs and signs every StreamCommit.
 # Optimize the arithmetic used by the SDK's Ed25519 implementation.
 [profile.dev.package."curve25519-dalek:5.0.0"]
 opt-level = 3

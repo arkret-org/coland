@@ -3,7 +3,7 @@ use arkret_models_collaboration::events_payloads::{
     ActorProfileCreatePayload, ActorProfileUpdatePayload,
 };
 use arkret_models_identity::{ActorProfile, AppletInteractionIntent, AppletInteractionMode};
-use arkret_wire::{Event, EventKind, RealmCommit, ScopeRef};
+use arkret_wire::{Event, EventKind, ScopeRef, StreamCommit};
 use coland_storage::{AppletManagedDeviceScopeGuard, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
@@ -37,7 +37,7 @@ impl Admission {
         &self,
         conn: &mut AsyncPgConnection,
         event: &Event,
-        commit: &RealmCommit,
+        commit: &StreamCommit,
     ) -> Result<(), crate::PgTransactionError> {
         if !self.applies_to(event) {
             return Err(denied("Profile admission names another original").into());
@@ -99,6 +99,12 @@ pub(crate) async fn publish_basis(
     Value,
     arkret_policy::applet_management::AppletManagementDecision,
 )> {
+    let resolved_event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::governance::operation_wire::{
         AppletPolicyOperation, PolicyResourceKind, PolicyResourceSelector,
     };
@@ -141,20 +147,20 @@ pub(crate) async fn publish_basis(
     let policies =
         crate::policy_current_states::read_scoped_applet_management_policies_in_connection(
             conn,
-            &event.realm_id,
+            &event_realm_id,
         )
         .await?;
     let resources = vec![PolicyResourceSelector {
         kind: PolicyResourceKind::Realm,
-        realm_id: Some(event.realm_id.clone()),
-        resource_ref: Some(event.realm_id.to_string()),
+        realm_id: Some(resolved_event_realm_id.clone()),
+        resource_ref: Some(resolved_event_realm_id.to_string()),
     }];
     let service = arkret_wire::ActorId::service(registration.service_id.clone());
     let decision = arkret_policy::applet_management::select_applet_management(
         Some(&policies),
         &arkret_policy::applet_management::AppletManagementContext {
             device_control: None,
-            realm_id: &event.realm_id,
+            realm_id: &event_realm_id,
             requester_actor_id: &service,
             applet_id: applet,
             service_id: &registration.service_id,
@@ -175,10 +181,10 @@ pub(crate) async fn publish_basis(
     }
     let revisions = evidence::policy_revisions(conn, &policies).await?;
     let actor_currents = sql_query("SELECT realm_id, actor_id, selector, source_stream_ref, current_commit_id, current_stream_position, value FROM realm_actor_current_states WHERE realm_id=$1 AND selector->'actor_id'=$2 AND selector->>'kind' IN ('realm_actor_control','realm_actor_manager','realm_actor_status','realm_actor_profile','realm_actor_recovery') ORDER BY selector::text FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(event.actor_id)).load::<evidence::ActorCurrentPin>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let root = evidence::authority_root(conn, &event.realm_id, true).await?;
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(event.actor_id)).load::<evidence::ActorCurrentPin>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let root = evidence::authority_root(conn, &event_realm_id, true).await?;
     let bundle = sql_query("SELECT realm_id, current_commit_id, current_stream_position, value FROM realm_policy_bundle_current_states WHERE realm_id=$1 FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<evidence::PolicyBundlePin>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+        .bind::<Text,_>(event_realm_id.as_str()).get_result::<evidence::PolicyBundlePin>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let mut fact = json!(admission.fact);
     fact.as_object_mut()
         .ok_or_else(|| denied("invalid control fact"))?
@@ -197,11 +203,14 @@ pub(crate) async fn prepare_control(
     event: &Event,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<Admission> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     event.validate_for_submit_structural().map_err(denied)?;
     if !is_profile(event)
         || event.scope_ref
             != (ScopeRef::RealmControl {
-                realm_id: event.realm_id.clone(),
+                realm_id: event_realm_id.clone(),
             })
         || event.executed_by.is_some()
         || event.authorization_ref.is_some()
@@ -279,7 +288,7 @@ pub(crate) async fn prepare_control(
     if profile.actor_id.as_ref() != Some(&event.actor_id)
         || profile.principal_id.is_some()
         || profile.actor_kind != kind
-        || profile.realm_id.as_ref() != Some(&event.realm_id)
+        || profile.realm_id.as_ref() != Some(&event_realm_id)
         || profile.accountable_principal_ids.is_some()
         || profile.resolution.is_some()
         || profile.handle.is_some()
@@ -290,7 +299,11 @@ pub(crate) async fn prepare_control(
         ));
     }
     if let Some(intent) = intent(&profile)?
-        && (intent.effective_scope.realm_id() != &event.realm_id
+        && (intent
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != &event_realm_id
             || !matches!(intent.effective_scope, ScopeRef::Realm { .. }))
     {
         return Err(denied(
@@ -330,7 +343,13 @@ pub(crate) async fn admit_control(
         &[],
     )
     .await?;
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let actual = crate::realm_actor_control_transport::current_carrier(
         conn,
         &carrier.actor_id,
@@ -467,7 +486,7 @@ pub(crate) async fn prepare_source(
 /// Realm control Profiles never enter ordinary member snapshots or replica reducers.
 pub(crate) fn validate_disclosed(
     _id: &arkret_wire::ActorProfileId,
-    _stream: &arkret_wire::CommitStreamRef,
+    _stream: &arkret_wire::StreamRef,
     _value: &Value,
 ) -> PersistenceResult<ActorProfile> {
     Err(denied(
@@ -477,7 +496,7 @@ pub(crate) fn validate_disclosed(
 pub(crate) async fn project_replica(
     _conn: &mut AsyncPgConnection,
     _event: &Event,
-    _commit: &RealmCommit,
+    _commit: &StreamCommit,
 ) -> PersistenceResult<()> {
     Err(denied(
         "private Realm Profile cannot be installed from member replication",

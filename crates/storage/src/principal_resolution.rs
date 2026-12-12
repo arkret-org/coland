@@ -24,8 +24,16 @@ pub fn validate_principal_resolution_record(
         || record.projection.method_history_head.is_empty()
         || record.projection.version_id.is_empty()
         || record.genesis_event.kind != arkret_wire::EventKind::RealmCreate
-        || record.genesis_event.realm_id != record.pcr_realm_id
-        || record.current_event.realm_id != record.pcr_realm_id
+        || record
+            .genesis_event
+            .require_realm_id()
+            .map_err(crate::PersistenceError::wire_validation)?
+            != record.pcr_realm_id
+        || record
+            .current_event
+            .require_realm_id()
+            .map_err(crate::PersistenceError::wire_validation)?
+            != record.pcr_realm_id
         || record.genesis_event.actor_id != account_actor_id
         || record.current_event.actor_id != account_actor_id
         || (current_is_genesis && record.current_event.kind != arkret_wire::EventKind::RealmCreate)

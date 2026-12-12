@@ -3,11 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_models_collaboration::objects::productivity::{PinAddPayload, PinCurrentValue};
-use arkret_wire::{CommittedEventRef, CommittedEventView, PinScope, RealmCommitId};
+use arkret_wire::{CommittedEventRef, CommittedEventView, PinScope, StreamCommitId};
 
 use super::*;
 
-pub(super) type ReadableNotes = BTreeMap<RealmCommitId, (PinScope, String, CommittedEventRef)>;
+pub(super) type ReadableNotes = BTreeMap<StreamCommitId, (PinScope, String, CommittedEventRef)>;
 
 pub(super) async fn readable_notes(
     conn: &mut AsyncPgConnection,
@@ -33,8 +33,8 @@ pub(super) async fn readable_notes(
             .validate_at(source_stream_ref, revision)
             .map_err(PersistenceError::database)?;
         let floor = match source_stream_ref {
-            CommitStreamRef::Realm { .. } => realm_floor,
-            CommitStreamRef::Sidecar { sidecar_id, .. } => sidecar_floors.get(sidecar_id),
+            StreamRef::Realm { .. } => realm_floor,
+            StreamRef::Sidecar { sidecar_id, .. } => sidecar_floors.get(sidecar_id),
             _ => None,
         };
         let Some(floor) = floor else { continue };

@@ -24,8 +24,8 @@ use arkret_models_collaboration::strand_watch_operations::{
     StrandWatchCurrentSelector, StrandWatchSelectorKind,
 };
 use arkret_wire::{
-    AccountId, ActorId, CommitStreamHead, CommitStreamRef, CurrentRevision, DidCoreId, RealmId,
-    RealmStreamView, ScopeRef,
+    AccountId, ActorId, CommitStreamHead, CurrentRevision, DidCoreId, RealmId, RealmStreamView,
+    ScopeRef, StreamRef,
 };
 use coland_storage::{AccountRealmStreamList, MediaServiceAnchorRead, SelfExactCurrentRead};
 use diesel_async::AsyncPgConnection;
@@ -46,13 +46,13 @@ struct TenureRow {
 
 pub(crate) const RELATION_CURRENT_SQL: &str = "SELECT r.current_commit_id, r.current_stream_position, r.value, c.stream_ref \
              FROM relation_current_states r \
-             JOIN realm_commits c ON c.commit_id = r.current_commit_id \
+             JOIN stream_commits c ON c.commit_id = r.current_commit_id \
              WHERE r.realm_id=$1 AND r.domain_key=$2 AND c.realm_id=r.realm_id \
                AND c.stream_position=r.current_stream_position";
 
 pub(crate) const MODERATION_CURRENT_SQL: &str = "SELECT s.current_commit_id, s.current_stream_position, s.value, c.stream_ref \
          FROM moderation_state_current_states s \
-         JOIN realm_commits c ON c.commit_id = s.current_commit_id \
+         JOIN stream_commits c ON c.commit_id = s.current_commit_id \
          WHERE s.realm_id=$1 AND s.target_ref=$2 AND c.realm_id=s.realm_id \
            AND c.stream_position=s.current_stream_position";
 
@@ -60,19 +60,19 @@ pub(crate) const MODERATION_CURRENT_SQL: &str = "SELECT s.current_commit_id, s.c
 // EXISTS may choose a low-startup sequential scan and inspect unrelated rows
 // before reaching this member. Test the exact key and join state after LIMIT.
 pub(crate) const MEMBER_PRESENT_SQL: &str = "SELECT COALESCE(( \
-     SELECT realm_id=$1 AND member_id=$2 AND membership='join' \
+     SELECT realm_id=$1 AND member_id=$2 AND membership='join' AND member_join_eligible(realm_id,member_id,current_commit_id) \
        FROM member_state_current_states \
       WHERE (realm_id,member_id)>=($1,$2) \
       ORDER BY realm_id,member_id LIMIT 1 \
      ), FALSE) AS present";
 
-pub(crate) const WATCH_CURRENT_SQL: &str = "SELECT w.current_commit_id,w.current_stream_position,w.value,c.stream_ref FROM strand_watch_current_states w JOIN realm_commits c ON c.commit_id=w.current_commit_id WHERE w.realm_id=$1 AND w.strand_id=$2 AND w.watcher_actor_id=$3 AND c.realm_id=w.realm_id AND c.stream_position=w.current_stream_position";
+pub(crate) const WATCH_CURRENT_SQL: &str = "SELECT w.current_commit_id,w.current_stream_position,w.value,c.stream_ref FROM strand_watch_current_states w JOIN stream_commits c ON c.commit_id=w.current_commit_id WHERE w.realm_id=$1 AND w.strand_id=$2 AND w.watcher_actor_id=$3 AND c.realm_id=w.realm_id AND c.stream_position=w.current_stream_position";
 
 // Probe the first key at or above the exact selector. The ordered, bounded
 // probe uses the (realm_id, kind) primary key even when PostgreSQL estimates
 // a small table scan as cheaper for a plain EXISTS predicate.
 pub(crate) const MEDIA_ANCHOR_SQL: &str = "SELECT EXISTS(SELECT 1 FROM ( \
-     SELECT realm_id, kind FROM realm_commit_event_kinds \
+     SELECT realm_id, kind FROM stream_commit_event_kinds \
      WHERE (realm_id, kind) >= ($1, $2) \
      ORDER BY realm_id, kind LIMIT 1 \
      ) candidate WHERE candidate.realm_id=$1 AND candidate.kind=$2) AS present";
@@ -95,7 +95,7 @@ struct ScopedHeadRow {
     stream_ref: serde_json::Value,
 }
 
-/// One typed current row with the stream of its covering RealmCommit.
+/// One typed current row with the stream of its covering StreamCommit.
 #[derive(QueryableByName)]
 struct CurrentRow {
     #[diesel(sql_type = Text)]
@@ -167,12 +167,12 @@ async fn member_cut(
             generation: to_u64(tenure.generation, "governance generation")?,
         });
     }
-    let realm_stream = CommitStreamRef::Realm {
+    let realm_stream = StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     let realm_key = crate::authority_commit::stream_key(&realm_stream)?;
     let realm_head = sql_query(
-        "SELECT commit_id, stream_position FROM realm_commits \
+        "SELECT commit_id, stream_position FROM stream_commits \
          WHERE realm_id=$1 AND stream_key=$2 ORDER BY stream_position DESC LIMIT 1",
     )
     .bind::<Text, _>(realm_id.as_str())
@@ -187,7 +187,7 @@ async fn member_cut(
             commit_id: row
                 .commit_id
                 .parse()
-                .map_err(|error| corrupt(format!("stored RealmCommit id is invalid: {error}")))?,
+                .map_err(|error| corrupt(format!("stored StreamCommit id is invalid: {error}")))?,
         })
     })
     .transpose()?;
@@ -231,12 +231,12 @@ async fn personal_stream_host(
          FROM pcr_genesis_units g JOIN principal_resolution_current_states r \
            ON (r.pcr_realm_id,r.principal_id,r.station_id)=(g.realm_id,g.principal_id,g.station_id) \
          JOIN realm_authorities a ON a.realm_id=g.realm_id AND a.service_id=g.station_id \
-         JOIN realm_commits c ON c.realm_id=g.realm_id AND c.commit_id=r.current_commit_id \
+         JOIN stream_commits c ON c.realm_id=g.realm_id AND c.commit_id=r.current_commit_id \
            AND c.stream_position=r.current_stream_position \
          JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
          WHERE g.realm_id=$1 AND g.station_id=$2 \
            AND NOT EXISTS (SELECT 1 FROM committed_events t WHERE t.realm_id=g.realm_id \
-                           AND t.kind IN ('ak.realm.tombstone','ak.realm.destroy'))",
+                           AND t.kind='ak.realm.tombstone')",
     ).bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(issuer.as_str())
      .get_result::<HistoryBindingRow>(conn).await.optional()?)
 }
@@ -266,14 +266,13 @@ pub(crate) async fn realm_stream_subscription_cut(
         let mut listing = list_streams_in_connection(conn, realm_id, &caller, issuer).await?;
         let mut history_digest = None;
         if let AccountRealmStreamList::Listed(streams) = &listing {
-            let realm_policy = if !streams.is_empty() && streams.iter().all(|row| matches!(row.stream_ref, CommitStreamRef::Sidecar { .. })) {
-                personal_stream_host(conn, realm_id, issuer).await?
-            } else { sql_query(
+            let realm_policy = {
+sql_query(
                 "SELECT jsonb_build_array(h.value,h.current_commit_id,h.current_stream_position,m.current_commit_id,m.current_stream_position,a.generation,a.service_id) AS value \
                  FROM realm_bootstrap_current_states h \
-                 LEFT JOIN realm_commits hc ON hc.realm_id=h.realm_id AND hc.commit_id=h.current_commit_id AND hc.stream_position=h.current_stream_position AND hc.stream_ref=jsonb_build_object('kind','realm','realm_id',h.realm_id) \
-                 JOIN member_state_current_states m ON m.realm_id=h.realm_id AND m.member_id=$2 AND m.membership='join' \
-                 LEFT JOIN realm_commits mc ON mc.realm_id=m.realm_id AND mc.commit_id=m.current_commit_id AND mc.stream_position=m.current_stream_position AND mc.stream_ref=jsonb_build_object('kind','realm','realm_id',m.realm_id) \
+                 LEFT JOIN stream_commits hc ON hc.realm_id=h.realm_id AND hc.commit_id=h.current_commit_id AND hc.stream_position=h.current_stream_position AND hc.stream_ref=jsonb_build_object('kind','realm','realm_id',h.realm_id) \
+                 JOIN member_state_current_states m ON m.realm_id=h.realm_id AND m.member_id=$2 AND m.membership='join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id) \
+                 LEFT JOIN stream_commits mc ON mc.realm_id=m.realm_id AND mc.commit_id=m.current_commit_id AND mc.stream_position=m.current_stream_position AND mc.stream_ref=jsonb_build_object('kind','realm','realm_id',m.realm_id) \
                  JOIN realm_authorities a ON a.realm_id=h.realm_id \
                  WHERE h.realm_id=$1 AND h.state_family='realm_history_access' \
                  AND (hc.commit_id IS NOT NULL OR EXISTS(SELECT 1 FROM replica_authorization_rows r WHERE r.realm_id=h.realm_id AND r.selector=jsonb_build_object('kind','realm_history_access') AND r.source_stream_ref=jsonb_build_object('kind','realm','realm_id',h.realm_id) AND r.current_commit_id=h.current_commit_id AND r.current_stream_position=h.current_stream_position AND r.value=h.value)) \
@@ -282,23 +281,8 @@ pub(crate) async fn realm_stream_subscription_cut(
                 .bind::<Jsonb,_>(serde_json::to_value(&caller).map_err(PersistenceError::database)?)
                 .get_result::<HistoryBindingRow>(&mut *conn).await.optional()? };
             if let Some(policy) = realm_policy {
-                let mut bindings = vec![policy.value];
-                let mut complete = true;
-                for row in streams {
-                    let scoped = match &row.stream_ref {
-                        CommitStreamRef::Realm { .. } => continue,
-                        CommitStreamRef::Sidecar { sidecar_id, .. } => sql_query(
-                            "SELECT jsonb_build_array(s.value,s.current_commit_id,s.current_stream_position) AS value \
-                             FROM sidecar_current_states s LEFT JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position AND c.stream_ref=s.source_stream_ref \
-                             WHERE s.realm_id=$1 AND s.sidecar_id=$2 \
-                             AND (c.commit_id IS NOT NULL OR EXISTS(SELECT 1 FROM replica_authorization_rows r WHERE r.realm_id=s.realm_id AND r.selector=jsonb_build_object('kind','sidecar','sidecar_id',s.sidecar_id) AND r.source_stream_ref=s.source_stream_ref AND r.current_commit_id=s.current_commit_id AND r.current_stream_position=s.current_stream_position AND r.value=s.value))",
-                        ).bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(sidecar_id.as_str())
-                            .get_result::<HistoryBindingRow>(&mut *conn).await.optional()?,
-                        _ => None,
-                    };
-                    if let Some(scoped) = scoped { bindings.push(scoped.value); } else { complete = false; break; }
-                }
-                if complete {
+                if streams.iter().all(|row|row.stream_ref.realm_id()==Some(realm_id)){
+                    let bindings=vec![policy.value];
                     let bytes = arkret_canonical::canonical_json_bytes(&(realm_id, caller, bindings)).map_err(PersistenceError::database)?;
                     history_digest = Some(arkret_canonical::base64url_encode(arkret_canonical::sha256_bytes(&bytes)));
                 }
@@ -314,9 +298,6 @@ pub(crate) async fn list_streams_in_connection(
     caller: &ActorId,
     issuer: &DidCoreId,
 ) -> Result<AccountRealmStreamList, PgTransactionError> {
-    if personal_stream_host(conn, realm_id, issuer)
-        .await?
-        .is_none()
     {
         let realm_head = match member_cut(conn, realm_id, caller, issuer).await? {
             MemberCut::NotVisible => return Ok(AccountRealmStreamList::NotVisible),
@@ -347,21 +328,40 @@ pub(crate) async fn list_streams_in_connection(
             readable_floor: Some(floor),
         }]));
     }
-    // A personal stream's own accepted controller or Agent floor establishes
-    // discovery. Its source project never contributes a head or membership.
+}
+
+pub(crate) async fn list_private_streams(
+    conn: &mut AsyncPgConnection,
+    reader: &coland_storage::OwnerSidecarHistoryReader,
+) -> Result<AccountRealmStreamList, PgTransactionError> {
+    let caller = &ActorId::account(reader.account().clone());
     let mut visible = Vec::new();
-    let heads = sql_query(crate::authority_commit::REALM_STREAM_HEADS_SQL)
-        .bind::<Text, _>(realm_id.as_str())
-        .load::<ScopedHeadRow>(&mut *conn)
-        .await?;
+    let heads = sql_query(
+        "SELECT h.commit_id,h.stream_position,h.stream_ref
+        FROM sidecar_current_states s JOIN LATERAL (
+            SELECT c.commit_id,c.stream_position,c.stream_ref FROM stream_commits c
+            WHERE c.realm_id IS NULL AND c.stream_ref=s.source_stream_ref
+            ORDER BY c.stream_position DESC LIMIT 1) h ON TRUE
+        WHERE s.controller_account_id=$1",
+    )
+    .bind::<Jsonb, _>(
+        serde_json::to_value(reader.controller()).map_err(PersistenceError::database)?,
+    )
+    .load::<ScopedHeadRow>(&mut *conn)
+    .await?;
     for head in heads {
-        let stream: CommitStreamRef =
+        let stream: StreamRef =
             serde_json::from_value(head.stream_ref).map_err(PersistenceError::database)?;
         let floor = match &stream {
-            CommitStreamRef::Realm { .. } => continue,
-            CommitStreamRef::Sidecar { sidecar_id, .. } => {
+            StreamRef::Realm { .. } => continue,
+            StreamRef::Sidecar { sidecar_id, .. } => {
+                let source_project =
+                    crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
                 crate::sidecar_authority_cut::caller_floor_in_connection(
-                    conn, realm_id, sidecar_id, caller,
+                    conn,
+                    &source_project,
+                    sidecar_id,
+                    caller,
                 )
                 .await?
             }
@@ -446,9 +446,160 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
     actor: &ActorId,
     issuer: &DidCoreId,
 ) -> Result<SelfExactCurrentRead<ExactCurrentStateReadResponseBody>, PgTransactionError> {
+    if let ExactCurrentStateSelector::Sidecar(selector) = &request.selector {
+        use arkret_models_collaboration::exact_current_state::{
+            NeverWrittenExactCurrentSelector, SidecarExactCurrentState,
+            SidecarExactSelector as Selected, SidecarExactValue, SidecarRowSelector,
+        };
+        use arkret_wire::{CurrentSelector, CurrentState};
+        request
+            .validate()
+            .map_err(PersistenceError::wire_validation)?;
+        let StreamRef::Sidecar { sidecar_id } = &request.stream_ref else {
+            return Ok(SelfExactCurrentRead::NotFound);
+        };
+        let Some(account) = actor.as_account_id().filter(|id| &id.station_id == issuer) else {
+            return Ok(SelfExactCurrentRead::NotFound);
+        };
+        let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+        if crate::sidecar_access::controller_account_in_connection(conn, &project, sidecar_id)
+            .await?
+            .as_ref()
+            != Some(account)
+        {
+            return Ok(SelfExactCurrentRead::NotFound);
+        }
+        let Some(floor) = crate::sidecar_authority_cut::caller_floor_in_connection(
+            conn, &project, sidecar_id, actor,
+        )
+        .await?
+        else {
+            return Ok(SelfExactCurrentRead::NotFound);
+        };
+        let latest = crate::authority_commit::stream_page_in_connection(
+            conn,
+            &arkret_wire::StreamScanRequestBody {
+                stream_ref: request.stream_ref.clone(),
+                direction: arkret_wire::StreamScanDirection::Before(None),
+                limit: 1,
+            },
+        )
+        .await?;
+        let Some(head) = latest.committed_events.first().map(|entry| entry.commit()) else {
+            return Ok(SelfExactCurrentRead::NotFound);
+        };
+        let effective_stream_head = CommitStreamHead {
+            stream_ref: request.stream_ref.clone(),
+            stream_position: head.stream_position,
+            commit_id: head.commit_id.clone(),
+        };
+        let rows = crate::snapshot_disclosure_gate::private_current_rows(
+            conn,
+            &request.stream_ref,
+            floor.oldest_position,
+        )
+        .await?;
+        let mut selected = None;
+        for row in rows {
+            let CurrentState::Value {
+                selector: key,
+                source_stream_ref,
+                revision,
+                value,
+            } = row
+            else {
+                continue;
+            };
+            let (key, value) = match (selector, key) {
+                (Selected::Sidecar {}, CurrentSelector::Sidecar { sidecar_id }) => (
+                    SidecarRowSelector::Sidecar { sidecar_id },
+                    SidecarExactValue::Sidecar(
+                        serde_json::from_value(value).map_err(PersistenceError::database)?,
+                    ),
+                ),
+                (
+                    Selected::SidecarContext { source_context_ref },
+                    CurrentSelector::SidecarContext {
+                        sidecar_id,
+                        source_context_ref: context,
+                    },
+                ) if source_context_ref == &context => (
+                    SidecarRowSelector::SidecarContext {
+                        sidecar_id,
+                        source_context_ref: context,
+                    },
+                    SidecarExactValue::Context(
+                        serde_json::from_value(value).map_err(PersistenceError::database)?,
+                    ),
+                ),
+                (
+                    Selected::SidecarExchangeControls { source_context_ref },
+                    CurrentSelector::SidecarExchangeControls {
+                        sidecar_id,
+                        source_context_ref: context,
+                    },
+                ) if source_context_ref == &context => (
+                    SidecarRowSelector::SidecarExchangeControls {
+                        sidecar_id,
+                        source_context_ref: context,
+                    },
+                    SidecarExactValue::ExchangeControls(
+                        serde_json::from_value(value).map_err(PersistenceError::database)?,
+                    ),
+                ),
+                _ => continue,
+            };
+            selected = Some(ExactCurrentState::Sidecar(SidecarExactCurrentState {
+                selector: key,
+                source_stream_ref,
+                revision,
+                value,
+            }));
+            break;
+        }
+        let outcome = match selected {
+            Some(current_state) => ExactCurrentStateReadResponseBody::Present {
+                attribution: None,
+                governance_generation: 0,
+                effective_stream_head,
+                current_state,
+            },
+            None if floor.oldest_position == 0 && !matches!(selector, Selected::Sidecar {}) => {
+                ExactCurrentStateReadResponseBody::NeverWritten {
+                    governance_generation: 0,
+                    effective_stream_head,
+                    selector: NeverWrittenExactCurrentSelector::Sidecar(selector.clone()),
+                }
+            }
+            None => {
+                return Ok(SelfExactCurrentRead::Unresolved(
+                    "private current is not established",
+                ));
+            }
+        };
+        outcome
+            .validate_for_request(request, 0)
+            .map_err(PersistenceError::database)?;
+        return Ok(SelfExactCurrentRead::Answer(outcome));
+    }
+    let request_realm_id = request
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        .clone();
     request
         .validate()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    if let ExactCurrentStateSelector::MemberCleanupBasis(selector) = &request.selector {
+        return Ok(Box::pin(crate::member_disposition::exact(
+            conn,
+            &request_realm_id,
+            actor,
+            selector,
+            issuer,
+        ))
+        .await?);
+    }
     let caller = actor.clone();
     if let ExactCurrentStateSelector::CapabilityGrant(selector) = &request.selector {
         let Some(account) = actor.as_account_id() else {
@@ -456,7 +607,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         };
         return owned_agent_grant_read(conn, request, selector, account, issuer).await;
     }
-    let (generation, head) = match member_cut(conn, &request.realm_id, &caller, issuer).await? {
+    let (generation, head) = match member_cut(conn, &request_realm_id, &caller, issuer).await? {
         MemberCut::NotVisible => return Ok(SelfExactCurrentRead::NotFound),
         MemberCut::ForeignTenure { .. } => {
             return Ok(SelfExactCurrentRead::Unresolved(
@@ -477,6 +628,21 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         } => (generation, head),
     };
     let selector = match &request.selector {
+        ExactCurrentStateSelector::MemberJoinOrigin(selector) => {
+            return Ok(Box::pin(crate::member_join_origin::exact(
+                conn,
+                &request_realm_id,
+                &caller,
+                selector,
+                generation,
+                head,
+            ))
+            .await?);
+        }
+        ExactCurrentStateSelector::MemberCleanupBasis(_) => {
+            unreachable!("handled before requiring membership")
+        }
+        ExactCurrentStateSelector::Sidecar(_) => return Ok(SelfExactCurrentRead::NotFound),
         ExactCurrentStateSelector::AppletRegistration(selector) => {
             use arkret_models_collaboration::exact_current_state::{
                 CurrentAppletRegistration, NeverWrittenExactCurrentSelector,
@@ -486,13 +652,13 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             }
             let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
                 conn,
-                &request.realm_id,
+                &request_realm_id,
                 &caller,
             )
             .await?;
             if !cut.permits_unreserved_current_actions(
                 &[arkret_wire::CapabilityActionId::REALM_ADMIN],
-                &arkret_wire::WireResourceSelector::realm(request.realm_id.clone()),
+                &arkret_wire::WireResourceSelector::realm(request_realm_id.clone()),
                 chrono::Utc::now(),
             ) {
                 return Ok(SelfExactCurrentRead::NotFound);
@@ -500,7 +666,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             if let Some(account) = caller.as_account_id()
                 && crate::realm_authorization_cut::is_owned_agent_in_connection(
                     conn,
-                    &request.realm_id,
+                    &request_realm_id,
                     account,
                 )
                 .await?
@@ -509,7 +675,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     conn,
                     &caller,
                     arkret_wire::CapabilityActionId::RealmAdmin,
-                    &arkret_wire::WireResourceSelector::realm(request.realm_id.clone()),
+                    &arkret_wire::WireResourceSelector::realm(request_realm_id.clone()),
                 )
                 .await?
                 {
@@ -525,8 +691,8 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 #[diesel(sql_type = Jsonb)]
                 value: serde_json::Value,
             }
-            let row = sql_query("SELECT r.current_commit_id,r.current_stream_position,r.value FROM applet_registration_current_states r JOIN realm_commits c ON c.commit_id=r.current_commit_id AND c.realm_id=r.realm_id AND c.stream_position=r.current_stream_position WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND c.stream_ref->>'kind'='realm'")
-                .bind::<Text,_>(request.realm_id.as_str()).bind::<Text,_>(selector.applet_id.as_str()).bind::<Text,_>(selector.service_id.as_str())
+            let row = sql_query("SELECT r.current_commit_id,r.current_stream_position,r.value FROM applet_registration_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id AND c.realm_id=r.realm_id AND c.stream_position=r.current_stream_position WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND c.stream_ref->>'kind'='realm'")
+                .bind::<Text,_>(request_realm_id.as_str()).bind::<Text,_>(selector.applet_id.as_str()).bind::<Text,_>(selector.service_id.as_str())
                 .get_result::<RegistrationRow>(&mut *conn).await.optional()?;
             let outcome = if let Some(row) = row {
                 let payload: arkret_models_integration::AppletRegistrationPayload =
@@ -541,7 +707,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     .into());
                 }
                 ExactCurrentStateReadResponseBody::Present {
-                    realm_id: request.realm_id.clone(),
+                    attribution: None,
                     governance_generation: generation,
                     effective_stream_head: head.clone(),
                     current_state: ExactCurrentState::AppletRegistration(
@@ -564,7 +730,6 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 }
             } else {
                 ExactCurrentStateReadResponseBody::NeverWritten {
-                    realm_id: request.realm_id.clone(),
                     governance_generation: generation,
                     effective_stream_head: head,
                     selector: NeverWrittenExactCurrentSelector::AppletRegistration(
@@ -593,8 +758,8 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 #[diesel(sql_type = Jsonb)]
                 stream_ref: serde_json::Value,
             }
-            let row = sql_query("SELECT s.current_commit_id,s.current_stream_position,s.calendar_schedule_source_value AS value,c.commit_json->'stream_ref' AS stream_ref FROM strand_current_states s JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id=$2 AND s.calendar_schedule_source_value IS NOT NULL")
-                .bind::<Text,_>(request.realm_id.as_str()).bind::<Text,_>(selector.strand_id.as_str())
+            let row = sql_query("SELECT s.current_commit_id,s.current_stream_position,s.calendar_schedule_source_value AS value,c.commit_json->'stream_ref' AS stream_ref FROM strand_current_states s JOIN stream_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id=$2 AND s.calendar_schedule_source_value IS NOT NULL")
+                .bind::<Text,_>(request_realm_id.as_str()).bind::<Text,_>(selector.strand_id.as_str())
                 .get_result::<CalendarRow>(&mut *conn).await.optional()?;
             let Some(row) = row else {
                 return Ok(SelfExactCurrentRead::Unresolved(
@@ -605,7 +770,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 serde_json::from_value(row.value).map_err(PersistenceError::database)?;
             match crate::scope_access::ensure_scope_member_snapshot(
                 conn,
-                &request.realm_id,
+                &request_realm_id,
                 &value.effective_scope,
                 &caller,
             )
@@ -615,11 +780,11 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 Err(PersistenceError::NotFound(_)) => return Ok(SelfExactCurrentRead::NotFound),
                 Err(error) => return Err(error.into()),
             }
-            let stream: CommitStreamRef =
+            let stream: StreamRef =
                 serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
             let stream_key = crate::authority_commit::stream_key(&stream)?;
-            let Some(stream_head) = sql_query("SELECT commit_id,stream_position FROM realm_commits WHERE realm_id=$1 AND stream_key=$2 ORDER BY stream_position DESC LIMIT 1")
-                .bind::<Text,_>(request.realm_id.as_str()).bind::<Text,_>(stream_key).get_result::<HeadRow>(&mut *conn).await.optional()? else {
+            let Some(stream_head) = sql_query("SELECT commit_id,stream_position FROM stream_commits WHERE realm_id=$1 AND stream_key=$2 ORDER BY stream_position DESC LIMIT 1")
+                .bind::<Text,_>(request_realm_id.as_str()).bind::<Text,_>(stream_key).get_result::<HeadRow>(&mut *conn).await.optional()? else {
                 return Ok(SelfExactCurrentRead::Unresolved("Calendar scope head is unavailable"));
             };
             let revision = CurrentRevision {
@@ -630,11 +795,11 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 stream_position: to_u64(row.current_stream_position, "Calendar current position")?,
             };
             value
-                .validate_for_current(&request.realm_id, &stream, &revision)
+                .validate_for_current(&request_realm_id, &stream, &revision)
                 .map_err(PersistenceError::database)?;
             return Ok(SelfExactCurrentRead::Answer(
                 ExactCurrentStateReadResponseBody::Present {
-                    realm_id: request.realm_id.clone(),
+                    attribution: None,
                     governance_generation: generation,
                     effective_stream_head: CommitStreamHead {
                         stream_ref: stream.clone(),
@@ -664,24 +829,24 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         ExactCurrentStateSelector::AgentInteraction(selector) => {
             use arkret_models_collaboration::agent_interaction::CurrentAgentInteraction;
             use arkret_models_collaboration::exact_current_state::NeverWrittenExactCurrentSelector;
-            if !sql_query("SELECT EXISTS(SELECT 1 FROM member_state_current_states m JOIN realm_commits c ON c.realm_id=m.realm_id AND c.commit_id=m.current_commit_id AND c.stream_position=m.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND e.envelope->'payload' ? 'agent_controller_binding') AS present")
-                .bind::<Text,_>(request.realm_id.as_str()).bind::<Text,_>(ActorId::account(selector.agent_account_id.clone()).to_string()).get_result::<ExistsRow>(&mut *conn).await?.present { return Ok(SelfExactCurrentRead::NotFound); }
+            if !sql_query("SELECT EXISTS(SELECT 1 FROM member_state_current_states m JOIN stream_commits c ON c.realm_id=m.realm_id AND c.commit_id=m.current_commit_id AND c.stream_position=m.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id) AND e.envelope->'payload' ? 'agent_controller_binding') AS present")
+                .bind::<Text,_>(request_realm_id.as_str()).bind::<Text,_>(ActorId::account(selector.agent_account_id.clone()).to_string()).get_result::<ExistsRow>(&mut *conn).await?.present { return Ok(SelfExactCurrentRead::NotFound); }
             let result = crate::agent_interaction_current_states::read_in_connection(
                 conn,
-                &request.realm_id,
+                &request_realm_id,
                 &selector.agent_account_id,
             )
             .await?;
             let outcome = match result {
                 Some(row) => ExactCurrentStateReadResponseBody::Present {
-                    realm_id: request.realm_id.clone(),
+                    attribution: None,
                     governance_generation: generation,
                     effective_stream_head: head.clone(),
                     current_state: ExactCurrentState::AgentInteraction(CurrentAgentInteraction {
                         selector: selector.clone(),
                         source_stream_ref: head.stream_ref.clone(),
                         revision: CurrentRevision {
-                            commit_id: arkret_wire::RealmCommitId::new(row.current_commit_id)
+                            commit_id: arkret_wire::StreamCommitId::new(row.current_commit_id)
                                 .map_err(|error| corrupt(error.to_string()))?,
                             stream_position: to_u64(
                                 row.current_stream_position,
@@ -694,14 +859,13 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 },
                 None if crate::agent_interaction_current_states::known_never_written(
                     conn,
-                    &request.realm_id,
+                    &request_realm_id,
                     &selector.agent_account_id,
                     head.stream_position,
                 )
                 .await? =>
                 {
                     ExactCurrentStateReadResponseBody::NeverWritten {
-                        realm_id: request.realm_id.clone(),
                         governance_generation: generation,
                         effective_stream_head: head,
                         selector: NeverWrittenExactCurrentSelector::AgentInteraction(
@@ -722,7 +886,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         }
         ExactCurrentStateSelector::Relation(selector) => selector,
         ExactCurrentStateSelector::ModerationState(selector) => {
-            return moderation_state_read(conn, &request.realm_id, generation, head, selector)
+            return moderation_state_read(conn, &request_realm_id, generation, head, selector)
                 .await;
         }
     };
@@ -733,7 +897,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             ))
         })?;
     let Some(row) = sql_query(RELATION_CURRENT_SQL)
-        .bind::<Text, _>(request.realm_id.as_str())
+        .bind::<Text, _>(request_realm_id.as_str())
         .bind::<Text, _>(&domain_key)
         .get_result::<CurrentRow>(&mut *conn)
         .await
@@ -741,7 +905,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
     else {
         let Some(scope) = crate::relation_disclosure::domain_scope_in_connection(
             conn,
-            &request.realm_id,
+            &request_realm_id,
             &selector.primary_conflict_domain,
             &caller,
         )
@@ -757,7 +921,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         let orphan = sql_query(
             "SELECT value FROM relation_current_states WHERE realm_id=$1 AND domain_key=$2",
         )
-        .bind::<Text, _>(request.realm_id.as_str())
+        .bind::<Text, _>(request_realm_id.as_str())
         .bind::<Text, _>(&domain_key)
         .get_result::<RawRelation>(&mut *conn)
         .await
@@ -767,7 +931,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 return Ok(SelfExactCurrentRead::NotFound);
             };
             if value
-                .validate_current_for_domain(&request.realm_id, &selector.primary_conflict_domain)
+                .validate_current_for_domain(&request_realm_id, &selector.primary_conflict_domain)
                 .is_err()
                 || !crate::relation_disclosure::relation_visible_in_connection(
                     conn, &value, &caller,
@@ -786,7 +950,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             ));
         };
         let outcome = ExactCurrentStateReadResponseBody::NeverWritten {
-            realm_id: request.realm_id.clone(),
+
             governance_generation: generation,
             effective_stream_head: head,
             selector: arkret_models_collaboration::exact_current_state::NeverWrittenExactCurrentSelector::Relation(selector.clone()),
@@ -798,10 +962,13 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
     };
     // An unavailable or damaged private carrier cannot disclose its existence
     // through an integrity error before its actual stream is visible.
-    let Ok(source_stream_ref) = serde_json::from_value::<CommitStreamRef>(row.stream_ref) else {
+    let Ok(source_stream_ref) = serde_json::from_value::<StreamRef>(row.stream_ref) else {
         return Ok(SelfExactCurrentRead::NotFound);
     };
-    if source_stream_ref.realm_id() != &request.realm_id
+    if source_stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != &request_realm_id
         || !crate::relation_disclosure::scope_visible(conn, &source_stream_ref.scope_ref(), &caller)
             .await?
     {
@@ -813,10 +980,10 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         return Ok(SelfExactCurrentRead::NotFound);
     }
     value
-        .validate_current_for_domain(&request.realm_id, &selector.primary_conflict_domain)
+        .validate_current_for_domain(&request_realm_id, &selector.primary_conflict_domain)
         .map_err(|error| corrupt(error.to_string()))?;
     let scope = ScopeRef::Realm {
-        realm_id: request.realm_id.clone(),
+        realm_id: request_realm_id.clone(),
     };
     let Some(head) = relation_scope_head(conn, &scope, &head).await? else {
         return Ok(SelfExactCurrentRead::Unresolved(
@@ -836,7 +1003,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         stream_position: to_u64(row.current_stream_position, "Relation stream position")?,
     };
     let outcome = ExactCurrentStateReadResponseBody::Present {
-        realm_id: request.realm_id.clone(),
+        attribution: None,
         governance_generation: generation,
         effective_stream_head: head,
         current_state: ExactCurrentState::Relation(CurrentRelation {
@@ -857,14 +1024,13 @@ async fn relation_scope_head(
     scope: &ScopeRef,
     realm_head: &CommitStreamHead,
 ) -> Result<Option<CommitStreamHead>, PgTransactionError> {
-    let stream =
-        CommitStreamRef::from_scope(scope, None).map_err(|error| corrupt(error.to_string()))?;
+    let stream = StreamRef::from_scope(scope, None).map_err(|error| corrupt(error.to_string()))?;
     if stream == realm_head.stream_ref {
         return Ok(Some(realm_head.clone()));
     }
     let key = crate::authority_commit::stream_key(&stream)?;
-    let row = sql_query("SELECT commit_id,stream_position FROM realm_commits WHERE realm_id=$1 AND stream_key=$2 ORDER BY stream_position DESC LIMIT 1")
-        .bind::<Text, _>(scope.realm_id().as_str()).bind::<Text, _>(key)
+    let row = sql_query("SELECT commit_id,stream_position FROM stream_commits WHERE realm_id=$1 AND stream_key=$2 ORDER BY stream_position DESC LIMIT 1")
+        .bind::<Text, _>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text, _>(key)
         .get_result::<HeadRow>(&mut *conn).await.optional()?;
     row.map(|row| {
         Ok(CommitStreamHead {
@@ -887,6 +1053,11 @@ async fn policy_exact_read(
     generation: u64,
     realm_head: CommitStreamHead,
 ) -> Result<SelfExactCurrentRead<ExactCurrentStateReadResponseBody>, PgTransactionError> {
+    let request_realm_id = request
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        .clone();
     use arkret_models_collaboration::exact_current_state::{
         CurrentPolicy, NeverWrittenExactCurrentSelector,
     };
@@ -894,7 +1065,7 @@ async fn policy_exact_read(
     use crate::policy_current_states::ManagementPolicyCurrentRead;
     let current = match crate::policy_current_states::read_management_policy_exact_in_connection(
         conn,
-        &request.realm_id,
+        &request_realm_id,
         &selector.policy_id,
     )
     .await
@@ -915,10 +1086,10 @@ async fn policy_exact_read(
         ManagementPolicyCurrentRead::Present { source, .. } => source,
     };
     let target =
-        crate::policy_current_states::management_policy_scope_target(&request.realm_id, source)?;
+        crate::policy_current_states::management_policy_scope_target(&request_realm_id, source)?;
     let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
         conn,
-        &request.realm_id,
+        &request_realm_id,
         caller,
     )
     .await?;
@@ -938,7 +1109,7 @@ async fn policy_exact_read(
     if let Some(account) = caller.as_account_id()
         && crate::realm_authorization_cut::is_owned_agent_in_connection(
             conn,
-            &request.realm_id,
+            &request_realm_id,
             account,
         )
         .await?
@@ -959,7 +1130,6 @@ async fn policy_exact_read(
     let outcome = match current {
         ManagementPolicyCurrentRead::NeverWritten => {
             ExactCurrentStateReadResponseBody::NeverWritten {
-                realm_id: request.realm_id.clone(),
                 governance_generation: generation,
                 effective_stream_head: realm_head,
                 selector: NeverWrittenExactCurrentSelector::Policy(selector.clone()),
@@ -971,7 +1141,7 @@ async fn policy_exact_read(
             payload,
             head,
         } => ExactCurrentStateReadResponseBody::Present {
-            realm_id: request.realm_id.clone(),
+            attribution: None,
             governance_generation: generation,
             effective_stream_head: *head,
             current_state: ExactCurrentState::Policy(CurrentPolicy {
@@ -997,13 +1167,18 @@ async fn owned_agent_grant_read(
     account: &AccountId,
     issuer: &DidCoreId,
 ) -> Result<SelfExactCurrentRead<ExactCurrentStateReadResponseBody>, PgTransactionError> {
+    let request_realm_id = request
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        .clone();
     use arkret_models_collaboration::exact_current_state::CurrentCapabilityGrant;
 
     use crate::capability_grant_current_states::{CapabilityGrantCurrentStateReadRow, decode_row};
     let owner = serde_json::to_value(ActorId::account(account.clone()))
         .map_err(PersistenceError::database)?;
     let current = sql_query("SELECT realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=$2 AND value->'issuer_id'=$3 AND value->'issuer_authority_refs'->0->>'kind'='owned_agent'")
-        .bind::<Text,_>(request.realm_id.as_str()).bind::<Text,_>(selector.grant_id.as_str())
+        .bind::<Text,_>(request_realm_id.as_str()).bind::<Text,_>(selector.grant_id.as_str())
         .bind::<Jsonb,_>(owner)
         .get_result::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.optional()?.map(decode_row).transpose()?;
     let Some(current) = current.filter(|row| row.value.owned_agent_issuer() == Some(account))
@@ -1012,7 +1187,7 @@ async fn owned_agent_grant_read(
     };
     let Some(tenure) =
         sql_query("SELECT generation,service_id FROM realm_authorities WHERE realm_id=$1")
-            .bind::<Text, _>(request.realm_id.as_str())
+            .bind::<Text, _>(request_realm_id.as_str())
             .get_result::<TenureRow>(&mut *conn)
             .await
             .optional()?
@@ -1024,17 +1199,17 @@ async fn owned_agent_grant_read(
             "this Station does not hold the Realm's governing tenure",
         ));
     }
-    let stream = CommitStreamRef::Realm {
-        realm_id: request.realm_id.clone(),
+    let stream = StreamRef::Realm {
+        realm_id: request_realm_id.clone(),
     };
     let key = crate::authority_commit::stream_key(&stream)?;
-    let Some(head) = sql_query("SELECT commit_id,stream_position FROM realm_commits WHERE realm_id=$1 AND stream_key=$2 ORDER BY stream_position DESC LIMIT 1")
-        .bind::<Text,_>(request.realm_id.as_str()).bind::<Text,_>(&key).get_result::<HeadRow>(&mut *conn).await.optional()? else {
+    let Some(head) = sql_query("SELECT commit_id,stream_position FROM stream_commits WHERE realm_id=$1 AND stream_key=$2 ORDER BY stream_position DESC LIMIT 1")
+        .bind::<Text,_>(request_realm_id.as_str()).bind::<Text,_>(&key).get_result::<HeadRow>(&mut *conn).await.optional()? else {
         return Ok(SelfExactCurrentRead::Unresolved("the Realm stream has no established head"));
     };
     let generation = to_u64(tenure.generation, "governance generation")?;
     let outcome = ExactCurrentStateReadResponseBody::Present {
-        realm_id: request.realm_id.clone(),
+        attribution: None,
         governance_generation: generation,
         effective_stream_head: CommitStreamHead {
             stream_ref: stream,
@@ -1079,10 +1254,10 @@ async fn moderation_state_read(
             "stored moderation_state current value is invalid: {error}"
         ))
     })?;
-    let source_stream_ref = serde_json::from_value::<CommitStreamRef>(row.stream_ref)
-        .map_err(|error| corrupt(format!("stored RealmCommit stream is invalid: {error}")))?;
+    let source_stream_ref = serde_json::from_value::<StreamRef>(row.stream_ref)
+        .map_err(|error| corrupt(format!("stored StreamCommit stream is invalid: {error}")))?;
     let head = match &source_stream_ref {
-        CommitStreamRef::Realm {
+        StreamRef::Realm {
             realm_id: source_realm,
         } if source_realm == realm_id => head,
         _ => {
@@ -1111,7 +1286,7 @@ async fn moderation_state_read(
     };
     Ok(SelfExactCurrentRead::Answer(
         ExactCurrentStateReadResponseBody::Present {
-            realm_id: realm_id.clone(),
+            attribution: None,
             governance_generation: generation,
             effective_stream_head: head,
             current_state: ExactCurrentState::ModerationState(CurrentModerationState {
@@ -1164,7 +1339,7 @@ pub(crate) async fn media_service_anchor_for_account(
         let (generation, realm_head) = match member_cut(conn, realm_id, &caller, issuer).await? {
             MemberCut::NotVisible => return Ok(MediaServiceAnchorRead::NotFound),
             MemberCut::ForeignTenure { generation } => {
-                let stream = CommitStreamRef::Realm { realm_id: realm_id.clone() };
+                let stream = StreamRef::Realm { realm_id: realm_id.clone() };
                 let selectors = [
                     arkret_wire::CurrentSelector::MemberState { actor_id: caller.clone() },
                     arkret_wire::CurrentSelector::RealmMediaService,
@@ -1201,7 +1376,7 @@ pub(crate) async fn media_service_anchor_for_account(
         )
             .bind::<Text,_>(realm_id.as_str())
             .get_result::<CurrentRow>(&mut *conn).await.optional()?.ok_or_else(unavailable)?;
-        let stream: CommitStreamRef = serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
+        let stream: StreamRef = serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
         let revision = CurrentRevision {
             commit_id: row.current_commit_id.parse().map_err(PersistenceError::database)?,
             stream_position: to_u64(row.current_stream_position, "media service revision")?,
@@ -1249,7 +1424,7 @@ pub(crate) async fn strand_watch_observation_in_connection(
             ));
         }
     };
-    let Some(strand) = sql_query("SELECT s.current_commit_id,s.current_stream_position,s.value,c.stream_ref FROM strand_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position")
+    let Some(strand) = sql_query("SELECT s.current_commit_id,s.current_stream_position,s.value,c.stream_ref FROM strand_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position")
         .bind::<Text,_>(request.realm_id.as_str()).bind::<Text,_>(request.strand_id.as_str())
         .get_result::<CurrentRow>(&mut *conn).await.optional()? else {
             let orphan = sql_query("SELECT EXISTS(SELECT 1 FROM strand_current_states WHERE realm_id=$1 AND strand_id=$2) AS present")
@@ -1275,7 +1450,7 @@ pub(crate) async fn strand_watch_observation_in_connection(
     let scope = ScopeRef::Realm {
         realm_id: request.realm_id.clone(),
     };
-    let stream = CommitStreamRef::from_scope(&scope, None).map_err(PersistenceError::database)?;
+    let stream = StreamRef::from_scope(&scope, None).map_err(PersistenceError::database)?;
     if strand.stream_ref != serde_json::to_value(&stream).map_err(PersistenceError::database)? {
         return Ok(SelfExactCurrentRead::Unresolved(
             "Strand source differs from its effective namespace",
@@ -1363,7 +1538,7 @@ pub(crate) async fn strand_watch_observation_in_connection(
         .await
         .optional()?;
     let outcome = if let Some(row) = row {
-        let source_stream_ref: CommitStreamRef =
+        let source_stream_ref: StreamRef =
             serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
         let revision = CurrentRevision {
             commit_id: row

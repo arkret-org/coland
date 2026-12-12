@@ -574,7 +574,7 @@ pub(crate) async fn current_device_binding_in_transaction(
         return Ok(None);
     };
     let row = sql_query(
-        "SELECT c.stream_ref, c.stream_position FROM realm_commits c \
+        "SELECT c.stream_ref, c.stream_position FROM stream_commits c \
          JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE c.commit_id=$1 AND c.realm_id=$2 AND e.envelope->>'event_id'=$3",
     )

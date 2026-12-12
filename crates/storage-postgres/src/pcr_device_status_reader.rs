@@ -282,13 +282,13 @@ pub(crate) async fn confirmed_pcr_generation(
             "SELECT \
                g.current_commit_id AS generation_commit_id, \
                g.current_stream_position AS generation_stream_position, g.value AS generation_value, \
-               (SELECT c.commit_id FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+               (SELECT c.commit_id FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
                 WHERE c.realm_id=p.realm_id AND \
                   (e.kind='ak.device.reanchor' OR \
                    (e.kind='ak.device.authorize' AND \
                     e.envelope->'payload'->>'authorization_binding_kind'='registration_anchor')) \
                 ORDER BY c.stream_position DESC LIMIT 1) AS latest_generation_commit_id, \
-               (SELECT c.stream_position FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+               (SELECT c.stream_position FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
                 WHERE c.realm_id=p.realm_id AND \
                   (e.kind='ak.device.reanchor' OR \
                    (e.kind='ak.device.authorize' AND \
@@ -298,14 +298,14 @@ pub(crate) async fn confirmed_pcr_generation(
                         CASE WHEN e.kind='ak.device.reanchor' \
                           THEN e.envelope->'payload'->'new_device_generation' \
                           ELSE e.envelope->'payload'->'authorized_generation_ref' END) \
-                FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+                FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
                 WHERE c.realm_id=p.realm_id AND \
                   (e.kind='ak.device.reanchor' OR \
                    (e.kind='ak.device.authorize' AND \
                     e.envelope->'payload'->>'authorization_binding_kind'='registration_anchor')) \
                 ORDER BY c.stream_position DESC LIMIT 1) AS expected_generation_value \
              FROM pcr_genesis_units p \
-             JOIN LATERAL (SELECT commit_id FROM realm_commits \
+             JOIN LATERAL (SELECT commit_id FROM stream_commits \
                            WHERE realm_id=p.realm_id \
                              AND stream_ref=jsonb_build_object('kind','realm','realm_id',p.realm_id) \
                            ORDER BY stream_position DESC LIMIT 1) h ON TRUE \

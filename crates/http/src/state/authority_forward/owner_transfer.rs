@@ -46,7 +46,11 @@ fn payload(event: &Event) -> ServiceResult<RealmOwnerTransferPayload> {
         event.payload.clone().into_iter().collect(),
     ))
     .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    if payload.realm_id != event.realm_id {
+    if payload.realm_id
+        != event
+            .require_realm_id()
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?
+    {
         return Err(ServiceError::SchemaViolation(
             "owner transfer addresses another outer Realm".into(),
         ));

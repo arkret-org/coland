@@ -189,7 +189,7 @@ pub(crate) async fn prepare_realm_organization_proof(
     .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
     arkret_policy::verify_realm_organization_statement(
         &payload,
-        &event.realm_id,
+        &event.require_realm_id().map_err(|_| "realm_required")?,
         event.created_at,
         &arkret_policy::NoDelegationResolver,
     )

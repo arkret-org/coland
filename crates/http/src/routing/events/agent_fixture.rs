@@ -16,7 +16,12 @@ pub(super) async fn admitted_agent() -> (OriginFixture, AppState) {
     let mut record = coland_services::identity::AgentPairingState::new(
         fixture.agent.principal_id.to_string(),
         owner.principal_id.to_string(),
-        fixture.genesis.event.realm_id.to_string(),
+        fixture
+            .genesis
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
+            .to_string(),
         serde_json::from_value(
             fixture.provision.event.payload["controller_authorization_ref"].clone(),
         )
@@ -65,7 +70,7 @@ pub(super) async fn joined_agent() -> (OriginFixture, AppState, arkret_wire::Rea
         .find(|tx| tx.event.kind == arkret_wire::EventKind::MemberState)
         .expect("bootstrap joins its controller");
     let head = unit.transactions.last().unwrap();
-    let realm = head.event.realm_id.clone();
+    let realm = head.event.require_realm_id().expect("Realm fixture");
     let request = ordinary_realm::next_human_request_for_actor(
         head,
         arkret_wire::EventKind::MemberState,

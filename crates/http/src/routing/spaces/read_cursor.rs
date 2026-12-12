@@ -3,7 +3,7 @@
 //! Protocol writes are caller-signed `ak.read_cursor.advance` actor-private
 //! Events. Their only durable effect is the account-private
 //! `ak.private.read_cursor.v1` winner (actor-private-effects.md §3.4); no
-//! RealmCommit, Realm reducer or shared history is involved. Mounted on the
+//! StreamCommit, Realm reducer or shared history is involved. Mounted on the
 //! protocol surface at `/_arkret/self/read-cursors*`.
 
 use arkret_models_collaboration::objects::read_receipts::{ReadCursor, ReadCursorPage};
@@ -136,7 +136,11 @@ fn validate_caller_signed_read_cursor(
             "event.payload.actor_id must equal event.actor_id",
         ));
     }
-    if cursor.realm_id != event.realm_id {
+    if cursor.realm_id
+        != event
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+    {
         return Err(AppError::param_invalid(
             "event.payload.realm_id must equal event.realm_id",
         ));

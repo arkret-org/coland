@@ -167,7 +167,7 @@ pub(crate) async fn record_isolation(
          FROM mls_group_current_states g
          JOIN canonical_events e ON e.envelope->>'event_id'=g.value->>'current_mls_commit_event_ref'
              AND e.kind='ak.mls.commit' AND e.state='committed'
-         JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=g.realm_id
+         JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=g.realm_id
          WHERE g.scope_key=$1 AND x.scope_key=g.scope_key AND x.step='external' AND x.isolation_commit_id IS NULL
            AND NOT EXISTS (
                SELECT 1 FROM jsonb_array_elements(x.excluded_endpoints) old_endpoint

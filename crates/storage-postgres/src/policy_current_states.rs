@@ -1,4 +1,4 @@
-//! Same-cut semantic checks and RealmCommit-bound Policy current writers.
+//! Same-cut semantic checks and StreamCommit-bound Policy current writers.
 mod welcome_coverage;
 
 use arkret_models_collaboration::events_payloads::{PolicyActionStatePayload, PolicyActionSubject};
@@ -6,8 +6,8 @@ use arkret_models_collaboration::governance::operation_wire::{
     PolicySetStatePayload, PolicySetValue,
 };
 use arkret_wire::{
-    CapabilityActionId, CommitStreamRef, CurrentRevision, Event, EventKind, PolicyKind,
-    RealmCommit, WireResourceSelector,
+    CapabilityActionId, CurrentRevision, Event, EventKind, PolicyKind, StreamCommit, StreamRef,
+    WireResourceSelector,
 };
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Bool, Jsonb, Text, Timestamptz};
@@ -114,9 +114,14 @@ pub(crate) async fn read_scoped_agent_management_policy_snapshot_in_connection(
 fn management_source(
     realm: &arkret_wire::RealmId,
     scope: &arkret_wire::ScopeRef,
-) -> PersistenceResult<CommitStreamRef> {
-    let source = CommitStreamRef::from_scope(scope, None).map_err(schema)?;
-    if source.realm_id() != realm || !matches!(source, CommitStreamRef::Realm { .. }) {
+) -> PersistenceResult<StreamRef> {
+    let source = StreamRef::from_scope(scope, None).map_err(schema)?;
+    if source
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != realm
+        || !matches!(source, StreamRef::Realm { .. })
+    {
         return Err(refused(
             "Management Policy has unresolved governance evidence",
         ));
@@ -172,7 +177,7 @@ fn management_chain<'a>(
         {
             return Err(refused("Management Policy accepted pointer is duplicated"));
         }
-        let expected: Option<arkret_wire::RealmCommitId> = serde_json::from_value(
+        let expected: Option<arkret_wire::StreamCommitId> = serde_json::from_value(
             row.expected_commit_id
                 .clone()
                 .ok_or_else(|| refused("Accepted management Policy omitted expected_commit_id"))?,
@@ -220,7 +225,7 @@ fn management_chain<'a>(
     }
     let mut stream_positions = BTreeMap::new();
     for row in &chain {
-        let source: CommitStreamRef =
+        let source: StreamRef =
             serde_json::from_value(row.source_stream.clone()).map_err(schema)?;
         if stream_positions
             .insert(source, row.current_stream_position)
@@ -245,7 +250,7 @@ fn current_matches_history(row: &ManagementPolicyRow, accepted: &ManagementPolic
 async fn require_complete_policy_stream(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-    source: &CommitStreamRef,
+    source: &StreamRef,
     head: Option<&CurrentRevision>,
 ) -> PersistenceResult<()> {
     let source_json = serde_json::to_value(source).map_err(schema)?;
@@ -253,7 +258,7 @@ async fn require_complete_policy_stream(
         "WITH nodes AS (SELECT c.*,e.state,e.kind AS event_kind,e.realm_id AS event_realm,e.envelope, \
          ROW_NUMBER() OVER (ORDER BY c.stream_position)-1 AS expected_position, \
          LAG(c.commit_id) OVER (ORDER BY c.stream_position) AS predecessor \
-         FROM realm_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk \
+         FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE c.realm_id=$1 AND c.stream_ref=$2) \
          SELECT COALESCE(BOOL_AND(COALESCE(stream_position=expected_position \
          AND previous_commit_ref IS NOT DISTINCT FROM predecessor AND state='committed' \
@@ -292,7 +297,7 @@ const MANAGEMENT_HISTORY_SELECT: &str = "SELECT e.envelope->'payload'->>'policy_
     c.commit_id AS current_commit_id,c.stream_position AS current_stream_position, \
     e.envelope->>'event_id' AS current_event_id,c.stream_ref AS source_stream, \
     e.envelope->'scope_ref' AS event_scope,e.envelope->'payload'->'expected_commit_id' AS expected_commit_id, \
-    e.envelope->'payload'->'value' AS value FROM realm_commits c \
+    e.envelope->'payload'->'value' AS value FROM stream_commits c \
     JOIN canonical_events e ON e.pk=c.event_pk WHERE e.kind='ak.policy.set' AND e.state='committed'";
 
 async fn read_scoped_agent_management_policies_at_cut(
@@ -318,7 +323,7 @@ pub(crate) async fn read_agent_management_authorization_domains_in_connection(
 ) -> PersistenceResult<
     Vec<(
         arkret_models_collaboration::governance::operation_wire::Policy,
-        CommitStreamRef,
+        StreamRef,
     )>,
 > {
     read_management_policy_domains_at_cut(conn, realm, true, &PolicyKind::Agent, None).await
@@ -375,6 +380,9 @@ pub(crate) async fn recovery_snapshot_reader(
     controller: &arkret_wire::AccountId,
     agent: &arkret_wire::AccountId,
 ) -> PersistenceResult<Option<arkret_wire::AccountId>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_event_draft::EventPayloadExt as _;
     if event.kind != EventKind::MlsCommit
         || event.actor_id.as_account_id() != Some(agent)
@@ -388,7 +396,7 @@ pub(crate) async fn recovery_snapshot_reader(
         binding.replacement.actor_id == event.actor_id
             && matches!(
                 binding.replacement.endpoint,
-                arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+                arkret_wire::EndpointId::AgentRuntime { .. }
             )
     }) {
         return Ok(None);
@@ -400,12 +408,10 @@ pub(crate) async fn recovery_snapshot_reader(
         AND current_device_inventory_station()=$3 AND g.service_id<>$3
         AND a.pin_snapshot_disclosure->'reader' IN ($4,$5)",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
-    .bind::<Text, _>(crate::authority_commit::stream_key(
-        &CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
-        },
-    )?)
+    .bind::<Text, _>(event_realm_id.as_str())
+    .bind::<Text, _>(crate::authority_commit::stream_key(&StreamRef::Realm {
+        realm_id: event_realm_id.clone(),
+    })?)
     .bind::<Text, _>(agent.station_id.as_str())
     .bind::<Jsonb, _>(serde_json::to_value(agent).map_err(schema)?)
     .bind::<Jsonb, _>(serde_json::to_value(controller).map_err(schema)?)
@@ -444,7 +450,7 @@ async fn read_management_policy_domains_at_cut(
 ) -> PersistenceResult<
     Vec<(
         arkret_models_collaboration::governance::operation_wire::Policy,
-        CommitStreamRef,
+        StreamRef,
     )>,
 > {
     use std::collections::{BTreeMap, BTreeSet};
@@ -461,7 +467,7 @@ async fn read_management_policy_domains_at_cut(
     {
         return Err(refused("the Realm has no current governance authority"));
     }
-    let realm_source = CommitStreamRef::Realm {
+    let realm_source = StreamRef::Realm {
         realm_id: realm.clone(),
     };
     if let Some(controller) = replica_policy_reader {
@@ -471,7 +477,7 @@ async fn read_management_policy_domains_at_cut(
     }
     let history = sql_query(format!(
         "{MANAGEMENT_HISTORY_SELECT} AND e.envelope->'payload'->>'policy_id' IN \
-         (SELECT pe.envelope->'payload'->>'policy_id' FROM realm_commits pc \
+         (SELECT pe.envelope->'payload'->>'policy_id' FROM stream_commits pc \
           JOIN canonical_events pe ON pe.pk=pc.event_pk WHERE pe.kind='ak.policy.set' AND pe.state='committed' \
           AND (pc.realm_id=$1 OR pe.envelope->'payload'->'value'->>'realm_id'=$1))"
     )).bind::<Text,_>(realm.as_str()).load::<ManagementPolicyHistory>(&mut *conn)
@@ -512,7 +518,7 @@ async fn read_management_policy_domains_at_cut(
         let accepted = chain
             .last()
             .ok_or_else(|| refused("Agent Policy history is unavailable"))?;
-        let source: CommitStreamRef =
+        let source: StreamRef =
             serde_json::from_value(accepted.source_stream.clone()).map_err(schema)?;
         let row = current
             .get(&id)
@@ -594,12 +600,12 @@ pub(crate) async fn authorization_object_scope_in_connection(
     }
     let row = sql_query(format!(
         "SELECT obj.value,creation.envelope,origin.stream_ref AS stream FROM {table} obj \
-         JOIN realm_commits latest ON latest.realm_id=obj.realm_id AND latest.commit_id=obj.current_commit_id \
+         JOIN stream_commits latest ON latest.realm_id=obj.realm_id AND latest.commit_id=obj.current_commit_id \
            AND latest.stream_position=obj.current_stream_position \
          JOIN canonical_events latest_event ON latest_event.pk=latest.event_pk AND latest_event.state='committed' \
          JOIN canonical_events creation ON creation.realm_id=obj.realm_id AND creation.envelope->>'event_id'=$3 \
            AND creation.kind=$4 AND creation.state='committed' \
-         JOIN realm_commits origin ON origin.event_pk=creation.pk AND origin.realm_id=obj.realm_id \
+         JOIN stream_commits origin ON origin.event_pk=creation.pk AND origin.realm_id=obj.realm_id \
            AND origin.commit_json->>'event_ref'=creation.envelope->>'event_id' \
            AND origin.stream_ref=creation.envelope->'scope_ref' \
          WHERE obj.realm_id=$1 AND obj.{column}=$2 FOR SHARE OF obj"
@@ -621,9 +627,12 @@ pub(crate) async fn authorization_object_scope_in_connection(
         .get("object")
         .ok_or_else(|| schema("creation object absent"))?;
     if event.kind != kind
-        || event.realm_id != *realm
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm
         || event.scope_ref != scope
-        || scope.realm_id_opt() != Some(realm)
+        || scope.realm_id() != Some(realm)
         || expected_id != id
         || creation.get("realm_id").and_then(Value::as_str) != Some(realm.as_str())
         || row.value.get("id").and_then(Value::as_str) != Some(id.as_str())
@@ -646,7 +655,7 @@ pub(crate) enum ManagementPolicyCurrentRead {
     NotFound,
     NeverWritten,
     Present {
-        source: CommitStreamRef,
+        source: StreamRef,
         revision: CurrentRevision,
         payload: PolicySetStatePayload,
         head: Box<arkret_wire::CommitStreamHead>,
@@ -655,10 +664,10 @@ pub(crate) enum ManagementPolicyCurrentRead {
 
 pub(crate) fn management_policy_scope_target(
     realm: &arkret_wire::RealmId,
-    source: &CommitStreamRef,
+    source: &StreamRef,
 ) -> PersistenceResult<WireResourceSelector> {
     match source {
-        CommitStreamRef::Realm { realm_id } if realm_id == realm => {
+        StreamRef::Realm { realm_id } if realm_id == realm => {
             Ok(WireResourceSelector::realm(realm_id.clone()))
         }
         _ => Err(refused("Management Policy actual scope is unresolved")),
@@ -688,7 +697,7 @@ pub(crate) async fn read_management_policy_exact_in_connection(
     {
         return Ok(ManagementPolicyCurrentRead::NotFound);
     }
-    let realm_source = CommitStreamRef::Realm {
+    let realm_source = StreamRef::Realm {
         realm_id: realm.clone(),
     };
     if history.is_empty() && current.is_none() {
@@ -710,14 +719,18 @@ pub(crate) async fn read_management_policy_exact_in_connection(
             value: Value,
         }
         let sources =
-            sql_query("SELECT DISTINCT stream_ref AS value FROM realm_commits WHERE realm_id=$1")
+            sql_query("SELECT DISTINCT stream_ref AS value FROM stream_commits WHERE realm_id=$1")
                 .bind::<Text, _>(realm.as_str())
                 .load::<Source>(&mut *conn)
                 .await
                 .map_err(PersistenceError::database)?;
         for source in sources {
-            let source: CommitStreamRef = serde_json::from_value(source.value).map_err(schema)?;
-            if source.realm_id() != realm {
+            let source: StreamRef = serde_json::from_value(source.value).map_err(schema)?;
+            if source
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != realm
+            {
                 return Err(refused("Policy absence has foreign stream evidence"));
             }
             if source != realm_source {
@@ -762,14 +775,13 @@ pub(crate) async fn read_management_policy_exact_in_connection(
     let mut checked = std::collections::BTreeSet::from([realm_source.clone()]);
     require_complete_policy_stream(conn, realm, &realm_source, None).await?;
     for node in &chain {
-        let source: CommitStreamRef =
+        let source: StreamRef =
             serde_json::from_value(node.source_stream.clone()).map_err(schema)?;
         if checked.insert(source.clone()) {
             require_complete_policy_stream(conn, realm, &source, None).await?;
         }
     }
-    let source: CommitStreamRef =
-        serde_json::from_value(leaf.source_stream.clone()).map_err(schema)?;
+    let source: StreamRef = serde_json::from_value(leaf.source_stream.clone()).map_err(schema)?;
     #[derive(QueryableByName)]
     struct Head {
         #[diesel(sql_type=Text)]
@@ -777,7 +789,7 @@ pub(crate) async fn read_management_policy_exact_in_connection(
         #[diesel(sql_type=BigInt)]
         stream_position: i64,
     }
-    let head=sql_query("SELECT commit_id,stream_position FROM realm_commits WHERE realm_id=$1 AND stream_ref=$2 ORDER BY stream_position DESC LIMIT 1")
+    let head=sql_query("SELECT commit_id,stream_position FROM stream_commits WHERE realm_id=$1 AND stream_ref=$2 ORDER BY stream_position DESC LIMIT 1")
         .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::to_value(&source).map_err(schema)?)
         .get_result::<Head>(&mut *conn).await.map_err(PersistenceError::database)?;
     let payload = PolicySetStatePayload {
@@ -809,11 +821,14 @@ pub(crate) async fn read_management_policy_exact_in_connection(
 async fn check_policy_cas_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     payload: &PolicySetStatePayload,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     payload.validate().map_err(schema)?;
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     // Policy ids are global even when two writers hold different Realm locks.
     sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind::<Text, _>(format!("policy:{}", payload.policy_id))
@@ -821,8 +836,8 @@ async fn check_policy_cas_in_connection(
         .await
         .map_err(PersistenceError::database)?;
     // An accepted byte-identical retry uses its durable result, not today's revision.
-    let replay = sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.commit_json->>'event_ref'=$2 AND e.state='committed' AND e.envelope=$3) AS present")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
+    let replay = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.commit_json->>'event_ref'=$2 AND e.state='committed' AND e.envelope=$3) AS present")
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(event).map_err(schema)?)
         .get_result::<Present>(&mut *conn).await.map_err(PersistenceError::database)?.present;
     if replay {
@@ -841,11 +856,11 @@ async fn check_policy_cas_in_connection(
         .await.optional().map_err(PersistenceError::database)?;
     if current
         .as_ref()
-        .is_some_and(|row| row.realm_id != event.realm_id.as_str())
+        .is_some_and(|row| row.realm_id != event_realm_id.as_str())
     {
         return Err(refused("Policy id belongs to another Realm"));
     }
-    let was_management = sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.state='committed' AND e.kind='ak.policy.set' AND e.envelope->'payload'->>'policy_id'=$1 AND e.envelope->'payload'->'value'->>'schema'='ak.schema.policy.v1' AND e.envelope->'payload'->'value'->>'policy_kind' IN ('agent','applet')) AS present")
+    let was_management = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.state='committed' AND e.kind='ak.policy.set' AND e.envelope->'payload'->>'policy_id'=$1 AND e.envelope->'payload'->'value'->>'schema'='ak.schema.policy.v1' AND e.envelope->'payload'->'value'->>'policy_kind' IN ('agent','applet')) AS present")
         .bind::<Text,_>(payload.policy_id.as_str()).get_result::<Present>(&mut *conn)
         .await.map_err(PersistenceError::database)?.present;
     let current_kind = current.as_ref().and_then(|row| {
@@ -871,8 +886,11 @@ async fn check_policy_cas_in_connection(
     if current.is_some() && current_kind != management_kind {
         return Err(refused("Management Policy id cannot change policy kind"));
     }
-    let source = management_source(&event.realm_id, &event.scope_ref)?;
-    if commit.realm_id != event.realm_id
+    let source = management_source(&event_realm_id, &event.scope_ref)?;
+    if *commit
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != event_realm_id
         || commit.stream_ref != source
         || commit.event_ref != event.event_id
     {
@@ -880,11 +898,11 @@ async fn check_policy_cas_in_connection(
             "Management Policy CAS requires its actual governance stream",
         ));
     }
-    let realm_source = CommitStreamRef::Realm {
-        realm_id: event.realm_id.clone(),
+    let realm_source = StreamRef::Realm {
+        realm_id: event_realm_id.clone(),
     };
     if source != realm_source {
-        require_complete_policy_stream(conn, &event.realm_id, &realm_source, None).await?;
+        require_complete_policy_stream(conn, &event_realm_id, &realm_source, None).await?;
     }
     if let Some(position) = commit.stream_position.checked_sub(1) {
         let head = CurrentRevision {
@@ -894,7 +912,7 @@ async fn check_policy_cas_in_connection(
                 .ok_or_else(|| refused("Management Policy predecessor is unavailable"))?,
             stream_position: position,
         };
-        require_complete_policy_stream(conn, &event.realm_id, &source, Some(&head)).await?;
+        require_complete_policy_stream(conn, &event_realm_id, &source, Some(&head)).await?;
     } else {
         return Err(refused(
             "Management Policy CAS needs an established governance prefix",
@@ -907,12 +925,12 @@ async fn check_policy_cas_in_connection(
     .load::<ManagementPolicyHistory>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    let chain = management_chain(&history, &event.realm_id, management_kind.as_ref().unwrap())?;
+    let chain = management_chain(&history, &event_realm_id, management_kind.as_ref().unwrap())?;
     for node in &chain {
-        let ancestor_source: CommitStreamRef =
+        let ancestor_source: StreamRef =
             serde_json::from_value(node.source_stream.clone()).map_err(schema)?;
         if ancestor_source != source && ancestor_source != realm_source {
-            require_complete_policy_stream(conn, &event.realm_id, &ancestor_source, None).await?;
+            require_complete_policy_stream(conn, &event_realm_id, &ancestor_source, None).await?;
         }
     }
     if chain.is_empty() {
@@ -921,11 +939,11 @@ async fn check_policy_cas_in_connection(
             "WITH nodes AS (SELECT c.*,e.state,e.realm_id AS event_realm,e.envelope, \
              ROW_NUMBER() OVER (PARTITION BY c.stream_key ORDER BY c.stream_position)-1 AS expected_position, \
              LAG(c.commit_id) OVER (PARTITION BY c.stream_key ORDER BY c.stream_position) AS predecessor \
-             FROM realm_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1) \
+             FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1) \
              SELECT EXISTS(SELECT 1 FROM nodes WHERE stream_position<>expected_position \
              OR previous_commit_ref IS DISTINCT FROM predecessor OR state IS DISTINCT FROM 'committed' \
              OR event_realm IS DISTINCT FROM $1 OR commit_json->>'event_ref' IS DISTINCT FROM envelope->>'event_id') AS present"
-        ).bind::<Text,_>(event.realm_id.as_str()).get_result::<Present>(&mut *conn)
+        ).bind::<Text,_>(event_realm_id.as_str()).get_result::<Present>(&mut *conn)
             .await.map_err(PersistenceError::database)?.present;
         if unresolved {
             return Err(refused(
@@ -1000,7 +1018,7 @@ fn require_supported_policy(
                                 && !(matches!(op,AppletPolicyOperation::Install)
                                     && match &rule.applet_target {
                                         Some(arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget::All {} | arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget::Requester { .. }) => true,
-                                        Some(arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget::Installation { effective_scope, .. }) => document.realm_id.as_ref() == effective_scope.realm_id_opt(),
+                                        Some(arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget::Installation { effective_scope, .. }) => document.realm_id.as_ref() == effective_scope.realm_id(),
                                         _ => false,
                                     })
                         })
@@ -1302,7 +1320,7 @@ fn payload<T: serde::de::DeserializeOwned>(event: &Event) -> PersistenceResult<T
 pub(crate) fn validate_disclosed_shared_policy(
     realm: &arkret_wire::RealmId,
     policy_id: &arkret_wire::PolicyId,
-    source: &CommitStreamRef,
+    source: &StreamRef,
     value: &Value,
 ) -> PersistenceResult<()> {
     let document: PolicySetValue = serde_json::from_value(value.clone()).map_err(schema)?;
@@ -1315,8 +1333,11 @@ pub(crate) fn validate_disclosed_shared_policy(
                     policy.policy_kind,
                     PolicyKind::Access | PolicyKind::Moderation | PolicyKind::Agent
                 )
-                && source.realm_id() == realm
-                && matches!(source, CommitStreamRef::Realm { .. }) =>
+                && source
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    == realm
+                && matches!(source, StreamRef::Realm { .. }) =>
         {
             Ok(())
         }
@@ -1401,8 +1422,11 @@ pub(crate) async fn resolve_scope(
 pub(crate) async fn admit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<Option<WireResourceSelector>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     match event.kind {
         EventKind::PolicySet => {
             let value: PolicySetStatePayload = payload(event)?;
@@ -1415,13 +1439,13 @@ pub(crate) async fn admit_in_connection(
                 if document
                     .realm_id
                     .as_ref()
-                    .is_some_and(|id| id != &event.realm_id)
+                    .is_some_and(|id| id != &event_realm_id)
                 {
                     return Err(schema(
                         "Policy document Realm differs from its accepting Realm",
                     ));
                 }
-                return Ok(Some(WireResourceSelector::realm(event.realm_id.clone())));
+                return Ok(Some(WireResourceSelector::realm(event_realm_id.clone())));
             }
             Err(refused(
                 "Recovery Policy is admitted through its dedicated PCR unit",
@@ -1435,7 +1459,7 @@ pub(crate) async fn admit_in_connection(
             if config.value.approval_required {
                 crate::policy_action_admission::require_registered_carrier(action)?;
             }
-            let target = resolve_scope(conn, &event.realm_id, &config.value.policy_scope).await?;
+            let target = resolve_scope(conn, &event_realm_id, &config.value.policy_scope).await?;
             match config.subject().map_err(schema)? {
                 PolicyActionSubject::Policy(id) => {
                     let policy = sql_query(
@@ -1447,7 +1471,7 @@ pub(crate) async fn admit_in_connection(
                     .optional()
                     .map_err(PersistenceError::database)?
                     .ok_or_else(|| refused("Policy action dependency is unavailable"))?;
-                    if policy.realm_id != event.realm_id.as_str() {
+                    if policy.realm_id != event_realm_id.as_str() {
                         return Err(refused("Policy action dependency is outside this Realm"));
                     }
                     let value: PolicySetValue =
@@ -1460,7 +1484,7 @@ pub(crate) async fn admit_in_connection(
                 }
                 PolicyActionSubject::Action(id) => {
                     let previous=sql_query("SELECT realm_id,value FROM policy_action_current_states WHERE realm_id=$1 AND subject_kind='realm_action' AND subject_id=$2 AND action_key=''")
-                        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(id.as_str())
+                        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(id.as_str())
                         .get_result::<Stored>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
                     if let Some(previous) = previous {
                         let value:arkret_models_collaboration::events_payloads::PolicyActionDocument=serde_json::from_value(previous.value).map_err(schema)?;
@@ -1487,7 +1511,7 @@ enum PolicyWriteContext {
 pub(crate) async fn commit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
     commit_in_connection_inner(conn, event, commit, PolicyWriteContext::Admission).await
 }
@@ -1497,7 +1521,7 @@ pub(crate) async fn commit_in_connection(
 pub(crate) async fn commit_replica_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
     commit_in_connection_inner(conn, event, commit, PolicyWriteContext::AcceptedReplica).await
 }
@@ -1505,9 +1529,12 @@ pub(crate) async fn commit_replica_in_connection(
 async fn commit_in_connection_inner(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     context: PolicyWriteContext,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     match event.kind {
         EventKind::PolicySet => {
             let payload: PolicySetStatePayload = payload(event)?;
@@ -1527,14 +1554,14 @@ async fn commit_in_connection_inner(
                     AND policy_current_states.current_commit_id=$8 \
                     AND policy_current_states.value->>'schema'='ak.schema.policy.v1' \
                     AND policy_current_states.value->>'policy_kind'=EXCLUDED.value->>'policy_kind'")
-                    .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.policy_id.as_str())
+                    .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.policy_id.as_str())
                     .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(schema)?)
                     .bind::<Text,_>(event.event_id.as_str()).bind::<Jsonb,_>(&value).bind::<Timestamptz,_>(commit.committed_at)
                     .bind::<diesel::sql_types::Nullable<Text>,_>(expected.as_ref().map(|r| r.as_str()))
                     .execute(&mut *conn).await.map_err(PersistenceError::database)?
             } else {
                 sql_query("INSERT INTO policy_current_states(realm_id,policy_id,current_commit_id,current_stream_position,current_event_id,value,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(policy_id) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,current_event_id=EXCLUDED.current_event_id,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at WHERE policy_current_states.realm_id=EXCLUDED.realm_id AND policy_current_states.current_stream_position<EXCLUDED.current_stream_position AND (policy_current_states.value->>'schema' IS DISTINCT FROM 'ak.schema.policy.v1' OR COALESCE(policy_current_states.value->>'policy_kind','') NOT IN ('agent','applet') OR (EXCLUDED.value->>'schema'='ak.schema.policy.v1' AND EXCLUDED.value->>'policy_kind'=policy_current_states.value->>'policy_kind'))")
-                .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.policy_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
+                .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.policy_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
                 .bind::<BigInt,_>(commit.stream_position as i64).bind::<Text,_>(event.event_id.as_str()).bind::<Jsonb,_>(&value)
                 .bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.map_err(PersistenceError::database)?
             };
@@ -1559,7 +1586,7 @@ async fn commit_in_connection_inner(
             };
             let value = serde_json::to_value(payload.value).map_err(schema)?;
             let count=sql_query("INSERT INTO policy_action_current_states(realm_id,subject_kind,subject_id,action_key,current_commit_id,current_stream_position,current_event_id,value,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(realm_id,subject_kind,subject_id,action_key) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,current_event_id=EXCLUDED.current_event_id,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at WHERE policy_action_current_states.current_stream_position<EXCLUDED.current_stream_position")
-                .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(kind).bind::<Text,_>(id).bind::<Text,_>(key)
+                .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(kind).bind::<Text,_>(id).bind::<Text,_>(key)
                 .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(commit.stream_position as i64)
                 .bind::<Text,_>(event.event_id.as_str()).bind::<Jsonb,_>(&value).bind::<Timestamptz,_>(commit.committed_at)
                 .execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -1603,30 +1630,29 @@ mod scoped_current_tests {
         )
     }
     fn realm() -> arkret_wire::RealmId {
-        genesis().realm_id
+        genesis().require_realm_id().unwrap()
     }
     fn basis(
         event: &Event,
         position: u64,
-        previous: Option<&RealmCommit>,
+        previous: Option<&StreamCommit>,
         salt: u8,
-    ) -> RealmCommit {
-        RealmCommit {
+    ) -> StreamCommit {
+        StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: arkret_wire::RealmCommitId::from_digest([salt; 32]),
-            realm_id: event.realm_id.clone(),
-            stream_ref: CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
-                .unwrap(),
+            commit_id: arkret_wire::StreamCommitId::from_digest([salt; 32]),
+
+            stream_ref: event.stream_ref().unwrap(),
             stream_position: position,
             previous_commit_ref: previous.map(|p| p.commit_id.clone()),
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 event.event_id.clone(),
             ),
             committed_at: event.created_at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new("did:web:station.example#authority")
                     .unwrap(),
@@ -1637,21 +1663,21 @@ mod scoped_current_tests {
             },
         }
     }
-    async fn insert(conn: &mut AsyncPgConnection, event: &Event, commit: &RealmCommit) {
+    async fn insert(conn: &mut AsyncPgConnection, event: &Event, commit: &StreamCommit) {
         sql_query("INSERT INTO canonical_events(id,digest_suite,digest,actor_id,realm_id,scope_ref,kind,canonical_bytes,envelope,state,committed_at) VALUES($1,1,$2,$3,$4,$5,$6,$7,$8,'committed',$9)")
             .bind::<Binary,_>(event.event_id.token_bytes().to_vec()).bind::<Binary,_>(event.event_id.digest_bytes().to_vec())
-            .bind::<Text,_>(event.actor_id.to_string()).bind::<Text,_>(event.realm_id.as_str())
+            .bind::<Text,_>(event.actor_id.to_string()).bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str())
             .bind::<Jsonb,_>(json!(event.scope_ref)).bind::<Text,_>(event.kind.as_str())
             .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(event).unwrap()).bind::<Jsonb,_>(json!(event))
             .bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.unwrap();
-        sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9")
-            .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(commit.realm_id.as_str())
+        sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9")
+            .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(commit.require_realm_id().expect("Realm fixture").as_str())
             .bind::<Text,_>(arkret_canonical::canonical_json_string(&commit.stream_ref).unwrap()).bind::<Jsonb,_>(json!(commit.stream_ref))
             .bind::<BigInt,_>(commit.stream_position as i64).bind::<Nullable<Text>,_>(commit.previous_commit_ref.as_ref().map(|id|id.as_str()))
             .bind::<Jsonb,_>(json!(commit)).bind::<Timestamptz,_>(commit.committed_at).bind::<Binary,_>(event.event_id.token_bytes().to_vec())
             .execute(&mut *conn).await.unwrap();
     }
-    async fn seed(conn: &mut AsyncPgConnection) -> RealmCommit {
+    async fn seed(conn: &mut AsyncPgConnection) -> StreamCommit {
         sql_query("INSERT INTO realm_authorities(realm_id,generation,service_id,authority_ref) VALUES($1,0,'ak:did_core:web:station.example','{}')")
             .bind::<Text,_>(realm().as_str()).execute(&mut *conn).await.unwrap();
         let genesis = genesis();
@@ -1659,7 +1685,7 @@ mod scoped_current_tests {
         insert(conn, &genesis, &zero).await;
         zero
     }
-    fn policy(previous: Option<&RealmCommit>, suffix: &str) -> PolicySetStatePayload {
+    fn policy(previous: Option<&StreamCommit>, suffix: &str) -> PolicySetStatePayload {
         serde_json::from_value(json!({
             "policy_id":format!("ak:policy:0198ff00-0000-7000-8000-00000000000{suffix}"),
             "expected_commit_id":previous.map(|p| p.commit_id.clone()),
@@ -1677,9 +1703,9 @@ mod scoped_current_tests {
         payload: &PolicySetStatePayload,
         scope: arkret_wire::ScopeRef,
         position: u64,
-        previous: Option<&RealmCommit>,
+        previous: Option<&StreamCommit>,
         salt: u8,
-    ) -> RealmCommit {
+    ) -> StreamCommit {
         let event = fixture(EventKind::PolicySet, scope, json!(payload), salt.into());
         let commit = basis(&event, position, previous, salt);
         check_policy_cas_in_connection(conn, &event, &commit, payload)
@@ -1809,7 +1835,7 @@ mod scoped_current_tests {
                 head,
                 ..
             } => {
-                assert_eq!(source, CommitStreamRef::Realm { realm_id: realm() });
+                assert_eq!(source, StreamRef::Realm { realm_id: realm() });
                 assert_eq!(
                     revision,
                     CurrentRevision {
@@ -1857,7 +1883,7 @@ mod scoped_current_tests {
                 head,
                 ..
             } => {
-                assert_eq!(source, CommitStreamRef::Realm { realm_id: realm() });
+                assert_eq!(source, StreamRef::Realm { realm_id: realm() });
                 assert_eq!(
                     revision,
                     CurrentRevision {
@@ -1881,7 +1907,7 @@ mod scoped_current_tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        sql_query("DELETE FROM realm_commits WHERE commit_id=$1")
+        sql_query("DELETE FROM stream_commits WHERE commit_id=$1")
             .bind::<Text, _>(next.commit_id.as_str())
             .execute(&mut conn)
             .await

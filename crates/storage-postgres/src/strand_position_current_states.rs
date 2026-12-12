@@ -40,9 +40,9 @@ const SPACE_PLACEMENT_SQL: &str = "SELECT s.realm_id,s.current_commit_id AS spac
     p.current_stream_position AS parent_position,p.value AS parent \
     FROM space_current_states s \
     JOIN space_parent_current_states p ON p.space_id=s.space_id AND p.realm_id=s.realm_id \
-    JOIN realm_commits rc ON rc.commit_id=s.current_commit_id AND rc.realm_id=s.realm_id \
+    JOIN stream_commits rc ON rc.commit_id=s.current_commit_id AND rc.realm_id=s.realm_id \
         AND rc.stream_position=s.current_stream_position \
-    JOIN realm_commits pc ON pc.commit_id=p.current_commit_id AND pc.realm_id=p.realm_id \
+    JOIN stream_commits pc ON pc.commit_id=p.current_commit_id AND pc.realm_id=p.realm_id \
         AND pc.stream_position=p.current_stream_position AND pc.stream_ref=rc.stream_ref \
     WHERE s.space_id=$1 AND rc.stream_ref->>'kind'='realm' \
         AND rc.stream_ref->>'realm_id'=s.realm_id FOR SHARE OF s,p";
@@ -84,9 +84,12 @@ fn refused(reason: &str) -> PersistenceError {
 pub(crate) async fn commit_authority_position_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     event_approvals: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::events_payloads::strand::{
         StrandMovePayload, StrandReorderPayload,
     };
@@ -114,7 +117,7 @@ pub(crate) async fn commit_authority_position_in_connection(
                 body.space_id,
                 body.rank,
                 None,
-                body.expected_position,
+                body.expected_position.map(Some),
                 true,
             )
         }
@@ -122,24 +125,27 @@ pub(crate) async fn commit_authority_position_in_connection(
     };
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    if commit.realm_id != event.realm_id
+    if *commit
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != event_realm_id
         || commit.event_ref != event.event_id
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(PersistenceError::SchemaViolation(
-            "position requires its exact RealmCommit".to_owned(),
+            "position requires its exact StreamCommit".to_owned(),
         ));
     }
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let position =
         i64::try_from(commit.stream_position).map_err(|_| refused("position exceeds BIGINT"))?;
-    let strand_row = diesel::sql_query("SELECT s.realm_id,s.current_stream_position,s.value FROM strand_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.strand_id=$1 AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id FOR SHARE OF s")
+    let strand_row = diesel::sql_query("SELECT s.realm_id,s.current_stream_position,s.value FROM strand_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.strand_id=$1 AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id FOR SHARE OF s")
         .bind::<Text,_>(strand.as_str()).get_result::<ObjectRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| refused("placement Strand is absent"))?;
-    if strand_row.realm_id != event.realm_id.as_str() {
+    if strand_row.realm_id != event_realm_id.as_str() {
         return Err(refused("space_realm_mismatch"));
     }
     if strand_row.current_stream_position >= position
@@ -158,7 +164,7 @@ pub(crate) async fn commit_authority_position_in_connection(
         .optional()
         .map_err(PersistenceError::database)?
         .ok_or_else(|| refused("placement Board is absent or incomplete"))?;
-    if board_row.realm_id != event.realm_id.as_str() {
+    if board_row.realm_id != event_realm_id.as_str() {
         return Err(refused("space_realm_mismatch"));
     }
     if board_row.space_position >= position
@@ -181,7 +187,7 @@ pub(crate) async fn commit_authority_position_in_connection(
         .optional()
         .map_err(PersistenceError::database)?
         .ok_or_else(|| refused("placement List is absent or incomplete"))?;
-    if list.realm_id != event.realm_id.as_str() {
+    if list.realm_id != event_realm_id.as_str() {
         return Err(refused("space_realm_mismatch"));
     }
     if list.space_position >= position
@@ -196,12 +202,12 @@ pub(crate) async fn commit_authority_position_in_connection(
     {
         return Err(refused("space_not_active"));
     }
-    let previous = diesel::sql_query("SELECT p.realm_id,p.current_stream_position,p.value,(c.commit_id IS NOT NULL) AS covered FROM strand_position_current_states p LEFT JOIN realm_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=p.realm_id WHERE p.board_space_id=$1 AND p.strand_id=$2 FOR UPDATE OF p")
+    let previous = diesel::sql_query("SELECT p.realm_id,p.current_stream_position,p.value,(c.commit_id IS NOT NULL) AS covered FROM strand_position_current_states p LEFT JOIN stream_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=p.realm_id WHERE p.board_space_id=$1 AND p.strand_id=$2 FOR UPDATE OF p")
         .bind::<Text,_>(board.as_str()).bind::<Text,_>(strand.as_str())
         .get_result::<PositionRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if previous.as_ref().is_some_and(|row| {
         !row.covered
-            || row.realm_id != event.realm_id.as_str()
+            || row.realm_id != event_realm_id.as_str()
             || row.current_stream_position >= position
     }) {
         return Err(refused("space_realm_mismatch"));
@@ -217,7 +223,7 @@ pub(crate) async fn commit_authority_position_in_connection(
         .flatten();
     if expected
         .as_ref()
-        .is_some_and(|guard| Some(guard) != current.as_ref())
+        .is_some_and(|guard| guard.as_ref() != current.as_ref())
     {
         return Err(refused("strand position expected_position mismatch"));
     }
@@ -244,7 +250,7 @@ pub(crate) async fn commit_authority_position_in_connection(
             .optional()
             .map_err(PersistenceError::database)?
             .ok_or_else(|| refused("source List is absent or incomplete"))?;
-        if source_row.realm_id != event.realm_id.as_str()
+        if source_row.realm_id != event_realm_id.as_str()
             || source_row.space_position >= position
             || source_row.parent_position >= position
             || source_row.space.get("kind") != Some(&json!("list"))
@@ -275,7 +281,7 @@ pub(crate) async fn commit_authority_position_in_connection(
             .and_then(Value::as_i64)
         {
             let counts = diesel::sql_query("SELECT COUNT(DISTINCT p.strand_id) FILTER (WHERE s.value->>'state' IN ('active','archived')) AS count, COUNT(*) FILTER (WHERE s.value->>'state' IS NULL OR s.value->>'state' NOT IN ('active','archived','redacted','tombstoned')) AS invalid_count FROM strand_position_current_states p JOIN strand_current_states s ON s.strand_id=p.strand_id AND s.realm_id=p.realm_id WHERE p.realm_id=$1 AND p.board_space_id=$2 AND p.value->>'list_space_id'=$3")
-                .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(board.as_str())
+                .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(board.as_str())
                 .bind::<Text,_>(destination.as_str()).get_result::<CountRow>(&mut *conn).await.map_err(PersistenceError::database)?;
             if counts.invalid_count != 0 {
                 return Err(refused("List WIP basis contains an unknown Strand state"));
@@ -293,7 +299,7 @@ pub(crate) async fn commit_authority_position_in_connection(
                     Some("warn") => {
                         tracing::warn!(
                             diagnostic_key = "list_wip_limit_exceeded",
-                            realm_id = %event.realm_id,
+                            realm_id = %event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?,
                             event_id = %event.event_id,
                             board_space_id = %board,
                             list_space_id = %destination,
@@ -317,7 +323,7 @@ pub(crate) async fn commit_authority_position_in_connection(
                                 event_approvals,
                                 &destination,
                                 &CurrentRevision {
-                                    commit_id: arkret_wire::RealmCommitId::new(
+                                    commit_id: arkret_wire::StreamCommitId::new(
                                         &list.space_commit_id,
                                     )
                                     .map_err(|error| {
@@ -337,7 +343,7 @@ pub(crate) async fn commit_authority_position_in_connection(
     let list_id_for_audit = destination.clone();
     install_in_connection(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &board,
         &strand,
         &CurrentRevision {
@@ -408,14 +414,17 @@ pub(crate) async fn install_in_connection(
     Ok(())
 }
 
-/// Fold a producer Event already covered by a verified RealmCommit. The
+/// Fold a producer Event already covered by a verified StreamCommit. The
 /// governing Station decided authorization, optional CAS and WIP; a replica
 /// derives the registered value and never issues a second admission verdict.
 pub(crate) async fn project_verified_event_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::events_payloads::strand::{
         StrandMovePayload, StrandReorderPayload,
     };
@@ -447,20 +456,23 @@ pub(crate) async fn project_verified_event_in_connection(
         }
         _ => return Ok(()),
     };
-    if commit.realm_id != event.realm_id
+    if *commit
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != event_realm_id
         || commit.event_ref != event.event_id
         || commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(PersistenceError::SchemaViolation(
-            "position replica has a mismatched RealmCommit".to_owned(),
+            "position replica has a mismatched StreamCommit".to_owned(),
         ));
     }
     install_in_connection(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &board,
         &strand,
         &CurrentRevision {

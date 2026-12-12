@@ -586,10 +586,14 @@ async fn require_dispatchable_invite_event(
 async fn governance_invite_commit(
     state: &AppState,
     invite_event: &arkret_wire::Event,
-) -> Result<(arkret_wire::RealmCommit, DidCoreId), AppError> {
+) -> Result<(arkret_wire::StreamCommit, DidCoreId), AppError> {
     let authority = state
         .authority_commits()
-        .current_authority(&invite_event.realm_id)
+        .current_authority(
+            &invite_event
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
+        )
         .await
         .map_err(|error| AppError::internal(format!("invite Realm authority lookup: {error}")))?
         .filter(|authority| authority.service_id == state.service_core_id())
@@ -1019,7 +1023,8 @@ async fn verify_invite_commit(
     if let Some(fact) = delivery.producer_signer_fact.as_ref() {
         let suite = delivery
             .invite_event
-            .realm_id
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
             .digest_suite_code()
             .digest_suite();
         fact.validate_commit_binding(
@@ -1038,7 +1043,7 @@ async fn verify_invite_commit(
     }
     match delivery.producer_signer_fact.as_ref() {
         Some(fact) => arkret_identity::account_device_signer_evidence::verify_historical_account_device_event_signature(
-            &delivery.invite_event,fact,state.projections().realm_digest_suite(delivery.invite_event.realm_id.as_str())
+            &delivery.invite_event,fact,state.projections().realm_digest_suite(delivery.invite_event.require_realm_id().map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?.as_str())
         ).map_err(|e| AppError::from_rejection(coland_http::error::ErrorCode::SignatureInvalid,e.to_string()))?,
         None if delivery.invite_event.account_device_producer().map_err(|e| AppError::param_invalid(e.to_string()))?.is_some() =>
             return Err(AppError::from_rejection(coland_http::error::ErrorCode::TemporarilyUnavailable,"original Invite Human source is unavailable")),
@@ -1051,7 +1056,10 @@ async fn verify_invite_commit(
         )
     };
     let nonce = invite_authority_nonce();
-    let realm_id = &delivery.invite_event.realm_id;
+    let realm_id = &delivery
+        .invite_event
+        .require_realm_id()
+        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?;
     let mut located = super::realm_join::resolve_verified_authority(
         state,
         realm_id,
@@ -1091,7 +1099,7 @@ async fn verify_invite_commit(
         | coland_services::committed_receipt::ReceivedProducer::HostedHumanDevice(_) => {
             let fact=delivery.producer_signer_fact.as_ref().ok_or_else(||unavailable("Invite original human source is missing".to_owned()))?;
             arkret_identity::account_device_signer_evidence::verify_historical_account_device_committed_event(
-                &arkret_wire::CommittedEventFullView{event:delivery.invite_event.clone(),commit:delivery.invite_commit.clone()},fact,&located.authority,&located.keys,delivery.invite_event.realm_id.digest_suite_code().digest_suite()
+                &arkret_wire::CommittedEventFullView{event:delivery.invite_event.clone(),commit:delivery.invite_commit.clone()},fact,&located.authority,&located.keys,delivery.invite_event.require_realm_id().map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?.digest_suite_code().digest_suite()
             ).map_err(|e|AppError::from_rejection(coland_http::error::ErrorCode::SignatureInvalid,e.to_string()))
         },
         coland_services::committed_receipt::ReceivedProducer::OtherSigner
@@ -1440,25 +1448,25 @@ mod invite_locator_security_tests {
         // These fixtures exercise the receive policy, quarantine and fanout
         // helpers directly; §7 step 4 has its own coverage and is not on their
         // path.
-        let invite_commit = arkret_wire::RealmCommit {
+        let invite_commit = arkret_wire::StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+            commit_id: arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
                 event.event_id.as_str().as_bytes(),
             )),
-            realm_id: event.realm_id.clone(),
-            stream_ref: arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+
+            stream_ref: arkret_wire::StreamRef::Realm {
+                realm_id: event.require_realm_id().expect("Realm fixture"),
             },
             stream_position: 1,
-            previous_commit_ref: Some(arkret_wire::RealmCommitId::from_digest([0x01; 32])),
+            previous_commit_ref: Some(arkret_wire::StreamCommitId::from_digest([0x01; 32])),
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
-                event.realm_id.event_id(),
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
+                event.require_realm_id().expect("Realm fixture").event_id(),
             ),
             committed_at: now(),
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: state.service_verification_method("notary-key").unwrap(),
                 signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
@@ -1586,7 +1594,7 @@ mod invite_locator_security_tests {
         arkret_signatures::detached_object::verify_detached_object_signature(
             &accepted.commit.signature,
             &arkret_canonical::canonical::unsigned_value(&accepted.commit, &["signature"]).unwrap(),
-            arkret_wire::DetachedSignatureContext::RealmCommit,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
             &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
                 bytes: ed25519_dalek::SigningKey::from_bytes(
                     &coland_test_support::device_authorization_history::STATION_AUTHORITY_SEED,

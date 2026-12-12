@@ -18,8 +18,8 @@ const TABLES: &[(&str, &str)] = &[
     ("canonical_realms", "t.wire_id=v.realm_id"),
     ("canonical_events", "t.realm_id=v.realm_id"),
     ("realm_authorities", "t.realm_id=v.realm_id"),
-    ("realm_commits", "t.realm_id=v.realm_id"),
-    ("realm_commit_event_kinds", "t.realm_id=v.realm_id"),
+    ("stream_commits", "t.realm_id=v.realm_id"),
+    ("stream_commit_event_kinds", "t.realm_id=v.realm_id"),
     ("realm_authority_handoffs", "t.realm_id=v.realm_id"),
     ("pcr_private_handoff_imports", "t.realm_id=v.realm_id"),
     ("realm_state_snapshots", "t.realm_id=v.realm_id"),
@@ -61,16 +61,16 @@ const TABLES: &[(&str, &str)] = &[
     ("actor_profile_current_states", "t.realm_id=v.realm_id"),
     (
         "actor_profile_result_versions",
-        "EXISTS(SELECT 1 FROM realm_commits c WHERE c.realm_id=v.realm_id AND c.commit_id=t.commit_id)",
+        "EXISTS(SELECT 1 FROM stream_commits c WHERE c.realm_id=v.realm_id AND c.commit_id=t.commit_id)",
     ),
     ("consent_current_states", "t.realm_id=v.realm_id"),
     (
         "consent_result_versions",
-        "EXISTS(SELECT 1 FROM realm_commits c WHERE c.realm_id=v.realm_id AND c.commit_id=t.commit_id)",
+        "EXISTS(SELECT 1 FROM stream_commits c WHERE c.realm_id=v.realm_id AND c.commit_id=t.commit_id)",
     ),
     (
         "agent_producer_signer_keys",
-        "EXISTS(SELECT 1 FROM realm_commits c WHERE c.realm_id=v.realm_id AND c.commit_id=t.commit_id)",
+        "EXISTS(SELECT 1 FROM stream_commits c WHERE c.realm_id=v.realm_id AND c.commit_id=t.commit_id)",
     ),
     (
         "account_datas",
@@ -350,7 +350,7 @@ impl PgAuthorityCommitStore {
             .into_iter()
             .find(|event| {
                 event.kind == arkret_wire::EventKind::RealmCreate
-                    && event.realm_id == manifest.realm_id
+                    && event.realm_id() == Some(manifest.realm_id.clone())
             })
             .ok_or_else(|| invalid("exact PCR inception missing"))?;
         if RealmId::from_event_id(&genesis.event_id) != manifest.realm_id {
@@ -436,7 +436,7 @@ async fn verify_frozen_organization_sources(
         #[diesel(sql_type=Jsonb)]
         commit_json: Value,
     }
-    let rows=sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.realm.governance_station.change' ORDER BY c.stream_position")
+    let rows=sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.realm.governance_station.change' ORDER BY c.stream_position")
         .bind::<Text,_>(realm.as_str()).load::<Original>(&mut *conn).await.map_err(crate::persistence_query_error)?;
     for row in rows {
         let event = serde_json::from_value(row.envelope).map_err(invalid)?;

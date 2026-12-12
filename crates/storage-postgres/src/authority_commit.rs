@@ -174,13 +174,13 @@ fn decode_mimi_room_binding_current(
         source_stream_ref: decode_json(
             row.source_stream_ref.ok_or_else(|| {
                 PersistenceError::SchemaViolation(
-                    "MIMI current binding has no exact covering RealmCommit".to_owned(),
+                    "MIMI current binding has no exact covering StreamCommit".to_owned(),
                 )
             })?,
             "MIMI current source stream",
         )?,
         revision: arkret_wire::CurrentRevision {
-            commit_id: decode_text(row.current_commit_id, "MIMI current RealmCommit id")?,
+            commit_id: decode_text(row.current_commit_id, "MIMI current StreamCommit id")?,
             stream_position: to_u64(row.current_stream_position, "MIMI current stream position")?,
         },
         value: decode_json(row.value, "MIMI current binding payload")?,
@@ -234,7 +234,7 @@ async fn verify_mimi_migration_in_connection(
         return Err(invalid_mimi_migration());
     }
     let migrating_row = sql_query(
-        "SELECT c.commit_json, e.envelope FROM realm_commits c \
+        "SELECT c.commit_json, e.envelope FROM stream_commits c \
          JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 FOR UPDATE",
     )
     .bind::<Text, _>(proof.migrating_commit_id.as_str())
@@ -243,16 +243,22 @@ async fn verify_mimi_migration_in_connection(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(invalid_mimi_migration)?;
-    let migrating_commit: arkret_wire::RealmCommit =
-        decode_json(migrating_row.commit_json, "MIMI migrating RealmCommit")?;
+    let migrating_commit: arkret_wire::StreamCommit =
+        decode_json(migrating_row.commit_json, "MIMI migrating StreamCommit")?;
     let migrating_event: arkret_wire::Event =
         decode_json(migrating_row.envelope, "MIMI migrating Event")?;
     if migrating_commit.commit_id != proof.migrating_commit_id
         || migrating_commit.event_ref != proof.migrating_event_id
         || migrating_event.event_id != proof.migrating_event_id
         || migrating_event.kind != arkret_wire::EventKind::MimiRoomBinding
-        || migrating_commit.realm_id != payload.binding_scope.realm_id
-        || migrating_event.realm_id != payload.binding_scope.realm_id
+        || *migrating_commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != payload.binding_scope.realm_id
+        || migrating_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != payload.binding_scope.realm_id
         || migrating_commit.stream_position
             != u64::try_from(previous.current_stream_position)
                 .map_err(|_| invalid_mimi_migration())?
@@ -267,7 +273,7 @@ async fn verify_mimi_migration_in_connection(
         return Err(invalid_mimi_migration());
     }
     let prior_row = sql_query(
-        "SELECT c.commit_json, e.envelope FROM realm_commits c \
+        "SELECT c.commit_json, e.envelope FROM stream_commits c \
          JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<$3 \
            AND e.envelope->>'kind'='ak.mimi.room_binding' \
@@ -285,16 +291,22 @@ async fn verify_mimi_migration_in_connection(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(invalid_mimi_migration)?;
-    let prior_commit: arkret_wire::RealmCommit =
-        decode_json(prior_row.commit_json, "MIMI previous accepted RealmCommit")?;
+    let prior_commit: arkret_wire::StreamCommit =
+        decode_json(prior_row.commit_json, "MIMI previous accepted StreamCommit")?;
     let prior_event: arkret_wire::Event =
         decode_json(prior_row.envelope, "MIMI previous accepted Event")?;
     if prior_commit.commit_id != proof.previous_accepted_commit_id
         || prior_commit.event_ref != proof.previous_accepted_event_id
         || prior_event.event_id != proof.previous_accepted_event_id
         || prior_event.kind != arkret_wire::EventKind::MimiRoomBinding
-        || prior_commit.realm_id != payload.binding_scope.realm_id
-        || prior_event.realm_id != payload.binding_scope.realm_id
+        || *prior_commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != payload.binding_scope.realm_id
+        || prior_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != payload.binding_scope.realm_id
         || prior_commit.stream_ref != migrating_commit.stream_ref
     {
         return Err(invalid_mimi_migration());
@@ -356,9 +368,12 @@ async fn verify_mimi_migration_in_connection(
 pub(crate) async fn commit_mimi_room_binding_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::MimiRoomBinding {
         return Ok(());
     }
@@ -370,7 +385,7 @@ pub(crate) async fn commit_mimi_room_binding_current_state_in_connection(
     let payload: arkret_models_collaboration::events_payloads::mimi::MimiRoomBindingPayload =
         decode_json(value.clone(), "MIMI room binding Event payload")?;
     payload.validate_shape().map_err(invalid)?;
-    if payload.binding_scope.realm_id != event.realm_id {
+    if payload.binding_scope.realm_id != event_realm_id {
         return Err(PersistenceError::SchemaViolation(
             "MIMI room binding Realm does not match its Event".to_owned(),
         ));
@@ -378,7 +393,7 @@ pub(crate) async fn commit_mimi_room_binding_current_state_in_connection(
     let room_uri = payload.mimi_room_uri.as_str();
     let previous = sql_query(
         "SELECT b.mimi_room_uri,b.realm_id,b.current_commit_id,b.current_stream_position,b.current_event_id,b.value,c.stream_ref AS source_stream_ref \
-         FROM mimi_room_binding_current_states b LEFT JOIN realm_commits c \
+         FROM mimi_room_binding_current_states b LEFT JOIN stream_commits c \
          ON c.commit_id=b.current_commit_id AND c.realm_id=b.realm_id \
          AND c.stream_position=b.current_stream_position AND c.commit_json->>'event_ref'=b.current_event_id \
          WHERE b.mimi_room_uri=$1 FOR UPDATE OF b",
@@ -430,7 +445,7 @@ pub(crate) async fn commit_mimi_room_binding_current_state_in_connection(
            current_event_id=EXCLUDED.current_event_id,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
     )
     .bind::<Text, _>(room_uri)
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(stream_position)
     .bind::<Text, _>(event.event_id.as_str())
@@ -443,23 +458,23 @@ pub(crate) async fn commit_mimi_room_binding_current_state_in_connection(
 }
 
 /// The head of every commit stream of one Realm, as a loose index scan.
-/// Bytewise stream ordering matches `realm_commits_realm_stream_head_idx`.
+/// Bytewise stream ordering matches `stream_commits_realm_stream_head_idx`.
 /// It cannot be supplied by the global stream-position index with a Realm
 /// filter, which can walk unrelated history before finding a stream.
 pub(crate) const REALM_STREAM_HEADS_SQL: &str = "\
     WITH RECURSIVE stream_keys AS ( \
-    (SELECT stream_key COLLATE \"C\" AS stream_key FROM realm_commits \
+    (SELECT stream_key COLLATE \"C\" AS stream_key FROM stream_commits \
     WHERE realm_id=$1 AND stream_key COLLATE \"C\" >= '' COLLATE \"C\" \
     ORDER BY stream_key COLLATE \"C\" LIMIT 1) \
     UNION ALL \
-    SELECT (SELECT next_row.stream_key COLLATE \"C\" FROM realm_commits next_row \
+    SELECT (SELECT next_row.stream_key COLLATE \"C\" FROM stream_commits next_row \
     WHERE next_row.realm_id=$1 AND next_row.stream_key COLLATE \"C\" > stream_keys.stream_key \
     ORDER BY next_row.stream_key COLLATE \"C\" LIMIT 1) \
     FROM stream_keys WHERE stream_keys.stream_key IS NOT NULL \
     ) \
     SELECT head.stream_ref,head.stream_position,head.commit_id \
     FROM stream_keys CROSS JOIN LATERAL ( \
-    SELECT stream_ref,stream_position,commit_id FROM realm_commits \
+    SELECT stream_ref,stream_position,commit_id FROM stream_commits \
     WHERE realm_id=$1 AND stream_key COLLATE \"C\"=stream_keys.stream_key \
     ORDER BY stream_position DESC LIMIT 1 \
     ) head WHERE stream_keys.stream_key IS NOT NULL";
@@ -532,7 +547,7 @@ fn require_exact_commit_replay(
         return Ok(());
     }
     Err(PersistenceError::Conflict(
-        "duplicate_conflict: Event already has a different RealmCommit".into(),
+        "duplicate_conflict: Event already has a different StreamCommit".into(),
     ))
 }
 
@@ -542,7 +557,7 @@ fn require_exact_commit_replay(
 pub(crate) async fn is_exact_accepted_event_replay(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<bool> {
     #[derive(QueryableByName)]
     struct AcceptedReplay {
@@ -555,7 +570,7 @@ pub(crate) async fn is_exact_accepted_event_replay(
     }
     let existing = sql_query(
         "SELECT e.canonical_bytes,e.envelope,c.commit_json FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk \
+         JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.state='committed'",
     )
     .bind::<Binary, _>(event.event_id.token_bytes().to_vec())
@@ -599,7 +614,7 @@ fn to_u64(value: i64, what: &str) -> PersistenceResult<u64> {
         .map_err(|_| PersistenceError::Internal(format!("stored {what} is negative")))
 }
 
-pub(crate) fn stream_key(stream_ref: &arkret_wire::CommitStreamRef) -> PersistenceResult<String> {
+pub(crate) fn stream_key(stream_ref: &arkret_wire::StreamRef) -> PersistenceResult<String> {
     String::from_utf8(
         arkret_canonical::canonical_json_bytes(stream_ref).map_err(PersistenceError::database)?,
     )
@@ -607,22 +622,22 @@ pub(crate) fn stream_key(stream_ref: &arkret_wire::CommitStreamRef) -> Persisten
 }
 
 /// The oldest retained Commit of one stream.
-pub(crate) const STREAM_FLOOR_SQL: &str = "SELECT commit_json FROM realm_commits \
+pub(crate) const STREAM_FLOOR_SQL: &str = "SELECT commit_json FROM stream_commits \
      WHERE stream_key = $1 ORDER BY stream_position ASC LIMIT 1";
 /// One keyset page toward newer Commits. A member Station's chain node has
 /// no Event and is read as its Commit alone.
 pub(crate) const STREAM_PAGE_AFTER_SQL: &str = "SELECT c.commit_json, e.envelope \
-     FROM realm_commits c LEFT JOIN canonical_events e ON e.pk = c.event_pk \
+     FROM stream_commits c LEFT JOIN canonical_events e ON e.pk = c.event_pk \
      WHERE c.stream_key = $1 AND c.stream_position > $2 \
      ORDER BY c.stream_position ASC LIMIT $3";
 /// One keyset page toward older Commits.
 pub(crate) const STREAM_PAGE_BEFORE_SQL: &str = "SELECT c.commit_json, e.envelope \
-     FROM realm_commits c LEFT JOIN canonical_events e ON e.pk = c.event_pk \
+     FROM stream_commits c LEFT JOIN canonical_events e ON e.pk = c.event_pk \
      WHERE c.stream_key = $1 AND c.stream_position < $2 \
      ORDER BY c.stream_position DESC LIMIT $3";
 /// The newest page of one stream.
 pub(crate) const STREAM_PAGE_NEWEST_SQL: &str = "SELECT c.commit_json, e.envelope \
-     FROM realm_commits c LEFT JOIN canonical_events e ON e.pk = c.event_pk \
+     FROM stream_commits c LEFT JOIN canonical_events e ON e.pk = c.event_pk \
      WHERE c.stream_key = $1 ORDER BY c.stream_position DESC LIMIT $2";
 
 /// One physical keyset page of a single commit stream on the caller's
@@ -642,10 +657,10 @@ pub(crate) async fn stream_page_in_connection(
         .map_err(PersistenceError::database)?;
     let readable_floor = floor
         .map(|row| {
-            let commit: arkret_wire::RealmCommit =
-                decode_json(row.commit_json, "first RealmCommit")?;
+            let commit: arkret_wire::StreamCommit =
+                decode_json(row.commit_json, "first StreamCommit")?;
             if commit.stream_position != 0 {
-                return Err(invalid("stored stream has no genesis RealmCommit"));
+                return Err(invalid("stored stream has no genesis StreamCommit"));
             }
             Ok(arkret_wire::ReadableFloor {
                 oldest_position: 0,
@@ -710,7 +725,7 @@ pub(crate) async fn stream_page_above_floor_in_connection(
     let committed_events = rows
         .into_iter()
         .map(|row| {
-            let commit = decode_json(row.commit_json, "RealmCommit")?;
+            let commit = decode_json(row.commit_json, "StreamCommit")?;
             Ok(match row.envelope {
                 Some(envelope) => {
                     arkret_wire::CommittedEventView::Full(arkret_wire::CommittedEventFullView {
@@ -831,24 +846,10 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
                 current_commit_id, current_stream_position, value \
            FROM member_identity_updates_current_states WHERE realm_id = $1 \
          UNION ALL \
-         SELECT 'sidecar'::text AS selector_kind, to_jsonb(sidecar_id) AS selector_subject, \
-                current_commit_id,current_stream_position,value \
-           FROM sidecar_current_states WHERE realm_id=$1 \
-         UNION ALL \
          SELECT 'policy_action'::text AS selector_kind, \
                 CASE subject_kind WHEN 'realm_action' THEN jsonb_build_object('kind','policy_action','branch','realm_action','action_id',subject_id) \
                   ELSE jsonb_build_object('kind','policy_action','branch','policy_ref','policy_id',subject_id,'action',action_key) END AS selector_subject, \
                 current_commit_id,current_stream_position,value FROM policy_action_current_states WHERE realm_id=$1 \
-         UNION ALL \
-         SELECT 'sidecar_context'::text AS selector_kind, \
-                jsonb_build_object('kind','sidecar_context','sidecar_id',sidecar_id,'source_context_ref',context_ref) AS selector_subject, \
-                current_commit_id,current_stream_position,value \
-           FROM sidecar_context_current_states WHERE realm_id=$1 \
-         UNION ALL \
-         SELECT 'agent_sidecar_exchange_controls'::text AS selector_kind, \
-                jsonb_build_object('kind','agent_sidecar_exchange_controls','sidecar_id',sidecar_id,'source_context_ref',context_ref) AS selector_subject, \
-                current_commit_id,current_stream_position,value \
-           FROM sidecar_exchange_controls_current_states WHERE realm_id=$1 \
          UNION ALL \
          SELECT 'call_state'::text AS selector_kind, to_jsonb(call_id) AS selector_subject, \
                 current_commit_id, current_stream_position, value \
@@ -962,17 +963,17 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
                 current_commit_id, current_stream_position, value \
            FROM agent_key_current_states WHERE realm_id = $1 \
          ) result LEFT JOIN LATERAL ( \
-           SELECT stream_ref FROM realm_commits \
+           SELECT stream_ref FROM stream_commits \
            WHERE commit_id=result.current_commit_id \
              AND stream_position=result.current_stream_position \
              AND realm_id=$1 \
              AND (result.selector_kind <> 'mimi_room_binding' OR EXISTS( \
                SELECT 1 FROM canonical_events source_event \
-               WHERE source_event.pk=realm_commits.event_pk AND source_event.state='committed' \
+               WHERE source_event.pk=stream_commits.event_pk AND source_event.state='committed' \
                  AND source_event.realm_id=$1 AND source_event.kind='ak.mimi.room_binding' \
                  AND source_event.envelope->'payload'=result.value \
                  AND source_event.envelope->'payload'->'mimi_room_uri'=result.selector_subject \
-                 AND source_event.envelope->>'event_id'=realm_commits.commit_json->>'event_ref')) \
+                 AND source_event.envelope->>'event_id'=stream_commits.commit_json->>'event_ref')) \
              LIMIT 1) covering ON TRUE";
 
 pub(crate) async fn realm_state_snapshot_material_in_connection(
@@ -1005,7 +1006,7 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
             Ok(arkret_wire::CommitStreamHead {
                 stream_ref: decode_json(row.stream_ref, "commit stream ref")?,
                 stream_position: to_u64(row.stream_position, "stream position")?,
-                commit_id: decode_text(row.commit_id, "RealmCommit id")?,
+                commit_id: decode_text(row.commit_id, "StreamCommit id")?,
             })
         })
         .collect::<PersistenceResult<Vec<_>>>()?;
@@ -1051,7 +1052,7 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
                     sidecar_id: serde_json::from_value(sidecar_id).map_err(PersistenceError::database)?,
                 },
                 ("policy_action", Some(subject)) => serde_json::from_value(subject).map_err(PersistenceError::database)?,
-                ("sidecar_context" | "agent_sidecar_exchange_controls", Some(selector)) => serde_json::from_value(selector).map_err(PersistenceError::database)?,
+                ("sidecar_context" | "sidecar_exchange_controls", Some(selector)) => serde_json::from_value(selector).map_err(PersistenceError::database)?,
                 ("realm_join_rule", None) => arkret_wire::CurrentSelector::RealmJoinRule,
                 ("realm_history_access", None) => arkret_wire::CurrentSelector::RealmHistoryAccess,
                 ("scope_read_receipt_policy", None) => arkret_wire::CurrentSelector::ScopeReadReceiptPolicy,
@@ -1263,7 +1264,7 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
                 }
             };
             let revision = arkret_wire::CurrentRevision {
-                    commit_id: decode_text(row.current_commit_id, "current RealmCommit id")?,
+                    commit_id: decode_text(row.current_commit_id, "current StreamCommit id")?,
                     stream_position: to_u64(
                         row.current_stream_position,
                         "current stream position",
@@ -1420,7 +1421,7 @@ pub(crate) async fn require_planned_handoff_write_in_connection(
     current: &CurrentRealmAuthority,
 ) -> PersistenceResult<()> {
     let pending = sql_query(
-        "SELECT EXISTS(SELECT 1 FROM realm_commits c \
+        "SELECT EXISTS(SELECT 1 FROM stream_commits c \
          JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE c.realm_id=$1 AND c.governance_generation=$2 \
            AND e.kind='ak.realm.governance_station.change') AS present",
@@ -1445,11 +1446,11 @@ pub(crate) async fn require_planned_handoff_write_in_connection(
         )
         .map_err(invalid)?;
     let head = sql_query(
-        "SELECT commit_json FROM realm_commits WHERE realm_id=$1 AND stream_key=$2 \
+        "SELECT commit_json FROM stream_commits WHERE realm_id=$1 AND stream_key=$2 \
          ORDER BY stream_position DESC LIMIT 1",
     )
     .bind::<Text, _>(current.realm_id.as_str())
-    .bind::<Text, _>(stream_key(&arkret_wire::CommitStreamRef::Realm {
+    .bind::<Text, _>(stream_key(&arkret_wire::StreamRef::Realm {
         realm_id: current.realm_id.clone(),
     })?)
     .get_result::<CommitRow>(&mut *conn)
@@ -1457,7 +1458,7 @@ pub(crate) async fn require_planned_handoff_write_in_connection(
     .optional()
     .map_err(PersistenceError::database)?;
     let head = head
-        .map(|row| decode_json::<arkret_wire::RealmCommit>(row.commit_json, "Realm stream head"))
+        .map(|row| decode_json::<arkret_wire::StreamCommit>(row.commit_json, "Realm stream head"))
         .transpose()?;
     if payload.expected_governance_generation != current.generation
         || head.as_ref().map(|head| &head.commit_id)
@@ -1490,7 +1491,7 @@ async fn handoff_originals_in_connection(
     realm_id: &arkret_wire::RealmId,
 ) -> PersistenceResult<Vec<arkret_wire::CommittedEventFullView>> {
     let rows = sql_query(
-        "SELECT c.commit_json,e.envelope FROM realm_commits c \
+        "SELECT c.commit_json,e.envelope FROM stream_commits c \
          LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
          WHERE c.realm_id=$1 ORDER BY c.stream_key,c.stream_position",
     )
@@ -1499,7 +1500,7 @@ async fn handoff_originals_in_connection(
     .await
     .map_err(PersistenceError::database)?;
     let mut fulls = Vec::with_capacity(rows.len());
-    let mut previous: Option<arkret_wire::RealmCommit> = None;
+    let mut previous: Option<arkret_wire::StreamCommit> = None;
     for row in rows {
         let full = arkret_wire::CommittedEventFullView {
             event: decode_json(
@@ -1619,12 +1620,13 @@ async fn lock_forward_private_projection(
 ///
 /// A Station that admits and commits in a single transaction calls this
 /// immediately before [`commit_transaction_in_connection`], so the queued row
-/// and its `RealmCommit` become visible together or not at all.
+/// and its `StreamCommit` become visible together or not at all.
 pub(crate) async fn queue_event_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     queued_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), PgTransactionError> {
+    let event_realm_id = event.realm_id();
     event.validate_for_submit_structural().map_err(invalid)?;
     let canonical_bytes =
         arkret_canonical::canonical_json_bytes(&event.digest_payload().map_err(invalid)?)
@@ -1632,7 +1634,10 @@ pub(crate) async fn queue_event_in_connection(
     let envelope = serde_json::to_value(event).map_err(PersistenceError::database)?;
     let token = ids::parse_event_id(event.event_id.as_str())
         .ok_or_else(|| invalid("Event id is not a canonical Event token"))?;
-    let realm_pk = crate::realm_identity::ensure_realm_pk(conn, event.realm_id.as_str()).await?;
+    let realm_pk = match event_realm_id.as_ref() {
+        Some(realm) => Some(crate::realm_identity::ensure_realm_pk(conn, realm.as_str()).await?),
+        None => None,
+    };
     let digest_suite = i16::from(token[0] & 0x0f);
     let existing = sql_query(
         "SELECT pk AS event_pk, state, canonical_bytes, envelope \
@@ -1657,8 +1662,8 @@ pub(crate) async fn queue_event_in_connection(
     .bind::<SmallInt, _>(digest_suite)
     .bind::<Binary, _>(token[1..].to_vec())
     .bind::<Text, _>(event.actor_id.to_string())
-    .bind::<Text, _>(event.realm_id.as_str())
-    .bind::<BigInt, _>(realm_pk)
+    .bind::<Nullable<Text>, _>(event_realm_id.as_ref().map(|id| id.as_str()))
+    .bind::<Nullable<BigInt>, _>(realm_pk)
     .bind::<Jsonb, _>(serde_json::to_value(&event.scope_ref).map_err(PersistenceError::database)?)
     .bind::<Text, _>(event.kind.as_str())
     .bind::<Binary, _>(canonical_bytes)
@@ -1671,7 +1676,7 @@ pub(crate) async fn queue_event_in_connection(
 
 /// Installs one authority decision on an existing database transaction.
 ///
-/// Product projections, delivery intents, and the accepted `RealmCommit` must
+/// Product projections, delivery intents, and the accepted `StreamCommit` must
 /// share this connection so a caller can expose either the complete accepted
 /// operation or none of it.
 pub(crate) async fn commit_transaction_in_connection(
@@ -2054,12 +2059,25 @@ async fn commit_transaction_with_device_guard_inner(
         && (transaction.event.kind != arkret_wire::EventKind::KeyBackupActiveSeries
             || transaction.event.scope_ref
                 != (arkret_wire::ScopeRef::RealmControl {
-                    realm_id: transaction.event.realm_id.clone(),
+                    realm_id: transaction
+                        .event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
                 })
-            || transaction.commit.realm_id != transaction.event.realm_id
+            || *transaction
+                .commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != transaction
+                    .event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
             || transaction.commit.stream_ref
-                != (arkret_wire::CommitStreamRef::RealmControl {
-                    realm_id: transaction.event.realm_id.clone(),
+                != (arkret_wire::StreamRef::RealmControl {
+                    realm_id: transaction
+                        .event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
                 }))
     {
         return Err(PersistenceError::Conflict(
@@ -2260,8 +2278,14 @@ async fn commit_transaction_with_device_guard_inner(
         let sidecar_handshake = matches!(
             transaction.event.kind,
             arkret_wire::EventKind::MlsGenesis | arkret_wire::EventKind::MlsCommit
-        ) && matches!(stream, arkret_wire::CommitStreamRef::Sidecar { .. })
-            && stream.realm_id() == &transaction.event.realm_id
+        ) && matches!(stream, arkret_wire::StreamRef::Sidecar { .. })
+            && stream
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                == &transaction
+                    .event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
             && stream.scope_ref() == transaction.event.scope_ref;
         let forbidden_pcr = sql_query(
             "SELECT EXISTS(SELECT 1 FROM realm_bootstrap_current_states
@@ -2269,7 +2293,13 @@ async fn commit_transaction_with_device_guard_inner(
              AND (value->>'purpose' IN ('agent_control','organization_control')
                OR (value->>'purpose'='principal_control' AND NOT $2))) AS present",
         )
-        .bind::<Text, _>(transaction.event.realm_id.as_str())
+        .bind::<Text, _>(
+            transaction
+                .event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .bind::<Bool, _>(sidecar_handshake)
         .get_result::<PresentRow>(&mut *conn)
         .await
@@ -2285,7 +2315,7 @@ async fn commit_transaction_with_device_guard_inner(
         != transaction.expected_authority.service_id
     {
         return Err(invalid(
-            "RealmCommit signature method does not belong to the expected authority",
+            "StreamCommit signature method does not belong to the expected authority",
         )
         .into());
     }
@@ -2312,11 +2342,24 @@ async fn commit_transaction_with_device_guard_inner(
     }
 
     if transaction.event.kind == arkret_wire::EventKind::RealmGovernanceStationChange {
-        crate::pcr_private_authority::require_transferable(conn, &transaction.event.realm_id)
-            .await?;
+        crate::pcr_private_authority::require_transferable(
+            conn,
+            &transaction
+                .event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+        .await?;
     }
     if transaction.event.kind == arkret_wire::EventKind::RealmGovernanceStationChange
-        && crate::pcr_private_authority::native_inception(conn, &transaction.event.realm_id).await?
+        && crate::pcr_private_authority::native_inception(
+            conn,
+            &transaction
+                .event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+        .await?
         && verified_unit != VerifiedPcrUnit::PcrGovernanceChange
     {
         return Err(invalid("PCR governance change requires its verified native unit").into());
@@ -2338,7 +2381,7 @@ async fn commit_transaction_with_device_guard_inner(
         return Err(PersistenceError::Conflict("event_hash_collision".into()).into());
     }
 
-    let existing = sql_query("SELECT commit_json FROM realm_commits WHERE event_pk = $1")
+    let existing = sql_query("SELECT commit_json FROM stream_commits WHERE event_pk = $1")
         .bind::<BigInt, _>(event_row.event_pk)
         .get_result::<CommitRow>(&mut *conn)
         .await
@@ -2378,7 +2421,7 @@ async fn commit_transaction_with_device_guard_inner(
     require_planned_handoff_write_in_connection(conn, &transaction.event, &current).await?;
 
     let previous = sql_query(
-        "SELECT commit_json FROM realm_commits \
+        "SELECT commit_json FROM stream_commits \
          WHERE stream_key = $1 ORDER BY stream_position DESC LIMIT 1 FOR UPDATE",
     )
     .bind::<Text, _>(&stream_key)
@@ -2387,8 +2430,8 @@ async fn commit_transaction_with_device_guard_inner(
     .optional()?;
     match previous {
         Some(previous) => {
-            let previous_commit: arkret_wire::RealmCommit =
-                decode_json(previous.commit_json, "previous RealmCommit")?;
+            let previous_commit: arkret_wire::StreamCommit =
+                decode_json(previous.commit_json, "previous StreamCommit")?;
             // The Station assigns the order (authority-commit-log.md §2/§4):
             // another Commit won this stream after the candidate was built on
             // an older head. Nothing is committed and the exact Event may be
@@ -2397,7 +2440,7 @@ async fn commit_transaction_with_device_guard_inner(
                 && previous_commit.stream_position >= transaction.commit.stream_position
             {
                 return Err(PersistenceError::Conflict(format!(
-                    "{}: stream head advanced to position {} before this RealmCommit",
+                    "{}: stream head advanced to position {} before this StreamCommit",
                     coland_storage::ConflictCode::TemporarilyUnavailable.as_str(),
                     previous_commit.stream_position
                 ))
@@ -2412,7 +2455,7 @@ async fn commit_transaction_with_device_guard_inner(
             && transaction.commit.previous_commit_ref.is_none() => {}
         None => {
             return Err(PersistenceError::Conflict(
-                "non-genesis RealmCommit has no stream predecessor".into(),
+                "non-genesis StreamCommit has no stream predecessor".into(),
             )
             .into());
         }
@@ -2427,12 +2470,12 @@ async fn commit_transaction_with_device_guard_inner(
         .await?;
     }
     sql_query(
-        "INSERT INTO realm_commits \
+        "INSERT INTO stream_commits \
          (commit_id, realm_id, stream_key, stream_ref, stream_position, previous_commit_ref, event_pk, governance_generation, commit_json, committed_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind::<Text, _>(transaction.commit.commit_id.as_str())
-    .bind::<Text, _>(transaction.commit.realm_id.as_str())
+    .bind::<Nullable<Text>, _>(transaction.commit.realm_id().map(|id| id.as_str()))
     .bind::<Text, _>(&stream_key)
     .bind::<Jsonb, _>(serde_json::to_value(&transaction.commit.stream_ref).map_err(PersistenceError::database)?)
     .bind::<BigInt, _>(stream_position)
@@ -2567,7 +2610,11 @@ pub(crate) async fn check_self_producer_guard_in_connection(
                 "Call deadline requires a direct native Service producer",
             ));
         }
-        let suite = event.realm_id.digest_suite_code().digest_suite();
+        let suite = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .digest_suite_code()
+            .digest_suite();
         event
             .verify_event_id_matches_content_with_digest_suite(suite)
             .map_err(invalid)?;
@@ -2687,14 +2734,19 @@ pub(crate) async fn check_agent_endpoint_current_in_connection(
     committed_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     let method = verification_method;
-    if authorization_ref.stream_ref.realm_id() != pcr_realm_id {
+    if authorization_ref
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != pcr_realm_id
+    {
         return Err(PersistenceError::Conflict(
             "Agent guard authorization is outside its PCR Realm".to_owned(),
         ));
     }
     let authorization = sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk \
+         JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.state='committed'",
     )
     .bind::<Binary, _>(
@@ -2711,11 +2763,14 @@ pub(crate) async fn check_agent_endpoint_current_in_connection(
     })?;
     let source_event: arkret_wire::Event =
         decode_json(authorization.envelope, "Agent authorization Event")?;
-    let source_commit: arkret_wire::RealmCommit =
+    let source_commit: arkret_wire::StreamCommit =
         decode_json(authorization.commit_json, "Agent authorization Commit")?;
     if source_event.kind != arkret_wire::EventKind::AgentKeyAuthorize
         || source_event.event_id != authorization_ref.event_id
-        || source_event.realm_id != *pcr_realm_id
+        || source_event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *pcr_realm_id
         || source_commit.event_ref != authorization_ref.event_id
         || source_commit.commit_id != authorization_ref.commit_id
         || source_commit.stream_ref != authorization_ref.stream_ref
@@ -2832,7 +2887,7 @@ impl PgAuthorityCommitStore {
         if authority.generation != 0
             || authority.last_handoff_ref.is_some()
             || authority.authority_ref
-                != arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                != arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     first.event.event_id.clone(),
                 )
         {
@@ -2877,7 +2932,7 @@ impl PgAuthorityCommitStore {
                 {
                     return Err(PersistenceError::Conflict("duplicate_conflict".to_owned()).into());
                 }
-                let stored = decode_json::<Vec<arkret_wire::RealmCommit>>(
+                let stored = decode_json::<Vec<arkret_wire::StreamCommit>>(
                     existing.commits_json,
                     "ordinary Realm bootstrap committed unit",
                 )?;
@@ -3015,8 +3070,8 @@ pub(crate) async fn accepted_current_member_joined_in_connection(
         // name Commits below the replica's floor (decision 0116).
         "SELECT EXISTS (\
             SELECT 1 FROM member_state_current_states m \
-            WHERE m.realm_id = $1 AND m.member_id = $2 AND m.membership = 'join' \
-              AND (EXISTS (SELECT 1 FROM realm_commits c \
+            WHERE m.realm_id = $1 AND m.member_id = $2 AND m.membership = 'join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id) \
+              AND (EXISTS (SELECT 1 FROM stream_commits c \
                            WHERE c.commit_id = m.current_commit_id \
                              AND c.realm_id = m.realm_id \
                              AND c.stream_position = m.current_stream_position \
@@ -3030,7 +3085,7 @@ pub(crate) async fn accepted_current_member_joined_in_connection(
     )
     .bind::<Text, _>(realm_id.as_str())
     .bind::<Text, _>(member.to_string())
-    .bind::<Text, _>(stream_key(&arkret_wire::CommitStreamRef::Realm {
+    .bind::<Text, _>(stream_key(&arkret_wire::StreamRef::Realm {
         realm_id: realm_id.clone(),
     })?)
     .get_result::<PresenceRow>(&mut *conn)
@@ -3114,7 +3169,7 @@ pub(crate) async fn accepted_realm_roster_in_connection(
         // The same backing rule as `accepted_current_member_joined_in_connection`.
         "SELECT m.member_id FROM member_state_current_states m \
           WHERE m.realm_id = $1 AND m.membership = 'join' \
-            AND (EXISTS (SELECT 1 FROM realm_commits c \
+            AND (EXISTS (SELECT 1 FROM stream_commits c \
                          WHERE c.commit_id = m.current_commit_id \
                            AND c.realm_id = m.realm_id \
                            AND c.stream_position = m.current_stream_position \
@@ -3127,7 +3182,7 @@ pub(crate) async fn accepted_realm_roster_in_connection(
           ORDER BY m.member_id",
     )
     .bind::<Text, _>(realm_id.as_str())
-    .bind::<Text, _>(stream_key(&arkret_wire::CommitStreamRef::Realm {
+    .bind::<Text, _>(stream_key(&arkret_wire::StreamRef::Realm {
         realm_id: realm_id.clone(),
     })?)
     .load::<RosterMemberRow>(&mut *conn)
@@ -3192,9 +3247,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             // current permissions and exact accepted Call.
             if let arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(intent)=&request.join_context {
                 if intent.expires_at<=chrono::Utc::now() {return Ok(false)};
-                let consumed=sql_query("INSERT INTO call_voluntary_join_nonces(subject_actor_id,subject_device_id,nonce,expires_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+                let consumed=sql_query("INSERT INTO call_voluntary_join_nonces(subject_actor_id,subject_endpoint,nonce,expires_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
                     .bind::<Jsonb,_>(serde_json::to_value(&request.actor_id).map_err(PersistenceError::database)?)
-                    .bind::<Text,_>(request.device_id.as_str()).bind::<Text,_>(&intent.nonce)
+                    .bind::<Jsonb,_>(serde_json::to_value(&request.endpoint).map_err(PersistenceError::database)?).bind::<Text,_>(&intent.nonce)
                     .bind::<Timestamptz,_>(intent.expires_at).execute(&mut *conn).await?;
                 if consumed!=1 {return Ok(false)};
             }
@@ -3295,7 +3350,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         submission: &arkret_models_collaboration::authority_commit::OrdinaryRealmBootstrapUnitSubmission,
         exact_request_body: &[u8],
-    ) -> PersistenceResult<Option<Vec<arkret_wire::RealmCommit>>> {
+    ) -> PersistenceResult<Option<Vec<arkret_wire::StreamCommit>>> {
         submission.validate().map_err(invalid)?;
         match serde_json::from_slice::<arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody>(exact_request_body) {
             Ok(arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(parsed)) if parsed == *submission => {},
@@ -3303,7 +3358,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         }
         let mut conn = crate::pg_db(&self.pool);
         let existing = sql_query("SELECT idempotency_key,exact_request_body,commits_json FROM ordinary_realm_bootstrap_units WHERE realm_id=$1 OR idempotency_key=$2")
-            .bind::<Text,_>(submission.events[0].event.realm_id.as_str())
+            .bind::<Text,_>(submission.events[0].event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
             .bind::<Text,_>(submission.idempotency_key.as_uuid().to_string())
             .load::<OrdinaryBootstrapUnitRow>(&mut conn).await.map_err(PersistenceError::database)?;
         if existing.is_empty() {
@@ -3315,7 +3370,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         {
             return Err(PersistenceError::Conflict("duplicate_conflict".to_owned()));
         }
-        let commits: Vec<arkret_wire::RealmCommit> = decode_json(
+        let commits: Vec<arkret_wire::StreamCommit> = decode_json(
             existing[0].commits_json.clone(),
             "ordinary bootstrap exact replay",
         )?;
@@ -3325,7 +3380,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 .zip(&submission.events)
                 .any(|(commit, item)| {
                     commit.event_ref != item.event.event_id
-                        || commit.realm_id != item.event.realm_id
+                        || commit.realm_id().cloned() != item.event.realm_id()
                 })
         {
             return Err(PersistenceError::Internal(
@@ -3462,7 +3517,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn account_device_signer_fact(
         &self,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
     > {
@@ -3476,7 +3531,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn producer_signer_fact(
         &self,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
     > {
@@ -3491,14 +3546,17 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         event: &arkret_wire::Event,
         carrier: &coland_storage::AppletControlCarrier,
         request_digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         event.validate_for_submit_structural().map_err(invalid)?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             if event.actor_id != carrier.actor_id
                 || event.scope_ref
                     != (arkret_wire::ScopeRef::RealmControl {
-                        realm_id: event.realm_id.clone(),
+                        realm_id: event_realm_id.clone(),
                     })
             {
                 return Err(invalid("control replay subject differs").into());
@@ -3672,9 +3730,12 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     ) -> PersistenceResult<
         arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
     > {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id)
+            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id)
                 .await?;
             crate::realm_actor_control_source::signer_fact(conn, event, at)
                 .await
@@ -3845,7 +3906,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         event: &arkret_wire::Event,
         digest: &arkret_wire::Hash,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             crate::realm_actor_creation::replay(conn, event, digest, governor).await
@@ -3874,7 +3935,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         event: &arkret_wire::Event,
         digest: &arkret_wire::Hash,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             crate::realm_actor_recovery::replay(conn, event, digest, governor).await
@@ -4333,6 +4394,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         event: &arkret_wire::Event,
     ) -> PersistenceResult<coland_storage::DirectConversationAdmissionCut> {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         let mut conn = pg_conn(&self.pool).await?;
         // One snapshot, not read-only: the table share-locks the rows it
         // reads, exactly as inside the accepting transaction.
@@ -4345,7 +4409,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             }
             if crate::direct_conversation_admission::direct_conversation_realm_in_connection(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
             )
             .await?
             .is_none()
@@ -4435,7 +4499,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             || authority.last_handoff_ref.is_some()
             || !matches!(
                 authority.authority_ref,
-                arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(_)
+                arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(_)
             )
         {
             return Err(invalid(
@@ -4538,7 +4602,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn queue_replicated_welcomes(
         &self,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         genesis_event_ref: Option<&arkret_wire::EventId>,
         welcomes: &[coland_storage::VerifiedMlsWelcome],
         at: chrono::DateTime<chrono::Utc>,
@@ -4583,7 +4647,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn replica_anchor_for_stream(
         &self,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
     ) -> PersistenceResult<Option<coland_storage::ReplicaStreamAnchor>> {
         let mut conn = pg_conn(&self.pool).await?;
         replica::replica_anchor_for_stream_in_connection(&mut conn, stream)
@@ -4593,7 +4657,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn can_confirm_own_membership_submission(
         &self,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         actor: &arkret_wire::ActorId,
         is_leave: bool,
     ) -> PersistenceResult<bool> {
@@ -4607,7 +4671,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         let mut conn = pg_conn(&self.pool).await?;
         let row = sql_query(
             "WITH held AS (
-                SELECT stream_position, commit_id, previous_commit_ref FROM realm_commits
+                SELECT stream_position, commit_id, previous_commit_ref FROM stream_commits
                 WHERE stream_key=$1 AND stream_position BETWEEN $2-1 AND LEAST($2::numeric+1,9223372036854775807)::bigint
                 UNION ALL
                 SELECT stream_position,commit_id,commit_json->>'previous_commit_ref'
@@ -4627,7 +4691,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 LEFT JOIN LATERAL (
                     SELECT CASE WHEN e.kind='ak.member.state' THEN e.envelope->'payload'->>'membership'
                                 ELSE 'join' END AS membership
-                    FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
+                    FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
                     WHERE c.stream_key=a.stream_key AND c.stream_position<$2 AND e.state='committed'
                       AND ((e.kind='ak.member.state' AND e.envelope->'payload'->'member_id'=$7)
                         OR (e.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND e.envelope->'actor_id'=$7))
@@ -4637,7 +4701,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                     (a.anchor_commit_id IS NOT NULL AND (
                        (m.member_id IS NULL AND a.member_account_id=$6) OR
                        (m.membership='join' AND m.current_stream_position<$2) OR
-                       ((m.current_commit_id=$3 OR EXISTS (SELECT 1 FROM realm_commits c WHERE c.commit_id=$3))
+                       ((m.current_commit_id=$3 OR EXISTS (SELECT 1 FROM stream_commits c WHERE c.commit_id=$3))
                            AND prior.membership IS DISTINCT FROM 'knock'))))) AS requires_replica")
             .bind::<Text,_>(stream_key(&commit.stream_ref)?)
             .bind::<BigInt,_>(to_i64(commit.stream_position, "membership result position")?)
@@ -4646,7 +4710,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             .bind::<Text,_>(actor.to_string())
             .bind::<Jsonb,_>(serde_json::to_value(actor.as_account_id()).map_err(PersistenceError::database)?)
             .bind::<Jsonb,_>(serde_json::to_value(actor).map_err(PersistenceError::database)?)
-            .bind::<Text,_>(commit.realm_id.as_str())
+            .bind::<Text,_>(commit.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
             .get_result::<ResultCut>(&mut conn).await.map_err(PersistenceError::database)?;
         if row.conflict {
             return Err(PersistenceError::Conflict(
@@ -4659,10 +4723,13 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn accepted_own_leave_bound_result(
         &self,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         account: &arkret_wire::AccountId,
         local_service: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<bool> {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         use arkret_models_collaboration::authority_commit::{
             AccountDeviceHistoricalSignerFact, SelfAuthoritySubmitRequestBody,
         };
@@ -4672,9 +4739,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         let actor = arkret_wire::ActorId::account(account.clone());
         let stream = match (&event.kind, &event.scope_ref) {
             (arkret_wire::EventKind::MemberState, arkret_wire::ScopeRef::Realm { realm_id })
-                if realm_id == &event.realm_id =>
+                if realm_id == &event_realm_id =>
             {
-                arkret_wire::CommitStreamRef::Realm {
+                arkret_wire::StreamRef::Realm {
                     realm_id: realm_id.clone(),
                 }
             }
@@ -4684,7 +4751,10 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             || event.executed_by.is_some()
             || account.station_id != *local_service
             || commit.stream_ref != stream
-            || commit.realm_id != event.realm_id
+            || *commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != event_realm_id
             || commit.event_ref != event.event_id
             || event.account_device_producer().map_err(invalid)?.is_none()
         {
@@ -4699,7 +4769,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             || payload
                 .realm_id
                 .as_ref()
-                .is_some_and(|realm| realm != &event.realm_id)
+                .is_some_and(|realm| realm != &event_realm_id)
         {
             return Ok(false);
         }
@@ -4739,16 +4809,16 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 "SELECT e.envelope,c.commit_json,f.original_submission_json AS submission_json, \
                  f.terminal_outcome_json->'commit' AS accepted_json,k.producer_source_fact AS fact_json, \
                  m.value AS member_value,j.envelope AS join_envelope,jc.commit_json AS join_commit_json \
-                 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+                 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
                  JOIN authority_forward_attempts f ON f.event_pk=e.pk \
                  JOIN (SELECT realm_id,member_id,membership,current_commit_id,current_stream_position,value, \
                        jsonb_build_object('kind','realm','realm_id',realm_id) AS source_stream_ref \
                        FROM member_state_current_states) m \
                    ON m.realm_id=c.realm_id AND m.member_id=$2 AND m.source_stream_ref=c.stream_ref \
                  JOIN replica_stream_anchors a ON a.realm_id=c.realm_id AND a.stream_key=c.stream_key \
-                 JOIN realm_commits opening ON opening.commit_id=a.join_commit_id \
+                 JOIN stream_commits opening ON opening.commit_id=a.join_commit_id \
                  JOIN canonical_events oe ON oe.pk=opening.event_pk AND oe.state='committed' \
-                 JOIN LATERAL (SELECT prior.* FROM realm_commits prior \
+                 JOIN LATERAL (SELECT prior.* FROM stream_commits prior \
                    JOIN canonical_events pe ON pe.pk=prior.event_pk AND pe.state='committed' \
                    WHERE prior.realm_id=c.realm_id AND prior.stream_key=c.stream_key AND prior.stream_ref=c.stream_ref \
                      AND prior.stream_position<c.stream_position \
@@ -4776,34 +4846,34 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                    AND k.producer_source_fact IS NOT NULL"
             ).bind::<Binary,_>(event.event_id.token_bytes().to_vec())
              .bind::<Text,_>(actor.to_string()).bind::<Text,_>(commit.commit_id.as_str())
-             .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&stream).map_err(PersistenceError::database)?)
+             .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&stream).map_err(PersistenceError::database)?)
              .bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(PersistenceError::database)?)
              .bind::<Jsonb,_>(serde_json::to_value(account).map_err(PersistenceError::database)?)
              .bind::<Jsonb,_>(serde_json::to_value(&actor).map_err(PersistenceError::database)?)
              .get_result::<BoundLeaveRow>(&mut *conn).await.optional()?;
             let Some(row) = row else { return Ok(false); };
             let held_event: arkret_wire::Event = decode_json(row.envelope, "bound leave Event")?;
-            let held_commit: arkret_wire::RealmCommit = decode_json(row.commit_json, "bound leave Commit")?;
-            let accepted: arkret_wire::RealmCommit = decode_json(row.accepted_json, "bound leave accepted witness")?;
+            let held_commit: arkret_wire::StreamCommit = decode_json(row.commit_json, "bound leave Commit")?;
+            let accepted: arkret_wire::StreamCommit = decode_json(row.accepted_json, "bound leave accepted witness")?;
             let submission: SelfAuthoritySubmitRequestBody = decode_json(row.submission_json, "bound leave original intent")?;
             let fact: AccountDeviceHistoricalSignerFact = decode_json(row.fact_json, "bound leave original fact")?;
             let join_event: arkret_wire::Event = decode_json(row.join_envelope, "bound leave opening Event")?;
-            let join_commit: arkret_wire::RealmCommit = decode_json(row.join_commit_json, "bound leave opening Commit")?;
+            let join_commit: arkret_wire::StreamCommit = decode_json(row.join_commit_json, "bound leave opening Commit")?;
             let SelfAuthoritySubmitRequestBody::Event(submitted) = submission else { return Ok(false); };
             if held_event != *event || held_commit != *commit || accepted != *commit || submitted.event != *event
-                || join_event.realm_id != event.realm_id
+                || join_event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)? != event_realm_id
                 || join_event.scope_ref != event.scope_ref || join_commit.event_ref != join_event.event_id
                 || join_commit.stream_ref != stream
             { return Ok(false); }
             let member: arkret_wire::MemberStateValue = decode_json(row.member_value, "bound leave effective membership")?;
-            if member != (arkret_wire::MemberStateValue { membership: arkret_wire::MembershipState::Leave, joined_at: None }) { return Ok(false); }
+            if member != (arkret_wire::MemberStateValue { membership: arkret_wire::MembershipState::Leave }) { return Ok(false); }
             let own_join = match join_event.kind {
                 arkret_wire::EventKind::InviteAccept | arkret_wire::EventKind::RealmInviteLinkAccept => join_event.actor_id == actor,
                 arkret_wire::EventKind::MemberState => {
                     let value: MembershipPayload = serde_json::from_value(serde_json::to_value(&join_event.payload)
                         .map_err(PersistenceError::database)?).map_err(invalid)?;
                     value.membership == MembershipPayloadState::Join && value.member_id == actor
-                        && value.realm_id.as_ref().is_none_or(|realm| realm == &event.realm_id)
+                        && value.realm_id.as_ref().is_none_or(|realm| realm == &event_realm_id)
                 }
                 _ => false,
             };
@@ -4819,7 +4889,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn replica_authorization_head(
         &self,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
     ) -> PersistenceResult<Option<arkret_wire::CommitStreamHead>> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -4837,25 +4907,23 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn replica_bootstrap_readers(
         &self,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
         local_service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<(arkret_wire::AccountId, arkret_wire::RealmCommit)>> {
+    ) -> PersistenceResult<Vec<(arkret_wire::AccountId, arkret_wire::StreamCommit)>> {
         let mut conn = pg_conn(&self.pool).await?;
         replica::bootstrap_readers_in_connection(&mut conn, stream, local_service, false)
             .await
             .map_err(PgTransactionError::into_persistence)
     }
 
-    async fn pending_replica_streams(
-        &self,
-    ) -> PersistenceResult<Vec<arkret_wire::CommitStreamRef>> {
+    async fn pending_replica_streams(&self) -> PersistenceResult<Vec<arkret_wire::StreamRef>> {
         #[derive(QueryableByName)]
         struct StreamRow {
             #[diesel(sql_type=Jsonb)]
             stream_ref: serde_json::Value,
         }
         let mut conn = pg_conn(&self.pool).await?;
-        sql_query("SELECT c.stream_ref FROM replica_stream_anchors a JOIN realm_commits c ON c.commit_id=a.join_commit_id WHERE a.anchor_commit_id IS NULL OR a.pin_refresh_pending OR NOT EXISTS(SELECT 1 FROM replica_authorization_cuts cut WHERE cut.realm_id=a.realm_id AND cut.source_stream_ref=jsonb_build_object('kind','realm','realm_id',a.realm_id)) ORDER BY a.stream_key")
+        sql_query("SELECT c.stream_ref FROM replica_stream_anchors a JOIN stream_commits c ON c.commit_id=a.join_commit_id WHERE a.anchor_commit_id IS NULL OR a.pin_refresh_pending OR NOT EXISTS(SELECT 1 FROM replica_authorization_cuts cut WHERE cut.realm_id=a.realm_id AND cut.source_stream_ref=jsonb_build_object('kind','realm','realm_id',a.realm_id)) ORDER BY a.stream_key")
             .load::<StreamRow>(&mut conn).await.map_err(PersistenceError::database)?.into_iter().map(|row| decode_json(row.stream_ref, "pending replica stream")).collect()
     }
 
@@ -4916,12 +4984,12 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn held_stream_head_commit(
         &self,
-        stream_ref: &arkret_wire::CommitStreamRef,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+        stream_ref: &arkret_wire::StreamRef,
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
         let key = stream_key(stream_ref)?;
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
-            "SELECT commit_json FROM realm_commits \
+            "SELECT commit_json FROM stream_commits \
              WHERE stream_key = $1 ORDER BY stream_position DESC LIMIT 1",
         )
         .bind::<Text, _>(key)
@@ -4965,7 +5033,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             "SELECT EXISTS (\
                 SELECT 1 FROM realm_authorities a \
                 JOIN member_state_current_states m ON m.realm_id = a.realm_id \
-                JOIN realm_commits c ON c.commit_id = m.current_commit_id \
+                JOIN stream_commits c ON c.commit_id = m.current_commit_id \
                 WHERE a.realm_id = $1 AND a.service_id = $2 \
                   AND m.member_id = $3 AND m.membership = 'join' \
                   AND c.realm_id = m.realm_id \
@@ -4994,7 +5062,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn replica_stream_has_hosted_member(
         &self,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
         local_service_id: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<Option<bool>> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -5020,13 +5088,16 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         event: &arkret_wire::Event,
     ) -> PersistenceResult<()> {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 .execute(conn)
                 .await?;
-            let parent = arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            let parent = arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             };
             if replica::replica_anchor_for_stream_in_connection(conn, &parent)
                 .await?
@@ -5089,7 +5160,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         let row = sql_query(
             "SELECT EXISTS (\
                SELECT 1 FROM member_state_current_states agent_member \
-               JOIN realm_commits agent_commit \
+               JOIN stream_commits agent_commit \
                  ON agent_commit.commit_id=agent_member.current_commit_id \
                 AND agent_commit.realm_id=agent_member.realm_id \
                 AND agent_commit.stream_position=agent_member.current_stream_position \
@@ -5097,7 +5168,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                JOIN canonical_events agent_event ON agent_event.pk=agent_commit.event_pk \
                JOIN member_state_current_states controller_member \
                  ON controller_member.realm_id=agent_member.realm_id \
-               JOIN realm_commits controller_commit \
+               JOIN stream_commits controller_commit \
                  ON controller_commit.commit_id=controller_member.current_commit_id \
                 AND controller_commit.realm_id=controller_member.realm_id \
                 AND controller_commit.stream_position=controller_member.current_stream_position \
@@ -5155,7 +5226,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         sql_query(
             "SELECT b.value FROM realm_bootstrap_current_states b \
              WHERE b.realm_id = $1 AND b.state_family = 'realm_plaintext_visible_services' \
-               AND (EXISTS (SELECT 1 FROM realm_commits c \
+               AND (EXISTS (SELECT 1 FROM stream_commits c \
                             WHERE c.commit_id = b.current_commit_id \
                               AND c.realm_id = b.realm_id \
                               AND c.stream_position = b.current_stream_position \
@@ -5166,7 +5237,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                                  AND a.anchor_stream_position >= b.current_stream_position))",
         )
         .bind::<Text, _>(realm_id.as_str())
-        .bind::<Text, _>(stream_key(&arkret_wire::CommitStreamRef::Realm {
+        .bind::<Text, _>(stream_key(&arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         })?)
         .get_result::<ValueRow>(&mut conn)
@@ -5373,13 +5444,13 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         if let AuthoritySubmitResponseBody::Accepted { commit, .. } = outcome {
             commit.verify_commit_id_matches_content().map_err(invalid)?;
             if commit.event_ref != event.event_id
-                || commit.realm_id != event.realm_id
-                || commit.stream_ref
-                    != arkret_wire::CommitStreamRef::from_scope(
-                        &event.scope_ref,
-                        Some(event.realm_id.clone()),
-                    )
-                    .map_err(invalid)?
+                || *commit
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    != event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
+                || commit.stream_ref != event.stream_ref().map_err(invalid)?
             {
                 return Err(invalid(
                     "forward outcome does not bind its exact Event and stream",
@@ -5528,7 +5599,10 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         native: Option<coland_storage::ManagedMlsRefusalSource<'_>>,
         retry_record: Option<&coland_storage::IdempotencyRecord>,
     ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody> {
-        if event.kind != arkret_wire::EventKind::MlsCommit || event.realm_id != authority.realm_id {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
+        if event.kind != arkret_wire::EventKind::MlsCommit || event_realm_id != authority.realm_id {
             return Err(invalid(
                 "only an exact ordinary MLS Commit can receive this refusal fence",
             ));
@@ -5549,14 +5623,14 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 coland_storage::ManagedMlsRefusalSource::Local(guard) => SelfProducerCommitGuard::AppletManagedDevice(Box::new(guard.clone())),
             });
             crate::agent_management_review::lock_candidate_current_realms_in_connection(conn, event, None, producer.as_ref(), &[]).await?;
-            let current = locked_authority(conn, &event.realm_id).await?
+            let current = locked_authority(conn, &event_realm_id).await?
                 .ok_or_else(|| invalid("MLS refusal has no governance authority"))?;
             queue_event_in_connection(conn, event, chrono::Utc::now()).await?;
             let token = ids::parse_event_id(event.event_id.as_str()).ok_or_else(|| invalid("invalid MLS Event ID"))?;
-            let existing = sql_query("SELECT c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.id=$1")
+            let existing = sql_query("SELECT c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.id=$1")
                 .bind::<Binary,_>(token.to_vec()).get_result::<CommitRow>(&mut *conn).await.optional()?;
             if let Some(existing) = existing {
-                let original: arkret_wire::RealmCommit = decode_json(existing.commit_json, "original MLS Commit")?;
+                let original: arkret_wire::StreamCommit = decode_json(existing.commit_json, "original MLS Commit")?;
                 if let Some(expected) = retry_record {
                     let stored = crate::idempotency::require_mls_idempotency_in_connection(conn, expected, event).await?;
                     let stored: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody =
@@ -5642,7 +5716,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                     f.status AS forward_status, f.reason_code AS forward_reason_code, \
                     f.attempted_at AS forward_attempted_at, \
                     f.original_submission_json AS forward_original_submission, f.peer_request_json AS forward_peer_request, f.terminal_outcome_json AS forward_terminal_outcome \
-             FROM canonical_events e LEFT JOIN realm_commits c ON c.event_pk = e.pk \
+             FROM canonical_events e LEFT JOIN stream_commits c ON c.event_pk = e.pk \
              LEFT JOIN authority_forward_attempts f ON f.event_pk=e.pk \
              WHERE e.id = $1",
         )
@@ -5668,7 +5742,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 queued_at: row.received_at,
                 committed: row
                     .commit_json
-                    .map(|value| decode_json(value, "RealmCommit"))
+                    .map(|value| decode_json(value, "StreamCommit"))
                     .transpose()?,
                 rejection_reason: row.rejection_reason,
                 forward_attempt: match (row.forward_status, row.forward_attempted_at) {
@@ -5767,7 +5841,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             .await?;
             crate::realm_authorization_cut::lock_realm_authorization_cut(
                 conn,
-                &transaction.event.realm_id,
+                &transaction.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?,
             )
             .await?;
             if is_exact_accepted_event_replay(conn, &transaction.event, &transaction.commit).await?
@@ -5869,12 +5943,12 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn stream_head(
         &self,
-        stream_ref: &arkret_wire::CommitStreamRef,
+        stream_ref: &arkret_wire::StreamRef,
     ) -> PersistenceResult<Option<arkret_wire::CommitStreamHead>> {
         let key = stream_key(stream_ref)?;
         let mut conn = crate::pg_db(&self.pool);
         let row = sql_query(
-            "SELECT stream_ref, stream_position, commit_id FROM realm_commits \
+            "SELECT stream_ref, stream_position, commit_id FROM stream_commits \
              WHERE stream_key = $1 ORDER BY stream_position DESC LIMIT 1",
         )
         .bind::<Text, _>(key)
@@ -5886,7 +5960,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             Ok(arkret_wire::CommitStreamHead {
                 stream_ref: decode_json(row.stream_ref, "commit stream ref")?,
                 stream_position: to_u64(row.stream_position, "stream position")?,
-                commit_id: decode_text(row.commit_id, "RealmCommit id")?,
+                commit_id: decode_text(row.commit_id, "StreamCommit id")?,
             })
         })
         .transpose()
@@ -5900,7 +5974,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             .ok_or_else(|| invalid("committed Event lookup has malformed Event id"))?;
         let mut conn = crate::pg_db(&self.pool);
         let row = sql_query(
-            "SELECT c.commit_json, e.envelope FROM realm_commits c \
+            "SELECT c.commit_json, e.envelope FROM stream_commits c \
              JOIN canonical_events e ON e.pk = c.event_pk \
              WHERE e.id = $1",
         )
@@ -5910,7 +5984,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .optional()
         .map_err(PersistenceError::database)?;
         row.map(|row| {
-            let commit: arkret_wire::RealmCommit = decode_json(row.commit_json, "RealmCommit")?;
+            let commit: arkret_wire::StreamCommit = decode_json(row.commit_json, "StreamCommit")?;
             let event: arkret_wire::Event = decode_json(row.envelope, "committed Event")?;
             if commit.event_ref != *event_id || event.event_id != *event_id {
                 return Err(PersistenceError::Internal(
@@ -5925,7 +5999,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn compensation_activation(
         &self,
         realm: &arkret_wire::RealmId,
-        join: &arkret_wire::RealmCommitId,
+        join: &arkret_wire::StreamCommitId,
     ) -> PersistenceResult<Option<coland_storage::MembershipCompensationActivation>> {
         let mut conn = pg_conn(&self.pool).await?;
         membership_compensation::activation(&mut conn, realm, join).await
@@ -5934,7 +6008,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn accepted_compensation(
         &self,
         unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
         let mut conn = pg_conn(&self.pool).await?;
         membership_compensation::accepted(&mut conn, unit).await
     }
@@ -5962,11 +6036,11 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn committed_event_by_commit_id(
         &self,
-        commit_id: &arkret_wire::RealmCommitId,
+        commit_id: &arkret_wire::StreamCommitId,
     ) -> PersistenceResult<Option<coland_storage::CommittedEventRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         let row = sql_query(
-            "SELECT c.commit_json, e.envelope FROM realm_commits c \
+            "SELECT c.commit_json, e.envelope FROM stream_commits c \
              JOIN canonical_events e ON e.pk = c.event_pk \
              WHERE c.commit_id = $1",
         )
@@ -5976,7 +6050,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .optional()
         .map_err(PersistenceError::database)?;
         row.map(|row| {
-            let commit: arkret_wire::RealmCommit = decode_json(row.commit_json, "RealmCommit")?;
+            let commit: arkret_wire::StreamCommit = decode_json(row.commit_json, "StreamCommit")?;
             let event: arkret_wire::Event = decode_json(row.envelope, "committed Event")?;
             if commit.commit_id != *commit_id || commit.event_ref != event.event_id {
                 return Err(PersistenceError::Internal(
@@ -6111,7 +6185,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                     Ok(arkret_wire::CommitStreamHead {
                         stream_ref: decode_json(row.stream_ref, "commit stream ref")?,
                         stream_position: to_u64(row.stream_position, "stream position")?,
-                        commit_id: decode_text(row.commit_id, "RealmCommit id")?,
+                        commit_id: decode_text(row.commit_id, "StreamCommit id")?,
                     })
                 })
                 .collect::<PersistenceResult<Vec<_>>>()?;
@@ -6195,7 +6269,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         sidecar_id: &arkret_wire::SidecarId,
         controller: &arkret_wire::AccountId,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::agent_sidecar::SidecarParticipantAuthorityCut>,
+        Option<arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut>,
     > {
         crate::sidecar_authority_cut::read(&self.pool, realm_id, sidecar_id, controller).await
     }
@@ -6206,7 +6280,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         actors: &std::collections::BTreeSet<arkret_wire::ActorId>,
         endpoints: &[(
             arkret_wire::AccountId,
-            arkret_wire::MlsWelcomeRecipientEndpoint,
+            arkret_wire::EndpointId,
             arkret_wire::EventId,
         )],
     ) -> PersistenceResult<bool> {
@@ -6294,21 +6368,32 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
-    async fn sidecar_context_prepare_current(
+    async fn commit_sidecar_control(
         &self,
-        realm: &arkret_wire::RealmId,
-        controller: &arkret_wire::AccountId,
-        context: &arkret_models_collaboration::sidecar_operations::SidecarContextRef,
-    ) -> PersistenceResult<
-        Option<(
-            arkret_wire::EventId,
-            Option<coland_storage::AgentSidecarContextRecord>,
-        )>,
-    > {
-        crate::sidecar_current_states::prepare_context_current(
-            &self.pool, realm, controller, context,
-        )
+        event: &arkret_wire::Event,
+        position: &coland_storage::PrivatePosition,
+    ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            crate::sidecar_current_states::control(conn, event, position).await
+        })
         .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn commit_sidecar_ensure(
+        &self,
+        request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureRequestBody,
+        positions: &[coland_storage::PrivatePosition; 2],
+    ) -> PersistenceResult<
+        Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
+    > {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            crate::sidecar_current_states::ensure(conn, request, positions).await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
     }
 
     async fn sidecar_views_for_controller(
@@ -6316,8 +6401,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         controller: &arkret_wire::AccountId,
         realm: Option<&arkret_wire::RealmId>,
         device: &arkret_wire::DeviceId,
-    ) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::AgentSidecarView>>
-    {
+    ) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>> {
         crate::sidecar_authority_cut::list_views(&self.pool, controller, realm, device).await
     }
 
@@ -6329,7 +6413,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         device: &arkret_wire::DeviceId,
     ) -> PersistenceResult<
         Option<(
-            arkret_models_collaboration::agent_sidecar::SidecarParticipantAuthorityCut,
+            arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
             Vec<arkret_wire::DidCoreId>,
             Option<arkret_wire::MlsGroupValue>,
             bool,
@@ -6396,7 +6480,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
-        membership_commit_id: &arkret_wire::RealmCommitId,
+        membership_commit_id: &arkret_wire::StreamCommitId,
     ) -> PersistenceResult<Option<coland_storage::RealmStateSnapshotMaterial>> {
         crate::snapshot_disclosure_gate::member_station_bootstrap_material(
             &self.pool,
@@ -6411,7 +6495,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
-        membership_commit_id: &arkret_wire::RealmCommitId,
+        membership_commit_id: &arkret_wire::StreamCommitId,
     ) -> PersistenceResult<Option<u64>> {
         crate::snapshot_disclosure_gate::member_station_bootstrap_floor(
             &self.pool,
@@ -6440,8 +6524,8 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
         issuer: &arkret_wire::DidCoreId,
-        stream: &arkret_wire::CommitStreamRef,
-        expected_membership: Option<&arkret_wire::RealmCommitId>,
+        stream: &arkret_wire::StreamRef,
+        expected_membership: Option<&arkret_wire::StreamCommitId>,
         sign: coland_storage::RealmStateSnapshotSigner<'_>,
     ) -> PersistenceResult<Option<arkret_wire::RealmStateSnapshot>> {
         crate::issued_realm_snapshots::issue_stream_history_snapshot(
@@ -6581,7 +6665,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn owner_sidecar_history_material(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,
-        stream: &arkret_wire::CommitStreamRef,
+        stream: &arkret_wire::StreamRef,
         issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<coland_storage::RealmStateSnapshotMaterial> {
         crate::issued_realm_snapshots::owner::current(&self.pool, reader, stream, issuer).await
@@ -6639,7 +6723,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         realm_id: &arkret_wire::RealmId,
         account: &arkret_wire::AccountId,
         window_cursor: &str,
-        stream_ref: &arkret_wire::CommitStreamRef,
+        stream_ref: &arkret_wire::StreamRef,
         issuer: &arkret_wire::DidCoreId,
         now_ms: i64,
     ) -> PersistenceResult<
@@ -6759,6 +6843,38 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             &self.pool, account, station, scan, session, input,
         )
         .await
+    }
+
+    async fn project_head_destination(
+        &self,
+        realm: &arkret_wire::RealmId,
+        actor: &arkret_wire::ActorId,
+    ) -> PersistenceResult<Option<arkret_wire::DidCoreId>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        crate::project_head::destination(&mut conn, realm, actor).await
+    }
+
+    async fn observe_project_heads(
+        &self,
+        governor: &arkret_wire::DidCoreId,
+        response: &arkret_models_collaboration::authority_commit::ProjectHeadFreshness,
+        deadline: std::time::Instant,
+    ) -> PersistenceResult<()> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            Ok(crate::project_head::observe(conn, governor, response, deadline).await?)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn project_heads(
+        &self,
+        realms: &[arkret_wire::RealmId],
+        peer: &arkret_wire::DidCoreId,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<Vec<Option<(u64, arkret_wire::CommitStreamHead)>>> {
+        crate::account_stream_scan::project_heads(&self.pool, realms, peer, issuer).await
     }
 
     async fn scan_for_remote_owned_agent(
@@ -6997,7 +7113,7 @@ mod tests {
         let event =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x71; 32]);
         let realm = arkret_wire::RealmId::from_event_id(&event);
-        let commit = arkret_wire::RealmCommitId::from_digest([0x72; 32]);
+        let commit = arkret_wire::StreamCommitId::from_digest([0x72; 32]);
         let actor = arkret_wire::ActorId::service(
             arkret_wire::DidCoreId::new("ak:did_core:web:controller.example").unwrap(),
         );
@@ -7065,7 +7181,7 @@ mod tests {
             generation: 2,
             service_id: arkret_wire::DidCoreId::new("ak:did_core:web:station.example".to_owned())
                 .unwrap(),
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 arkret_wire::EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
                     [0x62; 32],
@@ -7091,16 +7207,16 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_event_accepts_only_the_exact_realm_commit() {
+    fn duplicate_event_accepts_only_the_exact_stream_commit() {
         let existing = serde_json::json!({
-            "commit_id":"ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+            "commit_id":"ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
             "stream_position":7,
             "committed_at":"2026-09-21T00:00:00Z"
         });
         assert!(require_exact_commit_replay(&existing, &existing).is_ok());
 
         let divergent = serde_json::json!({
-            "commit_id":"ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+            "commit_id":"ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
             "stream_position":7,
             "committed_at":"2026-09-21T00:00:01Z"
         });
@@ -7174,7 +7290,7 @@ impl PgAuthorityCommitStore {
                 .all(|pair| pair[0].stream_ref < pair[1].stream_ref)
             || final_stream_heads
                 .iter()
-                .any(|head| head.stream_ref.realm_id() != &handoff.realm_id)
+                .any(|head| head.stream_ref.realm_id() != Some(&handoff.realm_id))
         {
             return Err(invalid(
                 "handoff stream heads must be non-empty, sorted, unique, and same-Realm",
@@ -7187,7 +7303,7 @@ impl PgAuthorityCommitStore {
         .map_err(invalid)?;
         if heads_digest != handoff.final_stream_heads_digest
             || snapshot.snapshot_id != handoff.snapshot_ref
-            || snapshot.realm_id != handoff.realm_id
+            || snapshot.realm_id != Some(handoff.realm_id.clone())
             || snapshot.governance_generation != handoff.from_generation
             || snapshot.visible_stream_heads != final_stream_heads
             || snapshot.signature.context != arkret_wire::DetachedSignatureContext::RealmSnapshot
@@ -7258,7 +7374,7 @@ impl PgAuthorityCommitStore {
                     Ok(arkret_wire::CommitStreamHead {
                         stream_ref: decode_json(row.stream_ref, "commit stream ref")?,
                         stream_position: to_u64(row.stream_position, "stream position")?,
-                        commit_id: decode_text(row.commit_id, "RealmCommit id")?,
+                        commit_id: decode_text(row.commit_id, "StreamCommit id")?,
                     })
                 })
                 .collect::<PersistenceResult<Vec<_>>>()?;
@@ -7271,7 +7387,7 @@ impl PgAuthorityCommitStore {
             }
             let realm_head = final_stream_heads.iter().find(|head| {
                 head.stream_ref
-                    == arkret_wire::CommitStreamRef::Realm {
+                    == arkret_wire::StreamRef::Realm {
                         realm_id: handoff.realm_id.clone(),
                     }
             });
@@ -7336,7 +7452,7 @@ impl PgAuthorityCommitStore {
                  VALUES ($1, $2, $3, $4, $5) ON CONFLICT (snapshot_id) DO NOTHING",
             )
             .bind::<Text, _>(snapshot.snapshot_id.as_str())
-            .bind::<Text, _>(snapshot.realm_id.as_str())
+            .bind::<Text, _>(snapshot.realm_id.as_ref().ok_or_else(|| coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into()))?.as_str())
             .bind::<BigInt, _>(to_i64(snapshot.governance_generation, "snapshot governance generation")?)
             .bind::<Jsonb, _>(&snapshot_json)
             .bind::<Timestamptz, _>(snapshot.created_at)
@@ -7375,7 +7491,7 @@ impl PgAuthorityCommitStore {
             .bind::<Text, _>(handoff.realm_id.as_str())
             .bind::<BigInt, _>(to_i64(handoff.to_generation, "handoff to_generation")?)
             .bind::<Text, _>(handoff.to_service_id.as_str())
-            .bind::<Jsonb, _>(serde_json::to_value(arkret_wire::RealmCommitAuthorityRef::Handoff(handoff.handoff_id.clone())).map_err(PersistenceError::database)?)
+            .bind::<Jsonb, _>(serde_json::to_value(arkret_wire::StreamCommitAuthorityRef::Handoff(handoff.handoff_id.clone())).map_err(PersistenceError::database)?)
             .bind::<Text, _>(handoff.handoff_id.as_str())
             .execute(&mut *conn)
             .await?;
@@ -7545,7 +7661,7 @@ pub(crate) async fn commit_realm_actor_governance_in_connection(
 mod native_series_unit_tests;
 
 const MIMI_BINDING_CURRENT_SQL: &str = "SELECT b.mimi_room_uri,b.realm_id,b.current_commit_id,b.current_stream_position,b.current_event_id,b.value,c.stream_ref AS source_stream_ref \
-             FROM mimi_room_binding_current_states b LEFT JOIN realm_commits c \
+             FROM mimi_room_binding_current_states b LEFT JOIN stream_commits c \
              ON c.commit_id=b.current_commit_id AND c.realm_id=b.realm_id \
              AND c.stream_position=b.current_stream_position AND c.commit_json->>'event_ref'=b.current_event_id \
              WHERE b.mimi_room_uri=$1";
@@ -7559,7 +7675,7 @@ pub(crate) async fn accepted_ordinary_realm_purpose_in_connection(
     let row = sql_query(
         "SELECT g.value FROM realm_bootstrap_current_states g \
              WHERE g.realm_id=$1 AND g.state_family='realm_genesis' \
-               AND (EXISTS(SELECT 1 FROM realm_commits c \
+               AND (EXISTS(SELECT 1 FROM stream_commits c \
                     WHERE c.commit_id=g.current_commit_id AND c.realm_id=g.realm_id \
                       AND c.stream_position=g.current_stream_position \
                       AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',g.realm_id)) \
@@ -7568,7 +7684,7 @@ pub(crate) async fn accepted_ordinary_realm_purpose_in_connection(
                       AND a.anchor_stream_position>=g.current_stream_position))",
     )
     .bind::<Text, _>(realm_id.as_str())
-    .bind::<Text, _>(stream_key(&arkret_wire::CommitStreamRef::Realm {
+    .bind::<Text, _>(stream_key(&arkret_wire::StreamRef::Realm {
         realm_id: realm_id.clone(),
     })?)
     .get_result::<ProducerCurrentValueRow>(conn)

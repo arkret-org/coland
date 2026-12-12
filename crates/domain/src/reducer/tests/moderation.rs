@@ -71,7 +71,7 @@ fn lift_operation(decision_id: &str, expected_commit_id: Value) -> Operation {
 
 /// The one exact source Commit identity a lift names.
 fn accepted_commit_id() -> Value {
-    serde_json::json!("ak:realm_commit:AaE8e4n3nA8AyIlk8Sh9_DhbS-5fInpC8DrDoA81pxI-")
+    serde_json::json!("ak:stream_commit:AaE8e4n3nA8AyIlk8Sh9_DhbS-5fInpC8DrDoA81pxI-")
 }
 
 #[test]

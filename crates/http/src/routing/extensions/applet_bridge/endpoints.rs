@@ -1151,7 +1151,7 @@ fn active_applet_grant_revisions(
     applet_service_id: &arkret_wire::DidCoreId,
     target_station_id: &arkret_wire::DidCoreId,
     installed_grant_refs: &[arkret_wire::GrantId],
-) -> Result<std::collections::BTreeMap<arkret_wire::GrantId, arkret_wire::RealmCommitId>, AppError>
+) -> Result<std::collections::BTreeMap<arkret_wire::GrantId, arkret_wire::StreamCommitId>, AppError>
 {
     let installed = installed_grant_refs
         .iter()
@@ -1207,7 +1207,10 @@ async fn exact_managed_membership_removals(
     let current_members = state
         .authority_commits()
         .applet_managed_membership_events(
-            record.effective_scope.realm_id(),
+            record
+                .effective_scope
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
             &record.applet_id,
             &record.package.service_id,
         )
@@ -1298,7 +1301,12 @@ fn classify_current_managed_membership(
     };
     let current_generation_matches = event.event_id.as_str() == membership_event_ref
         && joins
-        && event.realm_id == *effective_scope.realm_id()
+        && event
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            == *effective_scope
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
         && member_id.to_string() == projected_member;
     if !current_generation_matches {
         return Err(incomplete_managed_membership_projection(format!(
@@ -1346,7 +1354,12 @@ fn validate_revoke_submissions(
         if event.kind != EventKind::CapabilityRevoke
             || &event.actor_id != admin_actor
             || event.scope_ref
-                != arkret_wire::ScopeRef::realm(plan.effective_scope.realm_id().clone())
+                != arkret_wire::ScopeRef::realm(
+                    plan.effective_scope
+                        .require_realm_id()
+                        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                        .clone(),
+                )
         {
             return Err(AppError::param_invalid(
                 "capability revoke Event kind, actor, or scope does not match the plan",
@@ -1365,7 +1378,7 @@ fn validate_revoke_submissions(
         let submitted_revision = payload
             .get("expected_commit_id")
             .cloned()
-            .and_then(|value| serde_json::from_value::<arkret_wire::RealmCommitId>(value).ok())
+            .and_then(|value| serde_json::from_value::<arkret_wire::StreamCommitId>(value).ok())
             .ok_or_else(|| {
                 AppError::param_invalid("capability revoke payload lacks expected_commit_id")
             })?;
@@ -1891,7 +1904,7 @@ mod revoke_saga_tests {
         let actor = admin_actor("ak:did_core:web:service-a.example");
         let scope = realm_scope();
         let expected_commit_id =
-            json!("ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4");
+            json!("ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4");
         let plan: AppletRevokePlan = serde_json::from_value(json!({
             "applet_id": APPLET_ID,
             "service_id": "ak:did_core:web:applet.example",
@@ -1936,7 +1949,7 @@ mod revoke_saga_tests {
 
         request.capability_revoke_events[0].event.payload.insert(
             "expected_commit_id".to_owned(),
-            json!(arkret_wire::RealmCommitId::from_digest([40; 32])),
+            json!(arkret_wire::StreamCommitId::from_digest([40; 32])),
         );
         let error = validate_revoke_submissions(&actor, &plan, &request).unwrap_err();
         assert_eq!(error.wire_code(), "failed_precondition");
@@ -2043,7 +2056,7 @@ mod revoke_saga_tests {
                         "effect_kind": "capability_revoke_event",
                         "committed_event_ref": {
                             "event_id": "ak:event:AXKJvMpMFIFTD9GYNEzOeImU-2ytvLCtsCq3Mrq9-Ci8",
-                            "commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+                            "commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
                             "stream_ref": {"kind": "realm", "realm_id": REALM_ID},
                             "stream_position": 42
                         },
@@ -2070,7 +2083,7 @@ mod revoke_saga_tests {
                     "effect_kind": "capability_revoke_event",
                     "committed_event_ref": {
                         "event_id": "ak:event:AXKJvMpMFIFTD9GYNEzOeImU-2ytvLCtsCq3Mrq9-Ci8",
-                        "commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+                        "commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
                         "stream_ref": {"kind": "realm", "realm_id": REALM_ID},
                         "stream_position": 42
                     },
@@ -2101,7 +2114,7 @@ mod revoke_saga_tests {
                     "effect_kind": "capability_revoke_event",
                     "committed_event_ref": {
                         "event_id": "ak:event:AXKJvMpMFIFTD9GYNEzOeImU-2ytvLCtsCq3Mrq9-Ci8",
-                        "commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+                        "commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
                         "stream_ref": {"kind": "realm", "realm_id": REALM_ID},
                         "stream_position": 42
                     },

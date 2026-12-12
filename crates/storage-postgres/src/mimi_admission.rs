@@ -45,7 +45,7 @@ async fn verify_target(
                 event.payload.get("relation").cloned()
             } else {
                 diesel::sql_query("SELECT value FROM relation_current_states WHERE realm_id=$1 AND relation_id=$2 FOR SHARE")
-                    .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(path("relation_id").unwrap_or(""))
+                    .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(path("relation_id").unwrap_or(""))
                     .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.map(|r|r.value)
             }.ok_or_else(||refused("MIMI relation is unavailable"))?;
             let mut bound = false;
@@ -81,7 +81,9 @@ async fn require_strand_target(
         .map_err(|_| refused("MIMI target differs from path Strand"))?;
     let original = crate::message_revision_current_states::locked_message_target(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &message,
     )
     .await?;
@@ -106,13 +108,13 @@ pub(crate) async fn admit_mapping(
     if mapping_receipt(conn, &event.event_id).await?.is_some() {
         return Err(conflict());
     }
-    let accepted = diesel::sql_query("SELECT commit_json AS value FROM realm_commits WHERE realm_id=$1 AND commit_json->>'event_ref'=$2 LIMIT 1")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let accepted = diesel::sql_query("SELECT commit_json AS value FROM stream_commits WHERE realm_id=$1 AND commit_json->>'event_ref'=$2 LIMIT 1")
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(event.event_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if accepted.is_some() {
         return Err(conflict());
     }
-    let row = diesel::sql_query("SELECT b.value FROM mimi_room_binding_current_states b JOIN realm_commits c ON c.commit_id=b.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE b.mimi_room_uri=$1 AND b.realm_id=$2 AND b.current_event_id=$3 AND c.realm_id=b.realm_id AND c.stream_position=b.current_stream_position AND e.state='committed' AND c.commit_json->>'event_ref'=b.current_event_id AND e.envelope->'payload'=b.value FOR UPDATE OF b")
-        .bind::<Text,_>(mapping.room_uri.as_str()).bind::<Text,_>(event.realm_id.as_str())
+    let row = diesel::sql_query("SELECT b.value FROM mimi_room_binding_current_states b JOIN stream_commits c ON c.commit_id=b.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE b.mimi_room_uri=$1 AND b.realm_id=$2 AND b.current_event_id=$3 AND c.realm_id=b.realm_id AND c.stream_position=b.current_stream_position AND e.state='committed' AND c.commit_json->>'event_ref'=b.current_event_id AND e.envelope->'payload'=b.value FOR UPDATE OF b")
+        .bind::<Text,_>(mapping.room_uri.as_str()).bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Text,_>(mapping.binding_event_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||refused("MIMI room binding changed"))?;
     if row.value["local_provider_role"] == "observer" {
         return Err(PersistenceError::Conflict(
@@ -123,7 +125,12 @@ pub(crate) async fn admit_mapping(
         .value
         .pointer("/binding_scope/realm_id")
         .and_then(Value::as_str)
-        != Some(event.realm_id.as_str())
+        != Some(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         || row
             .value
             .pointer("/binding_scope/strand_id")
@@ -249,7 +256,7 @@ pub(crate) async fn admit_mapping(
     receipt["proof"] = serde_json::to_value(proof).map_err(PersistenceError::database)?;
     diesel::sql_query("INSERT INTO audit_logs(id,actor_id,action,outcome,realm_id,payload,created_at) VALUES($1,$2,'mimi.content_mapping','accepted',$3,$4,$5)")
         .bind::<diesel::sql_types::Uuid,_>(uuid::Uuid::now_v7()).bind::<Text,_>(event.actual_signer().to_string())
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(&receipt)
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(&receipt)
         .bind::<diesel::sql_types::Timestamptz,_>(unit.commit.committed_at).execute(conn).await.map_err(PersistenceError::database)?;
     Ok(())
 }

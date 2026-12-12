@@ -4,7 +4,7 @@ use arkret_models_crypto::DeviceGenerationState;
 use arkret_models_integration::{
     RealmActorDeviceAuthorizationValue, RealmActorManagerValue, RealmActorRecoveryValue,
 };
-use arkret_wire::{ActorId, CommittedEventRef, DeviceId, Event, RealmCommit};
+use arkret_wire::{ActorId, CommittedEventRef, DeviceId, Event, StreamCommit};
 use coland_storage::{AppletManagedDeviceAuthority, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
@@ -58,6 +58,9 @@ pub(crate) async fn for_event_in_connection(
     event: &Event,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Option<AppletManagedDeviceAuthority>, PgTransactionError> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.actor_id.as_realm_actor_id().is_none() {
         return Ok(None);
     }
@@ -65,7 +68,7 @@ pub(crate) async fn for_event_in_connection(
         return Err(denied("Realm Device cannot have a proxy signer"));
     }
     event.validate_for_submit_structural().map_err(invalid)?;
-    let suite = event.realm_id.digest_suite_code().digest_suite();
+    let suite = event_realm_id.digest_suite_code().digest_suite();
     event
         .verify_event_id_matches_content_with_digest_suite(suite)
         .map_err(denied)?;
@@ -87,7 +90,7 @@ pub(crate) async fn for_event_in_connection(
         .await?
         .ok_or_else(|| denied("Realm Device authorization unavailable"))?;
     if proof.verification_method.as_str() != format!("{}#{}", authority.native_did, device)
-        || event.realm_id != authority.realm_id
+        || event_realm_id != authority.realm_id
         || event.applet_id.as_ref() != Some(&authority.applet_id)
         || event.created_at < authority.not_before
         || event.created_at >= authority.expires_at
@@ -269,10 +272,10 @@ async fn current_with_gate_in_connection(
             "Realm Device is fenced, outside its window or has changed owner",
         ));
     }
-    let row=sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND e.state='committed'")
+    let row=sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND e.state='committed'")
   .bind::<Text,_>(source.commit_id.as_str()).get_result::<JsonRow>(&mut *conn).await?;
     let original: Event = decode(row.value["event"].clone())?;
-    let commit: RealmCommit = decode(row.value["commit"].clone())?;
+    let commit: StreamCommit = decode(row.value["commit"].clone())?;
     arkret_wire::CommittedEventFullView {
         event: original.clone(),
         commit: commit.clone(),
@@ -299,10 +302,10 @@ async fn current_with_gate_in_connection(
     arkret_signatures::verify_realm_device_authorize_possession(&payload, actor).map_err(denied)?;
     // Each proposal has an independent durable result; rejecting one never clears
     // another pending proposal. A missing ledger is unavailable, never pending.
-    let proposals=sql_query("SELECT jsonb_build_object('result',r.command_result,'event',e.envelope,'commit',c.commit_json) AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk LEFT JOIN realm_actor_device_revoke_results r ON r.proposal_commit_id=c.commit_id WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.device.revoke' AND e.envelope->'actor_id'=$2 AND e.envelope#>>'{payload,device_id}'=$3")
+    let proposals=sql_query("SELECT jsonb_build_object('result',r.command_result,'event',e.envelope,'commit',c.commit_json) AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk LEFT JOIN realm_actor_device_revoke_results r ON r.proposal_commit_id=c.commit_id WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.device.revoke' AND e.envelope->'actor_id'=$2 AND e.envelope#>>'{payload,device_id}'=$3")
   .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Text,_>(device.as_str()).load::<JsonRow>(&mut *conn).await?;
     for proposal in proposals {
-        let commit: RealmCommit = decode(proposal.value["commit"].clone())?;
+        let commit: StreamCommit = decode(proposal.value["commit"].clone())?;
         let reference = CommittedEventRef {
             event_id: commit.event_ref,
             commit_id: commit.commit_id,
@@ -453,7 +456,14 @@ pub(crate) async fn signer_fact(
         authorization_event_id: authority.authorization_ref.event_id,
         authorized_generation_ref: authority.current_device_generation_ref,
     };
-    fact.validate_event_binding(event, event.realm_id.digest_suite_code().digest_suite())
-        .map_err(invalid)?;
+    fact.validate_event_binding(
+        event,
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .digest_suite_code()
+            .digest_suite(),
+    )
+    .map_err(invalid)?;
     Ok(fact)
 }

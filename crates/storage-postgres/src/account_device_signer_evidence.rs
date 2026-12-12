@@ -230,7 +230,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         let source = &core.event_authorization;
         let fact=arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
             evidence,event,&core.account_id.station_id,&source.destination_service_id,&digest,
-            event.realm_id.digest_suite_code().digest_suite(),core.attested_at,
+            event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(),core.attested_at,
         ).map_err(|e|PersistenceError::SchemaViolation(e.to_string()))?.into_fact();
         let reference = coland_storage::forwarded_producer_device_evidence_ref(evidence)?;
         let body = serde_json::to_value(evidence).map_err(PersistenceError::database)?;
@@ -269,18 +269,22 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
     async fn forwarded_bound_account_device_signer_fact(
         &self,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         governance: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
     > {
-        let stream = arkret_wire::CommitStreamRef::from_scope(
-            &event.scope_ref,
-            Some(event.realm_id.clone()),
-        )
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
+        let stream = event
+            .stream_ref()
+            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
         if commit.event_ref != event.event_id
-            || commit.realm_id != event.realm_id
+            || *commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != event_realm_id
             || commit.stream_ref != stream
         {
             return Ok(None);
@@ -320,7 +324,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
                 &evidence, event, &producer.account_id.station_id, governance,
                 &core.event_authorization.forward_body_digest,
-                event.realm_id.digest_suite_code().digest_suite(), core.attested_at,
+                event_realm_id.digest_suite_code().digest_suite(), core.attested_at,
             ).map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?.into_fact();
             if fact
                 .digest()
@@ -376,7 +380,11 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
     ) -> PersistenceResult<SignerEvidenceRef> {
         let core = &evidence.device_projection_attestation.attestation;
         let source = &core.event_authorization;
-        let suite = event.realm_id.digest_suite_code().digest_suite();
+        let suite = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .digest_suite_code()
+            .digest_suite();
         let verified =
             arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
                 evidence,
@@ -393,7 +401,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         let body = serde_json::to_value(evidence).map_err(PersistenceError::database)?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            let arkret_wire::CommitStreamRef::Realm { realm_id } = &source.authorization_ref.stream_ref else {
+            let arkret_wire::StreamRef::Realm { realm_id } = &source.authorization_ref.stream_ref else {
                 return Err(PersistenceError::SchemaViolation("forward source has no original PCR Realm stream".into()).into());
             };
             crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm_id).await?;
@@ -569,7 +577,7 @@ impl PgAccountDeviceSignerEvidenceArchive {
             // The Event and Commit must be the exact accepted PCR source;
             // neither a caller-provided ref nor a devices mirror is enough.
             let accepted = sql_query(
-                "SELECT rc.commit_id, ce.envelope->'payload' AS payload FROM realm_commits rc \
+                "SELECT rc.commit_id, ce.envelope->'payload' AS payload FROM stream_commits rc \
                  JOIN canonical_events ce ON ce.pk=rc.event_pk \
                  JOIN principal_resolutions pr ON pr.pcr_realm_id=rc.realm_id \
                  WHERE pr.principal_id=$1 AND pr.station_id=$2 \
@@ -750,12 +758,12 @@ impl PgAccountDeviceSignerEvidenceArchive {
 
 /// Retain the verified `producer_device_evidence` of a cross-Station
 /// Account Device producer in the transaction that writes the Event's first
-/// `RealmCommit`. The row is audit material only; the object is re-bound to
+/// `StreamCommit`. The row is audit material only; the object is re-bound to
 /// the exact producer and its content address before it is written.
 pub(crate) async fn retain_forwarded_producer_evidence_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     retained: &ForwardedProducerDeviceEvidence,
 ) -> PersistenceResult<()> {
     let invalid = |message: &str| PersistenceError::SchemaViolation(message.to_owned());

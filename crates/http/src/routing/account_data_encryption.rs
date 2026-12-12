@@ -32,8 +32,7 @@ const SDK_VALIDATED_ENCRYPTED_ACCOUNT_DATA_PREFIXES: &[&str] = &[
 // participation selection is Account-Authority-owned storage addressed by
 // `(agent_id, target_scope)` through `ak.self.agent.participation.resource.*`,
 // not an account-data key (zh/models/private-objects.md §4.1).
-const AGENT_ENCRYPTED_ACCOUNT_DATA_PREFIXES: &[&str] =
-    &[AccountDataKey::AGENT_SIDECAR_VIEW_STATE_V1];
+const AGENT_ENCRYPTED_ACCOUNT_DATA_PREFIXES: &[&str] = &[AccountDataKey::SIDECAR_VIEW_STATE_V1];
 
 const FORBIDDEN_PLAINTEXT_FIELDS: &[&str] = &[
     "body",
@@ -158,7 +157,7 @@ pub(crate) fn validate_encrypted_account_data_key(
             .map_err(|_| AccountDataEncryptionError::InvalidKeyPattern);
     }
 
-    if let Some(rest) = account_data_key.strip_prefix(AccountDataKey::AGENT_SIDECAR_VIEW_STATE_V1) {
+    if let Some(rest) = account_data_key.strip_prefix(AccountDataKey::SIDECAR_VIEW_STATE_V1) {
         return validate_sidecar_view_state_key_tail(rest);
     }
     Err(AccountDataEncryptionError::InvalidKeyPattern)
@@ -489,13 +488,11 @@ mod tests {
 
     #[test]
     fn encrypted_sidecar_view_state_requires_the_full_key() {
-        let active = "ak.agent.sidecar_view_state.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1:ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-";
+        let active = "ak.sidecar.view_state.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1:ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-";
         validate_encrypted_account_data_key(active).unwrap();
         assert_eq!(
-            validate_encrypted_account_data_key(
-                "ak.agent.sidecar_view_state.v1:did:web:alice.example"
-            )
-            .unwrap_err(),
+            validate_encrypted_account_data_key("ak.sidecar.view_state.v1:did:web:alice.example")
+                .unwrap_err(),
             AccountDataEncryptionError::InvalidKeyPattern
         );
     }

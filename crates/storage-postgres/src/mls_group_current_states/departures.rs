@@ -1,6 +1,6 @@
 //! Realm membership loss, scoped admission fences and the first Add after rejoin.
 use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
-use arkret_wire::{MlsWelcomeRecipientEndpoint, ScopeRef};
+use arkret_wire::{EndpointId, ScopeRef};
 
 use super::*;
 
@@ -9,8 +9,11 @@ use super::*;
 pub(crate) async fn advance_key_access_revision_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::governance::membership_invite::MembershipPayloadState;
     if event.kind != EventKind::MemberState {
         return Ok(());
@@ -30,7 +33,7 @@ pub(crate) async fn advance_key_access_revision_in_connection(
     };
     // The writer runs before the new membership row is installed. Only a
     // previously joined member has a membership incarnation to close.
-    if crate::member_state_admission::locked_membership(conn, &event.realm_id, &p.member_id).await?
+    if crate::member_state_admission::locked_membership(conn, &event_realm_id, &p.member_id).await?
         != "join"
     {
         return Ok(());
@@ -67,7 +70,7 @@ pub(crate) async fn advance_key_access_revision_in_connection(
             AND d.access_at_departure <> 'absent' AND d.key_access_revision>$4 LIMIT 1",
         )
         .bind::<Text, _>(&key)
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(event_realm_id.as_str())
         .bind::<Text, _>(&actor)
         .bind::<BigInt, _>(position(value.covered_key_access_revision)?)
         .get_result::<EventPkRow>(&mut *conn)
@@ -110,15 +113,7 @@ pub(crate) async fn advance_key_access_revision_in_connection(
         return Ok(());
     }
     value.current_key_access_revision = revision;
-    write_group(
-        conn,
-        &key,
-        &event.realm_id,
-        &value,
-        &current.public_state,
-        commit,
-    )
-    .await
+    write_group(conn, &key, &value, &current.public_state, commit).await
 }
 
 /// A covering Commit must remove the actors whose departure is still uncovered.
@@ -168,7 +163,10 @@ pub(super) async fn require_current_claim_generation(
     welcome: &coland_storage::VerifiedMlsWelcome,
 ) -> PersistenceResult<()> {
     let actor = welcome.delivery.recipient_actor_id.to_string();
-    let realm = &transaction.event.realm_id;
+    let realm = &transaction
+        .event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let generation = sql_query("SELECT jsonb_build_object(
           'departed', EXISTS(SELECT 1 FROM mls_membership_departures WHERE scope_key=$1 AND member_id=$2),
           'current', (SELECT current_commit_id FROM member_state_current_states
@@ -189,7 +187,7 @@ pub(super) async fn require_current_claim_generation(
             .is_some()
         && matches!(
             welcome.delivery.recipient_endpoint,
-            MlsWelcomeRecipientEndpoint::Device { .. }
+            EndpointId::Device { .. }
         ) {
         crate::account_stream_scan::realm_purpose(conn, realm)
             .await?
@@ -233,10 +231,10 @@ pub(super) async fn require_current_claim_generation(
             approved.actor_id == sender.actor
                 && approved.verification_method == sender.verification_method
                 && approved.authorization_event_ref == sender.key.authorization_ref.event_id
-                && matches!(&approved.endpoint, MlsWelcomeRecipientEndpoint::Device { device_id } if device_id == &sender.device_id)
+                && matches!(&approved.endpoint, EndpointId::Device { device_id } if device_id == &sender.device_id)
         });
         if reservation.post_join_claim_max_count != Some(1)
-            || reservation.effective_scope != proof.effective_scope
+            || reservation.effective_scope != proof.intended_scope
             || reservation.mls_group_id != proof.mls_group_id
             || reservation.issuer_station_id != proof.source_station_id
             || reservation.target.actor_id != proof.actor_id

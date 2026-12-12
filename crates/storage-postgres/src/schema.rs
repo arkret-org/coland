@@ -173,7 +173,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    agent_sidecar_contexts (sidecar_pk, normalized_context_ref_digest, version) {
+    sidecar_contexts (sidecar_pk, normalized_context_ref_digest, version) {
         sidecar_pk -> Int8,
         normalized_context_ref_digest -> Text,
         version -> Int8,
@@ -185,7 +185,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    agent_sidecars (pk) {
+    sidecars (pk) {
         pk -> Int8,
         id -> Bytea,
         realm_id -> Text,
@@ -351,7 +351,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    realm_commits (commit_id) {
+    stream_commits (commit_id) {
         commit_id -> Text,
         realm_id -> Text,
         stream_key -> Text,
@@ -991,7 +991,7 @@ diesel::table! {
         expires_at -> Nullable<Timestamptz>,
         supersedes_statement_id -> Nullable<Text>,
         revokes_statement_id -> Nullable<Text>,
-        realm_commit_ref -> Nullable<Text>,
+        stream_commit_ref -> Nullable<Text>,
         proof_digest -> Nullable<Text>,
         delegation_ref -> Nullable<Text>,
         issuer_role -> Text,
@@ -1293,7 +1293,7 @@ diesel::joinable!(account_localparts -> accounts (account_pk));
 diesel::joinable!(account_lifecycle -> accounts (account_pk));
 diesel::joinable!(invite_receive_policies -> accounts (account_pk));
 diesel::joinable!(agent_participation -> agent_principals (agent_id));
-diesel::joinable!(agent_sidecar_contexts -> agent_sidecars (sidecar_pk));
+diesel::joinable!(sidecar_contexts -> sidecars (sidecar_pk));
 diesel::joinable!(federation_outbox_dead_letter -> federation_outbox (outbox_id));
 diesel::joinable!(event_federation_outbox -> canonical_events (event_pk));
 diesel::joinable!(canonical_events -> canonical_realms (realm_pk));
@@ -1314,8 +1314,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     agent_membership_cleanup_intents,
     agent_participation,
     agent_principals,
-    agent_sidecar_contexts,
-    agent_sidecars,
+    sidecar_contexts,
+    sidecars,
     applet_managed_identities,
     applet_installations,
     applet_transactions,
@@ -1326,7 +1326,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     forwarded_producer_device_evidence,
     canonical_realms,
     realm_authorities,
-    realm_commits,
+    stream_commits,
     realm_authority_handoffs,
     realm_state_snapshots,
     mls_welcome_deliveries,

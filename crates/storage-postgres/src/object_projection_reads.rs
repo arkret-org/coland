@@ -10,7 +10,7 @@ use arkret_models_collaboration::objects::relation::Relation;
 use arkret_models_collaboration::objects::space::Space;
 use arkret_models_collaboration::objects::strand::{Strand, StrandPositionCurrent};
 use arkret_wire::{
-    ActorId, CommitStreamRef, ObjectState, RealmId, ScopeRef, SpaceId, SpaceState, StrandId,
+    ActorId, ObjectState, RealmId, ScopeRef, SpaceId, SpaceState, StrandId, StreamRef,
 };
 use coland_storage::{
     ObjectCurrentSnapshot, ObjectCurrentSnapshotStore, PersistenceError, PersistenceResult,
@@ -71,7 +71,7 @@ pub struct PgObjectCurrentSnapshotStore {
 pub(crate) fn current_source_sql(row: &str, selector: &str) -> String {
     format!(
         "COALESCE(\
-         (SELECT proof_commit.stream_ref FROM realm_commits proof_commit \
+         (SELECT proof_commit.stream_ref FROM stream_commits proof_commit \
           WHERE proof_commit.commit_id={row}.current_commit_id AND proof_commit.realm_id={row}.realm_id \
             AND proof_commit.stream_position={row}.current_stream_position), \
          (SELECT r.source_stream_ref FROM replica_authorization_rows r \
@@ -96,7 +96,7 @@ fn hydration_source_sql(row: &str, selector: &str) -> String {
         "COALESCE({live}, \
          (SELECT r.source_stream_ref FROM replica_authorization_rows r \
           JOIN replica_stream_anchors a ON a.realm_id=r.realm_id \
-          JOIN realm_commits opening ON opening.commit_id=a.join_commit_id \
+          JOIN stream_commits opening ON opening.commit_id=a.join_commit_id \
             AND opening.realm_id=a.realm_id AND opening.stream_key=a.stream_key \
             AND opening.stream_ref=r.source_stream_ref \
           WHERE r.realm_id={row}.realm_id AND r.selector={selector} \
@@ -152,7 +152,9 @@ impl ObjectCurrentSnapshotStore for PgObjectCurrentSnapshotStore {
             .into_iter()
             .map(|row| {
                 if !row.proved {
-                    return Err(corrupt("Space current sibling has no covering RealmCommit"));
+                    return Err(corrupt(
+                        "Space current sibling has no covering StreamCommit",
+                    ));
                 }
                 let space: Space =
                     serde_json::from_value(row.value).map_err(PersistenceError::database)?;
@@ -174,13 +176,13 @@ impl ObjectCurrentSnapshotStore for PgObjectCurrentSnapshotStore {
                 {
                     return Err(corrupt("Strand current identity mismatch"));
                 }
-                let expected_stream_ref = CommitStreamRef::Realm {
+                let expected_stream_ref = StreamRef::Realm {
                     realm_id: strand.realm_id.clone(),
                 };
                 let source_stream_ref = row
                     .source_stream_ref
-                    .ok_or_else(|| corrupt("Strand current has no covering RealmCommit"))?;
-                let source_stream_ref: CommitStreamRef = serde_json::from_value(source_stream_ref)
+                    .ok_or_else(|| corrupt("Strand current has no covering StreamCommit"))?;
+                let source_stream_ref: StreamRef = serde_json::from_value(source_stream_ref)
                     .map_err(|_| corrupt("Strand current has invalid source stream"))?;
                 if source_stream_ref != expected_stream_ref {
                     return Err(corrupt("Strand current source stream mismatches its scope"));
@@ -374,7 +376,7 @@ pub(crate) async fn lists_for_actor_in_connection(
                {position_source}=jsonb_build_object('kind','realm','realm_id',p.realm_id),false)) AS present",
         )).bind::<Text,_>(realm_id.as_str()).get_result::<crate::ExistsRow>(&mut *conn).await?;
     if unproved_position.present {
-        return Err(corrupt("position current has no covering RealmCommit").into());
+        return Err(corrupt("position current has no covering StreamCommit").into());
     }
     let position_rows = diesel::sql_query(
         "SELECT board_space_id,strand_id,value FROM strand_position_current_states \
@@ -799,7 +801,12 @@ fn list_dependencies(
             source_stream_ref,
             ..
         } = row;
-        if source_stream_ref.realm_id() != &spaces.realm_id || spaces.realm_id != strands.realm_id {
+        if source_stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != &spaces.realm_id
+            || spaces.realm_id != strands.realm_id
+        {
             return Err(corrupt(
                 "projection current source belongs to another Realm",
             ));
@@ -893,7 +900,7 @@ pub(crate) async fn visible_strand_scope_for_actor(
             return Ok(None);
         }
         let row: Option<ValueRow> = diesel::sql_query(
-            "SELECT s.value FROM strand_current_states s JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id)",
+            "SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id)",
         )
         .bind::<Text, _>(realm_id.as_str())
         .bind::<Text, _>(strand_id.as_str())
@@ -922,7 +929,7 @@ use horme::OptionalExtension as _;
 #[cfg(test)]
 mod tests {
     use arkret_wire::{
-        CommitStreamHead, CurrentRevision, CurrentSelector, CurrentState, RealmCommitId,
+        CommitStreamHead, CurrentRevision, CurrentSelector, CurrentState, StreamCommitId,
     };
     use diesel::sql_types::{BigInt, Timestamptz};
 
@@ -980,11 +987,11 @@ mod tests {
         let make = |selector, value| CurrentState::Value {
             selector,
             value,
-            source_stream_ref: CommitStreamRef::Realm {
+            source_stream_ref: StreamRef::Realm {
                 realm_id: realm.clone(),
             },
             revision: CurrentRevision {
-                commit_id: RealmCommitId::from_digest([13; 32]),
+                commit_id: StreamCommitId::from_digest([13; 32]),
                 stream_position: 3,
             },
         };
@@ -1040,17 +1047,17 @@ mod tests {
             station,
         ));
         let owner_actor = ActorId::account(owner.clone());
-        let source = CommitStreamRef::Realm {
+        let source = StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let source_json = serde_json::to_value(&source).unwrap();
-        let commit = RealmCommitId::from_digest([25; 32]);
+        let commit = StreamCommitId::from_digest([25; 32]);
         let key = crate::authority_commit::stream_key(&source).unwrap();
         let now = chrono::Utc::now();
         let mut conn = pool.get().await.unwrap();
         // Imported accepted-history fixture exercises the durable reader cut,
         // not producer signatures or full HTTP admission.
-        diesel::sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,$5,$6)")
+        diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,$5,$6)")
             .bind::<Text,_>(commit.as_str()).bind::<Text,_>(realm.as_str())
             .bind::<Text,_>(&key).bind::<Jsonb,_>(&source_json)
             .bind::<Jsonb,_>(serde_json::json!({"stream_ref":source_json}))
@@ -1192,11 +1199,11 @@ mod tests {
         let strand = Strand::new(id.clone(), realm.clone(), "verified replica", actor);
         let value = serde_json::to_value(&strand).unwrap();
         let revision = CurrentRevision {
-            commit_id: RealmCommitId::from_digest([7; 32]),
+            commit_id: StreamCommitId::from_digest([7; 32]),
             stream_position: 3,
         };
         let head = CommitStreamHead {
-            stream_ref: CommitStreamRef::Realm {
+            stream_ref: StreamRef::Realm {
                 realm_id: realm.clone(),
             },
             commit_id: revision.commit_id.clone(),
@@ -1253,7 +1260,7 @@ mod tests {
             "UPDATE replica_authorization_cuts SET head_commit_id=$2 WHERE realm_id=$1",
         )
         .bind::<Text, _>(realm.as_str())
-        .bind::<Text, _>(RealmCommitId::from_digest([8; 32]).as_str())
+        .bind::<Text, _>(StreamCommitId::from_digest([8; 32]).as_str())
         .execute(&mut *conn)
         .await
         .unwrap();
@@ -1277,9 +1284,9 @@ mod tests {
             .await
             .unwrap();
         let source = serde_json::to_value(&head.stream_ref).unwrap();
-        let opening_id = RealmCommitId::from_digest([9; 32]);
+        let opening_id = StreamCommitId::from_digest([9; 32]);
         let key = crate::authority_commit::stream_key(&head.stream_ref).unwrap();
-        diesel::sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,$5,$6)")
+        diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,$5,$6)")
             .bind::<Text,_>(opening_id.as_str()).bind::<Text,_>(realm.as_str())
             .bind::<Text,_>(&key).bind::<Jsonb,_>(&source)
             .bind::<Jsonb,_>(serde_json::json!({"stream_ref":source}))
@@ -1391,7 +1398,7 @@ pub(crate) async fn realm_link_list_in_connection(
     let rows = diesel::sql_query(
         "SELECT l.realm_id,l.target_realm_id,l.link_kind,l.status,l.value,e.envelope,c.commit_json \
          FROM realm_link_current_states l \
-         LEFT JOIN realm_commits c ON c.realm_id=l.realm_id AND c.commit_id=l.current_commit_id \
+         LEFT JOIN stream_commits c ON c.realm_id=l.realm_id AND c.commit_id=l.current_commit_id \
            AND c.stream_position=l.current_stream_position \
            AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',l.realm_id) \
          LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
@@ -1426,14 +1433,23 @@ pub(crate) async fn realm_link_list_in_connection(
         };
         let event: arkret_wire::Event =
             serde_json::from_value(row.envelope.ok_or_else(corrupt)?).map_err(|_| corrupt())?;
-        let commit: arkret_wire::RealmCommit =
+        let commit: arkret_wire::StreamCommit =
             serde_json::from_value(row.commit_json.ok_or_else(corrupt)?).map_err(|_| corrupt())?;
         let value: RealmLinkPayload =
             serde_json::from_value(row.value.clone()).map_err(|_| corrupt())?;
         if event.kind != arkret_wire::EventKind::RealmLink
-            || event.realm_id.as_str() != row.realm_id
+            || event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str()
+                != row.realm_id
             || commit.event_ref != event.event_id
-            || commit.realm_id != event.realm_id
+            || *commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
             || serde_json::to_value(&event.payload).map_err(PersistenceError::database)?
                 != row.value
             || value.target_realm_id.as_str() != row.target_realm_id
@@ -1492,7 +1508,9 @@ pub(crate) async fn realm_link_list_in_connection(
         }
         sources.push(full);
         result.push(RealmLinkView {
-            realm_id: event.realm_id,
+            realm_id: event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             target_realm_id: value.target_realm_id,
             link_kind: value.link_kind,
             status: value.status,

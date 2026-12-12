@@ -5,7 +5,7 @@
 //! The authenticated caller is the Event's signing actor, and the kind's
 //! `storage_owner.account_id_source` selects an AccountId of this Station,
 //! and the registered private effect is written with the exact-retry ledger
-//! in one private transaction. No RealmCommit is produced or returned.
+//! in one private transaction. No StreamCommit is produced or returned.
 
 use arkret_models_collaboration::events_payloads::agent::{
     AgentActionRejectPayload, AgentActionRequestPayload, AgentParticipationSetPayload,

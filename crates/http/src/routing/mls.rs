@@ -13,7 +13,7 @@
 //! `ak.mls.genesis` and `ak.mls.commit` through `POST /_arkret/self/events`
 //! (`ak.self.events.command.submit.v1`), and the MLS authority unit
 //! (`state::authority_mls_unit`) installs the `mls_group` typed current with
-//! every Welcome at the covering RealmCommit.
+//! every Welcome at the covering StreamCommit.
 //!
 //! Each handler:
 //!   1. authenticates the caller via [`AuthArgs`] (DPoP SessionGrant);
@@ -464,7 +464,6 @@ async fn resolve_self_mls_group_state_material(
             || request.caller_actor_id != device.authority.actor_id.clone()
             || device.authority.governance_service_id != state.service_core_id()
             || request.effective_scope != device.metadata.effective_scope
-            || request.effective_scope.realm_id() != &request.realm_id
         {
             return Err(mls_group_state_material_not_found());
         }
@@ -472,7 +471,7 @@ async fn resolve_self_mls_group_state_material(
             state,
             device,
             coland_storage::AccountContentDeliveryInput {
-                realms: vec![request.realm_id.clone()],
+                realms:request.effective_scope.realm_id().cloned().into_iter().collect(),
                 mls_group_material_reads: vec![request.clone()],
                 ..Default::default()
             },
@@ -515,9 +514,21 @@ pub(crate) async fn read_member_group_state_material(
         Read::RevisionUnavailable => return Err(mls_group_state_material_revision_unavailable()),
         Read::Authorized { group_state_event } => group_state_event,
     };
+    if matches!(
+        request.effective_scope,
+        arkret_wire::ScopeRef::Sidecar { .. }
+    ) {
+        let event = published.ok_or_else(mls_group_state_material_revision_unavailable)?;
+        return serve_group_state_material(state, &peer_request, &event.event).await;
+    }
+    let request_realm_id = request
+        .effective_scope
+        .require_realm_id()
+        .map_err(|_| mls_group_state_material_not_found())?
+        .clone();
     let authority = state
         .authority_commits()
-        .current_authority(&request.realm_id)
+        .current_authority(&request_realm_id)
         .await
         .map_err(|error| AppError::internal(format!("MLS material authority lookup: {error}")))?
         .ok_or_else(mls_group_state_material_not_found)?;
@@ -528,7 +539,7 @@ pub(crate) async fn read_member_group_state_material(
 
     crate::routing::realm_join::resolve_verified_authority_of_service(
         state,
-        &request.realm_id,
+        &request_realm_id,
         &authority.service_id,
     )
     .await
@@ -671,9 +682,7 @@ pub(crate) async fn serve_group_state_material(
             mls_group_state_material_not_found()
         }
     };
-    if event.event_id != request.group_state_event_id
-        || event.realm_id != request.realm_id
-        || event.scope_ref != request.effective_scope
+    if event.event_id != request.group_state_event_id || event.scope_ref != request.effective_scope
     {
         return Err(mls_group_state_material_not_found());
     }
@@ -729,7 +738,6 @@ pub(crate) async fn serve_group_state_material(
     .await
     .map_err(|_| unavailable_material())?;
     let outcome = MlsGroupStateMaterialResponseBody {
-        realm_id: request.realm_id.clone(),
         effective_scope: request.effective_scope.clone(),
         mls_group_id: request.mls_group_id.clone(),
         epoch: request.epoch,
@@ -1171,6 +1179,10 @@ async fn claim_keypackage_at_destination_with_room(
     native_requester: Option<&(coland_storage::AppletManagedDeviceScopeGuard, DateTime<Utc>)>,
     mimi_room: Option<&arkret_wire::MimiRoomUri>,
 ) -> JsonResult<KeyPackagesClaimResponseBody> {
+    let ordinary_realm = match &body.intended_scope {
+        arkret_wire::ScopeRef::Realm { realm_id } => Some(realm_id),
+        _ => None,
+    };
     let target_principal_id = body
         .unsigned_request()
         .target_principal_id()
@@ -1324,8 +1336,7 @@ async fn claim_keypackage_at_destination_with_room(
             &arkret_wire::DidCoreId::new(target_principal_id.to_owned())
                 .map_err(|_| peer_claim_schema_violation("claim target identity is invalid"))?,
             &target_device_ids,
-            (!matches!(body.effective_scope, arkret_wire::ScopeRef::Sidecar { .. }))
-                .then_some(body.intended_realm_id.as_str()),
+            body.intended_scope.realm_id().map(|id| id.as_str()),
         )
         .await
         .map_err(|_| peer_claim_failed())?
@@ -1344,7 +1355,8 @@ async fn claim_keypackage_at_destination_with_room(
                 if ordinary_keypackage_is_available(keypackage) {
                     Some((0_u8, keypackage))
                 } else if body.last_resort_allowed == Some(true)
-                    && last_resort_matches_realm(keypackage, body.intended_realm_id.as_str())
+                    && ordinary_realm
+                        .is_some_and(|r| last_resort_matches_realm(keypackage, r.as_str()))
                 {
                     Some((1_u8, keypackage))
                 } else {
@@ -1430,7 +1442,7 @@ async fn claim_keypackage_at_destination_with_room(
         let is_last_resort = priority == 1;
         if if is_last_resort {
             body.last_resort_allowed != Some(true)
-                || !last_resort_matches_realm(&predicted, body.intended_realm_id.as_str())
+                || ordinary_realm.is_none_or(|r| !last_resort_matches_realm(&predicted, r.as_str()))
         } else {
             !ordinary_keypackage_is_available(&predicted)
         } {
@@ -1649,7 +1661,11 @@ async fn query_claim_ledger(
         else {
             return Err(peer_claim_failed());
         };
-        if requester.realm_id != original.intended_realm_id
+        if requester.realm_id
+            != *original
+                .intended_scope
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
             || !authority.authorizes_issuer_at(original_source, None, *signed_at)
         {
             return Err(peer_claim_failed());
@@ -2244,6 +2260,10 @@ async fn peer_claim_policy_authorized(
         return Ok(allowed);
     }
     match body.claim_purpose {
+        // Call allocation must have been settled by the exact roster cut above.
+        PeerKeyPackageClaimPurpose::CallParticipation => {
+            return Ok(policy_refused("no_current_call_roster"));
+        }
         PeerKeyPackageClaimPurpose::RealmMembership => {
             // device-lifecycle §9.2.1 / §9.2.2: the requester and the target
             // are both current joined members of the exact Realm in this
@@ -2288,7 +2308,12 @@ async fn peer_claim_policy_authorized(
             ] {
                 if !state
                     .authority_commits()
-                    .accepted_current_member_joined(&body.intended_realm_id, actor)
+                    .accepted_current_member_joined(
+                        body.intended_scope
+                            .require_realm_id()
+                            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
+                        actor,
+                    )
                     .await
                     .map_err(|error| {
                         AppError::internal(format!("claim membership read: {error}"))
@@ -2368,7 +2393,11 @@ async fn prepare_peer_claim_outcome(
     let claim_authority_ref = if body.target_actor_id.is_some() {
         let authority = state
             .authority_commits()
-            .current_authority(&body.intended_realm_id)
+            .current_authority(
+                body.intended_scope
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
+            )
             .await
             .map_err(|_| peer_claim_failed())?
             .ok_or_else(peer_claim_failed)?;
@@ -2774,7 +2803,12 @@ async fn claim_keypackage_session(
         && body.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
         && !state
             .authority_commits()
-            .accepted_current_member_joined(&body.intended_realm_id, &session_actor)
+            .accepted_current_member_joined(
+                body.intended_scope
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
+                &session_actor,
+            )
             .await
             .map_err(|error| AppError::internal(format!("claim membership read: {error}")))?
     {
@@ -2815,7 +2849,7 @@ async fn claim_keypackage_session(
                 && body.mls_join_admission_receipt.is_none()
                 && !state
                     .authority_commits()
-                    .accepted_current_member_joined(&body.intended_realm_id, &target_actor)
+                    .accepted_current_member_joined(body.intended_scope.require_realm_id().map_err(|e|crate::error::AppError::schema_violation(e.to_string()))?, &target_actor)
                     .await
                     .map_err(|error| {
                         AppError::internal(format!("claim target membership read: {error}"))
@@ -3040,9 +3074,7 @@ async fn query_own_keypackage_claim(
             .ok_or_else(keypackage_claim_unknown)?;
         if record.device_authorize_event_id.as_ref()
             != Some(&native.authority.authorization_ref.event_id)
-            || outcome.claim_receipt.request.effective_scope != native.metadata.effective_scope
-            || outcome.claim_receipt.request.intended_realm_id
-                != *native.metadata.effective_scope.realm_id()
+            || outcome.claim_receipt.request.intended_scope != native.metadata.effective_scope
             || native
                 .metadata
                 .effective_scope
@@ -3345,7 +3377,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
             || consume.claim_id.as_str() != claim.claim_id
             || consume.recipient_durable_receipt.keypackage_ref.as_str() != claim.keypackage_ref
             || !recipient_matches
-            || durable.realm_id != request.intended_realm_id
+            || durable.effective_scope != request.intended_scope
             || durable.mls_group_id != request.mls_group_id
             || durable.durable_at > consume.consumed_at
             || consume.consumed_at < outcome.claim_receipt.claimed_at
@@ -3997,7 +4029,7 @@ async fn receipt_matches_welcome_binding(
     if receipt.claim_request_id != outcome.claim_request_id
         || receipt.keypackage_ref.as_str() != record.keypackage_ref
         || !endpoint_matches
-        || receipt.realm_id != request.intended_realm_id
+        || receipt.effective_scope != request.intended_scope
         || receipt.mls_group_id != request.mls_group_id
     {
         return Err(mismatch("the receipt differs from the exact claim record"));
@@ -5272,10 +5304,10 @@ async fn keypackage_claim_record(
     let keypackage = URL_SAFE_NO_PAD.encode(&record.key_package_bytes);
     let claim_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
     let endpoint = match (&device_id, &agent_verification_method) {
-        (Some(device_id), None) => arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+        (Some(device_id), None) => arkret_wire::EndpointId::Device {
             device_id: device_id.clone(),
         },
-        (None, Some(method)) => arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime {
+        (None, Some(method)) => arkret_wire::EndpointId::AgentRuntime {
             verification_method: method.clone(),
         },
         _ => return Err(peer_claim_failed()),
@@ -5314,8 +5346,7 @@ async fn keypackage_claim_record(
         request_digest: receipt.request_digest.clone(),
         claim_id: arkret_wire::KeypackageClaimId::new(claim_id.clone())
             .map_err(|_| peer_claim_failed())?,
-        intended_realm_id: request.intended_realm_id.clone(),
-        effective_scope: request.effective_scope.clone(),
+        intended_scope: request.intended_scope.clone(),
         mls_group_id: request.mls_group_id.clone(),
         target_membership_commit_id: request.target_membership_commit_id.clone(),
         requester_actor_id: requester,
@@ -5850,7 +5881,7 @@ mod trust_binding_tests {
                 &scope,
                 &account(station),
                 &account(station),
-                arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                arkret_wire::EndpointId::Device {
                     device_id: arkret_wire::DeviceId::new(device).unwrap(),
                 },
                 &authorization,

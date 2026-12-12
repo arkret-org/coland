@@ -42,16 +42,21 @@ pub(crate) async fn list_key_backups(
         arkret_models_crypto::KeysBackupsListParameters::Sidecar(query) => {
             let state = depot.get_typed::<AppState>().expect("state injected");
             let session = aa.authenticated_session(state, req).await?;
-            let input = super::agent_sidecar::writer(state, &session).await?;
+            let input = super::sidecar::writer(state, &session).await?;
             let (result, guard) = state
                 .persistence()
-                .prepare_agent_sidecar_backup(&input, &query.sidecar_id)
+                .prepare_sidecar_backup(&input, &query.sidecar_id)
                 .await
                 .map_err(super::native::storage_error)?;
             return coland_http::result::guarded_json_ok(
                 arkret_models_integration::KeysBackupsListResponseBody::Sidecar(result),
                 Some(guard),
             );
+        }
+        arkret_models_crypto::KeysBackupsListParameters::SidecarCapture(_) => {
+            return Err(crate::error::AppError::not_found(
+                "capture is not available",
+            ));
         }
         arkret_models_crypto::KeysBackupsListParameters::Account(_) => {}
     }

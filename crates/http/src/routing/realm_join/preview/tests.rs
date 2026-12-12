@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_wire::{
-    AccountId, ActorId, CommitStreamRef, CurrentRevision, DidCoreId, Event, EventKind, InviteId,
-    RealmCommit, RealmCommitId, RealmId, ScopeRef,
+    AccountId, ActorId, CurrentRevision, DidCoreId, Event, EventKind, InviteId, RealmId, ScopeRef,
+    StreamCommit, StreamCommitId, StreamRef,
 };
 use coland_storage::{
     AuthorityCommitTransaction, CanonicalEventRecord, CurrentRealmAuthority, EventCommitRequest,
@@ -54,7 +54,7 @@ fn commit_signature(
     at: chrono::DateTime<chrono::Utc>,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::RealmCommit,
+        context: arkret_wire::DetachedSignatureContext::StreamCommit,
         signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: method.clone(),
         signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
@@ -69,7 +69,7 @@ struct GovernedRealm {
     realm_id: RealmId,
     authority: CurrentRealmAuthority,
     method: arkret_wire::DidUrl,
-    head: RealmCommit,
+    head: StreamCommit,
     founder: AccountId,
     founder_method: arkret_wire::DidUrl,
 }
@@ -80,7 +80,7 @@ async fn realm_transaction(
     method: &arkret_wire::DidUrl,
     event: &Event,
     position: u64,
-    previous: Option<RealmCommitId>,
+    previous: Option<StreamCommitId>,
 ) -> AuthorityCommitTransaction {
     let at = event.created_at;
     let realm_id = authority.realm_id.clone();
@@ -93,13 +93,13 @@ async fn realm_transaction(
     let mut transaction = AuthorityCommitTransaction {
         expected_authority: authority.clone(),
         event: event.clone(),
-        commit: RealmCommit {
+        commit: StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+            commit_id: StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
                 format!("{}:{position}", event.event_id).as_bytes(),
             )),
-            realm_id: realm_id.clone(),
-            stream_ref: CommitStreamRef::Realm { realm_id },
+
+            stream_ref: StreamRef::Realm { realm_id },
             stream_position: position,
             previous_commit_ref: previous,
             event_ref: event.event_id.clone(),
@@ -118,7 +118,7 @@ async fn realm_transaction(
     commit.producer_signer_fact_digest = transaction.producer_signer_fact.as_ref().map(|fact| {
         arkret_wire::Hash::new(arkret_canonical::canonical_sha256(fact).unwrap()).unwrap()
     });
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(
             &arkret_canonical::canonical::unsigned_value(commit, &["commit_id", "signature"])
                 .unwrap(),
@@ -127,7 +127,7 @@ async fn realm_transaction(
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         method.clone(),
         at,
         &ed25519_dalek::SigningKey::from_bytes(&[9; 32]),
@@ -144,7 +144,7 @@ async fn commit_projected_invite(
     let event = &transaction.event;
     let at = event.created_at;
     let event_id = event.event_id.to_string();
-    let realm_id = event.realm_id.to_string();
+    let realm_id = event.require_realm_id().expect("Realm fixture").to_string();
     let kind = event.kind.as_str().to_owned();
     let payload = serde_json::to_value(&event.payload).unwrap();
     let request = EventCommitRequest {
@@ -252,7 +252,7 @@ impl GovernedRealm {
             }}),
             at,
         );
-        let realm_id = genesis.realm_id.clone();
+        let realm_id = genesis.require_realm_id().unwrap().clone();
         let scope = ScopeRef::Realm {
             realm_id: realm_id.clone(),
         };
@@ -299,7 +299,7 @@ impl GovernedRealm {
             realm_id: realm_id.clone(),
             generation: 0,
             service_id: station.clone(),
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 events[0].event_id.clone(),
             ),
             last_handoff_ref: None,
@@ -779,14 +779,14 @@ fn disclose_requires_the_committed_required_members() {
         member: false,
         link_holder: false,
     };
-    let stream = CommitStreamRef::Realm {
+    let stream = StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     let current = |selector: CurrentSelector, value: serde_json::Value| CurrentState::Value {
         selector,
         source_stream_ref: stream.clone(),
         revision: CurrentRevision {
-            commit_id: RealmCommitId::from_digest([0x44; 32]),
+            commit_id: StreamCommitId::from_digest([0x44; 32]),
             stream_position: 1,
         },
         value,

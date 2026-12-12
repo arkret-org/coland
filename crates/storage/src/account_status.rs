@@ -214,14 +214,12 @@ pub trait AccountStatusReplicaStore: Send + Sync {
     ) -> PersistenceResult<Option<AccountStatusReceipt>>;
 
     /// Merge newly observed holders into the durable affected-service index
-    /// and return the complete distinct target set. The ceiling is enforced
-    /// under the same per-account lock as the inserts, so an over-limit batch
-    /// has zero index writes even under concurrent discovery.
+    /// and return the complete distinct target set under the account lock.
+    /// Only active outbox leases count towards the dispatch window.
     async fn merge_affected_services(
         &self,
         account_id: &arkret_wire::AccountId,
         observations: &[AccountStatusAffectedServiceObservation],
-        max_services: usize,
     ) -> PersistenceResult<Vec<arkret_wire::DidCoreId>>;
 
     /// Rebuild observations from the closed set of locally persisted state

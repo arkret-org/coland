@@ -6,7 +6,9 @@ use super::*;
 use crate::test_database::TestDatabase;
 
 fn realm() -> arkret_wire::RealmId {
-    event(EventKind::RealmCreate, json!({}), 0).realm_id
+    event(EventKind::RealmCreate, json!({}), 0)
+        .require_realm_id()
+        .unwrap()
 }
 
 fn policy(revision: Option<CurrentRevision>, agent: bool) -> PolicySetStatePayload {
@@ -46,26 +48,26 @@ fn event(kind: EventKind, payload: Value, position: u64) -> Event {
     .unwrap()
 }
 
-fn commit(event: &Event, position: u64) -> RealmCommit {
-    RealmCommit {
+fn commit(event: &Event, position: u64) -> StreamCommit {
+    StreamCommit {
         producer_signer_fact_digest: None,
-        commit_id: arkret_wire::RealmCommitId::from_digest([position as u8 + 80; 32]),
-        realm_id: event.realm_id.clone(),
-        stream_ref: CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        commit_id: arkret_wire::StreamCommitId::from_digest([position as u8 + 80; 32]),
+
+        stream_ref: StreamRef::Realm {
+            realm_id: event.require_realm_id().expect("Realm fixture"),
         },
         stream_position: position,
         previous_commit_ref: position
             .checked_sub(1)
-            .map(|p| arkret_wire::RealmCommitId::from_digest([p as u8 + 80; 32])),
+            .map(|p| arkret_wire::StreamCommitId::from_digest([p as u8 + 80; 32])),
         event_ref: event.event_id.clone(),
         governance_generation: 0,
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             event.event_id.clone(),
         ),
         committed_at: event.created_at,
         signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::RealmCommit,
+            context: arkret_wire::DetachedSignatureContext::StreamCommit,
             signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: arkret_wire::DidUrl::new("did:web:station.example#authority")
                 .unwrap(),
@@ -76,22 +78,22 @@ fn commit(event: &Event, position: u64) -> RealmCommit {
     }
 }
 
-fn revision(commit: &RealmCommit) -> CurrentRevision {
+fn revision(commit: &StreamCommit) -> CurrentRevision {
     CurrentRevision {
         commit_id: commit.commit_id.clone(),
         stream_position: commit.stream_position,
     }
 }
 
-async fn insert_history(conn: &mut AsyncPgConnection, event: &Event, commit: &RealmCommit) {
+async fn insert_history(conn: &mut AsyncPgConnection, event: &Event, commit: &StreamCommit) {
     sql_query("INSERT INTO canonical_events(id,digest_suite,digest,actor_id,realm_id,scope_ref,kind,canonical_bytes,envelope,state,committed_at) VALUES($1,1,$2,$3,$4,$5,$6,$7,$8,'committed',$9)")
         .bind::<Binary,_>(event.event_id.token_bytes().to_vec()).bind::<Binary,_>(event.event_id.digest_bytes().to_vec())
-        .bind::<Text,_>(event.actor_id.to_string()).bind::<Text,_>(event.realm_id.as_str())
+        .bind::<Text,_>(event.actor_id.to_string()).bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str())
         .bind::<Jsonb,_>(json!(event.scope_ref)).bind::<Text,_>(event.kind.as_str())
         .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(event).unwrap()).bind::<Jsonb,_>(json!(event))
         .bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.unwrap();
-    sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9")
-        .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(commit.realm_id.as_str())
+    sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9")
+        .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(commit.require_realm_id().expect("Realm fixture").as_str())
         .bind::<Text,_>(arkret_canonical::canonical_json_string(&commit.stream_ref).unwrap())
         .bind::<Jsonb,_>(json!(commit.stream_ref)).bind::<BigInt,_>(commit.stream_position as i64)
         .bind::<Nullable<Text>,_>(commit.previous_commit_ref.as_ref().map(|id|id.as_str()))
@@ -451,8 +453,8 @@ async fn management_unrelated_gap_is_isolated_but_required_scope_and_realm_fork_
     let sidecar = arkret_wire::SidecarId::from_event_id(
         &event(EventKind::RealmCreate, json!({}), 0).event_id,
     );
-    sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES('opaque-management-sibling',$1,'sibling',$2,0,NULL,NULL,0,'{}',now())")
-        .bind::<Text,_>(realm().as_str()).bind::<Jsonb,_>(json!(CommitStreamRef::Sidecar { realm_id:realm(), sidecar_id:sidecar })).execute(&mut conn).await.unwrap();
+    sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES('opaque-management-sibling',NULL,'sibling',$1,0,NULL,NULL,0,'{}',now())")
+        .bind::<Jsonb,_>(json!(StreamRef::Sidecar {sidecar_id:sidecar})).execute(&mut conn).await.unwrap();
     assert!(
         read_agent_management_policies_in_connection(&mut conn, &realm())
             .await
@@ -464,7 +466,7 @@ async fn management_unrelated_gap_is_isolated_but_required_scope_and_realm_fork_
         .await
         .unwrap();
     sql_query(
-        "UPDATE realm_commits SET commit_json=jsonb_set(commit_json,'{commit_id}','\"fork\"')",
+        "UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{commit_id}','\"fork\"')",
     )
     .execute(&mut conn)
     .await
@@ -486,8 +488,7 @@ async fn management_non_realm_policy_source_is_unresolved_not_absent() {
     let payload = management_policy(None, "deny");
     let accepted = event(EventKind::PolicySet, json!(payload), 1);
     let mut basis = commit(&accepted, 1);
-    basis.stream_ref = CommitStreamRef::Sidecar {
-        realm_id: realm(),
+    basis.stream_ref = StreamRef::Sidecar {
         sidecar_id: arkret_wire::SidecarId::from_event_id(&accepted.event_id),
     };
     basis.stream_position = 0;
@@ -641,29 +642,30 @@ async fn first_write_needs_a_complete_held_prefix_and_rolls_back_without_effects
     seed_genesis(&mut conn).await;
     let payload = policy(None, true);
     check(&mut conn, &payload, 1).await.unwrap();
-    sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES('opaque-sibling',$1,'sibling','{\"kind\":\"sidecar\"}',0,NULL,NULL,0,'{}',now())")
+    sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES('opaque-sibling',$1,'sibling','{\"kind\":\"sidecar\"}',0,NULL,NULL,0,'{}',now())")
         .bind::<Text,_>(realm().as_str()).execute(&mut conn).await.unwrap();
     assert!(check(&mut conn, &payload, 1).await.is_err());
-    sql_query("DELETE FROM realm_commits WHERE commit_id='opaque-sibling'")
+    sql_query("DELETE FROM stream_commits WHERE commit_id='opaque-sibling'")
         .execute(&mut conn)
         .await
         .unwrap();
     assert!(check(&mut conn, &payload, 2).await.is_err());
     let candidate = event(EventKind::PolicySet, json!(payload), 1);
     let mut wrong_predecessor = commit(&candidate, 1);
-    wrong_predecessor.previous_commit_ref = Some(arkret_wire::RealmCommitId::from_digest([99; 32]));
+    wrong_predecessor.previous_commit_ref =
+        Some(arkret_wire::StreamCommitId::from_digest([99; 32]));
     assert!(
         check_policy_cas_in_connection(&mut conn, &candidate, &wrong_predecessor, &payload)
             .await
             .is_err()
     );
-    sql_query("UPDATE realm_commits SET event_pk=NULL WHERE stream_position=0")
+    sql_query("UPDATE stream_commits SET event_pk=NULL WHERE stream_position=0")
         .execute(&mut conn)
         .await
         .unwrap();
     assert!(check(&mut conn, &payload, 1).await.is_err());
     sql_query("ROLLBACK").execute(&mut conn).await.unwrap();
-    let absent = sql_query("SELECT NOT EXISTS(SELECT 1 FROM policy_current_states) AND NOT EXISTS(SELECT 1 FROM realm_commits) AS present")
+    let absent = sql_query("SELECT NOT EXISTS(SELECT 1 FROM policy_current_states) AND NOT EXISTS(SELECT 1 FROM stream_commits) AS present")
         .get_result::<Present>(&mut conn).await.unwrap();
     assert!(absent.present);
 }
@@ -695,7 +697,7 @@ async fn exact_revision_last_accepted_row_and_terminal_policy_binding_are_requir
         .unwrap();
     assert!(check(&mut conn, &policy(None, true), 2).await.is_err());
     let mut wrong = exact.clone();
-    wrong.expected_commit_id = Some(Some(arkret_wire::RealmCommitId::from_digest([99; 32])));
+    wrong.expected_commit_id = Some(Some(arkret_wire::StreamCommitId::from_digest([99; 32])));
     assert!(check(&mut conn, &wrong, 2).await.is_err());
     let other_family = policy(None, false);
     assert!(check(&mut conn, &other_family, 2).await.is_err());

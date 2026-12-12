@@ -178,7 +178,7 @@ pub fn local_material(
     kind: &str,
     reference: &EventId,
 ) -> Result<EventContentMaterial> {
-    let realm = group.scope().realm_id();
+    let realm = group.scope().require_realm_id().expect("Realm fixture");
     let context = ContentRootContext {
         effective_scope: group.scope().clone(),
         genesis_event_ref: reference.clone(),

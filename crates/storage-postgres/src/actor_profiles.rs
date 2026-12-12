@@ -20,7 +20,7 @@ use arkret_models_collaboration::governance::accountability::{
     AccountabilityGrantPayload, AccountabilityProjection,
 };
 use arkret_models_identity::ActorProfile;
-use arkret_wire::{AccountId, CommitStreamRef, DidCoreId, Event, EventKind, RealmCommit, ScopeRef};
+use arkret_wire::{AccountId, DidCoreId, Event, EventKind, ScopeRef, StreamCommit, StreamRef};
 use coland_storage::{
     AccountabilityGrantAdmissionOutcome, AccountabilityGrantAdmissionWrite,
     ActorProfileAdmissionOutcome, ActorProfileAdmissionWrite, ActorProfileResultRecord,
@@ -131,13 +131,13 @@ fn payload<T: serde::de::DeserializeOwned>(
 pub(crate) struct PcrSigner {
     pub(crate) account: AccountId,
     pub(crate) device_key: arkret_signatures::PublicKeyMaterial,
-    pub(crate) confirmed_head: arkret_wire::RealmCommitId,
+    pub(crate) confirmed_head: arkret_wire::StreamCommitId,
 }
 
 /// Either the exact Event is already committed (its Commit) or it is a new
 /// Event whose signer is active at the locked PCR cut.
 pub(crate) enum PcrSelfEventCut {
-    Known(Box<RealmCommit>),
+    Known(Box<StreamCommit>),
     Fresh(PcrSigner),
 }
 
@@ -275,10 +275,17 @@ pub(crate) async fn verify_pcr_self_event_before_current_guard(
     let event = &transaction.event;
     let commit = &transaction.commit;
     if commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
     {
         return Err(rejected(
@@ -288,7 +295,12 @@ pub(crate) async fn verify_pcr_self_event_before_current_guard(
     }
     // All PCR writers acquire this same lock before changing the accepted head.
     let lock = sql_query("SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR UPDATE")
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .get_result::<RealmLockRow>(&mut *conn)
         .await
         .optional()?
@@ -298,7 +310,12 @@ pub(crate) async fn verify_pcr_self_event_before_current_guard(
                 &format!("{what} PCR authority is absent"),
             )
         })?;
-    if lock.realm_id != event.realm_id.as_str() {
+    if lock.realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str()
+    {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
             &format!("{what} PCR lock differs from the Event Realm"),
@@ -316,6 +333,9 @@ pub(crate) async fn verify_locked_pcr_self_event(
     what: &str,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<PcrSelfEventCut, PgTransactionError> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.executed_by.is_some()
         || event
             .authorization_ref
@@ -324,7 +344,7 @@ pub(crate) async fn verify_locked_pcr_self_event(
         || event.applet_id.is_some()
         || event.scope_ref
             != (ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(rejected(
@@ -374,7 +394,7 @@ pub(crate) async fn verify_locked_pcr_self_event(
     })?;
     let known = sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-         LEFT JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1",
+         LEFT JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1",
     )
     .bind::<Binary, _>(token.to_vec())
     .get_result::<KnownEventRow>(&mut *conn)
@@ -388,7 +408,7 @@ pub(crate) async fn verify_locked_pcr_self_event(
                 &format!("{what} Event is already known with different content"),
             ));
         };
-        let stored: RealmCommit = serde_json::from_value(stored).map_err(corrupt)?;
+        let stored: StreamCommit = serde_json::from_value(stored).map_err(corrupt)?;
         return Ok(PcrSelfEventCut::Known(Box::new(stored)));
     }
 
@@ -397,7 +417,7 @@ pub(crate) async fn verify_locked_pcr_self_event(
         event,
         &account,
         &signer,
-        &event.realm_id,
+        &event_realm_id,
         at,
         suite,
         what,
@@ -451,14 +471,17 @@ async fn locked_profile(
     conn: &mut AsyncPgConnection,
     event: &Event,
 ) -> Result<Option<ActorProfile>, PgTransactionError> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let row=sql_query(
         "SELECT p.actor_profile_id,p.value,e.envelope,c.commit_json,v.value AS accepted_value FROM actor_profile_current_states p \
-         LEFT JOIN realm_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position \
+         LEFT JOIN stream_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position \
          LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.envelope->'actor_id'=p.actor_id AND e.envelope->'scope_ref'=p.scope_ref \
          LEFT JOIN actor_profile_result_versions v ON v.commit_id=p.current_commit_id AND v.actor_profile_id=p.actor_profile_id \
          WHERE p.realm_id=$1 AND p.actor_id=$2 AND p.scope_ref=$3 FOR UPDATE OF p",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Jsonb, _>(serde_json::json!(event.actor_id))
     .bind::<Jsonb, _>(serde_json::json!(event.scope_ref))
     .get_result::<ProfileRow>(&mut *conn)
@@ -470,8 +493,8 @@ async fn locked_profile(
             #[diesel(sql_type=diesel::sql_types::Bool)]
             present: bool,
         }
-        let known=sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.profile.create' AND e.envelope->'actor_id'=$2 AND e.envelope->'scope_ref'=$3) AS present")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(event.actor_id)).bind::<Jsonb,_>(serde_json::json!(event.scope_ref)).get_result::<Known>(&mut *conn).await?;
+        let known=sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.profile.create' AND e.envelope->'actor_id'=$2 AND e.envelope->'scope_ref'=$3) AS present")
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(event.actor_id)).bind::<Jsonb,_>(serde_json::json!(event.scope_ref)).get_result::<Known>(&mut *conn).await?;
         if known.present {
             return Err(PersistenceError::Conflict(
                 "revision_unavailable: accepted Profile current is absent".into(),
@@ -485,7 +508,7 @@ async fn locked_profile(
             .ok_or_else(|| corrupt("Profile has no exact accepted Event"))?,
     )
     .map_err(corrupt)?;
-    let commit: RealmCommit = serde_json::from_value(
+    let commit: StreamCommit = serde_json::from_value(
         row.commit_json
             .ok_or_else(|| corrupt("Profile has no exact covering Commit"))?,
     )
@@ -493,8 +516,7 @@ async fn locked_profile(
     if source.scope_ref != event.scope_ref
         || source.actor_id != event.actor_id
         || commit.event_ref != source.event_id
-        || commit.stream_ref
-            != CommitStreamRef::from_scope(&event.scope_ref, None).map_err(corrupt)?
+        || commit.stream_ref != StreamRef::from_scope(&event.scope_ref, None).map_err(corrupt)?
         || row.accepted_value.as_ref() != Some(&row.value)
     {
         return Err(PersistenceError::Conflict(
@@ -513,11 +535,11 @@ async fn locked_profile(
 
 async fn profile_result_at(
     conn: &mut AsyncPgConnection,
-    commit_id: &arkret_wire::RealmCommitId,
+    commit_id: &arkret_wire::StreamCommitId,
 ) -> Result<Option<ActorProfileResultRecord>, PgTransactionError> {
     sql_query(
         "SELECT v.value,e.envelope,c.commit_json FROM actor_profile_result_versions v \
-         JOIN realm_commits c ON c.commit_id=v.commit_id \
+         JOIN stream_commits c ON c.commit_id=v.commit_id \
          JOIN canonical_events e ON e.pk=c.event_pk WHERE v.commit_id=$1",
     )
     .bind::<Text, _>(commit_id.as_str())
@@ -615,7 +637,7 @@ pub(crate) async fn admit_profile_in_connection(
 pub(crate) async fn materialize_profile_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     subject: &arkret_wire::AccountId,
 ) -> Result<ActorProfile, PgTransactionError> {
     materialize_profile_at(conn, event, commit.committed_at, subject).await
@@ -737,7 +759,7 @@ pub(crate) async fn materialize_profile_at_with_source(
 pub(crate) async fn write_profile_current_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     profile: &ActorProfile,
 ) -> Result<(), PgTransactionError> {
     let profile_id = profile
@@ -762,7 +784,7 @@ pub(crate) async fn write_profile_current_in_connection(
            AND actor_profile_current_states.scope_ref=EXCLUDED.scope_ref \
            AND actor_profile_current_states.current_stream_position<EXCLUDED.current_stream_position",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
     .bind::<Text, _>(&profile_id)
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
@@ -793,7 +815,7 @@ pub(crate) async fn write_profile_current_in_connection(
 pub(crate) async fn write_identity_accountability_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     value: &AccountabilityProjection,
 ) -> Result<(), PgTransactionError> {
     let digest = value
@@ -902,10 +924,20 @@ pub(crate) async fn admit_accountability_grant_in_connection(
     })?;
 
     commit_verified(conn, &write.commit, write.queued_at, WHAT).await?;
-    write_identity_accountability_in_connection(conn, &event.realm_id, commit, &value).await?;
+    write_identity_accountability_in_connection(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        commit,
+        &value,
+    )
+    .await?;
     Ok(AccountabilityGrantAdmissionOutcome::Committed(
         IdentityAccountabilityRecord {
-            realm_id: event.realm_id.clone(),
+            realm_id: event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             value,
             commit: commit.clone(),
         },
@@ -914,14 +946,14 @@ pub(crate) async fn admit_accountability_grant_in_connection(
 
 async fn accountability_result_at(
     conn: &mut AsyncPgConnection,
-    commit_id: &arkret_wire::RealmCommitId,
+    commit_id: &arkret_wire::StreamCommitId,
 ) -> Result<Option<IdentityAccountabilityRecord>, PgTransactionError> {
     // A grant Event's current row may since have been advanced by a later
     // grant on the same subject; the Event's own projection is then its
     // payload, deterministically recomputed.
     let row = sql_query(
         "SELECT c.realm_id,e.envelope->'payload' AS value,c.commit_json \
-         FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+         FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE c.commit_id=$1",
     )
     .bind::<Text, _>(commit_id.as_str())
@@ -1108,7 +1140,7 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
     async fn agent_control_commit_id(
         &self,
         realm_id: &arkret_wire::RealmId,
-    ) -> PersistenceResult<Option<arkret_wire::RealmCommitId>> {
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommitId>> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -1126,7 +1158,7 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
             "SELECT a.value,e.envelope,c.commit_json \
              FROM principal_resolutions p \
              JOIN actor_profile_current_states a ON a.realm_id=p.pcr_realm_id \
-             JOIN realm_commits c ON c.commit_id=a.current_commit_id \
+             JOIN stream_commits c ON c.commit_id=a.current_commit_id \
              JOIN canonical_events e ON e.pk=c.event_pk \
              WHERE p.principal_id=$1 AND p.station_id=$2",
         )

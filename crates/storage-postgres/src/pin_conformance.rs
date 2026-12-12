@@ -70,7 +70,7 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
         )
     })
     .await;
-    let baseline = count(&pool, "realm_commits", &realm).await;
+    let baseline = count(&pool, "stream_commits", &realm).await;
     assert!(
         crate::boxed_future(|| uow.commit_event(no_grant))
             .await
@@ -83,7 +83,7 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
             )
     );
     assert_eq!(
-        count(&pool, "realm_commits", &realm).await - baseline,
+        count(&pool, "stream_commits", &realm).await - baseline,
         case("owner_without_explicit_pin_grant")["expected_committed_writes"]
             .as_i64()
             .unwrap()
@@ -116,7 +116,7 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
         )
     })
     .await;
-    let baseline = count(&pool, "realm_commits", &realm).await;
+    let baseline = count(&pool, "stream_commits", &realm).await;
     assert!(
         crate::boxed_future(|| uow.commit_event(reorder))
             .await
@@ -129,7 +129,7 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
             )
     );
     assert_eq!(
-        count(&pool, "realm_commits", &realm).await - baseline,
+        count(&pool, "stream_commits", &realm).await - baseline,
         case("reorder_before_add")["expected_committed_writes"]
             .as_i64()
             .unwrap()
@@ -173,7 +173,7 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
         )
     })
     .await;
-    let baseline = count(&pool, "realm_commits", &realm).await;
+    let baseline = count(&pool, "stream_commits", &realm).await;
     assert!(
         crate::boxed_future(|| uow.commit_event(stale))
             .await
@@ -182,7 +182,7 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
             .contains("expected_rank")
     );
     assert_eq!(
-        count(&pool, "realm_commits", &realm).await - baseline,
+        count(&pool, "stream_commits", &realm).await - baseline,
         case("stale_rank")["expected_committed_writes"]
             .as_i64()
             .unwrap()
@@ -252,7 +252,7 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
         )
     })
     .await;
-    let baseline = count(&pool, "realm_commits", &realm).await;
+    let baseline = count(&pool, "stream_commits", &realm).await;
     assert!(
         crate::boxed_future(|| uow.commit_event(resurrect))
             .await
@@ -265,7 +265,7 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
             )
     );
     assert_eq!(
-        count(&pool, "realm_commits", &realm).await - baseline,
+        count(&pool, "stream_commits", &realm).await - baseline,
         case("reorder_after_remove")["expected_committed_writes"]
             .as_i64()
             .unwrap()
@@ -282,7 +282,7 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
         json!({"pin_scope":home,"target_ref":arkret_wire::MessageId::from_event_id(&foreign.authority_commit.event.event_id),"rank":"d0"}),
         at,
     ))).await;
-    let baseline = count(&pool, "realm_commits", &realm).await;
+    let baseline = count(&pool, "stream_commits", &realm).await;
     assert_eq!(
         case("foreign_or_hidden_target")["expected_error_code"],
         "not_found"
@@ -294,7 +294,7 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
         coland_storage::PersistenceError::NotFound(_)
     ));
     assert_eq!(
-        count(&pool, "realm_commits", &realm).await - baseline,
+        count(&pool, "stream_commits", &realm).await - baseline,
         case("foreign_or_hidden_target")["expected_committed_writes"]
             .as_i64()
             .unwrap()
@@ -314,7 +314,7 @@ async fn assert_pin_snapshot(
     realm: &arkret_wire::RealmId,
     scope: &Value,
     target: &arkret_wire::MessageId,
-    covering: &arkret_wire::RealmCommit,
+    covering: &arkret_wire::StreamCommit,
     ranks: &Value,
 ) {
     let account = arkret_wire::AccountId::new(founder(), ordinary_realm::station());

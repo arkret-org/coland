@@ -139,9 +139,9 @@ impl NotificationRow {
                         "notification recipient must be an account".to_owned(),
                     )
                 })?,
-                realm_id.as_ref().ok_or_else(|| {
+                &arkret_wire::ScopeRef::realm(realm_id.clone().ok_or_else(|| {
                     PersistenceError::Internal("notification source Realm is missing".to_owned())
-                })?,
+                })?),
                 &source_event_id,
                 arkret_wire::OrdinaryNotificationKind::try_from(&notification_kind)
                     .map_err(|error| PersistenceError::Internal(error.to_string()))?,
@@ -153,7 +153,11 @@ impl NotificationRow {
             actor_id,
             source: NotificationSource::Event(NotificationEventSource {
                 source_event_id,
-                realm_id,
+                scope_ref: arkret_wire::ScopeRef::Realm {
+                    realm_id: realm_id.ok_or_else(|| {
+                        PersistenceError::Internal("missing notification source Realm".into())
+                    })?,
+                },
                 source_ref: self
                     .source_ref
                     .map(NotificationSourceRef::new)
@@ -210,20 +214,10 @@ impl NotificationRow {
             )
         })?;
         let action: NotificationDeltaAction = decode_enum("projection_action", action.clone())?;
-        // The `id` form is the only discriminator between the two notification
-        // branches, and `expired`/`superseded` appear in both removal
-        // vocabularies. Decode the stored payload into the branch the id
-        // selects rather than letting an untagged decoder pick, or an ordinary
-        // removal reason lands on an Agent approval row.
-        let id = if let Some(projection_id) = self.projection_id.as_ref() {
-            NotificationIdentity::new(projection_id.clone())
-        } else {
-            NotificationIdentity::new(ids::format_typed_uuid(
-                "notification",
-                &self.notification_id,
-            ))
-        }
-        .map_err(|error| {
+        let projection_id = self.projection_id.as_ref().ok_or_else(|| {
+            PersistenceError::Internal("notification has no projection id".to_owned())
+        })?;
+        let id = NotificationIdentity::new(projection_id.clone()).map_err(|error| {
             PersistenceError::Internal(format!("account notification id is invalid: {error}"))
         })?;
         let data = match (&id, action, self.projection_data.clone()) {
@@ -237,11 +231,6 @@ impl NotificationRow {
                 Some(NotificationData::OrdinaryRemoval(decode_notification_data(
                     value,
                 )?))
-            }
-            (NotificationIdentity::AgentApproval(_), ..) => {
-                return Err(PersistenceError::Internal(
-                    "agent runtime approval notifications are retired".to_owned(),
-                ));
             }
         };
         NotificationDelta::try_new(id, action, data).map_err(|error| {
@@ -369,7 +358,7 @@ impl NotificationStore for PgNotificationStore {
                 "recipient notification must have an Event source".to_owned(),
             ));
         };
-        let realm_id = source.realm_id.as_ref().map(RealmId::as_str);
+        let realm_id = source.scope_ref.realm_id().map(RealmId::as_str);
         crate::realm_identity::ensure_optional_realm_pk(&mut conn, realm_id).await?;
         let preview = record
             .notification
@@ -387,9 +376,7 @@ impl NotificationStore for PgNotificationStore {
         let priority = encode_enum("priority", &record.notification.priority)?;
         let state = encode_enum("state", &record.notification.state)?;
         let ordinary = OrdinaryProjectionContent {
-            realm_id: source.realm_id.clone().ok_or_else(|| {
-                PersistenceError::Internal("notification source Realm is missing".to_owned())
-            })?,
+            scope_ref: source.scope_ref.clone(),
             source_event_id: source.source_event_id.clone(),
             source_ref: source.source_ref.clone(),
             strand_id: source.strand_id.clone(),
@@ -407,11 +394,6 @@ impl NotificationStore for PgNotificationStore {
             .validate()
             .map_err(|error| PersistenceError::Internal(error.to_string()))?;
         let projection_id = record.notification.id.as_str().to_owned();
-        if !matches!(record.notification.id, NotificationIdentity::Projection(_)) {
-            return Err(PersistenceError::Internal(
-                "ordinary notification requires a projection identity".to_owned(),
-            ));
-        }
         let projection_data = serde_json::to_value(&ordinary).map_err(|error| {
             PersistenceError::Internal(format!(
                 "ordinary notification projection serialization failed: {error}"
@@ -615,12 +597,12 @@ impl NotificationStore for PgNotificationStore {
 /// current join (agent-membership generation binding).
 const FANOUT_JOINED_MEMBERS_SQL: &str = "SELECT m.member_id AS actor_id \
      FROM member_state_current_states m \
-     JOIN realm_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id \
+     JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id \
      JOIN canonical_events e ON e.pk=c.event_pk \
      WHERE m.realm_id=$1 AND m.membership='join' \
        AND (NOT (e.envelope->'payload' ? 'agent_controller_binding') \
          OR EXISTS (SELECT 1 FROM member_state_current_states cm \
-           JOIN realm_commits cc ON cc.commit_id=cm.current_commit_id AND cc.realm_id=cm.realm_id \
+           JOIN stream_commits cc ON cc.commit_id=cm.current_commit_id AND cc.realm_id=cm.realm_id \
            JOIN canonical_events ce ON ce.pk=cc.event_pk \
            WHERE cm.realm_id=m.realm_id AND cm.membership='join' \
              AND cm.member_id::jsonb=jsonb_build_object('kind','account','account_id', \
@@ -738,10 +720,10 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example".to_owned()).unwrap(),
         );
         let content = OrdinaryProjectionContent {
-            realm_id: RealmId::new(
-                "ak:realm:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-".to_owned(),
-            )
-            .unwrap(),
+            scope_ref: arkret_wire::ScopeRef::realm(
+                RealmId::new("ak:realm:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-".to_owned())
+                    .unwrap(),
+            ),
             source_event_id: EventId::new(
                 "ak:event:AQM8rE4gp8l4axkSbbb9_dkqwWE8ZPYHwFsC24o2mrIL".to_owned(),
             )
@@ -763,7 +745,7 @@ mod tests {
             notification_id: Uuid::nil(),
             projection_id: Some(projection_id),
             recipient_actor_id: ActorId::account(account).to_string(),
-            realm_id: Some(content.realm_id.to_string()),
+            realm_id: content.scope_ref.realm_id().map(ToString::to_string),
             source_event_id: Some(content.source_event_id.to_string()),
             controller_account_pk: None,
             recipient_id: None,

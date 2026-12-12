@@ -1,24 +1,30 @@
 //! Exact adopted Call scope; no home PCR or Sidecar projection becomes a Call authority.
 use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
 use arkret_wire::{
-    CallId, CommitStreamRef, CommittedEventFullView, Event, EventId, EventKind, RealmCommit,
-    RealmId, ScopeRef,
+    CallId, CommittedEventFullView, Event, EventId, EventKind, RealmId, ScopeRef, StreamCommit,
+    StreamRef,
 };
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel_async::AsyncPgConnection;
 
-pub(crate) fn exact(realm: &RealmId, scope: &ScopeRef, stream: &CommitStreamRef) -> bool {
+pub(crate) fn exact(realm: &RealmId, scope: &ScopeRef, stream: &StreamRef) -> bool {
     matches!(
         (scope, stream),
-        (ScopeRef::Realm { realm_id: scoped }, CommitStreamRef::Realm { realm_id: streamed })
+        (ScopeRef::Realm { realm_id: scoped }, StreamRef::Realm { realm_id: streamed })
             if scoped == realm && streamed == realm
     )
 }
 
-pub(crate) fn accepting(event: &Event, commit: &RealmCommit) -> bool {
-    event.realm_id == commit.realm_id
+pub(crate) fn accepting(event: &Event, commit: &StreamCommit) -> bool {
+    let Ok(event_realm_id) = event.require_realm_id() else {
+        return false;
+    };
+    let Ok(commit_realm_id) = commit.require_realm_id().cloned() else {
+        return false;
+    };
+    event_realm_id == commit_realm_id
         && event.event_id == commit.event_ref
-        && exact(&event.realm_id, &event.scope_ref, &commit.stream_ref)
+        && exact(&event_realm_id, &event.scope_ref, &commit.stream_ref)
 }
 
 pub(crate) fn is_durable_call(kind: &EventKind) -> bool {
@@ -62,7 +68,11 @@ pub(crate) async fn accepted_creation(
         return Ok(None);
     };
     if original.event.kind != EventKind::CallCreate
-        || original.event.realm_id != *realm
+        || original
+            .event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm
         || !accepting(&original.event, &original.commit)
     {
         return Ok(None);
@@ -93,11 +103,15 @@ pub(crate) async fn disclose_original(
         return Ok(false);
     }
     if event.kind == EventKind::CallCreate {
-        return Ok(
-            eligible_realm(conn, &event.realm_id, row.commit.governance_generation)
-                .await?
-                .is_some(),
-        );
+        return Ok(eligible_realm(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            row.commit.governance_generation,
+        )
+        .await?
+        .is_some());
     }
     let Some(call) = event
         .payload
@@ -107,7 +121,12 @@ pub(crate) async fn disclose_original(
     else {
         return Ok(false);
     };
-    let key = (event.realm_id.clone(), call);
+    let key = (
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        call,
+    );
     if !facts.contains_key(&key) {
         let original = accepted_creation(conn, &key.0, &key.1)
             .await?
@@ -136,7 +155,7 @@ mod tests {
             arkret_wire::SidecarId::new("ak:sidecar:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7")
                 .unwrap();
         let ordinary = ScopeRef::realm(realm.clone());
-        let stream = CommitStreamRef::Realm {
+        let stream = StreamRef::Realm {
             realm_id: realm.clone(),
         };
         assert!(exact(&realm, &ordinary, &stream));
@@ -145,7 +164,7 @@ mod tests {
         assert!(!exact(
             &realm,
             &ordinary,
-            &CommitStreamRef::Realm { realm_id: other }
+            &StreamRef::Realm { realm_id: other }
         ));
         assert!(!exact(&realm, &ScopeRef::RealmGenesis, &stream));
         assert!(!exact(
@@ -158,7 +177,6 @@ mod tests {
         assert!(!exact(
             &realm,
             &ScopeRef::Sidecar {
-                realm_id: realm.clone(),
                 sidecar_id: sidecar.clone()
             },
             &stream
@@ -166,8 +184,7 @@ mod tests {
         assert!(!exact(
             &realm,
             &ordinary,
-            &CommitStreamRef::Sidecar {
-                realm_id: realm.clone(),
+            &StreamRef::Sidecar {
                 sidecar_id: sidecar
             }
         ));

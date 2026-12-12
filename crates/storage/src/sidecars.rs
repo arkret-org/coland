@@ -12,7 +12,7 @@ pub enum SidecarLifecycleState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentSidecarRecord {
+pub struct SidecarRecord {
     pub sidecar_id: String,
     pub realm_id: String,
     pub source_realm_id: String,
@@ -26,7 +26,7 @@ pub struct AgentSidecarRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentSidecarContextRecord {
+pub struct SidecarContextRecord {
     pub sidecar_id: String,
     pub normalized_context_ref_digest: String,
     pub normalized_context_ref: Value,
@@ -38,29 +38,26 @@ pub struct AgentSidecarContextRecord {
 
 #[async_trait]
 pub trait SidecarStore: Send + Sync {
-    async fn insert_or_get(
-        &self,
-        record: AgentSidecarRecord,
-    ) -> PersistenceResult<AgentSidecarRecord>;
-    async fn get(&self, sidecar_id: &str) -> PersistenceResult<Option<AgentSidecarRecord>>;
+    async fn insert_or_get(&self, record: SidecarRecord) -> PersistenceResult<SidecarRecord>;
+    async fn get(&self, sidecar_id: &str) -> PersistenceResult<Option<SidecarRecord>>;
     async fn get_for_realm_controller(
         &self,
         realm_id: &str,
         controller_account_id: &arkret_wire::AccountId,
-    ) -> PersistenceResult<Option<AgentSidecarRecord>>;
+    ) -> PersistenceResult<Option<SidecarRecord>>;
     async fn list_for_controller(
         &self,
         controller_account_id: &arkret_wire::AccountId,
         realm_id: Option<&str>,
-    ) -> PersistenceResult<Vec<AgentSidecarRecord>>;
-    async fn snapshot_all(&self) -> PersistenceResult<Vec<AgentSidecarRecord>>;
+    ) -> PersistenceResult<Vec<SidecarRecord>>;
+    async fn snapshot_all(&self) -> PersistenceResult<Vec<SidecarRecord>>;
     async fn insert_or_get_context(
         &self,
-        record: AgentSidecarContextRecord,
-    ) -> PersistenceResult<AgentSidecarContextRecord>;
+        record: SidecarContextRecord,
+    ) -> PersistenceResult<SidecarContextRecord>;
     async fn get_context(
         &self,
         sidecar_id: &str,
         normalized_context_ref_digest: &str,
-    ) -> PersistenceResult<Option<AgentSidecarContextRecord>>;
+    ) -> PersistenceResult<Option<SidecarContextRecord>>;
 }

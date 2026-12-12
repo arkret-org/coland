@@ -14,11 +14,11 @@ use arkret_models_identity::DidDocument;
 use arkret_signatures::PublicKeyMaterial;
 use arkret_signatures::detached_object::sign_detached_object;
 use arkret_wire::{
-    Base64UrlString, CommitStreamHead, CommitStreamRef, DetachedObjectSignature,
-    DetachedSignatureAlgorithm, DetachedSignatureContext, Did, DidCoreId, DidUrl, Event, EventId,
-    EventKind, Hash, RealmAuthorityBundle, RealmAuthorityCurrentAssertion, RealmAuthorityHandoff,
-    RealmAuthorityHandoffId, RealmAuthorityTransition, RealmCommit, RealmCommitAuthorityRef,
-    RealmCommitId, RealmId, RealmSnapshotId, ScopeRef, project_did_to_core_id,
+    Base64UrlString, CommitStreamHead, DetachedObjectSignature, DetachedSignatureAlgorithm,
+    DetachedSignatureContext, Did, DidCoreId, DidUrl, Event, EventId, EventKind, Hash,
+    RealmAuthorityBundle, RealmAuthorityCurrentAssertion, RealmAuthorityHandoff,
+    RealmAuthorityHandoffId, RealmAuthorityTransition, RealmId, RealmSnapshotId, ScopeRef,
+    StreamCommit, StreamCommitAuthorityRef, StreamCommitId, StreamRef, project_did_to_core_id,
 };
 use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::SigningKey;
@@ -101,16 +101,16 @@ fn unsigned_commit(
     at: DateTime<Utc>,
     seed: u8,
     stream_position: u64,
-    previous: Option<&RealmCommitId>,
+    previous: Option<&StreamCommitId>,
     event_ref: &EventId,
     generation: u64,
-    authority_ref: RealmCommitAuthorityRef,
-) -> RealmCommit {
-    RealmCommit {
+    authority_ref: StreamCommitAuthorityRef,
+) -> StreamCommit {
+    StreamCommit {
         producer_signer_fact_digest: None,
-        commit_id: RealmCommitId::from_digest([seed; 32]),
-        realm_id: realm_id.clone(),
-        stream_ref: CommitStreamRef::Realm {
+        commit_id: StreamCommitId::from_digest([seed; 32]),
+
+        stream_ref: StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         stream_position,
@@ -119,27 +119,27 @@ fn unsigned_commit(
         governance_generation: generation,
         authority_ref,
         committed_at: at,
-        signature: placeholder_signature(DetachedSignatureContext::RealmCommit, at),
+        signature: placeholder_signature(DetachedSignatureContext::StreamCommit, at),
     }
 }
 
 /// Seal a Commit exactly the way the verifier reconstructs it: the unsigned
 /// projection is the object minus its `signature` member.
 fn seal_commit(
-    mut commit: RealmCommit,
+    mut commit: StreamCommit,
     did: &str,
     key: &SigningKey,
     at: DateTime<Utc>,
-) -> RealmCommit {
+) -> StreamCommit {
     let identity =
         canonical::unsigned_value(&commit, &["commit_id", "signature"]).expect("Commit identity");
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).expect("canonical Commit identity"),
     ));
     let unsigned = canonical::unsigned_value(&commit, &["signature"]).expect("unsigned Commit");
     commit.signature = sign_detached_object(
         &unsigned,
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         method(did),
         at,
         key,
@@ -202,7 +202,7 @@ pub struct GovernanceChain {
     pub authority: VerifiedRealmAuthority,
     pub keys: RealmAuthorityKeyMap,
     /// The Realm-stream head a member Station holds: the first Commit B made.
-    pub head: RealmCommit,
+    pub head: StreamCommit,
     key_a: SigningKey,
     key_b: SigningKey,
     handoff_id: RealmAuthorityHandoffId,
@@ -257,7 +257,7 @@ impl GovernanceChain {
             at - Duration::seconds(10),
         )
         .expect("fixture genesis");
-        let realm_id = genesis_event.realm_id.clone();
+        let realm_id = genesis_event.require_realm_id().expect("Realm fixture");
         let genesis_commit = seal_commit(
             unsigned_commit(
                 &realm_id,
@@ -267,7 +267,7 @@ impl GovernanceChain {
                 None,
                 &genesis_event.event_id,
                 0,
-                RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis_event.event_id.clone()),
+                StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis_event.event_id.clone()),
             ),
             STATION_A,
             &key_a,
@@ -288,7 +288,7 @@ impl GovernanceChain {
                 Some(&genesis_commit.commit_id),
                 &change_event.event_id,
                 0,
-                RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis_event.event_id.clone()),
+                StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis_event.event_id.clone()),
             ),
             STATION_A,
             &key_a,
@@ -343,7 +343,7 @@ impl GovernanceChain {
                 Some(&change_commit.commit_id),
                 &head_event.event_id,
                 1,
-                RealmCommitAuthorityRef::Handoff(handoff_id.clone()),
+                StreamCommitAuthorityRef::Handoff(handoff_id.clone()),
             ),
             STATION_B,
             &key_b,
@@ -421,7 +421,7 @@ impl GovernanceChain {
     /// The Commit that directly succeeds [`Self::head`] and admits `event`,
     /// sealed by `signer` under generation 1.
     #[must_use]
-    pub fn commit_next(&self, event: &Event, signer: GovernanceSigner) -> RealmCommit {
+    pub fn commit_next(&self, event: &Event, signer: GovernanceSigner) -> StreamCommit {
         let commit = unsigned_commit(
             &self.realm_id,
             self.at,
@@ -430,14 +430,14 @@ impl GovernanceChain {
             Some(&self.head.commit_id),
             &event.event_id,
             1,
-            RealmCommitAuthorityRef::Handoff(self.handoff_id.clone()),
+            StreamCommitAuthorityRef::Handoff(self.handoff_id.clone()),
         );
         self.seal(commit, signer)
     }
 
     /// Re-seal an edited Commit with `signer`'s real key.
     #[must_use]
-    pub fn seal(&self, commit: RealmCommit, signer: GovernanceSigner) -> RealmCommit {
+    pub fn seal(&self, commit: StreamCommit, signer: GovernanceSigner) -> StreamCommit {
         match signer {
             GovernanceSigner::GenesisStation => {
                 seal_commit(commit, STATION_A, &self.key_a, self.at)

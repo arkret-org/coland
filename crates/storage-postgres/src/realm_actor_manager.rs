@@ -139,7 +139,7 @@ pub(crate) async fn admit(
         value: Value,
     }
     let registered = sql_query("SELECT to_jsonb(a) AS value FROM applet_registration_current_states r JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref WHERE r.realm_id=$1 AND r.applet_id=$2 AND a.registration_event_ref=$3")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(registration.applet_id.as_str())
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(registration.applet_id.as_str())
         .bind::<Text,_>(payload.new_registration_ref.as_str()).get_result::<Row>(&mut *conn).await?;
     if registered.value.is_null() {
         return Err(invalid("receiving registration is unavailable"));

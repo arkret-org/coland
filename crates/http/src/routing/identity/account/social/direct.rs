@@ -145,7 +145,6 @@ pub(crate) fn direct_binding_matches_projection(
     }
     let projection = state.projections().snapshot();
     if !projection.realm_is_direct_conversation(&binding.realm_id)
-        || projection.realm_is_destroyed(&binding.realm_id)
         || projection.realm_is_tombstoned(&binding.realm_id)
     {
         return false;

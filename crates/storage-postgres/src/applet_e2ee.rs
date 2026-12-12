@@ -36,19 +36,23 @@ pub(crate) async fn require_install_policy(
     let policies =
         crate::policy_current_states::read_scoped_applet_management_policies_in_connection(
             conn,
-            scope.realm_id(),
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
         )
         .await?;
     let resources = vec![PolicyResourceSelector {
         kind: PolicyResourceKind::Realm,
-        realm_id: Some(scope.realm_id().clone()),
-        resource_ref: Some(scope.realm_id().to_string()),
+        realm_id: scope.realm_id().cloned(),
+        resource_ref: scope.realm_id().map(ToString::to_string),
     }];
     let decision = arkret_policy::applet_management::select_applet_management(
         Some(&policies),
         &arkret_policy::applet_management::AppletManagementContext {
             device_control: None,
-            realm_id: scope.realm_id(),
+            realm_id: scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
             requester_actor_id: &basis.install_actor_id,
             applet_id: &body.applet_package.applet_id,
             service_id: &body.applet_package.service_id,
@@ -106,7 +110,9 @@ impl CurrentConsent {
                 id,
                 grants,
                 root,
-                self.scope.realm_id(),
+                self.scope
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
                 at,
             )?;
         }
@@ -189,8 +195,8 @@ pub(crate) async fn current_consent(
     // Reconstruct from retained canonical originals; an installation mirror or
     // exact-request row alone cannot replace the accepted Event/Commit pair.
     for source in std::iter::once(&basis.registration_event).chain(&basis.capability_grant_events) {
-        let original = sql_query("SELECT e.envelope FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND e.state='committed' AND c.realm_id=$2 AND e.envelope->'scope_ref'=$3 AND c.committed_at<=$4 FOR SHARE OF e,c")
-            .bind::<Text,_>(source.event_id.as_str()).bind::<Text,_>(scope.realm_id().as_str())
+        let original = sql_query("SELECT e.envelope FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND e.state='committed' AND c.realm_id=$2 AND e.envelope->'scope_ref'=$3 AND c.committed_at<=$4 FOR SHARE OF e,c")
+            .bind::<Text,_>(source.event_id.as_str()).bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
             .bind::<Jsonb,_>(json!(source.scope_ref)).bind::<Timestamptz,_>(at)
             .get_result::<Original>(&mut *conn).await.optional().map_err(PersistenceError::database)?
             .ok_or_else(|| refused("original accepted installation Event is absent"))?;
@@ -200,7 +206,7 @@ pub(crate) async fn current_consent(
         }
     }
     let rows = sql_query("SELECT realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value FROM capability_grant_current_states WHERE realm_id=$1 ORDER BY grant_id FOR SHARE")
-        .bind::<Text,_>(scope.realm_id().as_str())
+        .bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .get_results::<crate::capability_grant_current_states::CapabilityGrantCurrentStateReadRow>(&mut *conn)
         .await.map_err(PersistenceError::database)?;
     let mut grants = BTreeMap::new();
@@ -212,7 +218,7 @@ pub(crate) async fn current_consent(
         grants.insert(row.grant_id, row.value);
     }
     let root = sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1 FOR SHARE")
-        .bind::<Text,_>(scope.realm_id().as_str())
+        .bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .get_result::<crate::capability_grant_current_states::RealmAuthorityRootReadRow>(&mut *conn)
         .await.map_err(PersistenceError::database)?;
     let root = crate::capability_grant_current_states::decode_authority_root(root)?;
@@ -225,7 +231,12 @@ pub(crate) async fn current_consent(
         })?;
         if !matches!(&grant.subject, CapabilitySubject::Actor(actor) if actor == &ActorId::service(registration.service_id.clone()))
             || source.actor_id != grant.issuer_id
-            || grant.realm_id.as_ref() != Some(scope.realm_id())
+            || grant.realm_id.as_ref()
+                != Some(
+                    scope
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
+                )
         {
             return Err(refused("exact install grant ownership differs"));
         }

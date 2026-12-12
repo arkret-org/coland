@@ -17,7 +17,7 @@
 use arkret_models_collaboration::events_payloads::agent::{
     AgentKeyAuthorizePayload, AgentKeyRevokePayload,
 };
-use arkret_wire::{CommitStreamRef, EventKind, RealmCommit, ScopeRef};
+use arkret_wire::{EventKind, ScopeRef, StreamCommit, StreamRef};
 use coland_storage::{
     AgentControlAdmissionOutcome, AgentControlAdmissionWrite, AuthorityCommitWriteOutcome,
     ConflictCode, PersistenceError,
@@ -118,7 +118,7 @@ pub(crate) async fn accepted_agent_pcr(
     agent: &arkret_wire::AccountId,
 ) -> Result<arkret_wire::RealmId, PgTransactionError> {
     let rows = sql_query(
-        "SELECT c.realm_id AS pcr_realm_id FROM realm_commits c \
+        "SELECT c.realm_id AS pcr_realm_id FROM stream_commits c \
          JOIN canonical_events e ON e.pk=c.event_pk \
          JOIN agent_producer_signer_keys s ON s.commit_id=c.commit_id \
          WHERE e.kind='ak.realm.create' AND e.state='committed' \
@@ -198,7 +198,7 @@ pub(crate) async fn accepted_lifecycle(
 pub(crate) async fn current_control_commit_id_optional(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
-) -> Result<Option<arkret_wire::RealmCommitId>, PgTransactionError> {
+) -> Result<Option<arkret_wire::StreamCommitId>, PgTransactionError> {
     #[derive(QueryableByName)]
     struct CommitIdRow {
         #[diesel(sql_type = Text)]
@@ -206,7 +206,7 @@ pub(crate) async fn current_control_commit_id_optional(
     }
     sql_query(
         "SELECT c.commit_id \
-         FROM realm_commits c \
+         FROM stream_commits c \
          JOIN canonical_events e ON e.pk = c.event_pk \
          WHERE c.realm_id = $1 \
            AND e.state = 'committed' \
@@ -225,7 +225,7 @@ pub(crate) async fn current_control_commit_id_optional(
     .get_result::<CommitIdRow>(&mut *conn)
     .await
     .optional()?
-    .map(|row| arkret_wire::RealmCommitId::new(row.commit_id).map_err(corrupt))
+    .map(|row| arkret_wire::StreamCommitId::new(row.commit_id).map_err(corrupt))
     .transpose()
 }
 
@@ -239,6 +239,9 @@ async fn validate_agent_key_authorize_in_connection(
     committed_at: chrono::DateTime<chrono::Utc>,
     force_same_key_renewal: bool,
 ) -> Result<arkret_signatures::agent::ValidatedAgentRuntimePublicKey, PgTransactionError> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if payload.agent_id != agent.principal_id
         || payload.accountable_principal_id != controller.principal_id
     {
@@ -285,7 +288,7 @@ async fn validate_agent_key_authorize_in_connection(
             "Agent key scope omits required or contains unregistered operations",
         ));
     }
-    let current_control_commit = current_control_commit_id_optional(conn, &event.realm_id)
+    let current_control_commit = current_control_commit_id_optional(conn, &event_realm_id)
         .await?
         .ok_or_else(|| precondition("Agent PCR has no accepted control commit"))?;
     if payload.expected_control_commit_id != current_control_commit {
@@ -297,14 +300,14 @@ async fn validate_agent_key_authorize_in_connection(
 
     crate::agent_current_states::lock_agent_producer_current(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &payload.agent_id,
     )
     .await?;
     let key_rows = sql_query(
         "SELECT value FROM agent_key_current_states WHERE realm_id=$1 AND agent_id=$2 FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(payload.agent_id.as_str())
     .load::<ValueRow>(&mut *conn)
     .await?;
@@ -369,7 +372,7 @@ async fn validate_agent_key_authorize_in_connection(
             .map_err(|error| rejected(ConflictCode::SignatureInvalid, &error.to_string()))?;
         if &claim.agent_account_id != agent
             || &claim.controller_account_id != controller
-            || claim.principal_control_realm_id != event.realm_id
+            || claim.principal_control_realm_id != event_realm_id
             || claim.public_key.key != payload.public_key.key
         {
             return Err(precondition(
@@ -414,14 +417,23 @@ async fn admit_agent_control_in_connection(
     if !is_agent_control_event(event)
         || event.applet_id.is_some()
         || commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || event.scope_ref
             != (ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
     {
         return Err(schema(
@@ -484,7 +496,11 @@ async fn admit_agent_control_in_connection(
     // An otherwise valid controller signature cannot choose the second lock.
     // Reject a wrong ordinary/native target before taking either Realm lock;
     // the locked current binding and all delegation checks below still apply.
-    if accepted_agent_pcr(conn, &agent).await? != event.realm_id {
+    if accepted_agent_pcr(conn, &agent).await?
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+    {
         return Err(precondition(
             "the Event Realm is not the Agent account's accepted Principal Control Realm",
         ));
@@ -499,14 +515,22 @@ async fn admit_agent_control_in_connection(
     } else {
         false
     };
-    if !lock_realm(conn, &event.realm_id, "UPDATE").await? {
+    if !lock_realm(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        "UPDATE",
+    )
+    .await?
+    {
         return Err(precondition("the Agent PCR authority is absent"));
     }
     let token = ids::parse_event_id(event.event_id.as_str())
         .ok_or_else(|| schema("Agent control Event id is not canonical"))?;
     let known = sql_query(
         "SELECT e.envelope,c.commit_json FROM canonical_events e \
-         LEFT JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1",
+         LEFT JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1",
     )
     .bind::<Binary, _>(token.to_vec())
     .get_result::<KnownEventRow>(&mut *conn)
@@ -520,7 +544,7 @@ async fn admit_agent_control_in_connection(
                 "Agent control Event is already known with different content",
             ));
         };
-        let stored: RealmCommit = serde_json::from_value(stored).map_err(corrupt)?;
+        let stored: StreamCommit = serde_json::from_value(stored).map_err(corrupt)?;
         return Ok(AgentControlAdmissionOutcome::Duplicate(stored));
     }
 
@@ -531,11 +555,23 @@ async fn admit_agent_control_in_connection(
             "Agent PCR remains at its account Station and initial tenure",
         ));
     }
-    crate::pcr_private_authority::validate_installed_governance(conn, &event.realm_id).await?;
+    crate::pcr_private_authority::validate_installed_governance(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
 
     // The Agent PCR is the Agent account's own, and the accepted provision
     // in the controller's PCR binds this controller and delegation to it.
-    if pcr_of(conn, &agent).await?.as_ref() != Some(&event.realm_id) {
+    if pcr_of(conn, &agent).await?.as_ref()
+        != Some(
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+    {
         return Err(precondition(
             "the Event Realm is not the Agent account's Principal Control Realm",
         ));
@@ -558,7 +594,10 @@ async fn admit_agent_control_in_connection(
     let provisioning: arkret_models_collaboration::events_payloads::agent::AgentProvisioningValue =
         serde_json::from_value(provisioning.value).map_err(corrupt)?;
     if provisioning.controller_principal_id != controller.principal_id
-        || provisioning.principal_control_realm_id != event.realm_id
+        || provisioning.principal_control_realm_id
+            != event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || provisioning.controller_authorization_ref.as_str() != authorization_ref
     {
         return Err(precondition(
@@ -590,7 +629,14 @@ async fn admit_agent_control_in_connection(
         ));
     }
 
-    let lifecycle = accepted_lifecycle(conn, &event.realm_id, &event.actor_id).await?;
+    let lifecycle = accepted_lifecycle(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        &event.actor_id,
+    )
+    .await?;
     match (&event.kind, lifecycle.as_deref()) {
         (EventKind::SelfAgentPause, Some("paused")) => {
             return Err(rejected(
@@ -620,7 +666,9 @@ async fn admit_agent_control_in_connection(
             let (owner_pcr, provision, _) =
                 crate::agent_provisioning::declared_agent_provision_in_connection(
                     conn,
-                    &event.realm_id,
+                    &event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
                 )
                 .await?
                 .ok_or_else(|| precondition("Agent has no accepted provision"))?;
@@ -650,7 +698,9 @@ async fn admit_agent_control_in_connection(
             let (owner_pcr, provision, original) =
                 crate::agent_provisioning::declared_agent_provision_in_connection(
                     conn,
-                    &event.realm_id,
+                    &event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
                 )
                 .await?
                 .ok_or_else(|| precondition("Agent has no accepted provision"))?;
@@ -799,12 +849,17 @@ async fn admit_agent_control_in_connection(
         let (owner_pcr, original, source) =
             crate::agent_provisioning::declared_agent_provision_in_connection(
                 conn,
-                &event.realm_id,
+                &event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             )
             .await?
             .ok_or_else(|| precondition("Agent profile has no original provision"))?;
         if owner_pcr != controller_realm
-            || original.principal_control_realm_id != event.realm_id
+            || original.principal_control_realm_id
+                != event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
             || original.agent_id != agent.principal_id
             || original.controller_principal_id != controller.principal_id
             || original.controller_authorization_ref.as_str() != authorization_ref
@@ -815,7 +870,9 @@ async fn admit_agent_control_in_connection(
                 != Some(&original.controller_principal_id)
             || event.scope_ref
                 != (ScopeRef::Realm {
-                    realm_id: event.realm_id.clone(),
+                    realm_id: event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
                 })
         {
             return Err(precondition(
@@ -835,7 +892,7 @@ async fn admit_agent_control_in_connection(
             event,
             &current.group,
             event.actual_signer().clone(),
-            arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+            arkret_wire::EndpointId::Device {
                 device_id: signer.clone(),
             },
             auth.event_id.clone(),
@@ -934,7 +991,12 @@ async fn admit_agent_control_in_connection(
         .bind::<Jsonb, _>(material)
         .bind::<diesel::sql_types::Timestamptz, _>(commit.committed_at)
         .bind::<Text, _>(payload.agent_id.as_str())
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .execute(&mut *conn)
         .await?;
         if count != 1 {

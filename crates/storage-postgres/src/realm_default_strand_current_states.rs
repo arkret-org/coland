@@ -81,11 +81,11 @@ pub(crate) async fn read_current(
         }
         Ok(arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::RealmSetDefaultStrand,
-            source_stream_ref: arkret_wire::CommitStreamRef::Realm {
+            source_stream_ref: arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             },
             revision: arkret_wire::CurrentRevision {
-                commit_id: arkret_wire::RealmCommitId::new(row.current_commit_id)
+                commit_id: arkret_wire::StreamCommitId::new(row.current_commit_id)
                     .map_err(PersistenceError::database)?,
                 stream_position: u64::try_from(row.current_stream_position)
                     .map_err(PersistenceError::database)?,
@@ -102,16 +102,19 @@ pub(crate) async fn read_current(
 pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != arkret_wire::EventKind::RealmSetDefaultStrand {
         return Ok(());
     }
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if commit.stream_ref
-        != (arkret_wire::CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        != (arkret_wire::StreamRef::Realm {
+            realm_id: event_realm_id.clone(),
         })
     {
         return Err(conflict("default Strand requires the Realm commit stream"));
@@ -121,16 +124,16 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
             serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    if payload.realm_id != event.realm_id {
+    if payload.realm_id != event_realm_id {
         return Err(conflict("default Strand payload names a different Realm"));
     }
     let prior = diesel::sql_query(
-        "SELECT c.commit_id,c.stream_position FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+        "SELECT c.commit_id,c.stream_position FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<$3 \
            AND e.kind='ak.realm.set_default_strand' AND e.state='committed' \
          ORDER BY c.stream_position DESC LIMIT 1",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Jsonb, _>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
     .bind::<BigInt, _>(i64::try_from(commit.stream_position).map_err(|_| conflict("invalid default Strand stream position"))?)
     .get_result::<CommitIdRow>(&mut *conn)
@@ -141,7 +144,7 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
         "SELECT current_commit_id,current_stream_position,value \
          FROM realm_set_default_strand_current_states WHERE realm_id=$1 FOR UPDATE",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .get_result::<CurrentRow>(&mut *conn)
     .await
     .optional()
@@ -201,13 +204,13 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
     }
     let target = diesel::sql_query(
         "SELECT s.value,s.current_stream_position FROM strand_current_states s \
-         JOIN realm_commits c ON c.commit_id=s.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=s.current_commit_id \
          WHERE s.realm_id=$1 AND s.strand_id=$2 \
            AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id \
          FOR SHARE OF s",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(payload.strand_id.as_str())
     .get_result::<TargetRow>(&mut *conn)
     .await
@@ -221,14 +224,14 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
     // this current row. Materialized lifecycle and progress writes can.
     let changed = diesel::sql_query(
         "SELECT EXISTS ( \
-           SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+           SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
            WHERE e.realm_id=$1 AND e.state='committed' \
              AND c.stream_position>$2 \
              AND (e.kind LIKE 'ak.strand.%' OR e.kind='ak.redaction') \
              AND e.kind NOT IN ('ak.strand.create','ak.strand.update','ak.strand.archive','ak.strand.restore','ak.strand.stage.set','ak.strand.watch.set','ak.strand.move','ak.strand.reorder') \
          ) AS present",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<BigInt, _>(target.current_stream_position)
     .get_result::<PresentRow>(&mut *conn)
     .await
@@ -250,7 +253,7 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
            current_stream_position=EXCLUDED.current_stream_position, \
            value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
     .bind::<Jsonb, _>(&value)

@@ -106,7 +106,7 @@ struct SeededGrant {
 }
 
 /// Materialize one active grant from the Realm root controller `issuer` to
-/// `subject` over `resource`, exactly as the accepting RealmCommit would.
+/// `subject` over `resource`, exactly as the accepting StreamCommit would.
 async fn install_projected_grant(
     state: &AppState,
     realm_id: String,
@@ -871,7 +871,7 @@ fn signed_accountability_grant(
         arkret_wire::test_support::raw_event(
             arkret_wire::EventKind::IdentityAccountabilityGrant.as_str(),
             arkret_wire::ScopeRef::Realm {
-                realm_id: issuer.history.events[0].realm_id.clone(),
+                realm_id: issuer.history.events[0].require_realm_id().unwrap().clone(),
             },
             account.principal_id.clone(),
             account.station_id.clone(),
@@ -884,7 +884,7 @@ fn signed_accountability_grant(
 }
 
 /// Admit `event` through the issuer PCR accountability unit: a real
-/// Station-signed RealmCommit at the PCR head, written with the
+/// Station-signed StreamCommit at the PCR head, written with the
 /// `identity_accountability` row in one transaction.
 async fn commit_accountability_grant(
     state: &AppState,
@@ -1166,7 +1166,7 @@ async fn agent_action_approval_event(
             realm_id: realm_id.clone(),
             generation: 0,
             service_id: state.service_core_id(),
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 realm_id.event_id(),
             ),
             last_handoff_ref: None,
@@ -1248,7 +1248,7 @@ fn timestamp(value: &str) -> chrono::DateTime<chrono::Utc> {
         .with_timezone(&chrono::Utc)
 }
 
-/// The signed `committed_at` of the RealmCommit covering the Operation under
+/// The signed `committed_at` of the StreamCommit covering the Operation under
 /// test; well inside every fixture approval window.
 fn covering_committed_at() -> chrono::DateTime<chrono::Utc> {
     timestamp("2026-06-01T00:00:00.000Z")

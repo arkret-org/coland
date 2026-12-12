@@ -1,6 +1,6 @@
 //! Private exact material at one locked Realm cut, with no member-history fallback.
 use arkret_models_integration::*;
-use arkret_wire::{ActorId, CommitStreamRef, CurrentSelector, CurrentState, RealmCommit};
+use arkret_wire::{ActorId, CurrentSelector, CurrentState, StreamCommit, StreamRef};
 use coland_storage::{PersistenceError, PersistenceResult, RealmActorMaterialCaller};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
@@ -31,14 +31,17 @@ pub(crate) async fn retain_outcome(
     outcome: &arkret_wire::AuthoritySubmitResponseBody,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let value = json!(RealmActorRequestStatus::Submitted(outcome.clone()));
     let written = sql_query("INSERT INTO realm_actor_operation_outcomes(realm_id,actor_id,request_digest,requester_actor_id,event_id,outcome,recorded_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(subject)).bind::<Text,_>(digest.as_str())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(subject)).bind::<Text,_>(digest.as_str())
         .bind::<Jsonb,_>(json!(event.actor_id)).bind::<Text,_>(event.event_id.as_str()).bind::<Jsonb,_>(&value)
         .bind::<Timestamptz,_>(at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if written == 0 {
         let row = sql_query("SELECT jsonb_build_object('event_id',event_id,'outcome',outcome,'requester',requester_actor_id) AS value FROM realm_actor_operation_outcomes WHERE realm_id=$1 AND actor_id=$2 AND request_digest=$3 FOR SHARE")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(subject)).bind::<Text,_>(digest.as_str()).get_result::<Row>(&mut *conn).await.map_err(PersistenceError::database)?;
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(subject)).bind::<Text,_>(digest.as_str()).get_result::<Row>(&mut *conn).await.map_err(PersistenceError::database)?;
         if row.value["event_id"] != json!(event.event_id)
             || row.value["requester"] != json!(event.actor_id)
             || row.value["outcome"] != value
@@ -122,7 +125,7 @@ pub(crate) async fn read(
             {
                 return Err(hidden());
             }
-            let registration = sql_query("SELECT e.envelope->'payload' AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND e.kind='ak.applet.registration' AND e.envelope->>'event_id'=$1 AND c.realm_id=$2")
+            let registration = sql_query("SELECT e.envelope->'payload' AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND e.kind='ak.applet.registration' AND e.envelope->>'event_id'=$1 AND c.realm_id=$2")
                 .bind::<Text,_>(creation.registration_ref.as_str()).bind::<Text,_>(subject.realm_id.as_str())
                 .get_result::<Row>(&mut *conn).await.optional().map_err(PersistenceError::database)?
                 .ok_or_else(hidden)?;
@@ -268,13 +271,13 @@ pub(crate) async fn read(
     if expires_at <= at {
         return Err(hidden());
     }
-    let stream = CommitStreamRef::RealmControl {
+    let stream = StreamRef::RealmControl {
         realm_id: subject.realm_id.clone(),
     };
-    let head = sql_query("SELECT commit_json AS value FROM realm_commits WHERE realm_id=$1 AND stream_ref=$2 ORDER BY stream_position DESC LIMIT 1")
+    let head = sql_query("SELECT commit_json AS value FROM stream_commits WHERE realm_id=$1 AND stream_ref=$2 ORDER BY stream_position DESC LIMIT 1")
         .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(stream)).get_result::<Row>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let head = head
-        .map(|row| decode::<RealmCommit>(row.value))
+        .map(|row| decode::<StreamCommit>(row.value))
         .transpose()?
         .map(|commit| arkret_wire::CommitStreamHead {
             stream_ref: commit.stream_ref,
@@ -321,7 +324,7 @@ pub(crate) async fn read(
                         ..
                     } = selector
                     {
-                        let exists=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.state='committed' AND e.kind=$3 AND e.envelope#>'{payload,actor_id}'=$4 AND e.envelope#>'{payload,effective_scope}'=$5)) AS value")
+                        let exists=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.state='committed' AND e.kind=$3 AND e.envelope#>'{payload,actor_id}'=$4 AND e.envelope#>'{payload,effective_scope}'=$5)) AS value")
                             .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(stream))
                             .bind::<Text,_>(arkret_wire::event_kind_str::KEY_BACKUP_ACTIVE_SERIES).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(effective_scope))
                             .get_result::<Row>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -351,7 +354,7 @@ pub(crate) async fn read(
                         }
                         _ => return Err(unavailable("mandatory private current is absent")),
                     };
-                    let exists = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.state='committed' AND e.kind=$3 AND e.envelope->'actor_id'=$4 AND ($5::text IS NULL OR e.envelope#>>'{payload,device_id}'=$5))) AS value")
+                    let exists = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.state='committed' AND e.kind=$3 AND e.envelope->'actor_id'=$4 AND ($5::text IS NULL OR e.envelope#>>'{payload,device_id}'=$5))) AS value")
                         .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(kind).bind::<Jsonb,_>(json!(actor))
                         .bind::<diesel::sql_types::Nullable<Text>,_>(device).get_result::<Row>(&mut *conn).await.map_err(PersistenceError::database)?;
                     if exists.value != json!(false) {

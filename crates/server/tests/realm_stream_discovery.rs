@@ -5,7 +5,7 @@ use coland_storage::EventCommitUnitOfWork as _;
 #[allow(dead_code)]
 mod ordinary_realm;
 
-use arkret_wire::{ActorId, CommitStreamRef, EventKind, RealmId, RealmStreamPage};
+use arkret_wire::{ActorId, EventKind, RealmId, RealmStreamPage, StreamRef};
 use coland_http::config::AppConfig;
 use coland_http::service;
 use coland_test_support::AppStateTestExt as _;
@@ -209,7 +209,7 @@ async fn open_personal_stream(
     attach
 }
 
-fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::RealmCommit) {
+fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::StreamCommit) {
     let identity = coland_test_support::fixture_service_identity(state.config());
     let key = ed25519_dalek::SigningKey::from_bytes(&coland_test_support::fixture_signing_seed(
         state.config(),
@@ -217,7 +217,7 @@ fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::R
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         arkret_wire::DidUrl::new(format!("{}#notary-key", state.service_did())).unwrap(),
         commit.committed_at,
         &key,
@@ -340,7 +340,11 @@ async fn issuing_session_scenario() {
     for project in &projects {
         streams.push(open_personal_stream(&state, &pool, project, &human).await);
     }
-    let realm = streams[0].authority_commit.event.realm_id.clone();
+    let realm = streams[0]
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let original = session(&state, &human, "issuing-session-founder").await;
     let refreshed = session(&state, &human, "issuing-session-founder").await;
     let (status, first) = listing(&state, &original, &realm, 1, None).await;
@@ -446,7 +450,7 @@ async fn snapshot_retention_http_scenario() {
         .await
         .unwrap();
     let parent = unit.transactions.last().unwrap();
-    let realm = parent.event.realm_id.clone();
+    let realm = parent.event.require_realm_id().expect("Realm fixture");
     let at = parent.commit.committed_at;
     let actor = ActorId::account(account.clone());
     let token = session(&state, &account, "snapshot-retention-http").await;
@@ -593,7 +597,7 @@ async fn sidecar_http_scenario() {
         .unwrap();
     let parent = unit.transactions.last().unwrap();
     let at = parent.commit.committed_at;
-    let realm = parent.event.realm_id.clone();
+    let realm = parent.event.require_realm_id().expect("Realm fixture");
     let actor = ActorId::account(controller.clone());
     let token = session(&state, &controller, "sidecar-http-controller").await;
     let outsider = session(&state, &member, "sidecar-http-member").await;
@@ -607,7 +611,11 @@ async fn sidecar_http_scenario() {
     };
     let attach = open_personal_stream(&state, &pool, &project, &controller).await;
     let stream = attach.authority_commit.commit.stream_ref.clone();
-    let home = attach.authority_commit.event.realm_id.clone();
+    let home = attach
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     assert_ne!(home, realm);
     admit(
         &state,
@@ -629,7 +637,7 @@ async fn sidecar_http_scenario() {
         assert_eq!(page.streams.len(), 1);
         assert_eq!(
             page.streams[0].stream_ref,
-            CommitStreamRef::Realm {
+            StreamRef::Realm {
                 realm_id: realm.clone()
             }
         );
@@ -655,7 +663,6 @@ async fn sidecar_http_scenario() {
             StreamScanDirection::Before(None),
         ] {
             let request = StreamScanRequestBody {
-                realm_id: home.clone(),
                 stream_ref: stream.clone(),
                 direction,
                 limit: 1,

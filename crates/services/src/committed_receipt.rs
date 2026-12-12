@@ -11,9 +11,7 @@ use arkret_canonical::DigestSuite;
 use arkret_identity::{
     RealmAuthorityChainError, RealmAuthorityKeyDirectory, VerifiedRealmAuthority,
 };
-use arkret_wire::{
-    AccountDeviceProducer, CommitStreamRef, DidCoreId, ErrorCode, Event, RealmCommit,
-};
+use arkret_wire::{AccountDeviceProducer, DidCoreId, ErrorCode, Event, StreamCommit, StreamRef};
 use coland_storage::DeviceRevocationStore;
 
 use crate::{ServiceError, ServiceResult};
@@ -23,7 +21,7 @@ use crate::{ServiceError, ServiceResult};
 pub enum CommitContinuity<'a> {
     /// The receiver holds the stream up to this head; the Commit must be its
     /// direct successor.
-    After(&'a RealmCommit),
+    After(&'a StreamCommit),
     /// The receiver holds nothing of the stream; the Commit must open it.
     StreamStart,
     /// Verify the receipt without an unlocked stream-head check. A caller
@@ -52,7 +50,7 @@ pub enum ReceivedProducer {
 /// Verify one committed Event as a non-governance receiver.
 pub fn verify_non_governance_committed_event(
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     continuity: CommitContinuity<'_>,
     authority: &VerifiedRealmAuthority,
     keys: &dyn RealmAuthorityKeyDirectory,
@@ -90,7 +88,7 @@ pub fn verify_non_governance_committed_event(
 pub async fn verify_committed_event_receipt_with_source(
     local_pcr: &dyn DeviceRevocationStore,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     continuity: CommitContinuity<'_>,
     authority: &VerifiedRealmAuthority,
     keys: &(dyn RealmAuthorityKeyDirectory + Sync),
@@ -154,16 +152,22 @@ pub async fn verify_committed_event_receipt_with_source(
     Ok(received)
 }
 
-fn verify_commit_binding(event: &Event, commit: &RealmCommit) -> ServiceResult<()> {
-    let stream_ref = CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
+fn verify_commit_binding(event: &Event, commit: &StreamCommit) -> ServiceResult<()> {
+    let stream_ref = event
+        .stream_ref()
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     if commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(|e| crate::ServiceError::SchemaViolation(e.to_string()))?
+            != event
+                .require_realm_id()
+                .map_err(|e| crate::ServiceError::SchemaViolation(e.to_string()))?
         || commit.stream_ref != stream_ref
     {
         return Err(ServiceError::protocol(
             ErrorCode::SignatureInvalid,
-            "RealmCommit does not bind the exact committed Event",
+            "StreamCommit does not bind the exact committed Event",
         ));
     }
     Ok(())
@@ -180,10 +184,10 @@ fn governance_commit_refusal(error: RealmAuthorityChainError) -> ServiceError {
         }
         _ => ErrorCode::SchemaViolation,
     });
-    ServiceError::protocol(code, format!("governance RealmCommit: {error}"))
+    ServiceError::protocol(code, format!("governance StreamCommit: {error}"))
 }
 
-fn verify_continuity(commit: &RealmCommit, continuity: CommitContinuity<'_>) -> ServiceResult<()> {
+fn verify_continuity(commit: &StreamCommit, continuity: CommitContinuity<'_>) -> ServiceResult<()> {
     let discontinuous =
         |detail: &str| ServiceError::protocol(ErrorCode::FailedPrecondition, detail);
     match continuity {
@@ -192,7 +196,7 @@ fn verify_continuity(commit: &RealmCommit, continuity: CommitContinuity<'_>) -> 
             if commit.stream_position != 0 || commit.previous_commit_ref.is_some() {
                 return Err(ServiceError::protocol(
                     ErrorCode::DependencyMissing,
-                    "RealmCommit predecessors on its stream are not held",
+                    "StreamCommit predecessors on its stream are not held",
                 ));
             }
             Ok(())
@@ -200,13 +204,13 @@ fn verify_continuity(commit: &RealmCommit, continuity: CommitContinuity<'_>) -> 
         CommitContinuity::After(head) => {
             if head.stream_ref != commit.stream_ref {
                 return Err(discontinuous(
-                    "RealmCommit predecessor is on another stream",
+                    "StreamCommit predecessor is on another stream",
                 ));
             }
             if commit.stream_position > head.stream_position.saturating_add(1) {
                 return Err(ServiceError::protocol(
                     ErrorCode::DependencyMissing,
-                    "RealmCommit predecessors between the held head and it are not held",
+                    "StreamCommit predecessors between the held head and it are not held",
                 ));
             }
             commit

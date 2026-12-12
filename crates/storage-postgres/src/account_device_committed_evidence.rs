@@ -5,7 +5,7 @@ use arkret_models_crypto::{
     DeviceAuthorizationWindow, DeviceProjectionAttestationCore, DeviceStatus,
 };
 use arkret_models_identity::AccountDeviceSignerEvidence;
-use arkret_wire::{DidCoreId, DidKey, Event, RealmCommit};
+use arkret_wire::{DidCoreId, DidKey, Event, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
@@ -51,7 +51,7 @@ pub(crate) async fn prepare_core(
     }
     // prepare_local_human_source already re-proved this exact authorization
     // under its PCR lock; fetch its immutable payload on the same connection.
-    let row = sql_query("SELECT e.envelope->'payload' AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.state='committed' AND e.kind='ak.device.authorize'")
+    let row = sql_query("SELECT e.envelope->'payload' AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.state='committed' AND e.kind='ak.device.authorize'")
         .bind::<Text,_>(fact.key.authorization_ref.event_id.as_str()).bind::<Text,_>(fact.key.authorization_ref.commit_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let payload: DeviceAuthorizePayload = serde_json::from_value(row.value).map_err(rejected)?;
@@ -85,7 +85,7 @@ pub(crate) async fn prepare_core(
 
 pub(crate) fn validate(
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     fact: Option<&AccountDeviceHistoricalSignerFact>,
     evidence: Option<&AccountDeviceSignerEvidence>,
 ) -> PersistenceResult<()> {
@@ -144,12 +144,12 @@ pub(crate) fn validate(
 
 pub(crate) async fn retain(
     conn: &mut AsyncPgConnection,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     fact: &AccountDeviceHistoricalSignerFact,
     evidence: &AccountDeviceSignerEvidence,
 ) -> PersistenceResult<()> {
     let core = &evidence.device_projection_attestation.attestation;
-    let source = sql_query("SELECT e.envelope->'payload' AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.kind='ak.device.authorize' AND e.state='committed'")
+    let source = sql_query("SELECT e.envelope->'payload' AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.kind='ak.device.authorize' AND e.state='committed'")
         .bind::<Text,_>(fact.key.authorization_ref.event_id.as_str()).bind::<Text,_>(fact.key.authorization_ref.commit_id.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let source: DeviceAuthorizePayload = serde_json::from_value(source.value).map_err(rejected)?;
     if source.device_id != core.device_id
@@ -188,7 +188,7 @@ pub(crate) async fn retain(
 pub(crate) async fn read(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<Option<AccountDeviceSignerEvidence>> {
     let row = sql_query("SELECT e.evidence_ref,e.authorization_commit_id,e.evidence_json FROM account_device_committed_evidence a JOIN account_device_signer_evidence e ON e.evidence_ref=a.evidence_ref WHERE a.commit_id=$1")
         .bind::<Text,_>(commit.commit_id.as_str()).get_result::<Archived>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -231,7 +231,7 @@ pub(crate) async fn read(
 pub(crate) async fn retain_from_guard(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     fact: &AccountDeviceHistoricalSignerFact,
     guard: Option<&coland_storage::SelfProducerCommitGuard>,
 ) -> PersistenceResult<()> {

@@ -11,8 +11,8 @@
 //! join stream's history floor (`federation.md` section 4.1.1).
 
 use arkret_wire::{
-    AccountId, ActorId, CommitStreamRef, CurrentSelector, CurrentState, EventKind, ReadableFloor,
-    RealmId, StreamHistoryFloor,
+    AccountId, ActorId, CurrentSelector, CurrentState, EventKind, ReadableFloor, RealmId,
+    StreamHistoryFloor, StreamRef,
 };
 use diesel::sql_types::Text as SqlText;
 mod pins;
@@ -136,9 +136,6 @@ const AUDITED_FAMILIES: &[&str] = &[
     "call_state_current_states",
     "call_component_current_states",
     "realm_media_service_current_states",
-    "sidecar_current_states",
-    "sidecar_context_current_states",
-    "sidecar_exchange_controls_current_states",
     "strand_current_states",
     "strand_watch_current_states",
     "strand_position_current_states",
@@ -194,14 +191,14 @@ pub(crate) fn undisclosed_kind_sql() -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "SELECT kind FROM realm_commit_event_kinds \
+        "SELECT kind FROM stream_commit_event_kinds \
          WHERE realm_id=$1 AND kind NOT IN ({disclosed_kinds},'ak.strand.watch.set') LIMIT 1"
     )
 }
 
-/// Whether a RealmCommit of the Realm names an Event that is not committed.
+/// Whether a StreamCommit of the Realm names an Event that is not committed.
 pub(crate) const UNSETTLED_COMMIT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM canonical_events \
-     event_row JOIN realm_commits commit_row ON commit_row.event_pk = event_row.pk \
+     event_row JOIN stream_commits commit_row ON commit_row.event_pk = event_row.pk \
      WHERE event_row.realm_id=$1 AND event_row.state <> 'committed') AS present";
 
 #[derive(QueryableByName)]
@@ -237,7 +234,7 @@ pub(crate) struct DisclosureFacts {
     /// Content carriers withheld by retention or redaction at this same cut.
     pub(crate) withheld_content_commits: std::collections::BTreeSet<String>,
     /// Original accepted Message creation scopes, including revised carriers.
-    pub(crate) message_streams: std::collections::BTreeMap<arkret_wire::MessageId, CommitStreamRef>,
+    pub(crate) message_streams: std::collections::BTreeMap<arkret_wire::MessageId, StreamRef>,
     pub(crate) call_creations: std::collections::BTreeMap<arkret_wire::CallId, CallCreationFact>,
     pub(crate) sidecar_floors: std::collections::BTreeMap<arkret_wire::SidecarId, ReadableFloor>,
     /// Pending desired recipients may learn public MLS current, never content.
@@ -257,7 +254,7 @@ pub(crate) struct DisclosureFacts {
 }
 
 pub(crate) struct CallCreationFact {
-    stream: CommitStreamRef,
+    stream: StreamRef,
     initial_state: arkret_models_collaboration::events_payloads::call::CallLifecycleState,
 }
 
@@ -358,7 +355,13 @@ pub(crate) async fn continuation_heads_covered_in_material(
     minimum_heads: &[arkret_wire::CommitStreamHead],
 ) -> PersistenceResult<bool> {
     for required in minimum_heads {
-        if required.stream_ref.realm_id() != realm_id {
+        if required
+            .stream_ref
+            .realm_id()
+            .is_some_and(|id| id != realm_id)
+            || (matches!(required.stream_ref, StreamRef::Sidecar { .. })
+                && material.purpose != arkret_wire::RealmSnapshotPurpose::StreamHistory)
+        {
             return Ok(false);
         }
         let Some(current) = material
@@ -390,7 +393,7 @@ pub(crate) async fn continuation_heads_covered_in_material(
         let position = i64::try_from(required.stream_position)
             .map_err(|_| rejected("continuation head exceeds the stored position range"))?;
         let present = sql_query(
-            "SELECT (EXISTS(SELECT 1 FROM realm_commits c \
+            "SELECT (EXISTS(SELECT 1 FROM stream_commits c \
                  LEFT JOIN canonical_events e ON e.pk=c.event_pk \
                  WHERE c.stream_key=$1 AND c.stream_position=$2 AND c.commit_id=$3 \
                    AND c.stream_ref=$4 \
@@ -453,7 +456,10 @@ pub(crate) async fn issue_native_snapshot(
 ) -> PersistenceResult<Option<arkret_wire::RealmStateSnapshot>> {
     let result = issue_snapshot(
         pool,
-        endpoint.effective_scope.realm_id(),
+        endpoint
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &endpoint.authority.actor_id,
         issuer,
         sign,
@@ -603,13 +609,13 @@ async fn current_bootstrap_join_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
     account: &AccountId,
-    membership_commit_id: &arkret_wire::RealmCommitId,
+    membership_commit_id: &arkret_wire::StreamCommitId,
 ) -> PersistenceResult<Option<JoinPositionRow>> {
     sql_query(
         "SELECT membership.current_stream_position,covering.stream_ref FROM ( \
              SELECT current_stream_position,current_commit_id FROM member_state_current_states \
              WHERE realm_id=$1 AND member_id=$2 AND membership='join' AND current_commit_id=$3 \
-             ) membership JOIN realm_commits covering ON covering.realm_id=$1 \
+             ) membership JOIN stream_commits covering ON covering.realm_id=$1 \
              AND covering.commit_id=membership.current_commit_id \
              AND covering.stream_position=membership.current_stream_position",
     )
@@ -626,7 +632,7 @@ pub(crate) async fn member_station_bootstrap_floor(
     pool: &PgPool,
     realm_id: &RealmId,
     account: &AccountId,
-    membership_commit_id: &arkret_wire::RealmCommitId,
+    membership_commit_id: &arkret_wire::StreamCommitId,
 ) -> PersistenceResult<Option<u64>> {
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -639,7 +645,7 @@ pub(crate) async fn member_station_bootstrap_floor(
         let Some(join) = current else {
             return Ok(None);
         };
-        let stream: CommitStreamRef =
+        let stream: StreamRef =
             serde_json::from_value(join.stream_ref).map_err(PersistenceError::database)?;
         Ok(Some(
             crate::account_stream_scan::bootstrap_floor_in_connection(
@@ -660,7 +666,7 @@ pub async fn member_station_bootstrap_material(
     pool: &PgPool,
     realm_id: &RealmId,
     account: &AccountId,
-    membership_commit_id: &arkret_wire::RealmCommitId,
+    membership_commit_id: &arkret_wire::StreamCommitId,
 ) -> PersistenceResult<Option<coland_storage::RealmStateSnapshotMaterial>> {
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -681,7 +687,7 @@ pub async fn member_station_bootstrap_material(
         let join_position = u64::try_from(join.current_stream_position).map_err(|_| {
             PersistenceError::Internal("stored join position is negative".to_owned())
         })?;
-        let stream: CommitStreamRef =
+        let stream: StreamRef =
             serde_json::from_value(join.stream_ref).map_err(PersistenceError::database)?;
         let floor = crate::account_stream_scan::bootstrap_floor_in_connection(
             conn,
@@ -708,12 +714,16 @@ pub async fn member_station_bootstrap_material(
 /// retain their independent positions and history floors.
 fn anchor_bootstrap_join(
     material: &mut coland_storage::RealmStateSnapshotMaterial,
-    stream: &CommitStreamRef,
-    commit_id: &arkret_wire::RealmCommitId,
+    stream: &StreamRef,
+    commit_id: &arkret_wire::StreamCommitId,
     position: u64,
     floor_position: u64,
 ) -> PersistenceResult<()> {
-    if stream.realm_id() != &material.realm_id {
+    if stream
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != &material.realm_id
+    {
         return Err(rejected("bootstrap join is outside its Realm"));
     }
     let head = material
@@ -790,7 +800,7 @@ async fn prove_handoff_tenure_in_connection(
     handoff.validate_shape().map_err(rejected)?;
     if handoff.historical_signer_facts_digest.is_none()
         || snapshot.snapshot_id != handoff.snapshot_ref
-        || snapshot.realm_id != material.realm_id
+        || snapshot.realm_id != Some(material.realm_id.clone())
         || snapshot.governance_generation != handoff.from_generation
         || arkret_wire::Hash::new(
             arkret_canonical::canonical_sha256(&snapshot.visible_stream_heads).map_err(rejected)?,
@@ -1209,7 +1219,7 @@ async fn disclosure_facts_in_connection(
             "snapshot cut includes an uncommitted Event".to_owned(),
         ));
     }
-    let caller_floor = if authority_material.visible_stream_heads.iter().any(|head| matches!(&head.stream_ref, CommitStreamRef::Realm { realm_id: source } if source == realm_id)) {
+    let caller_floor = if authority_material.visible_stream_heads.iter().any(|head| matches!(&head.stream_ref, StreamRef::Realm { realm_id: source } if source == realm_id)) {
         crate::account_stream_scan::snapshot_realm_floor_in_connection(conn, realm_id, actor).await?
     } else {
         None
@@ -1382,13 +1392,13 @@ async fn message_creation_stream(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
     message_id: &arkret_wire::MessageId,
-) -> PersistenceResult<CommitStreamRef> {
+) -> PersistenceResult<StreamRef> {
     let event_id = message_id.event_id();
     let token = crate::ids::parse_event_id(event_id.as_str())
         .ok_or_else(|| rejected("Message creation identity is invalid"))?;
     let row = sql_query(
         "SELECT e.envelope,c.stream_ref FROM canonical_events e \
-        JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.realm_id=$2 \
+        JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.realm_id=$2 \
         AND c.realm_id=$2 AND e.kind='ak.message.create' AND e.state='committed'",
     )
     .bind::<diesel::sql_types::Binary, _>(token.to_vec())
@@ -1400,12 +1410,14 @@ async fn message_creation_stream(
     .ok_or_else(|| rejected("Message current has no accepted creation"))?;
     let event: arkret_wire::Event =
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
-    let stream: CommitStreamRef =
+    let stream: StreamRef =
         serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
     if event.event_id != event_id
-        || event.realm_id != *realm_id
-        || CommitStreamRef::from_scope(&event.scope_ref, None)
-            .map_err(PersistenceError::database)?
+        || event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *realm_id
+        || StreamRef::from_scope(&event.scope_ref, None).map_err(PersistenceError::database)?
             != stream
     {
         return Err(rejected("Message creation is bound to a different stream"));
@@ -1448,7 +1460,7 @@ async fn call_creation_fact(
 /// An effective MLS floor is derived from the current private join original.
 fn require_original_sidecar_enrollment(
     floors: &[arkret_wire::StreamHistoryFloor],
-    target: &CommitStreamRef,
+    target: &StreamRef,
     anchor: u64,
     effective_floor: u64,
 ) -> PersistenceResult<()> {
@@ -1467,18 +1479,18 @@ fn require_original_sidecar_enrollment(
 pub(crate) async fn owner_history_material(
     conn: &mut AsyncPgConnection,
     reader: &coland_storage::OwnerSidecarHistoryReader,
-    stream: &CommitStreamRef,
+    stream: &StreamRef,
     issuer: &arkret_wire::DidCoreId,
     original: Option<&arkret_wire::RealmStateSnapshot>,
 ) -> PersistenceResult<coland_storage::RealmStateSnapshotMaterial> {
     use arkret_event_draft::EventPayloadExt as _;
-    let CommitStreamRef::Sidecar {
-        realm_id,
-        sidecar_id,
-    } = stream
-    else {
-        return Err(rejected("owner history requires an exact Sidecar stream"));
+    let StreamRef::Sidecar { sidecar_id } = stream else {
+        return Err(rejected("owner history requires an exact private stream"));
     };
+    let realm_id =
+        &crate::human_account_identity::human_realm_in_connection(conn, reader.controller())
+            .await?;
+    let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
     use crate::issued_realm_snapshots::owner::{agent_effective, qualify};
     qualify(conn, reader, realm_id, issuer).await?;
     let agent = reader.agent_credentials().is_some();
@@ -1496,87 +1508,48 @@ pub(crate) async fn owner_history_material(
     let owner = ActorId::account(reader.controller().clone());
     let caller = ActorId::account(reader.account().clone());
     let sidecar_floor = crate::sidecar_authority_cut::caller_floor_in_connection(
-        conn, realm_id, sidecar_id, &caller,
+        conn, &project, sidecar_id, &caller,
     )
     .await?
     .ok_or_else(|| rejected("the active Sidecar has no owner floor"))?;
-    let parent = CommitStreamRef::Realm {
-        realm_id: realm_id.clone(),
-    };
-    let mut material =
-        crate::authority_commit::realm_state_snapshot_material_in_connection(conn, realm_id)
-            .await?
-            .ok_or_else(|| rejected("the owner's accepted PCR cut is unavailable"))?;
-    let (pcr_floor, access) = if agent {
-        (None, arkret_wire::HistoryAccess::SinceJoin)
-    } else {
-        let first = crate::authority_commit::stream_page_in_connection(
-            conn,
-            &arkret_wire::StreamScanRequestBody {
-                realm_id: realm_id.clone(),
-                stream_ref: parent.clone(),
-                direction: arkret_wire::StreamScanDirection::After(None),
-                limit: 1,
-            },
-        )
-        .await?;
-        let pcr_floor = first
-            .readable_floor
-            .filter(|f| f.oldest_position == 0)
-            .ok_or_else(|| rejected("the owner's PCR inception is unavailable"))?;
-        let [arkret_wire::CommittedEventView::Full(genesis)] = first.committed_events.as_slice()
-        else {
-            return Err(rejected(
-                "owner history requires the accepted PCR inception",
-            ));
-        };
-        let genesis_access = genesis
-            .event
-            .as_realm_create()
-            .map_err(|_| rejected("invalid private history source"))?
-            .object
-            .initial_history_access;
-        let access = material
-            .current_state_entries
-            .iter()
-            .find_map(|row| {
-                let CurrentState::Value {
-                    selector,
-                    source_stream_ref,
-                    value,
-                    ..
-                } = row;
-                (selector == &CurrentSelector::RealmHistoryAccess && source_stream_ref == &parent)
-                    .then_some(value)
-            })
-            .map(|value| serde_json::from_value::<arkret_wire::HistoryAccess>(value.clone()))
-            .transpose()
-            .map_err(|_| rejected("invalid private history source"))?
-            .unwrap_or(genesis_access);
-
-        (Some(pcr_floor), access)
-    };
-    material
-        .visible_stream_heads
-        .retain(|h| &h.stream_ref == stream || (!agent && h.stream_ref == parent));
-    if material.governance_generation != 0
-        || material.visible_stream_heads.len() != if agent { 1 } else { 2 }
-    {
-        return Err(rejected(
-            "the required accepted stream heads are unavailable",
-        ));
-    }
     let definition = CurrentSelector::Sidecar {
         sidecar_id: sidecar_id.clone(),
     };
-    material.current_state_entries.retain(|row| {
-        let CurrentState::Value {
-            selector,
-            source_stream_ref,
-            ..
-        } = row;
-        (source_stream_ref == &parent && selector == &definition) || source_stream_ref == stream
-    });
+    let latest = crate::authority_commit::stream_page_in_connection(
+        conn,
+        &arkret_wire::StreamScanRequestBody {
+            stream_ref: stream.clone(),
+            direction: arkret_wire::StreamScanDirection::Before(None),
+            limit: 1,
+        },
+    )
+    .await?;
+    let head = latest
+        .committed_events
+        .first()
+        .ok_or_else(|| rejected("missing private stream head"))?
+        .commit();
+    let mut anchor = arkret_wire::CommitStreamHead {
+        stream_ref: stream.clone(),
+        stream_position: head.stream_position,
+        commit_id: head.commit_id.clone(),
+    };
+    let rows = private_current_rows(conn, stream, sidecar_floor.oldest_position).await?;
+    let mut material = coland_storage::RealmStateSnapshotMaterial {
+        realm_id: realm_id.clone(),
+        governance_generation: 0,
+        purpose: arkret_wire::RealmSnapshotPurpose::StreamHistory,
+        history_basis: None,
+        visible_stream_heads: vec![anchor.clone()],
+        current_state_entries: rows,
+        retention_and_history_floor: arkret_wire::RetentionAndHistoryFloor {
+            history_access: arkret_wire::HistoryAccess::SinceJoin,
+            stream_floors: vec![StreamHistoryFloor {
+                stream_ref: stream.clone(),
+                oldest_position: sidecar_floor.oldest_position,
+            }],
+        },
+    };
     let creation = material
         .current_state_entries
         .iter()
@@ -1590,14 +1563,14 @@ pub(crate) async fn owner_history_material(
             (selector == &definition).then_some((revision.clone(), value))
         })
         .ok_or_else(|| rejected("the owner's accepted Sidecar definition is unavailable"))?;
-    let defined: arkret_models_collaboration::agent_sidecar::AgentSidecar =
+    let defined: arkret_models_collaboration::sidecar::Sidecar =
         serde_json::from_value(creation.1.clone())
             .map_err(|_| rejected("invalid private history source"))?;
     defined
         .validate_shape()
         .map_err(|_| rejected("invalid private history source"))?;
     if &defined.controller_account_id != reader.controller()
-        || &defined.realm_id != realm_id
+        || defined.source_realm_id != project
         || &defined.id != sidecar_id
     {
         return Err(rejected("Sidecar definition differs from the native owner"));
@@ -1621,10 +1594,9 @@ pub(crate) async fn owner_history_material(
             != defined.source_realm_id
         || defined.source_realm_id == *realm_id
         || defined.created_at != create.event.created_at
-        || defined.state != arkret_models_collaboration::agent_sidecar::AgentSidecarState::Active
-        || &create.event.realm_id != realm_id
-        || create.commit.stream_ref != parent
-        || create.event.scope_ref != parent.scope_ref()
+        || defined.state != arkret_models_collaboration::sidecar::SidecarState::Active
+        || &create.commit.stream_ref != stream
+        || create.event.scope_ref != arkret_wire::ScopeRef::SidecarGenesis
         || arkret_wire::SidecarId::from_event_id(&create.event.event_id) != *sidecar_id
         || create.commit.event_ref != create.event.event_id
         || create.commit.commit_id != creation.0.commit_id
@@ -1634,19 +1606,6 @@ pub(crate) async fn owner_history_material(
             "Sidecar definition does not match the accepted create",
         ));
     }
-    let dependency = arkret_wire::CommittedEventRef {
-        stream_ref: parent.clone(),
-        stream_position: create.commit.stream_position,
-        event_id: create.event.event_id.clone(),
-        commit_id: create.commit.commit_id.clone(),
-    };
-    let mut candidate = material.clone();
-    let mut anchor = candidate
-        .visible_stream_heads
-        .iter()
-        .find(|h| &h.stream_ref == stream)
-        .cloned()
-        .ok_or_else(|| rejected("the target has no accepted head"))?;
     if let Some(signed) = original {
         signed
             .validate_purpose()
@@ -1655,42 +1614,37 @@ pub(crate) async fn owner_history_material(
             .history_basis
             .as_ref()
             .ok_or_else(|| rejected("missing owner history basis"))?;
-        if signed.realm_id != *realm_id
+        if signed.realm_id.is_some()
             || &basis.account_id != reader.account()
             || &basis.stream_ref != stream
-            || signed.visible_stream_heads.len() != if agent { 1 } else { 2 }
-            || signed
-                .visible_stream_heads
-                .iter()
-                .any(|h| h.stream_ref == parent)
-                == agent
-            || !signed
-                .visible_stream_heads
-                .iter()
-                .any(|h| &h.stream_ref == stream)
-            || signed.current_state_entries.iter().any(|row| {
-                let CurrentState::Value {
-                    selector,
-                    source_stream_ref,
-                    ..
-                } = row;
-                source_stream_ref != stream
-                    && !(source_stream_ref == &parent && selector == &definition)
-            })
-            || basis.accepted_dependency_refs.as_slice() != std::slice::from_ref(&dependency)
-            || !crate::snapshot_disclosure_gate::continuation_heads_covered_in_material(
-                conn,
-                realm_id,
-                &material,
-                &signed.visible_stream_heads,
-            )
-            .await?
+            || basis.anchor_position > anchor.stream_position
+            || !basis.accepted_dependency_refs.is_empty()
         {
             return Err(rejected(
-                "the owner history original is outside the current accepted chain",
+                "the private history original is outside the current chain",
             ));
         }
-        use arkret_models_collaboration::agent_sidecar::SidecarHistorySnapshotExt as _;
+        let prior = arkret_wire::CommitStreamHead {
+            stream_ref: stream.clone(),
+            stream_position: basis.anchor_position,
+            commit_id: basis.anchor_commit_ref.clone(),
+        };
+        if !crate::issued_realm_snapshots::owner::accepted_head(conn, &prior).await? {
+            return Err(rejected("the private history anchor is not held"));
+        }
+        for old in &signed.current_state_entries {
+            let CurrentState::Value {
+                selector,
+                source_stream_ref,
+                revision,
+                ..
+            } = old;
+            if source_stream_ref!=stream || (selector!=&definition && revision.stream_position<sidecar_floor.oldest_position) ||
+                !material.current_state_entries.iter().any(|row|matches!(row,CurrentState::Value{selector:current,..} if current==selector)){
+                return Err(rejected("private current subject is no longer visible"))
+            }
+        }
+        use arkret_models_collaboration::sidecar::SidecarHistorySnapshotExt as _;
         crate::issued_realm_snapshots::owner::verify_create_commit(reader, create)?;
         signed
             .validate_sidecar_history_create(create)
@@ -1709,66 +1663,89 @@ pub(crate) async fn owner_history_material(
         )?;
         anchor.stream_position = basis.anchor_position;
         anchor.commit_id = basis.anchor_commit_ref.clone();
-        candidate.visible_stream_heads = signed.visible_stream_heads.clone();
-        candidate.current_state_entries = signed.current_state_entries.clone();
+        material.visible_stream_heads = signed.visible_stream_heads.clone();
+        material.current_state_entries = signed.current_state_entries.clone();
     }
-    let coverage = match &pcr_floor {
-        Some(floor) => RealmRowCoverage::Interval(floor),
-        None => RealmRowCoverage::SidecarCreate(&dependency),
-    };
-    let mut facts =
-        disclosure_facts_in_connection(conn, realm_id, &caller, &material, &candidate).await?;
-    if facts.undisclosed_kind.is_some() {
-        return Err(rejected(
-            "an accepted event kind is outside the disclosure contract",
-        ));
-    }
-    facts.sidecar_floors.clear();
-    facts.sidecar_public_floors.clear();
-    facts.owned_sidecars.clear();
-    facts
-        .sidecar_floors
-        .insert(sidecar_id.clone(), sidecar_floor);
-    facts.owned_sidecars.insert(sidecar_id.clone());
-    crate::call_state_current_states::validate_capture_current_pairs(
-        &candidate.current_state_entries,
-    )?;
-    if original.is_some() {
-        let mut current_facts =
-            disclosure_facts_in_connection(conn, realm_id, &caller, &material, &material).await?;
-        current_facts.sidecar_floors = facts.sidecar_floors.clone();
-        current_facts.sidecar_public_floors.clear();
-        current_facts.owned_sidecars = facts.owned_sidecars.clone();
-        let current =
-            disclose_proved_rows(material, &caller, &current_facts, coverage, Some(access))?;
-        for historical in &candidate.current_state_entries {
-            let CurrentState::Value {
-                selector,
-                source_stream_ref,
-                ..
-            } = historical;
-            if !current.current_state_entries.iter().any(|r| matches!(r,CurrentState::Value{selector:current,source_stream_ref:scope,..} if current==selector && scope==source_stream_ref)) {
-                return Err(rejected("historical subject is no longer disclosable"));
-            }
-        }
-    }
-    let mut narrow = disclose_proved_rows(candidate, &caller, &facts, coverage, Some(access))?;
-    narrow.purpose = arkret_wire::RealmSnapshotPurpose::StreamHistory;
-    narrow.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
+    material.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
         account_id: reader.account().clone(),
         stream_ref: stream.clone(),
         anchor_position: anchor.stream_position,
         anchor_commit_ref: anchor.commit_id,
-        accepted_dependency_refs: vec![dependency],
+        accepted_dependency_refs: Vec::new(),
     });
-    if !narrow
-        .current_state_entries
-        .iter()
-        .any(|row| matches!(row,CurrentState::Value{selector,..} if selector==&definition))
-    {
-        return Err(rejected("private definition was not materialized"));
+    Ok(material)
+}
+
+/// The private cut has one native stream. Definition carries its own genesis
+/// revision and the remaining current subjects respect the selected reader floor.
+pub(crate) async fn private_current_rows(
+    conn: &mut AsyncPgConnection,
+    stream: &StreamRef,
+    floor: u64,
+) -> PersistenceResult<Vec<CurrentState>> {
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type=SqlText)]
+        kind: String,
+        #[diesel(sql_type=Jsonb)]
+        context: serde_json::Value,
+        #[diesel(sql_type=Jsonb)]
+        value: serde_json::Value,
+        #[diesel(sql_type=SqlText)]
+        commit_id: String,
+        #[diesel(sql_type=diesel::sql_types::BigInt)]
+        stream_position: i64,
     }
-    Ok(narrow)
+    let StreamRef::Sidecar { sidecar_id } = stream else {
+        return Err(rejected("private stream required"));
+    };
+    let rows=sql_query("WITH subjects AS (
+        SELECT 'definition' AS kind,'null'::jsonb AS context,value,current_commit_id,current_stream_position FROM sidecar_current_states WHERE sidecar_id=$1
+        UNION ALL SELECT 'context',context_ref,value,current_commit_id,current_stream_position FROM sidecar_context_current_states WHERE sidecar_id=$1
+        UNION ALL SELECT 'controls',context_ref,value,current_commit_id,current_stream_position FROM sidecar_exchange_controls_current_states WHERE sidecar_id=$1 AND $3=0
+        UNION ALL SELECT 'mls','null'::jsonb,value,current_commit_id,current_stream_position FROM mls_group_current_states WHERE value->'effective_scope'=$2
+        )
+        SELECT s.kind,s.context,s.value,c.commit_id,c.stream_position FROM subjects s
+        JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position AND c.stream_ref=$2
+        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
+        WHERE c.stream_position >= $3 OR (s.kind='definition' AND c.stream_position=0) ORDER BY c.stream_position,s.kind")
+        .bind::<SqlText,_>(sidecar_id.as_str()).bind::<Jsonb,_>(serde_json::json!(stream))
+        .bind::<diesel::sql_types::BigInt,_>(i64::try_from(floor).map_err(PersistenceError::database)?)
+        .load::<Row>(conn).await.map_err(PersistenceError::database)?;
+    rows.into_iter()
+        .map(|row| {
+            let selector = match row.kind.as_str() {
+                "definition" => CurrentSelector::Sidecar {
+                    sidecar_id: sidecar_id.clone(),
+                },
+                "context" => CurrentSelector::SidecarContext {
+                    sidecar_id: sidecar_id.clone(),
+                    source_context_ref: serde_json::from_value(row.context)
+                        .map_err(PersistenceError::database)?,
+                },
+                "controls" => CurrentSelector::SidecarExchangeControls {
+                    sidecar_id: sidecar_id.clone(),
+                    source_context_ref: serde_json::from_value(row.context)
+                        .map_err(PersistenceError::database)?,
+                },
+                "mls" => CurrentSelector::MlsGroup {
+                    scope_ref: stream.scope_ref(),
+                },
+                _ => return Err(rejected("unknown private projection")),
+            };
+            Ok(CurrentState::Value {
+                selector,
+                source_stream_ref: stream.clone(),
+                revision: arkret_wire::CurrentRevision {
+                    commit_id: arkret_wire::StreamCommitId::new(row.commit_id)
+                        .map_err(PersistenceError::database)?,
+                    stream_position: u64::try_from(row.stream_position)
+                        .map_err(PersistenceError::database)?,
+                },
+                value: row.value,
+            })
+        })
+        .collect()
 }
 
 /// Decide the Account's complete disclosure of one candidate cut, or refuse
@@ -1834,22 +1811,18 @@ fn disclose_proved_rows(
         RealmRowCoverage::SidecarCreate(_) => None,
     };
     let caller = actor.clone();
-    let realm_stream = CommitStreamRef::Realm {
+    let realm_stream = StreamRef::Realm {
         realm_id: material.realm_id.clone(),
     };
     material
         .visible_stream_heads
         .retain(|head| match &head.stream_ref {
-            CommitStreamRef::Realm { realm_id } => {
+            StreamRef::Realm { realm_id } => {
                 realm_floor.is_some() && realm_id == &material.realm_id
             }
-            CommitStreamRef::Sidecar {
-                realm_id,
-                sidecar_id,
-            } => {
-                realm_id == &material.realm_id
-                    && (facts.sidecar_floors.contains_key(sidecar_id)
-                        || facts.sidecar_public_floors.contains_key(sidecar_id))
+            StreamRef::Sidecar { sidecar_id } => {
+                (facts.sidecar_floors.contains_key(sidecar_id)
+                    || facts.sidecar_public_floors.contains_key(sidecar_id))
             }
             _ => false,
         });
@@ -1882,7 +1855,7 @@ fn disclose_proved_rows(
             value,
             ..
         } = row;
-        let object_scope = |value: &serde_json::Value| -> PersistenceResult<CommitStreamRef> {
+        let object_scope = |value: &serde_json::Value| -> PersistenceResult<StreamRef> {
             if value
                 .get("scope_circle_id")
                 .is_some_and(|scope| !scope.is_null())
@@ -1940,9 +1913,8 @@ fn disclose_proved_rows(
                 _ => return Err(rejected("Pin home differs from its Realm")),
             }),
             CurrentSelector::SidecarContext { sidecar_id, .. }
-            | CurrentSelector::AgentSidecarExchangeControls { sidecar_id, .. } => {
-                Some(CommitStreamRef::Sidecar {
-                    realm_id: material.realm_id.clone(),
+            | CurrentSelector::SidecarExchangeControls { sidecar_id, .. } => {
+                Some(StreamRef::Sidecar {
                     sidecar_id: sidecar_id.clone(),
                 })
             }
@@ -1964,9 +1936,9 @@ fn disclose_proved_rows(
                 Some(object_scope(strand)?)
             }
             CurrentSelector::ScopeReadReceiptPolicy => Some(realm_stream.clone()),
-            CurrentSelector::MlsGroup { scope_ref } => Some(
-                CommitStreamRef::from_scope(scope_ref, None).map_err(PersistenceError::database)?,
-            ),
+            CurrentSelector::MlsGroup { scope_ref } => {
+                Some(StreamRef::from_scope(scope_ref, None).map_err(PersistenceError::database)?)
+            }
             CurrentSelector::ActorProfile { actor_profile_id } => {
                 crate::applet_scope_profiles::validate_disclosed(
                     actor_profile_id,
@@ -2036,7 +2008,10 @@ fn disclose_proved_rows(
             | CurrentSelector::ObjectRedaction { .. } => None,
             _ => Some(realm_stream.clone()),
         };
-        if source_stream_ref.realm_id() != &material.realm_id
+        if source_stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != &material.realm_id
             || expected
                 .as_ref()
                 .is_some_and(|expected| expected != source_stream_ref)
@@ -2054,30 +2029,26 @@ fn disclose_proved_rows(
             ..
         } => {
             let visible_stream = match source_stream_ref {
-                CommitStreamRef::Realm { realm_id } => realm_id == &material.realm_id,
-                CommitStreamRef::Sidecar {
-                    realm_id,
-                    sidecar_id,
-                } => {
-                    realm_id == &material.realm_id
-                        && (facts.sidecar_floors.contains_key(sidecar_id)
-                            || matches!(selector, CurrentSelector::MlsGroup {
+                StreamRef::Realm { realm_id } => realm_id == &material.realm_id,
+                StreamRef::Sidecar { sidecar_id } => {
+                    (facts.sidecar_floors.contains_key(sidecar_id)
+                        || matches!(selector, CurrentSelector::MlsGroup {
                                 scope_ref: arkret_wire::ScopeRef::Sidecar {
-                                    realm_id: scope_realm, sidecar_id: scope_sidecar,
+                                    sidecar_id: scope_sidecar,
                                 }
-                            } if scope_realm == realm_id && scope_sidecar == sidecar_id
+                            } if scope_sidecar == sidecar_id
                                 && facts.sidecar_public_floors.contains_key(sidecar_id)))
                 }
                 _ => false,
             };
             visible_stream
                 && match selector {
-                    CurrentSelector::MimiRoomBinding { mimi_room_uri } => match mimi_binding_scopes
-                        .get(mimi_room_uri)
-                    {
-                        Some(CommitStreamRef::Realm { realm_id }) => realm_id == &material.realm_id,
-                        _ => false,
-                    },
+                    CurrentSelector::MimiRoomBinding { mimi_room_uri } => {
+                        match mimi_binding_scopes.get(mimi_room_uri) {
+                            Some(StreamRef::Realm { realm_id }) => realm_id == &material.realm_id,
+                            _ => false,
+                        }
+                    }
                     // constraint-schema §9.2.6 makes the confirmation nonce
                     // private. Snapshot §3 and current-state §3 include only
                     // rows disclosed to the requester, never a redacted value.
@@ -2097,7 +2068,7 @@ fn disclose_proved_rows(
                     | CurrentSelector::SidecarContext { sidecar_id, .. } => {
                         facts.owned_sidecars.contains(sidecar_id)
                     }
-                    CurrentSelector::AgentSidecarExchangeControls { sidecar_id, .. } => {
+                    CurrentSelector::SidecarExchangeControls { sidecar_id, .. } => {
                         facts.sidecar_floors.contains_key(sidecar_id)
                     }
                     CurrentSelector::Relation { .. } => {
@@ -2166,12 +2137,14 @@ fn disclose_proved_rows(
                 }
             }
             CurrentSelector::Sidecar { sidecar_id } => {
-                let sidecar: arkret_models_collaboration::agent_sidecar::AgentSidecar =
+                let sidecar: arkret_models_collaboration::sidecar::Sidecar =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 if sidecar.id != *sidecar_id
-                    || sidecar.realm_id != material.realm_id
                     || !facts.owned_sidecars.contains(sidecar_id)
-                    || source_stream_ref != &realm_stream
+                    || source_stream_ref
+                        != &(StreamRef::Sidecar {
+                            sidecar_id: sidecar_id.clone(),
+                        })
                 {
                     return Err(rejected(
                         "Sidecar metadata differs from its accepted controller and Realm source",
@@ -2186,20 +2159,23 @@ fn disclose_proved_rows(
                 context
                     .validate()
                     .map_err(|error| rejected(error.to_string()))?;
-                if context.sidecar_id != *sidecar_id
+                if source_stream_ref
+                    != &(StreamRef::Sidecar {
+                        sidecar_id: sidecar_id.clone(),
+                    })
                     || context.source_context_ref != *source_context_ref
                 {
                     return Err(rejected("Sidecar context differs from its exact selector"));
                 }
             }
-            CurrentSelector::AgentSidecarExchangeControls {
+            CurrentSelector::SidecarExchangeControls {
                 sidecar_id,
                 source_context_ref,
             } => {
-                let controls: arkret_models_collaboration::agent_sidecar::AgentSidecarExchangeControlsValue =
+                let controls: arkret_models_collaboration::sidecar::SidecarExchangeControlsValue =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 controls
-                    .validate_for_context(sidecar_id, source_context_ref)
+                    .validate_for_context(source_context_ref)
                     .map_err(|error| rejected(error.to_string()))?;
                 if controls.assertions().is_empty() {
                     return Err(rejected(
@@ -2347,7 +2323,7 @@ fn disclose_proved_rows(
                 );
             }
             CurrentSelector::ScopeReadReceiptPolicy => {
-                if !matches!(source_stream_ref, CommitStreamRef::Realm { .. }) {
+                if !matches!(source_stream_ref, StreamRef::Realm { .. }) {
                     return Err(rejected("receipt policy current has another source scope"));
                 }
                 let policy: arkret_models_collaboration::events_payloads::ReadReceiptPolicyPayload =
@@ -2464,15 +2440,16 @@ fn disclose_proved_rows(
                 *space_families.entry(space_id.clone()).or_insert(0_u8) |= 2;
             }
             CurrentSelector::MessageRevision { message_id } => {
-                let source_floor = match source_stream_ref {
-                    CommitStreamRef::Realm { .. } => realm_floor
-                        .ok_or_else(|| rejected("Realm Message has no readable interval"))?,
-                    CommitStreamRef::Sidecar { sidecar_id, .. } => facts
-                        .sidecar_floors
-                        .get(sidecar_id)
-                        .ok_or_else(|| rejected("a Sidecar Message has no readable floor"))?,
-                    _ => return Err(rejected("Message source visibility is not proved")),
-                };
+                let source_floor =
+                    match source_stream_ref {
+                        StreamRef::Realm { .. } => realm_floor
+                            .ok_or_else(|| rejected("Realm Message has no readable interval"))?,
+                        StreamRef::Sidecar { sidecar_id, .. } => facts
+                            .sidecar_floors
+                            .get(sidecar_id)
+                            .ok_or_else(|| rejected("a Sidecar Message has no readable floor"))?,
+                        _ => return Err(rejected("Message source visibility is not proved")),
+                    };
                 if revision.stream_position < source_floor.oldest_position {
                     below_floor.insert(message_id.clone());
                 }
@@ -2531,9 +2508,8 @@ fn disclose_proved_rows(
             CurrentSelector::MlsGroup { scope_ref } => {
                 if !matches!(scope_ref, arkret_wire::ScopeRef::Realm { realm_id }
                     if realm_id == &material.realm_id)
-                    && !matches!(scope_ref, arkret_wire::ScopeRef::Sidecar { realm_id, sidecar_id }
-                        if realm_id == &material.realm_id
-                            && (facts.sidecar_floors.contains_key(sidecar_id)
+                    && !matches!(scope_ref, arkret_wire::ScopeRef::Sidecar { sidecar_id }
+                        if (facts.sidecar_floors.contains_key(sidecar_id)
                                 || facts.sidecar_public_floors.contains_key(sidecar_id)))
                 {
                     return Err(rejected(
@@ -2702,8 +2678,7 @@ fn disclose_proved_rows(
             .iter()
             .chain(&facts.sidecar_public_floors)
             .map(|(sidecar_id, floor)| StreamHistoryFloor {
-                stream_ref: CommitStreamRef::Sidecar {
-                    realm_id: material.realm_id.clone(),
+                stream_ref: StreamRef::Sidecar {
                     sidecar_id: sidecar_id.clone(),
                 },
                 oldest_position: floor.oldest_position,
@@ -2726,7 +2701,7 @@ fn disclose_proved_rows(
 mod tests {
     use arkret_wire::{
         CommitStreamHead, CurrentRevision, DidCoreId, HistoryAccess, MessageId,
-        ReadableFloorReason, RealmCommitId, RetentionAndHistoryFloor, StrandId,
+        ReadableFloorReason, RetentionAndHistoryFloor, StrandId, StreamCommitId,
     };
     use serde_json::{Value, json};
 
@@ -2749,8 +2724,7 @@ mod tests {
 
     #[test]
     fn later_effective_sidecar_enrollment_refuses_first_generation_snapshot() {
-        let target = CommitStreamRef::Sidecar {
-            realm_id: realm_id(),
+        let target = StreamRef::Sidecar {
             sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id(0x71)),
         };
         let initial = arkret_wire::StreamHistoryFloor {
@@ -2779,11 +2753,11 @@ mod tests {
     fn row(selector: CurrentSelector, position: u64, value: Value) -> CurrentState {
         CurrentState::Value {
             selector,
-            source_stream_ref: CommitStreamRef::Realm {
+            source_stream_ref: StreamRef::Realm {
                 realm_id: realm_id(),
             },
             revision: CurrentRevision {
-                commit_id: RealmCommitId::from_digest([position as u8 + 1; 32]),
+                commit_id: StreamCommitId::from_digest([position as u8 + 1; 32]),
                 stream_position: position,
             },
             value,
@@ -2865,7 +2839,7 @@ mod tests {
                         json!(StrandId::from_event_id(&event_id(0x72)))
                 }
                 "source" => {
-                    *source_stream_ref = CommitStreamRef::Realm {
+                    *source_stream_ref = StreamRef::Realm {
                         realm_id: RealmId::from_event_id(&event_id(0x73)),
                     }
                 }
@@ -3004,7 +2978,7 @@ mod tests {
                 json!({ "strand_id": strand }),
             ),
         ];
-        let realm_stream = CommitStreamRef::Realm {
+        let realm_stream = StreamRef::Realm {
             realm_id: realm_id(),
         };
         let material = coland_storage::RealmStateSnapshotMaterial {
@@ -3015,7 +2989,7 @@ mod tests {
             visible_stream_heads: vec![CommitStreamHead {
                 stream_ref: realm_stream.clone(),
                 stream_position: 9,
-                commit_id: RealmCommitId::from_digest([10; 32]),
+                commit_id: StreamCommitId::from_digest([10; 32]),
             }],
             current_state_entries: rows,
             retention_and_history_floor: RetentionAndHistoryFloor {
@@ -3031,7 +3005,7 @@ mod tests {
             withheld_content_commits: Default::default(),
             message_streams: [(
                 MessageId::from_event_id(&event_id(0x33)),
-                CommitStreamRef::Realm {
+                StreamRef::Realm {
                     realm_id: realm_id(),
                 },
             )]
@@ -3043,7 +3017,7 @@ mod tests {
             call_creations: Default::default(),
             caller_floor: Some(ReadableFloor {
                 oldest_position: 0,
-                floor_commit_id: RealmCommitId::from_digest([1; 32]),
+                floor_commit_id: StreamCommitId::from_digest([1; 32]),
                 floor_reason: ReadableFloorReason::StreamStart,
             }),
             undisclosed_kind: None,
@@ -3107,20 +3081,20 @@ mod tests {
             ),
         ]);
         material.visible_stream_heads[0].stream_position = 13;
-        material.visible_stream_heads[0].commit_id = RealmCommitId::from_digest([14; 32]);
+        material.visible_stream_heads[0].commit_id = StreamCommitId::from_digest([14; 32]);
         let facts = DisclosureFacts {
             readable_pin_notes: Default::default(),
             withheld_content_commits: Default::default(),
             message_streams: [
                 (
                     MessageId::from_event_id(&event_id(0x33)),
-                    CommitStreamRef::Realm {
+                    StreamRef::Realm {
                         realm_id: realm_id(),
                     },
                 ),
                 (
                     MessageId::from_event_id(&event_id(0x46)),
-                    CommitStreamRef::Realm {
+                    StreamRef::Realm {
                         realm_id: realm_id(),
                     },
                 ),
@@ -3133,7 +3107,7 @@ mod tests {
             call_creations: Default::default(),
             caller_floor: Some(ReadableFloor {
                 oldest_position: 11,
-                floor_commit_id: RealmCommitId::from_digest([12; 32]),
+                floor_commit_id: StreamCommitId::from_digest([12; 32]),
                 floor_reason: ReadableFloorReason::MembershipJoin,
             }),
             undisclosed_kind: None,
@@ -3152,7 +3126,7 @@ mod tests {
         assert_eq!(
             disclosed.retention_and_history_floor.stream_floors,
             vec![StreamHistoryFloor {
-                stream_ref: CommitStreamRef::Realm {
+                stream_ref: StreamRef::Realm {
                     realm_id: realm_id()
                 },
                 oldest_position: 11,
@@ -3162,7 +3136,7 @@ mod tests {
         let (founder, _, mut founder_facts) = fixture();
         founder_facts.message_streams.insert(
             MessageId::from_event_id(&event_id(0x46)),
-            CommitStreamRef::Realm {
+            StreamRef::Realm {
                 realm_id: realm_id(),
             },
         );
@@ -3181,7 +3155,7 @@ mod tests {
             "key": "+1",
             "source": {
                 "event_id": event_id(byte),
-                "commit_id": RealmCommitId::from_digest([byte; 32]),
+                "commit_id": StreamCommitId::from_digest([byte; 32]),
                 "stream_ref": {"kind":"realm", "realm_id": realm_id()},
                 "stream_position": 1
             }
@@ -3194,12 +3168,12 @@ mod tests {
         let home = arkret_wire::PinScope::Realm { id: realm_id() };
         let visible = MessageId::from_event_id(&event_id(0x46));
         let hidden = MessageId::from_event_id(&event_id(0x33));
-        let stream = CommitStreamRef::Realm {
+        let stream = StreamRef::Realm {
             realm_id: realm_id(),
         };
         let note = arkret_wire::CommittedEventRef {
             event_id: event_id(0x77),
-            commit_id: RealmCommitId::from_digest([13; 32]),
+            commit_id: StreamCommitId::from_digest([13; 32]),
             stream_ref: stream.clone(),
             stream_position: 12,
         };
@@ -3243,7 +3217,7 @@ mod tests {
 
         facts
             .withheld_content_commits
-            .insert(RealmCommitId::from_digest([14; 32]).to_string());
+            .insert(StreamCommitId::from_digest([14; 32]).to_string());
         let disclosed = disclose_to_account(material, &bob, &facts).unwrap();
         assert_eq!(get(&disclosed), (revision.clone(), json!({"entries":[]})));
     }
@@ -3288,7 +3262,7 @@ mod tests {
                 && message_id == &floored
             {
                 revision.stream_position = 12;
-                revision.commit_id = RealmCommitId::from_digest([13; 32]);
+                revision.commit_id = StreamCommitId::from_digest([13; 32]);
             }
         }
         let visible = disclose_to_account(material.clone(), &bob, &facts).unwrap();
@@ -3336,7 +3310,7 @@ mod tests {
             }
         )));
         let mut retained_out = DisclosureFacts {
-            withheld_content_commits: [RealmCommitId::from_digest([13; 32]).to_string()].into(),
+            withheld_content_commits: [StreamCommitId::from_digest([13; 32]).to_string()].into(),
             ..facts
         };
         let retained = disclose_to_account(material.clone(), &bob, &retained_out).unwrap();
@@ -3350,8 +3324,7 @@ mod tests {
 
         retained_out.message_streams.insert(
             floored,
-            CommitStreamRef::Sidecar {
-                realm_id: realm_id(),
+            StreamRef::Sidecar {
                 sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id(0x56)),
             },
         );
@@ -3371,7 +3344,7 @@ mod tests {
             RetentionAndHistoryFloor {
                 history_access: HistoryAccess::SinceJoin,
                 stream_floors: vec![StreamHistoryFloor {
-                    stream_ref: CommitStreamRef::Realm {
+                    stream_ref: StreamRef::Realm {
                         realm_id: realm_id()
                     },
                     oldest_position: 0,
@@ -3646,7 +3619,7 @@ mod tests {
             let CurrentState::Value {
                 source_stream_ref, ..
             } = &mut policy;
-            *source_stream_ref = CommitStreamRef::from_scope(&scope, None).unwrap();
+            *source_stream_ref = StreamRef::from_scope(&scope, None).unwrap();
             material.current_state_entries.push(policy);
             let disclosed = disclose_to_account(material.clone(), &caller, &facts).unwrap();
             assert!(
@@ -3704,7 +3677,7 @@ mod tests {
         let CurrentState::Value {
             source_stream_ref, ..
         } = &mut policy;
-        *source_stream_ref = CommitStreamRef::Realm {
+        *source_stream_ref = StreamRef::Realm {
             realm_id: RealmId::from_event_id(&event_id(0x55)),
         };
         material.current_state_entries.push(policy);
@@ -3813,15 +3786,14 @@ mod tests {
 
     #[test]
     fn hidden_streams_are_omitted_and_foreign_sources_and_later_tenures_are_refused() {
-        let private_stream = CommitStreamRef::Sidecar {
-            realm_id: realm_id(),
+        let private_stream = StreamRef::Sidecar {
             sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id(0x55)),
         };
         let (founder, mut material, facts) = fixture();
         material.visible_stream_heads.push(CommitStreamHead {
             stream_ref: private_stream.clone(),
             stream_position: 0,
-            commit_id: RealmCommitId::from_digest([0x66; 32]),
+            commit_id: StreamCommitId::from_digest([0x66; 32]),
         });
         let disclosed = disclose_to_account(material, &founder, &facts).unwrap();
         assert_eq!(disclosed.visible_stream_heads.len(), 1);
@@ -3857,7 +3829,7 @@ mod tests {
     fn bootstrap_registered_zero_floor_preserves_complete_current_material() {
         let (caller, material, facts) = fixture();
         let disclosed = disclose_to_account(material, &caller, &facts).unwrap();
-        let stream = CommitStreamRef::Realm {
+        let stream = StreamRef::Realm {
             realm_id: realm_id(),
         };
         let head = disclosed
@@ -3882,8 +3854,7 @@ mod tests {
     fn bootstrap_join_changes_only_its_own_stream_floor_and_content_interval() {
         let (caller, material, facts) = fixture();
         let mut disclosed = disclose_to_account(material, &caller, &facts).unwrap();
-        let stream = CommitStreamRef::Sidecar {
-            realm_id: realm_id(),
+        let stream = StreamRef::Sidecar {
             sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id(0x51)),
         };
         disclosed
@@ -3891,7 +3862,7 @@ mod tests {
             .push(arkret_wire::CommitStreamHead {
                 stream_ref: stream.clone(),
                 stream_position: 4,
-                commit_id: RealmCommitId::from_digest([5; 32]),
+                commit_id: StreamCommitId::from_digest([5; 32]),
             });
         disclosed
             .retention_and_history_floor
@@ -3903,7 +3874,7 @@ mod tests {
         anchor_bootstrap_join(
             &mut disclosed,
             &stream,
-            &RealmCommitId::from_digest([4; 32]),
+            &StreamCommitId::from_digest([4; 32]),
             3,
             3,
         )
@@ -3923,7 +3894,7 @@ mod tests {
                 .retention_and_history_floor
                 .stream_floors
                 .iter()
-                .find(|floor| matches!(floor.stream_ref, CommitStreamRef::Realm { .. }))
+                .find(|floor| matches!(floor.stream_ref, StreamRef::Realm { .. }))
                 .unwrap()
                 .oldest_position,
             0
@@ -3932,7 +3903,7 @@ mod tests {
             anchor_bootstrap_join(
                 &mut disclosed.clone(),
                 &stream,
-                &RealmCommitId::from_digest([4; 32]),
+                &StreamCommitId::from_digest([4; 32]),
                 3,
                 2,
             )
@@ -3946,7 +3917,7 @@ mod tests {
             anchor_bootstrap_join(
                 &mut disclosed,
                 &stream,
-                &RealmCommitId::from_digest([9; 32]),
+                &StreamCommitId::from_digest([9; 32]),
                 4,
                 4
             )
@@ -3956,7 +3927,7 @@ mod tests {
             anchor_bootstrap_join(
                 &mut disclosed,
                 &stream,
-                &RealmCommitId::from_digest([9; 32]),
+                &StreamCommitId::from_digest([9; 32]),
                 5,
                 5
             )

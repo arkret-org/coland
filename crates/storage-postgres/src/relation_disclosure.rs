@@ -1,7 +1,7 @@
 //! Same-cut endpoint reference disclosure for complete Relation carriers.
 
 use arkret_wire::relation::{Relation, RelationEndpoint};
-use arkret_wire::{ActorId, CommitStreamRef, EventId, RealmId, ScopeRef};
+use arkret_wire::{ActorId, EventId, RealmId, ScopeRef, StreamRef};
 
 use super::{
     AsyncPgConnection, Jsonb, OptionalExtension, PersistenceError, PersistenceResult,
@@ -85,6 +85,9 @@ pub(crate) async fn event_visible_in_connection(
     event: &arkret_wire::Event,
     caller: &ActorId,
 ) -> PersistenceResult<bool> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::events_payloads::relation::{
         RelationCreatePayload, RelationTombstonePayload, RelationUpdatePayload,
     };
@@ -115,14 +118,19 @@ pub(crate) async fn event_visible_in_connection(
             )
         })?;
         let Some(row) = sql_query(
-            "SELECT e.envelope,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+            "SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
              WHERE e.id=$1 AND e.realm_id=$2 AND e.kind='ak.relation.create' AND e.state='committed'",
-        ).bind::<diesel::sql_types::Binary, _>(token.to_vec()).bind::<Text, _>(event.realm_id.as_str())
+        ).bind::<diesel::sql_types::Binary, _>(token.to_vec()).bind::<Text, _>(event_realm_id.as_str())
             .get_result::<EventRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         else { return Ok(false); };
         let create: arkret_wire::Event =
             serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
-        if create.event_id != create_id || create.realm_id != event.realm_id {
+        if create.event_id != create_id
+            || create
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != event_realm_id
+        {
             return Err(PersistenceError::Database(
                 "Relation history names another create".to_owned(),
             ));
@@ -138,7 +146,7 @@ pub(crate) async fn event_visible_in_connection(
     };
     references_visible(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &event.scope_ref,
         [&definition.from_ref, &definition.to_ref],
         caller,
@@ -178,7 +186,11 @@ pub(crate) async fn domain_scope_in_connection(
         let Some(scope) = endpoint_scope(conn, realm_id, endpoint, caller).await? else {
             return Ok(None);
         };
-        if scope.realm_id() != realm_id {
+        if scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm_id
+        {
             if structural {
                 return Ok(None);
             }
@@ -229,13 +241,13 @@ async fn endpoint_scope(
     let query = if arkret_wire::StrandId::new(reference).is_ok() {
         Some(
             "SELECT o.realm_id,o.value,c.stream_ref AS source_stream_ref FROM strand_current_states o \
-              LEFT JOIN realm_commits c ON c.realm_id=o.realm_id AND c.commit_id=o.current_commit_id \
+              LEFT JOIN stream_commits c ON c.realm_id=o.realm_id AND c.commit_id=o.current_commit_id \
               AND c.stream_position=o.current_stream_position WHERE o.strand_id=$1",
         )
     } else if arkret_wire::SpaceId::new(reference).is_ok() {
         Some(
             "SELECT o.realm_id,o.value,c.stream_ref AS source_stream_ref FROM space_current_states o \
-              LEFT JOIN realm_commits c ON c.realm_id=o.realm_id AND c.commit_id=o.current_commit_id \
+              LEFT JOIN stream_commits c ON c.realm_id=o.realm_id AND c.commit_id=o.current_commit_id \
               AND c.stream_position=o.current_stream_position WHERE o.space_id=$1",
         )
     } else {
@@ -278,16 +290,14 @@ async fn endpoint_scope(
             ));
         }
         let scope = ScopeRef::Realm { realm_id };
-        let covering: CommitStreamRef =
+        let covering: StreamRef =
             serde_json::from_value(row.source_stream_ref.ok_or_else(|| {
                 PersistenceError::Database(
                     "Relation endpoint has no exact covering Commit".to_owned(),
                 )
             })?)
             .map_err(PersistenceError::database)?;
-        if covering
-            != CommitStreamRef::from_scope(&scope, None).map_err(PersistenceError::database)?
-        {
+        if covering != StreamRef::from_scope(&scope, None).map_err(PersistenceError::database)? {
             return Err(PersistenceError::Database(
                 "Relation endpoint scope differs from its covering Commit".to_owned(),
             ));
@@ -308,7 +318,7 @@ async fn endpoint_scope(
         PersistenceError::SchemaViolation("Relation Event endpoint is not canonical".to_owned())
     })?;
     let Some(row) = sql_query(
-        "SELECT e.envelope,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+        "SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.id=$1 AND e.state='committed' \
          AND NOT EXISTS(SELECT 1 FROM retention_tombstones t WHERE t.event_id=e.id) \
          AND NOT EXISTS(SELECT 1 FROM object_redaction_current_states r WHERE r.realm_id=e.realm_id \
@@ -318,12 +328,11 @@ async fn endpoint_scope(
     else { return Ok(None); };
     let event: arkret_wire::Event =
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
-    let commit: arkret_wire::RealmCommit =
+    let commit: arkret_wire::StreamCommit =
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
     if event.event_id != event_id
         || commit.event_ref != event_id
-        || CommitStreamRef::from_scope(&event.scope_ref, None)
-            .map_err(PersistenceError::database)?
+        || StreamRef::from_scope(&event.scope_ref, None).map_err(PersistenceError::database)?
             != commit.stream_ref
     {
         return Err(PersistenceError::Database(
@@ -331,7 +340,7 @@ async fn endpoint_scope(
         ));
     }
     let floor = match &commit.stream_ref {
-        CommitStreamRef::Realm { realm_id } => {
+        StreamRef::Realm { realm_id } => {
             crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm_id, caller)
                 .await?
         }

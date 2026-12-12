@@ -4,8 +4,8 @@ use arkret_identifiers::{BlobRef, Hash};
 use arkret_models_collaboration::objects::blob::{BlobStorageEncryption, BlobVisibility};
 use arkret_models_crypto::RecoveryIdentityModel;
 use arkret_wire::{
-    CommitStreamHead, DidCoreId, EventId, FreshnessState, PlaintextDataClassKind,
-    RealmCommitAuthorityRef, RealmId,
+    CommitStreamHead, DidCoreId, EventId, FreshnessState, PlaintextDataClassKind, RealmId,
+    StreamCommitAuthorityRef,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -128,7 +128,7 @@ pub struct RecoveryPolicyRecord {
     pub policy_id: String,
     pub account_id: arkret_wire::AccountId,
     pub version: u32,
-    pub acceptance_basis: arkret_wire::RealmCommitId,
+    pub acceptance_basis: arkret_wire::StreamCommitId,
     pub trust_domain: String,
 
     pub supersedes: Option<String>,
@@ -159,7 +159,7 @@ pub enum RecoverySessionLifecycle {
 pub struct RecoveryAuthorityContext {
     pub realm_id: RealmId,
     pub authority_generation: u64,
-    pub authority_ref: RealmCommitAuthorityRef,
+    pub authority_ref: StreamCommitAuthorityRef,
     pub realm_stream_head: CommitStreamHead,
 }
 
@@ -1138,7 +1138,7 @@ pub struct RealmOrganizationStatementRecord {
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
     pub supersedes_statement_id: Option<String>,
     pub revokes_statement_id: Option<String>,
-    pub realm_commit_ref: Option<String>,
+    pub stream_commit_ref: Option<String>,
     pub proof_digest: Option<String>,
     pub delegation_ref: Option<String>,
     pub issuer_role: String,
@@ -1167,7 +1167,7 @@ pub struct RetentionTombstoneRecord {
 /// Durable closure of one founder-local Direct Conversation founding slot.
 ///
 /// The unique key is the first three fields. Acceptance is the four consecutive
-/// RealmCommits named by `event_ids`; the slot keeps no second receipt.
+/// StreamCommits named by `event_ids`; the slot keeps no second receipt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectConversationFoundingSlotRecord {
     pub founder_id: String,
@@ -1217,7 +1217,7 @@ pub struct ForeignDirectMlsInput {
     /// Bounded signed Binding/MLS/member evidence, rechecked under the install lock.
     pub current_state_entries: Vec<arkret_wire::CurrentState>,
     pub participants: std::collections::BTreeSet<arkret_wire::ActorId>,
-    pub history: Vec<(arkret_wire::RealmCommit, arkret_wire::Event)>,
+    pub history: Vec<(arkret_wire::StreamCommit, arkret_wire::Event)>,
     pub base: Option<ForeignDirectMlsBase>,
     pub replay_head: arkret_wire::CommitStreamHead,
     pub complete: bool,

@@ -258,7 +258,7 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
             ),
             "{error}"
         );
-        let sources = diesel::sql_query("SELECT jsonb_build_object('commits',(SELECT count(*) FROM realm_commits c WHERE c.event_pk=e.pk),'bindings',(SELECT count(*) FROM mls_endpoint_current_bindings b WHERE b.current_event_ref=$2)) AS payload FROM canonical_events e WHERE e.id=$1")
+        let sources = diesel::sql_query("SELECT jsonb_build_object('commits',(SELECT count(*) FROM stream_commits c WHERE c.event_pk=e.pk),'bindings',(SELECT count(*) FROM mls_endpoint_current_bindings b WHERE b.current_event_ref=$2)) AS payload FROM canonical_events e WHERE e.id=$1")
             .bind::<Binary, _>(event.event_id.token_bytes().to_vec())
             .bind::<Text, _>(event.event_id.as_str())
             .get_result::<BindingRow>(&mut *conn).await.unwrap();

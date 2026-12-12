@@ -65,7 +65,7 @@ pub fn validate_message_operation_payload(operation: &Operation) -> Result<(), &
         validate_content_blocks(content)?;
         arkret_models_collaboration::events_payloads::validate_mentions_in_realm(
             content,
-            &operation.realm_id,
+            &operation.require_realm_id().map_err(|_| "realm_required")?,
         )
         .map_err(|error| error.message())?;
     }

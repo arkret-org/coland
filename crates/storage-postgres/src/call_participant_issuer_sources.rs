@@ -5,7 +5,7 @@ use arkret_models_collaboration::events_payloads::call::{
 };
 use arkret_models_identity::AuthenticatedServiceResolution;
 use arkret_signatures::media::VerifiedCallParticipant;
-use arkret_wire::{CallId, DidUrl, Event, RealmCommit, RealmId};
+use arkret_wire::{CallId, DidUrl, Event, RealmId, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Nullable, Text};
 use diesel::{QueryableByName, sql_query};
@@ -70,7 +70,7 @@ async fn original(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     call: &CallId,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     kid: &DidUrl,
     supplied: Option<&VerifiedCallParticipant>,
 ) -> PersistenceResult<(
@@ -132,7 +132,7 @@ async fn retain(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     call: &CallId,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     kid: &DidUrl,
     key: &CallParticipantSigningKey,
     history: Option<&AuthenticatedServiceResolution>,
@@ -155,12 +155,15 @@ async fn retain(
 pub(crate) async fn for_join(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     call: &CallId,
     kid: &DidUrl,
     verified: Option<&VerifiedCallParticipant>,
 ) -> PersistenceResult<CallParticipantSigningKey> {
-    let (key, history) = original(conn, &event.realm_id, call, commit, kid, verified).await?;
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let (key, history) = original(conn, &event_realm_id, call, commit, kid, verified).await?;
     if let Some(verified) = verified
         && verified
             .signing_key_for(event)
@@ -185,7 +188,7 @@ pub(crate) async fn for_join(
         .ok_or_else(|| unavailable("join has no original binding"))?;
     retain(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         call,
         commit,
         kid,
@@ -202,8 +205,12 @@ pub(crate) async fn install_roster(
     call: &CallId,
     roster: &CallRosterCurrentValue,
 ) -> PersistenceResult<()> {
-    arkret_signatures::media::verify_call_roster_bindings(realm, call, roster)
-        .map_err(unavailable)?;
+    arkret_signatures::media::verify_call_roster_bindings(
+        &arkret_wire::ScopeRef::realm(realm.clone()),
+        call,
+        roster,
+    )
+    .map_err(unavailable)?;
     for entry in &roster.entries {
         let CallRosterDelta::Join { participant } = &entry.value else {
             return Err(unavailable("effective entry is not a join"));

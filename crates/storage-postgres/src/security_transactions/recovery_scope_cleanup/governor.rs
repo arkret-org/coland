@@ -71,14 +71,25 @@ pub(in super::super) async fn reconcile(
     let auth = &source.attestation;
     let entry = &auth.inventory_entry;
     let scope = &entry.effective_scope;
-    let authority = crate::authority_commit::locked_authority(conn, scope.realm_id())
-        .await
-        .map_err(crate::PgTransactionError::into_persistence)?
-        .ok_or_else(|| unavailable("missing authority"))?;
+    let authority = crate::authority_commit::locked_authority(
+        conn,
+        scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await
+    .map_err(crate::PgTransactionError::into_persistence)?
+    .ok_or_else(|| unavailable("missing authority"))?;
     if &authority.service_id != governor.service || authority.generation != governor.generation {
         return Err(unavailable("current governing tenure changed"));
     }
-    crate::realm_management_archive::require_unfrozen(conn, scope.realm_id()).await?;
+    crate::realm_management_archive::require_unfrozen(
+        conn,
+        scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let key = crate::mls_group_current_states::scope_key(scope)?;
     let group = crate::mls_group_current_states::locked_group(conn, &key)
         .await?
@@ -257,13 +268,20 @@ async fn observe(
     }
     let terminal = terminal(conn, scope).await?;
     if terminal.is_none() {
+        let source = if let ScopeRef::Sidecar { sidecar_id } = scope {
+            crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?
+        } else {
+            scope
+                .require_realm_id()
+                .map_err(PersistenceError::wire_validation)?
+                .clone()
+        };
         let own_pcr=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM content_recovery_episodes WHERE
             authorization_event_ref=$1 AND replacement=$2 AND pcr_cut->'stream_ref'->>'realm_id'=$3)) AS payload")
             .bind::<Text,_>(auth.replacement.authorization_event_ref.as_str()).bind::<Jsonb,_>(json!(auth.replacement))
-            .bind::<Text,_>(group.realm_id.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+            .bind::<Text,_>(source.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         if matches!(scope, ScopeRef::Realm { .. }) && own_pcr.payload == true
-            || crate::scope_access::scope_member_in_connection(conn, &group.realm_id, scope, actor)
-                .await?
+            || crate::scope_access::scope_member_in_connection(conn, &source, scope, actor).await?
         {
             return Ok(None);
         }
@@ -316,9 +334,9 @@ async fn terminal(
     if !matches!(scope, ScopeRef::Realm { .. }) {
         return Ok(None);
     }
-    let row=sql_query("SELECT e.envelope->'event_id' AS payload FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk
+    let row=sql_query("SELECT e.envelope->'event_id' AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk
         WHERE e.state='committed' AND e.scope_ref=$1 AND c.realm_id=$2 AND e.kind='ak.realm.tombstone' ORDER BY c.stream_position LIMIT 1")
-        .bind::<Jsonb,_>(json!(scope)).bind::<Text,_>(scope.realm_id().as_str()).get_result::<JsonPayloadRow>(&mut *conn)
+        .bind::<Jsonb,_>(json!(scope)).bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<JsonPayloadRow>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?;
     let Some(row) = row else { return Ok(None) };
     let id: EventId = serde_json::from_value(row.payload).map_err(unavailable)?;

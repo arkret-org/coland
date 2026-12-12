@@ -140,7 +140,7 @@ async fn recovery_freezes_unresolved_claims_without_fabricating_prepared_invento
             row["authorization_event_ref"],
             json!(fixture.write.commits[1].event.event_id)
         );
-        assert_eq!(row["effective_scope"], json!(request.effective_scope));
+        assert_eq!(row["effective_scope"], json!(request.intended_scope));
         assert_eq!(
             row["source"]["request_digest"],
             json!(arkret_canonical::canonical_sha256(&request).unwrap())
@@ -473,7 +473,10 @@ async fn pending_episode_fences_new_pairing_by_the_actual_replacement_device() {
     let mut event = fixture.pcr.history.raw_event(
         EventKind::DeviceAuthorize,
         serde_json::to_value(payload).unwrap(),
-        &fixture.write.commits[1].event.realm_id,
+        &fixture.write.commits[1]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture"),
     );
     event.created_at = at;
     let event = sign_event(
@@ -494,12 +497,12 @@ async fn pending_episode_fences_new_pairing_by_the_actual_replacement_device() {
     commit.committed_at = at;
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap(),
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         commit.signature.verification_method.clone(),
         at,
         &SigningKey::from_bytes(
@@ -552,7 +555,10 @@ async fn observed_reader(fixture: &Fixture) -> coland_storage::HumanPcrHistoryRe
             schema: SchemaId::ACCOUNT_STATUS_RECORD_V1.to_owned(),
             account_authority_id: account.station_id.clone(),
             account_id: account.clone(),
-            principal_control_realm_id: fixture.pcr.history.events[0].realm_id.clone(),
+            principal_control_realm_id: fixture.pcr.history.events[0]
+                .require_realm_id()
+                .unwrap()
+                .clone(),
             binding_version: 1,
             status_sequence: 1,
             previous_account_status_record_id: None,
@@ -733,7 +739,7 @@ async fn fixture_with_damage(
     pcr.register_private_owner(store.as_ref()).await.unwrap();
     pcr.admit_founding_device(store.as_ref()).await.unwrap();
     let account = pcr.history.account.clone();
-    let realm = pcr.history.events[0].realm_id.clone();
+    let realm = pcr.history.events[0].require_realm_id().unwrap().clone();
     let now =
         chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
     let expires = now + chrono::TimeDelta::minutes(15);
@@ -1012,7 +1018,7 @@ async fn fixture_with_damage(
     let canonical_request = arkret_canonical::canonical_json_bytes(&request).unwrap();
     let authority = store
         .authority_commits()
-        .current_authority(&pcr.history.events[0].realm_id)
+        .current_authority(&pcr.history.events[0].require_realm_id().unwrap())
         .await
         .unwrap()
         .unwrap();
@@ -1105,8 +1111,8 @@ async fn footprint(fixture: &Fixture) -> Value {
     let mut result = serde_json::Map::new();
     for table in [
         "canonical_events",
-        "realm_commits",
-        "realm_commit_event_kinds",
+        "stream_commits",
+        "stream_commit_event_kinds",
         "realm_authorities",
         "recovery_policies",
         "policy_current_states",
@@ -1192,7 +1198,7 @@ async fn assert_old_device_fenced(fixture: &Fixture) {
     assert!(
         store
             .authority_commits()
-            .stream_head(&CommitStreamRef::Realm { realm_id })
+            .stream_head(&StreamRef::Realm { realm_id })
             .await
             .unwrap()
             .is_none()
@@ -1298,7 +1304,11 @@ async fn assert_recovery_original_has_immutable_signer(slot: usize) {
     };
     assert!(
         reader
-            .historical_self_pcr_producer_signer_key(&target.event.realm_id, &selector, account)
+            .historical_self_pcr_producer_signer_key(
+                &target.event.require_realm_id().unwrap(),
+                &selector,
+                account
+            )
             .await
             .unwrap()
             .is_none(),
@@ -1317,7 +1327,11 @@ async fn assert_recovery_original_has_immutable_signer(slot: usize) {
         pool: fixture.pool.clone(),
     };
     let outcome = restarted
-        .historical_self_pcr_producer_signer_key(&target.event.realm_id, &selector, account)
+        .historical_self_pcr_producer_signer_key(
+            &target.event.require_realm_id().expect("Realm fixture"),
+            &selector,
+            account,
+        )
         .await
         .unwrap();
     let Some(SignerKeyResolution::HistoricalResolved {
@@ -1347,7 +1361,12 @@ async fn assert_recovery_original_has_immutable_signer(slot: usize) {
             .unwrap(),
         &target.event.actor_id,
         &arkret_signatures::PublicKeyMaterial::Ed25519Raw { bytes },
-        target.event.realm_id.digest_suite_code().digest_suite(),
+        target
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
+            .digest_suite_code()
+            .digest_suite(),
     )
     .unwrap();
 }
@@ -1401,7 +1420,11 @@ async fn recovery_policy_retains_its_immutable_historical_signer_after_replaceme
         pool: fixture.pool.clone(),
     };
     let outcome = reader
-        .historical_self_pcr_producer_signer_key(&policy_event.realm_id, &selector, account)
+        .historical_self_pcr_producer_signer_key(
+            &policy_event.require_realm_id().expect("Realm fixture"),
+            &selector,
+            account,
+        )
         .await
         .unwrap();
     let Some(SignerKeyResolution::HistoricalResolved {
@@ -1604,7 +1627,7 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
         Some(salvo::http::StatusCode::OK),
         "{response_body}"
     );
-    let historical_selector = |event: &Event, commit: &RealmCommit| {
+    let historical_selector = |event: &Event, commit: &StreamCommit| {
         let producer = event.account_device_producer().unwrap().unwrap();
         SignerKeyQuerySelector::HistoricalEvent {
             sender: HistoricalSignerKeyQuerySender::AccountDevice {
@@ -1639,7 +1662,7 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
         request_id: format!("ak:request:{}", uuid::Uuid::now_v7())
             .parse()
             .unwrap(),
-        realm_id: committed.event.realm_id.clone(),
+        stream_ref: committed.event.stream_ref().expect("committed stream"),
         recipient_account_id: Some(account.clone()),
         recipient_actor_id: None,
         queries,
@@ -2034,8 +2057,8 @@ async fn policy_revocation_boundaries_roll_back_and_response_loss_replays_withou
     assert_eq!(footprint(&fixture).await, before);
     for (table, condition) in [
         ("canonical_events", "NEW.kind='ak.policy.set'"),
-        ("realm_commits", "TRUE"),
-        ("realm_commit_event_kinds", "TRUE"),
+        ("stream_commits", "TRUE"),
+        ("stream_commit_event_kinds", "TRUE"),
         ("policy_current_states", "TRUE"),
         ("recovery_policies", "TRUE"),
         ("recovery_sessions", "NEW.state='rejected'"),
@@ -2130,9 +2153,9 @@ async fn every_recovery_durable_boundary_rolls_back_both_commits_and_terminal_le
             "canonical_events",
             "NEW.kind='ak.device.reanchor'".to_owned(),
         ),
-        ("realm_commits", format!("NEW.stream_position={first}")),
+        ("stream_commits", format!("NEW.stream_position={first}")),
         (
-            "realm_commit_event_kinds",
+            "stream_commit_event_kinds",
             "NEW.kind='ak.device.reanchor'".to_owned(),
         ),
         ("pcr_device_generation_current_states", "TRUE".to_owned()),
@@ -2140,9 +2163,9 @@ async fn every_recovery_durable_boundary_rolls_back_both_commits_and_terminal_le
             "canonical_events",
             "NEW.kind='ak.device.authorize'".to_owned(),
         ),
-        ("realm_commits", format!("NEW.stream_position={second}")),
+        ("stream_commits", format!("NEW.stream_position={second}")),
         (
-            "realm_commit_event_kinds",
+            "stream_commit_event_kinds",
             "NEW.kind='ak.device.authorize'".to_owned(),
         ),
         ("pcr_device_authorization_current_states", "TRUE".to_owned()),

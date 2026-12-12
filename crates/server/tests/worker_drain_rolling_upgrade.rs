@@ -26,7 +26,7 @@ use arkret_models_collaboration::sync_frames::websocket::{
     WebSocketDrainMarker, WebSocketServerFrame,
 };
 use arkret_wire::websocket_binding::WEBSOCKET_SUBPROTOCOL;
-use arkret_wire::{DidCoreId, EventId, RealmCommitId, RealmId, ScopeRef};
+use arkret_wire::{DidCoreId, EventId, RealmId, ScopeRef, StreamCommitId};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use coland_http::config::{AppConfig, KeyStoreConfig, ObjectStorageConfig};
@@ -692,23 +692,23 @@ fn committed_replication_payload(suffix: &str) -> String {
         proof_purpose: None,
         jws: arkret_wire::test_support::structural_only_detached_jws(&event_digest),
     });
-    let source_commit = arkret_wire::RealmCommit {
+    let source_commit = arkret_wire::StreamCommit {
         producer_signer_fact_digest: None,
-        commit_id: RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        commit_id: StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             format!("drain-commit-{suffix}").as_bytes(),
         )),
-        realm_id: realm_id.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Realm { realm_id },
+
+        stream_ref: arkret_wire::StreamRef::Realm { realm_id },
         stream_position: 1,
-        previous_commit_ref: Some(RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        previous_commit_ref: Some(StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             format!("drain-commit-prev-{suffix}").as_bytes(),
         ))),
         event_ref: event.event_id.clone(),
         governance_generation: 0,
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis),
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis),
         committed_at: created_at,
         signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::RealmCommit,
+            context: arkret_wire::DetachedSignatureContext::StreamCommit,
             signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: arkret_wire::DidUrl::new(
                 "did:web:sender.drain.internal#authority",
@@ -1125,7 +1125,12 @@ async fn long_lived_streams_emit_canonical_drain_frames_on_connection_drain() {
         &state.service_did(),
     );
     let discussion = ordinary_realm::open_discussion_unit(&pool, unit).await;
-    let realm_id = discussion.head.authority_commit.event.realm_id.clone();
+    let realm_id = discussion
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
 
     let token = "drain-test-bearer-token-001";
     let token_hash = format!(

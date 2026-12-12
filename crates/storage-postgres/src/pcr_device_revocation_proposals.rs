@@ -1,9 +1,7 @@
 //! Immutable accepted PCR revoke dots and a same-snapshot keyed-set reader.
 
 use arkret_models_collaboration::events_payloads::DeviceRevokePayload;
-use arkret_wire::{
-    AccountId, CommitStreamRef, DeviceId, Event, EventKind, RealmCommit, RealmCommitId,
-};
+use arkret_wire::{AccountId, DeviceId, Event, EventKind, StreamCommit, StreamCommitId, StreamRef};
 use diesel::sql_types::{BigInt, Jsonb, Nullable, Text};
 use diesel::{QueryableByName, sql_query};
 use horme::{OptionalExtension, RunQueryDsl};
@@ -25,7 +23,7 @@ pub(crate) struct RevocationProposal {
 
 #[cfg(test)]
 pub(crate) struct ConfirmedRevocationProposals {
-    pub authority_commit_id: RealmCommitId,
+    pub authority_commit_id: StreamCommitId,
     pub proposals: Vec<RevocationProposal>,
 }
 
@@ -34,14 +32,14 @@ pub(crate) struct ConfirmedRevocationProposals {
 /// and verified-conflict carriers; this type deliberately has no status flag.
 pub(crate) struct ConfirmedPcrDeviceCut {
     pub realm_id: arkret_wire::RealmId,
-    pub authority_commit_id: RealmCommitId,
+    pub authority_commit_id: StreamCommitId,
     pub current_generation: Option<u64>,
     pub authorization: Option<DeviceAuthorizationAtCut>,
     pub proposals: Vec<RevocationProposal>,
 }
 
 pub(crate) struct DeviceAuthorizationAtCut {
-    pub source_commit_id: RealmCommitId,
+    pub source_commit_id: StreamCommitId,
     pub event_id: arkret_wire::EventId,
     pub payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload,
 }
@@ -117,14 +115,20 @@ fn invalid(message: impl Into<String>) -> PersistenceError {
 pub(crate) async fn project_revoke_proposal_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind != EventKind::DeviceRevoke
         || commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(invalid(
@@ -145,7 +149,7 @@ pub(crate) async fn project_revoke_proposal_in_connection(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(|| invalid("revoke proposal has no accepted PCR creation anchor"))?;
-    if principal.pcr_realm_id != event.realm_id.as_str() {
+    if principal.pcr_realm_id != event_realm_id.as_str() {
         return Err(invalid("revoke proposal is outside its PCR"));
     }
     let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
@@ -162,7 +166,7 @@ pub(crate) async fn project_revoke_proposal_in_connection(
          (realm_id,device_id,tag_id,event_id,commit_id,stream_position,payload) \
          VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(typed.device_id.as_str())
     .bind::<Text, _>(&tag_id)
     .bind::<Text, _>(event.event_id.as_str())
@@ -180,7 +184,7 @@ pub(crate) async fn project_revoke_proposal_in_connection(
     .get_result::<StoredProposalRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    if stored.realm_id != event.realm_id.as_str()
+    if stored.realm_id != event_realm_id.as_str()
         || stored.device_id != typed.device_id.as_str()
         || stored.tag_id != tag_id
         || stored.commit_id != commit.commit_id.as_str()
@@ -242,13 +246,13 @@ async fn device_snapshot(
            auth_event.commit_id AS latest_authorization_commit_id, \
            auth_event.stream_position AS latest_authorization_stream_position, \
            auth_event.expected_value AS expected_authorization_value, \
-           (SELECT count(*) FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+           (SELECT count(*) FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
             WHERE c.realm_id=p.realm_id AND e.kind='ak.device.revoke' \
               AND e.envelope->'payload'->>'device_id'=$3) AS accepted_count, \
            (SELECT count(*) FROM pcr_device_revocation_proposals r \
             WHERE r.realm_id=p.realm_id AND r.device_id=$3) AS projected_count, \
            (SELECT count(*) FROM pcr_device_revocation_proposals r \
-            JOIN realm_commits c ON c.commit_id=r.commit_id \
+            JOIN stream_commits c ON c.commit_id=r.commit_id \
             JOIN canonical_events e ON e.pk=c.event_pk \
             WHERE r.realm_id=p.realm_id AND r.device_id=$3 \
               AND c.realm_id=r.realm_id AND c.stream_position=r.stream_position \
@@ -259,7 +263,7 @@ async fn device_snapshot(
             FROM pcr_device_revocation_proposals r \
             WHERE r.realm_id=p.realm_id AND r.device_id=$3) AS proposals \
          FROM pcr_genesis_units p \
-         JOIN LATERAL (SELECT commit_id FROM realm_commits \
+         JOIN LATERAL (SELECT commit_id FROM stream_commits \
                        WHERE realm_id=p.realm_id \
                          AND stream_ref=jsonb_build_object('kind','realm','realm_id',p.realm_id) \
                        ORDER BY stream_position DESC LIMIT 1) h ON TRUE \
@@ -268,7 +272,7 @@ async fn device_snapshot(
              jsonb_build_object('current_device_generation_ref', \
                CASE WHEN e.kind='ak.device.reanchor' THEN e.envelope->'payload'->'new_device_generation' \
                     ELSE e.envelope->'payload'->'authorized_generation_ref' END) AS expected_value \
-           FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+           FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
            WHERE c.realm_id=p.realm_id AND (e.kind='ak.device.reanchor' OR \
              (e.kind='ak.device.authorize' AND e.envelope->'payload'->>'authorization_binding_kind'='registration_anchor')) \
            ORDER BY c.stream_position DESC LIMIT 1 \
@@ -277,7 +281,7 @@ async fn device_snapshot(
            SELECT c.commit_id,c.stream_position, \
              ((e.envelope->'payload') - 'device_id'::text) || \
                jsonb_build_object('device_authorize_event_id',e.envelope->>'event_id') AS expected_value \
-           FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+           FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
            WHERE c.realm_id=p.realm_id AND e.kind='ak.device.authorize' AND e.envelope->'payload'->>'device_id'=$3 \
            ORDER BY c.stream_position DESC LIMIT 1 \
          ) auth_event ON TRUE \
@@ -387,7 +391,7 @@ async fn validate_device_cut(
                     invalid(format!("PCR device authorization is invalid: {error}"))
                 })?;
             Some(DeviceAuthorizationAtCut {
-                source_commit_id: RealmCommitId::new(source)
+                source_commit_id: StreamCommitId::new(source)
                     .map_err(|error| invalid(error.to_string()))?,
                 event_id,
                 payload,
@@ -398,7 +402,7 @@ async fn validate_device_cut(
     Ok(Some(ConfirmedPcrDeviceCut {
         realm_id: arkret_wire::RealmId::new(row.pcr_realm_id)
             .map_err(|error| invalid(error.to_string()))?,
-        authority_commit_id: RealmCommitId::new(row.head_commit_id)
+        authority_commit_id: StreamCommitId::new(row.head_commit_id)
             .map_err(|error| invalid(error.to_string()))?,
         current_generation,
         authorization,

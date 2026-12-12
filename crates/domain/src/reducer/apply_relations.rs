@@ -27,6 +27,12 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         if let Err(reason) = self.check_relation_invariants(operation) {
             return ProjectionEffect::Rejected {
                 reason: reason.to_owned(),
@@ -50,7 +56,7 @@ impl ProjectionState {
         let domain_key = relation_primary_domain_key(&payload.primary_conflict_domain);
         let current_id = self
             .relation_current
-            .get(&(operation.realm_id.to_string(), domain_key.clone()));
+            .get(&(operation_realm.to_string(), domain_key.clone()));
         match current_id {
             None => {}
             Some(current_id)
@@ -79,7 +85,7 @@ impl ProjectionState {
 
         let state = ColandRelationState {
             relation_id: relation_id.clone(),
-            realm_id: operation.realm_id.to_string(),
+            realm_id: operation_realm.to_string(),
             relation_kind,
 
             from_ref,
@@ -94,14 +100,14 @@ impl ProjectionState {
         };
         self.relations.insert(relation_id.clone(), state);
         self.relation_current.insert(
-            (operation.realm_id.to_string(), domain_key.clone()),
+            (operation_realm.to_string(), domain_key.clone()),
             relation_id.clone(),
         );
-        // The reducer input does not carry its accepting RealmCommit. Do not
+        // The reducer input does not carry its accepting StreamCommit. Do not
         // retain a prior exact revision after a live mutation; startup (or an
         // authority-row refresh) installs authoritative metadata.
         self.relation_current_metadata
-            .remove(&(operation.realm_id.to_string(), domain_key));
+            .remove(&(operation_realm.to_string(), domain_key));
         ProjectionEffect::RelationCreated(
             self.relations
                 .get(&relation_id)
@@ -146,6 +152,10 @@ impl ProjectionState {
     /// cross Realm and are not checked here (they take the §4.3 two-sided
     /// capability path with projection-time `ReferenceProjectionState`).
     pub fn check_relation_cross_realm(&self, operation: &Operation) -> Result<(), &'static str> {
+        let operation_realm = operation
+            .require_realm_id()
+            .map_err(|_| "realm_scope_required")?;
+
         if crate::kinds::canonical_kind_for_operation(operation)
             != Some(arkret_wire::EventKind::RelationCreate)
         {
@@ -154,7 +164,7 @@ impl ProjectionState {
         let payload = serde_json::from_value::<RelationCreatePayload>(operation.payload.clone())
             .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
         let relation_kind = payload.relation.relation_kind.as_str();
-        let relation_realm = operation.realm_id.as_str();
+        let relation_realm = operation_realm.as_str();
         let endpoints = [&payload.relation.from_ref, &payload.relation.to_ref];
         let endpoint_realms = endpoints
             .into_iter()
@@ -193,6 +203,10 @@ impl ProjectionState {
     /// no second parser of relation fields anywhere else: the HTTP layer only
     /// checks the stateless `effective_scope` forbidden field.
     pub fn check_relation_invariants(&self, operation: &Operation) -> Result<(), &'static str> {
+        let operation_realm = operation
+            .require_realm_id()
+            .map_err(|_| "realm_scope_required")?;
+
         let Some(kind) = crate::kinds::canonical_kind_for_operation(operation) else {
             return Ok(());
         };
@@ -211,7 +225,7 @@ impl ProjectionState {
             validate_relation_endpoint_shape(&relation, relation_kind)?;
             self.check_relation_cross_realm(operation)?;
             self.check_relation_effective_scope(
-                operation.realm_id.as_str(),
+                operation_realm.as_str(),
                 &relation,
                 relation_kind,
             )?;
@@ -235,7 +249,7 @@ impl ProjectionState {
                 || self
                     .relation_current
                     .get(&(
-                        operation.realm_id.to_string(),
+                        operation_realm.to_string(),
                         relation_primary_domain_key(&payload.primary_conflict_domain),
                     ))
                     .map(String::as_str)
@@ -272,7 +286,7 @@ impl ProjectionState {
                 &relation_kind,
             )?;
             self.check_relation_effective_scope(
-                operation.realm_id.as_str(),
+                operation_realm.as_str(),
                 &relation_scope_check_object(&patched),
                 &relation_kind,
             )?;
@@ -292,7 +306,7 @@ impl ProjectionState {
                 || self
                     .relation_current
                     .get(&(
-                        operation.realm_id.to_string(),
+                        operation_realm.to_string(),
                         relation_primary_domain_key(&payload.primary_conflict_domain),
                     ))
                     .map(String::as_str)
@@ -314,6 +328,12 @@ impl ProjectionState {
         now: chrono::DateTime<chrono::Utc>,
         _hlc: &ServerHlc,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let Ok(payload) =
             serde_json::from_value::<RelationUpdatePayload>(operation.payload.clone())
         else {
@@ -350,7 +370,7 @@ impl ProjectionState {
         }
         relation.updated_at = now;
         self.relation_current_metadata.remove(&(
-            operation.realm_id.to_string(),
+            operation_realm.to_string(),
             relation_primary_domain_key(&payload.primary_conflict_domain),
         ));
         ProjectionEffect::RelationUpdated(
@@ -362,6 +382,12 @@ impl ProjectionState {
     }
 
     pub(crate) fn apply_relation_delete(&mut self, operation: &Operation) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let Ok(payload) =
             serde_json::from_value::<RelationTombstonePayload>(operation.payload.clone())
         else {
@@ -387,7 +413,7 @@ impl ProjectionState {
             relation.updated_at = operation.created_at;
         }
         self.relation_current_metadata.remove(&(
-            operation.realm_id.to_string(),
+            operation_realm.to_string(),
             relation_primary_domain_key(&payload.primary_conflict_domain),
         ));
         ProjectionEffect::RelationDeleted { relation_id }
@@ -557,7 +583,7 @@ mod relation_primary_domain_tests {
     }
 
     fn commit_id(byte: u8) -> Value {
-        json!(arkret_wire::RealmCommitId::from_digest([byte; 32]))
+        json!(arkret_wire::StreamCommitId::from_digest([byte; 32]))
     }
 
     #[test]

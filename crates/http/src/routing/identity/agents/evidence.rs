@@ -1,5 +1,5 @@
 //! Agent signer evidence from an accepted key authorization Event and its
-//! RealmCommit. Current key eligibility is checked against the PCR snapshot.
+//! StreamCommit. Current key eligibility is checked against the PCR snapshot.
 
 use arkret_models_collaboration::agent_operations::KeyStateCurrentSignerEvidence;
 use arkret_models_collaboration::governance::agent_artifacts::PublicKey;
@@ -128,10 +128,10 @@ pub(crate) async fn current_authenticated_agent_signer_evidence_for_record(
         .map_err(|_| missing())?;
     if frozen_event.event_id != authorized_event_id
         || committed.event != *frozen_event
-        || committed.event.realm_id != realm_id
+        || committed.event.realm_id() != Some(realm_id.clone())
         || committed.commit.event_ref != authorized_event_id
         || committed.commit.stream_ref
-            != (arkret_wire::CommitStreamRef::Realm {
+            != (arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             })
     {

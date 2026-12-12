@@ -3,7 +3,7 @@
 use arkret_models_collaboration::events_payloads::{
     DeviceAuthorizationBindingKind, DeviceAuthorizePayload, DeviceReanchorPayload,
 };
-use arkret_wire::{AccountId, ActorId, CommitStreamRef, Event, EventKind, RealmCommit};
+use arkret_wire::{AccountId, ActorId, Event, EventKind, StreamCommit, StreamRef};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
 use horme::{OptionalExtension, RunQueryDsl};
@@ -67,7 +67,12 @@ async fn require_pcr(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(|| invalid("PCR device authority has no accepted PCR creation anchor"))?;
-    if row.pcr_realm_id != event.realm_id.as_str() {
+    if row.pcr_realm_id
+        != event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str()
+    {
         return Err(invalid("device authority Event is outside its PCR"));
     }
     Ok(())
@@ -103,7 +108,7 @@ async fn generation(
 
 async fn write_generation(
     conn: &mut AsyncPgConnection,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     expected: Option<u64>,
     next: u64,
 ) -> PersistenceResult<()> {
@@ -123,7 +128,12 @@ async fn write_generation(
                  (realm_id,current_commit_id,current_stream_position,value,updated_at) \
                  VALUES($1,$2,$3,$4,$5) ON CONFLICT(realm_id) DO NOTHING",
         )
-        .bind::<Text, _>(commit.realm_id.as_str())
+        .bind::<Text, _>(
+            commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .bind::<Text, _>(commit.commit_id.as_str())
         .bind::<BigInt, _>(position)
         .bind::<Jsonb, _>(&value)
@@ -136,7 +146,12 @@ async fn write_generation(
                    current_commit_id=$2,current_stream_position=$3,value=$4,updated_at=$5 \
                  WHERE realm_id=$1 AND (value->>'current_device_generation_ref')::bigint=$6",
         )
-        .bind::<Text, _>(commit.realm_id.as_str())
+        .bind::<Text, _>(
+            commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str(),
+        )
         .bind::<Text, _>(commit.commit_id.as_str())
         .bind::<BigInt, _>(position)
         .bind::<Jsonb, _>(&value)
@@ -162,9 +177,12 @@ async fn write_generation(
 pub(crate) async fn project_pcr_device_current_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     genesis_account: Option<&AccountId>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if !matches!(
         event.kind,
         EventKind::DeviceAuthorize | EventKind::DeviceReanchor
@@ -172,10 +190,13 @@ pub(crate) async fn project_pcr_device_current_in_connection(
         return Ok(());
     }
     if commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
         || commit.stream_ref
-            != (CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            != (StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
             })
     {
         return Err(invalid("PCR device current Event and Commit differ"));
@@ -192,7 +213,7 @@ pub(crate) async fn project_pcr_device_current_in_connection(
                 serde_json::from_value(payload.clone()).map_err(|error| {
                     invalid(format!("device authorize payload is invalid: {error}"))
                 })?;
-            let current = generation(conn, &event.realm_id).await?;
+            let current = generation(conn, &event_realm_id).await?;
             if typed.authorization_binding_kind
                 == DeviceAuthorizationBindingKind::RegistrationAnchor
             {
@@ -227,7 +248,7 @@ pub(crate) async fn project_pcr_device_current_in_connection(
                    current_stream_position=EXCLUDED.current_stream_position, \
                    value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
             )
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .bind::<Text, _>(typed.device_id.as_str())
             .bind::<Text, _>(commit.commit_id.as_str())
             .bind::<BigInt, _>(position)
@@ -273,27 +294,27 @@ mod tests {
         count: i64,
     }
 
-    fn commit(event: &Event) -> RealmCommit {
+    fn commit(event: &Event) -> StreamCommit {
         let now = chrono::DateTime::parse_from_rfc3339("2026-09-24T00:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        RealmCommit {
+        StreamCommit {
             producer_signer_fact_digest: None,
-            commit_id: arkret_wire::RealmCommitId::from_digest([77; 32]),
-            realm_id: event.realm_id.clone(),
-            stream_ref: CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            commit_id: arkret_wire::StreamCommitId::from_digest([77; 32]),
+
+            stream_ref: StreamRef::Realm {
+                realm_id: event.require_realm_id().expect("Realm fixture"),
             },
             stream_position: 0,
             previous_commit_ref: None,
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 event.event_id.clone(),
             ),
             committed_at: now,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new("did:web:station.example#authority")
                     .unwrap(),
@@ -305,21 +326,21 @@ mod tests {
         }
     }
 
-    async fn insert_accepted(conn: &mut AsyncPgConnection, event: &Event, commit: &RealmCommit) {
+    async fn insert_accepted(conn: &mut AsyncPgConnection, event: &Event, commit: &StreamCommit) {
         let token = crate::ids::event_token_part_expect_internal(event.event_id.as_str(), "event");
         sql_query("INSERT INTO canonical_events (id,digest_suite,digest,actor_id,realm_id,scope_ref,kind,canonical_bytes,envelope,state,received_at,committed_at) VALUES($1,1,$2,$3,$4,$5,$6,'\\x00'::bytea,$7,'committed',$8,$8)")
             .bind::<Binary,_>(token.to_vec())
             .bind::<Binary,_>(token[1..].to_vec())
             .bind::<Text,_>(event.actor_id.to_string())
-            .bind::<Text,_>(event.realm_id.as_str())
+            .bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str())
             .bind::<Jsonb,_>(serde_json::to_value(&event.scope_ref).unwrap())
             .bind::<Text,_>(event.kind.as_str())
             .bind::<Jsonb,_>(serde_json::to_value(event).unwrap())
             .bind::<Timestamptz,_>(commit.committed_at)
             .execute(&mut *conn).await.unwrap();
-        sql_query("INSERT INTO realm_commits (commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9")
+        sql_query("INSERT INTO stream_commits (commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9")
             .bind::<Text,_>(commit.commit_id.as_str())
-            .bind::<Text,_>(event.realm_id.as_str())
+            .bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str())
             .bind::<Text,_>(arkret_canonical::canonical_json_string(&commit.stream_ref).unwrap())
             .bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).unwrap())
             .bind::<BigInt,_>(commit.stream_position as i64)
@@ -443,7 +464,7 @@ mod tests {
             .bind::<Jsonb,_>(serde_json::to_value(&event).unwrap())
             .bind::<Timestamptz,_>(commit.committed_at)
             .execute(&mut conn).await.unwrap();
-        sql_query("INSERT INTO realm_commits (commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9")
+        sql_query("INSERT INTO stream_commits (commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9")
             .bind::<Text,_>(commit.commit_id.as_str())
             .bind::<Text,_>(realm_id.as_str())
             .bind::<Text,_>(arkret_canonical::canonical_json_string(&commit.stream_ref).unwrap())
@@ -492,7 +513,7 @@ mod tests {
             if reason == "pcr_device_revocation_current_authority_unavailable"));
         let revoke_token =
             crate::ids::event_token_part_expect_internal(revoke.event_id.as_str(), "event");
-        let writes = sql_query("SELECT (SELECT count(*) FROM canonical_events WHERE id=$1) + (SELECT count(*) FROM realm_commits WHERE event_pk=(SELECT pk FROM canonical_events WHERE id=$1)) AS count")
+        let writes = sql_query("SELECT (SELECT count(*) FROM canonical_events WHERE id=$1) + (SELECT count(*) FROM stream_commits WHERE event_pk=(SELECT pk FROM canonical_events WHERE id=$1)) AS count")
             .bind::<Binary,_>(revoke_token.to_vec())
             .get_result::<CountRow>(&mut conn).await.unwrap();
         assert_eq!(
@@ -566,7 +587,7 @@ mod tests {
         )
         .unwrap();
         let mut proposal_commit = self::commit(&proposal);
-        proposal_commit.commit_id = arkret_wire::RealmCommitId::from_digest([78; 32]);
+        proposal_commit.commit_id = arkret_wire::StreamCommitId::from_digest([78; 32]);
         proposal_commit.stream_position = commit.stream_position + 1;
         proposal_commit.previous_commit_ref = Some(commit.commit_id.clone());
         proposal_commit.authority_ref = commit.authority_ref.clone();
@@ -645,7 +666,7 @@ mod tests {
         )
         .unwrap();
         let mut later_commit = self::commit(&later);
-        later_commit.commit_id = arkret_wire::RealmCommitId::from_digest([79; 32]);
+        later_commit.commit_id = arkret_wire::StreamCommitId::from_digest([79; 32]);
         later_commit.stream_position = proposal_commit.stream_position + 1;
         later_commit.previous_commit_ref = Some(proposal_commit.commit_id.clone());
         later_commit.authority_ref = commit.authority_ref.clone();

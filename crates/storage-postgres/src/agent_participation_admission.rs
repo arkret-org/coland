@@ -3,7 +3,7 @@
 use arkret_models_collaboration::governance::agent_participation::{
     AgentParticipationPolicy, AgentParticipationView, ParticipationBits,
 };
-use arkret_wire::{DidCoreId, Event, EventKind, RealmCommit};
+use arkret_wire::{DidCoreId, Event, EventKind, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{Array, Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
@@ -91,11 +91,17 @@ async fn selection_at_cut(
 pub(crate) async fn require_current(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    _commit: &RealmCommit,
+    _commit: &StreamCommit,
     target_station: &DidCoreId,
     deployment: ParticipationBits,
     forwarded: Option<&arkret_identity::agent_authority_evidence::VerifiedAgentProducer>,
 ) -> PersistenceResult<()> {
+    let resolved_event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let mode = if event.executed_by.is_some() {
         "acting_on_behalf_allowed"
     } else {
@@ -140,7 +146,7 @@ pub(crate) async fn require_current(
         lock_selection(conn, agent.principal_id.as_str(), true).await?;
     }
 
-    let mut scopes = vec![format!("realm:{}", event.realm_id)];
+    let mut scopes = vec![format!("realm:{}", resolved_event_realm_id)];
 
     let message_id = match event.kind {
         EventKind::ReactionAdd | EventKind::ReactionRemove => {
@@ -172,7 +178,7 @@ pub(crate) async fn require_current(
     let strand_id = if let Some(message) = message_id {
         let target = crate::message_revision_current_states::locked_message_target(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             &message,
         )
         .await
@@ -210,17 +216,17 @@ pub(crate) async fn require_current(
             })
     };
     if let Some(strand) = strand_id.as_deref() {
-        let row = sql_query("SELECT s.value FROM strand_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id=$2 FOR SHARE OF s")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(strand)
+        let row = sql_query("SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id=$2 FOR SHARE OF s")
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(strand)
             .get_result::<ValueRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(unresolved)?;
         let object: arkret_models_collaboration::objects::strand::Strand =
             serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-        if object.realm_id != event.realm_id
+        if object.realm_id != event_realm_id
             || object.id.as_ref().map(|id| id.as_str()) != Some(strand)
         {
             return Err(unresolved());
         }
-        scopes.push(format!("strand:{}:{strand}", event.realm_id));
+        scopes.push(format!("strand:{}:{strand}", resolved_event_realm_id));
     }
     let mut effective = if foreign_message {
         // The authenticated home checked its own selection on this exact message.
@@ -232,7 +238,7 @@ pub(crate) async fn require_current(
         deployment.intersect(selected)
     };
     for scope in &scopes {
-        if let Some(ceiling) = governance_component(conn, event.realm_id.as_str(), scope).await? {
+        if let Some(ceiling) = governance_component(conn, event_realm_id.as_str(), scope).await? {
             effective = effective.intersect(ceiling);
         }
     }
@@ -269,7 +275,7 @@ pub(crate) async fn require_native_reply_current(
     if &agent.station_id != target_station {
         return Err(unresolved());
     }
-    let realm = scope.realm_id_opt().ok_or_else(unresolved)?;
+    let realm = scope.realm_id().ok_or_else(unresolved)?;
     require_owner_current(conn, agent).await?;
     lock_selection(conn, agent.principal_id.as_str(), true).await?;
     let mut scopes = vec![format!("realm:{realm}")];
@@ -300,7 +306,7 @@ async fn require_owner_current(
     conn: &mut AsyncPgConnection,
     agent: &arkret_wire::AccountId,
 ) -> PersistenceResult<()> {
-    let row = sql_query("SELECT p.value FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id JOIN realm_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position WHERE p.agent_id=$1 AND g.station_id=$2 AND p.value->>'controller_principal_id'=g.principal_id FOR SHARE OF p")
+    let row = sql_query("SELECT p.value FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id JOIN stream_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position WHERE p.agent_id=$1 AND g.station_id=$2 AND p.value->>'controller_principal_id'=g.principal_id FOR SHARE OF p")
         .bind::<Text,_>(agent.principal_id.as_str()).bind::<Text,_>(agent.station_id.as_str())
         .get_result::<ValueRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(unresolved)?;
     let provision: arkret_models_collaboration::events_payloads::agent::AgentProvisioningValue =
@@ -311,7 +317,7 @@ async fn require_owner_current(
         &agent.principal_id,
     )
     .await?;
-    let row = sql_query("SELECT s.value FROM agent_status_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position JOIN principal_resolutions r ON r.pcr_realm_id=s.realm_id AND r.principal_id=s.agent_id WHERE s.realm_id=$1 AND s.agent_id=$2 AND r.station_id=$3 FOR SHARE OF s")
+    let row = sql_query("SELECT s.value FROM agent_status_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position JOIN principal_resolutions r ON r.pcr_realm_id=s.realm_id AND r.principal_id=s.agent_id WHERE s.realm_id=$1 AND s.agent_id=$2 AND r.station_id=$3 FOR SHARE OF s")
         .bind::<Text,_>(provision.principal_control_realm_id.as_str()).bind::<Text,_>(agent.principal_id.as_str()).bind::<Text,_>(agent.station_id.as_str())
         .get_result::<ValueRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(unresolved)?;
     if row.value != Value::String("active".into()) {
@@ -347,9 +353,9 @@ async fn governance_component_at_cut(
     lock: bool,
 ) -> PersistenceResult<Option<ParticipationBits>> {
     let query = if scope.starts_with("realm:") {
-        "SELECT s.value FROM realm_policy_bundle_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND 'realm:'||s.realm_id=$2"
+        "SELECT s.value FROM realm_policy_bundle_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND 'realm:'||s.realm_id=$2"
     } else if scope.starts_with("strand:") {
-        "SELECT s.value FROM strand_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND 'strand:'||s.realm_id||':'||s.strand_id=$2"
+        "SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND 'strand:'||s.realm_id||':'||s.strand_id=$2"
     } else {
         return Err(unresolved());
     };
@@ -374,7 +380,7 @@ async fn governance_component_at_cut(
     // and the genesis current's covering Commit before interpreting omission.
     let row = sql_query(format!(
         "SELECT s.value FROM realm_bootstrap_current_states s \
-         JOIN realm_commits c ON c.commit_id=s.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=s.current_commit_id \
            AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position \
          JOIN direct_conversation_founding_slots f ON f.realm_id=s.realm_id \
          WHERE s.realm_id=$1 AND s.state_family='realm_genesis' \
@@ -382,7 +388,7 @@ async fn governance_component_at_cut(
            AND f.event_ids->>0=c.commit_json->>'event_ref' \
            AND NOT EXISTS ( \
              SELECT 1 FROM jsonb_array_elements_text(f.event_ids) WITH ORDINALITY AS e(id,position) \
-             WHERE NOT EXISTS (SELECT 1 FROM realm_commits u \
+             WHERE NOT EXISTS (SELECT 1 FROM stream_commits u \
                WHERE u.realm_id=s.realm_id AND u.stream_position=e.position-1 \
                  AND u.commit_json->>'event_ref'=e.id)) \
          {}",

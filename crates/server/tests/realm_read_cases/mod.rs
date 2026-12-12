@@ -53,8 +53,8 @@ async fn bootstrap(
         .unwrap();
     unit
 }
-fn seal(state: &AppState, key: &SigningKey, commit: &mut arkret_wire::RealmCommit) {
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+fn seal(state: &AppState, key: &SigningKey, commit: &mut arkret_wire::StreamCommit) {
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(
             &arkret_canonical::canonical::unsigned_value(commit, &["commit_id", "signature"])
                 .unwrap(),
@@ -63,7 +63,7 @@ fn seal(state: &AppState, key: &SigningKey, commit: &mut arkret_wire::RealmCommi
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         arkret_wire::DidUrl::new(format!("{}#notary-key", state.service_did())).unwrap(),
         commit.committed_at,
         key,
@@ -136,7 +136,10 @@ async fn publish_fixture_status(session: &GrantSession, fixture: &PcrGenesisFixt
             schema: arkret_wire::SchemaId::ACCOUNT_STATUS_RECORD_V1.into(),
             account_authority_id: fixture.history.account.station_id.clone(),
             account_id: fixture.history.account.clone(),
-            principal_control_realm_id: fixture.unit.transactions[0].event.realm_id.clone(),
+            principal_control_realm_id: fixture.unit.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
             binding_version: 1,
             status_sequence: 1,
             previous_account_status_record_id: None,
@@ -210,11 +213,11 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
         let fixture = PcrGenesisFixture::new(did.clone());
         let session = Box::pin(account_grant_session_at(&fixture, Some(base.clone()))).await;
         let unit = Box::pin(bootstrap(&session, &fixture)).await;
-        let realm = unit.transactions[0].event.realm_id.clone();
+        let realm = unit.transactions[0].event.require_realm_id().expect("Realm fixture");
         let other = PcrGenesisFixture::new(did);
         Box::pin(other.admit(&session.state)).await.unwrap();
         let hidden_unit = Box::pin(bootstrap(&session, &other)).await;
-        let hidden = hidden_unit.transactions[0].event.realm_id.clone();
+        let hidden = hidden_unit.transactions[0].event.require_realm_id().expect("Realm fixture");
         let store = session.state.test_persistence();
         let alien = ActorId::account(arkret_wire::AccountId::new(fixture.history.account.principal_id.clone(), arkret_wire::DidCoreId::new("ak:did_core:web:other-station.example").unwrap()));
         assert!(store.authority_commits().accepted_realm_links(&realm, &alien, &session.state.service_core_id(), RealmLinkDirection::Both, None).await.unwrap().is_none());

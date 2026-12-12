@@ -1,7 +1,7 @@
 //! Evidence for accepted human account identity and current account status.
 use std::collections::BTreeMap;
 
-use arkret_wire::{CommitStreamHead, CommitStreamRef, CommittedEventFullView, DidCoreId, RealmId};
+use arkret_wire::{CommitStreamHead, CommittedEventFullView, DidCoreId, RealmId, StreamRef};
 use coland_storage::{CommitStreamProjection, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Bool, Jsonb, Nullable, Text};
 use diesel::{QueryableByName, sql_query};
@@ -48,7 +48,11 @@ async fn require_complete_held_sources(
             stream_position: u64::try_from(row.stream_position).map_err(unavailable)?,
             commit_id: row.commit_id.parse().map_err(unavailable)?,
         };
-        if head.stream_ref.realm_id() != realm
+        if head
+            .stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
             || held.insert(head.stream_ref.clone(), head).is_some()
         {
             return Err(unavailable("governing head set is malformed"));
@@ -73,11 +77,11 @@ async fn require_complete_held_sources(
         .map(|full| (&full.commit.commit_id, &full.commit))
         .collect::<BTreeMap<_, _>>();
     for row in current {
-        let id: arkret_wire::RealmCommitId = row.current_commit_id.parse().map_err(unavailable)?;
+        let id: arkret_wire::StreamCommitId = row.current_commit_id.parse().map_err(unavailable)?;
         let commit = commits.get(&id).ok_or_else(|| {
             unavailable("registered current source is outside the complete accepted cut")
         })?;
-        let stream: CommitStreamRef = serde_json::from_value(
+        let stream: StreamRef = serde_json::from_value(
             row.source_stream_ref
                 .ok_or_else(|| unavailable("registered current source has no covering Commit"))?,
         )
@@ -93,7 +97,7 @@ async fn require_complete_held_sources(
     }
     // Accepted bodies and retained Commits are atomic immutable sources. A
     // missing final Commit must not make a body disappear from reconstruction.
-    let orphan = sql_query("SELECT EXISTS(SELECT 1 FROM committed_events e WHERE e.realm_id=$1 AND NOT EXISTS(SELECT 1 FROM realm_commits c WHERE c.event_pk=e.pk AND c.realm_id=e.realm_id)) AS present")
+    let orphan = sql_query("SELECT EXISTS(SELECT 1 FROM committed_events e WHERE e.realm_id=$1 AND NOT EXISTS(SELECT 1 FROM stream_commits c WHERE c.event_pk=e.pk AND c.realm_id=e.realm_id)) AS present")
         .bind::<Text, _>(realm.as_str()).get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     if orphan.present {
         return Err(unavailable(
@@ -243,14 +247,18 @@ pub(crate) async fn require_accepted_human_pcr_in_connection(
             "human PCR governing identity differs from its Account binding",
         ));
     }
-    let rows = sql_query("SELECT commit_json FROM realm_commits WHERE realm_id=$1 ORDER BY stream_key COLLATE \"C\",stream_position")
+    let rows = sql_query("SELECT commit_json FROM stream_commits WHERE realm_id=$1 ORDER BY stream_key COLLATE \"C\",stream_position")
         .bind::<Text,_>(held_pcr.as_str()).load::<PcrCommitRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut streams = CommitStreamProjection::new();
     let mut originals = BTreeMap::new();
     for row in rows {
-        let commit: arkret_wire::RealmCommit =
+        let commit: arkret_wire::StreamCommit =
             serde_json::from_value(row.commit_json).map_err(unavailable)?;
-        if commit.realm_id != *held_pcr {
+        if *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != *held_pcr
+        {
             return Err(unavailable(
                 "human PCR Commit Realm differs from current binding",
             ));
@@ -273,7 +281,7 @@ pub(crate) async fn require_accepted_human_pcr_in_connection(
         }
     }
     require_complete_held_sources(conn, held_pcr, &streams, &originals).await?;
-    let terminal = sql_query("SELECT EXISTS(SELECT 1 FROM committed_events e JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.realm_id=$1 AND e.kind IN ('ak.realm.tombstone','ak.realm.destroy')) AS present")
+    let terminal = sql_query("SELECT EXISTS(SELECT 1 FROM committed_events e JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.realm_id=$1 AND e.kind IN ('ak.realm.tombstone','ak.realm.destroy')) AS present")
         .bind::<Text,_>(held_pcr.as_str()).get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     if terminal.present {
         return Err(unavailable("human PCR current is terminal"));

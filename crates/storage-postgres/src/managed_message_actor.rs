@@ -75,7 +75,15 @@ pub(crate) async fn registration(
         .as_ref()
         .ok_or_else(|| denied("Applet producer has no applet_id"))?;
     let service = service_for_event(conn, event).await?;
-    registration_for_scope(conn, &event.realm_id, applet, &service).await
+    registration_for_scope(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        applet,
+        &service,
+    )
+    .await
 }
 
 pub(crate) async fn registration_for_scope(
@@ -95,9 +103,9 @@ async fn registration_for_scope_read(
     locking: bool,
 ) -> PersistenceResult<AppletRegistrationPayload> {
     let query = if locking {
-        "SELECT r.value FROM applet_registration_current_states r JOIN realm_commits c ON c.commit_id=r.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND c.realm_id=r.realm_id AND c.stream_position=r.current_stream_position AND e.kind='ak.applet.registration' AND e.state='committed' FOR SHARE OF r"
+        "SELECT r.value FROM applet_registration_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND c.realm_id=r.realm_id AND c.stream_position=r.current_stream_position AND e.kind='ak.applet.registration' AND e.state='committed' FOR SHARE OF r"
     } else {
-        "SELECT r.value FROM applet_registration_current_states r JOIN realm_commits c ON c.commit_id=r.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND c.realm_id=r.realm_id AND c.stream_position=r.current_stream_position AND e.kind='ak.applet.registration' AND e.state='committed'"
+        "SELECT r.value FROM applet_registration_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND c.realm_id=r.realm_id AND c.stream_position=r.current_stream_position AND e.kind='ak.applet.registration' AND e.state='committed'"
     };
     let row = sql_query(query)
         .bind::<Text, _>(realm.as_str())
@@ -172,6 +180,9 @@ pub(crate) fn prepare_applet_producer_in_connection<'a>(
     >,
 > {
     crate::boxed_future(|| async move {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         // Preparation resolves the producer's immutable signing fact. The
         // accepting transaction checks business grants with its prepared votes.
         if matches!(
@@ -182,7 +193,7 @@ pub(crate) fn prepare_applet_producer_in_connection<'a>(
         ) {
             return crate::realm_actor_control::recovery_service_fact(conn, event, guard, at).await;
         }
-        let grants = load_current_grants(conn, &event.realm_id, false).await?;
+        let grants = load_current_grants(conn, &event_realm_id, false).await?;
         let (fact, _) =
             require_applet_producer_inner(conn, event, guard, at, None, &grants).await?;
         Ok(fact.into())
@@ -198,12 +209,15 @@ pub(crate) fn require_applet_producer_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a Event,
     guard: &'a AppletEventProducerGuard,
-    commit: &'a arkret_wire::RealmCommit,
+    commit: &'a arkret_wire::StreamCommit,
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = PersistenceResult<QualifiedAppletProducer>> + Send + 'a>,
 > {
     crate::boxed_future(|| async move {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         if matches!(
             event.kind,
             EventKind::RealmActorRecoveryBegin
@@ -221,7 +235,7 @@ pub(crate) fn require_applet_producer_in_connection<'a>(
                 Vec::new(),
             ));
         }
-        let grants = load_current_grants(conn, &event.realm_id, true).await?;
+        let grants = load_current_grants(conn, &event_realm_id, true).await?;
         let (fact, approvals) = require_applet_producer_inner(
             conn,
             event,
@@ -241,7 +255,7 @@ async fn require_applet_producer_inner(
     guard: &AppletEventProducerGuard,
     at: chrono::DateTime<chrono::Utc>,
     acceptance: Option<(
-        &arkret_wire::RealmCommit,
+        &arkret_wire::StreamCommit,
         Option<&coland_storage::EventApprovalCommit>,
     )>,
     grants: &BTreeMap<
@@ -252,6 +266,9 @@ async fn require_applet_producer_inner(
     arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact,
     Vec<crate::approval_admission::QualifiedApproval>,
 )> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let mut accepted = Vec::new();
     let finite = crate::applet_current_states::finite_source_for_event(conn, event, grants).await?;
     let cleanup = finite.is_some() && event.kind == EventKind::CapabilityRevoke;
@@ -268,7 +285,7 @@ async fn require_applet_producer_inner(
     let source_service = service_for_event(conn, event).await?;
     let registration = registration_for_scope_read(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         applet,
         &source_service,
         acceptance.is_some(),
@@ -284,7 +301,7 @@ async fn require_applet_producer_inner(
     if !cleanup {
         let scope = coland_storage::applet_effective_scope_key(&effective_scope)?;
         let install=sql_query("SELECT i.record AS value FROM applet_installations i JOIN applet_registration_current_states r ON r.realm_id=$3 AND r.applet_id=i.applet_id AND r.service_id=i.service_id JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref AND a.registration_event_ref=i.record#>>'{registration_event,event_id}' WHERE i.applet_id=$1 AND i.effective_scope_key=$2 AND i.service_id=$4 ")
-        .bind::<Text,_>(registration.applet_id.as_str()).bind::<Text,_>(scope).bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(registration.service_id.as_str())
+        .bind::<Text,_>(registration.applet_id.as_str()).bind::<Text,_>(scope).bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(registration.service_id.as_str())
         .get_result::<ValueRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(||PersistenceError::Conflict("applet_registration_unauthorized: Applet is not installed on this exact scope".into()))?;
         if acceptance.is_some() {
@@ -419,7 +436,7 @@ async fn require_applet_producer_inner(
         .map_err(denied)?;
         if !native_service
             || payload.applet_id != registration.applet_id
-            || payload.realm_id != event.realm_id
+            || payload.realm_id != event_realm_id
         {
             return Err(denied(
                 "bridge audit must bind its exact native Service installation",
@@ -717,13 +734,13 @@ async fn require_applet_producer_inner(
         }
     }
     let root=sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(event_realm_id.as_str()).get_result::<RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     if !revoking_own_child
         && !accepted_grant_is_current(
             &grant_id,
             grants,
             &decode_authority_root(root)?,
-            &event.realm_id,
+            &event_realm_id,
             at,
         )?
     {
@@ -741,14 +758,14 @@ async fn require_applet_producer_inner(
         #[diesel(sql_type=Jsonb)]
         commit_json: Value,
     }
-    let registration_commit=sql_query("SELECT c.commit_json FROM applet_registration_current_states r JOIN realm_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(registration.applet_id.as_str()).bind::<Text,_>(registration.service_id.as_str())
+    let registration_commit=sql_query("SELECT c.commit_json FROM applet_registration_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3")
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(registration.applet_id.as_str()).bind::<Text,_>(registration.service_id.as_str())
         .get_result::<CommitSource>(&mut *conn).await.map_err(PersistenceError::database)?;
     let authorization_event = grant_id.as_str().replacen("ak:grant:", "ak:event:", 1);
-    let grant_commit = sql_query("SELECT c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.envelope->>'event_id'=$1 AND e.realm_id=$2 AND e.kind='ak.capability.grant' AND e.state='committed'")
-        .bind::<Text,_>(authorization_event).bind::<Text,_>(event.realm_id.as_str()).get_result::<CommitSource>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let grant_commit = sql_query("SELECT c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.envelope->>'event_id'=$1 AND e.realm_id=$2 AND e.kind='ak.capability.grant' AND e.state='committed'")
+        .bind::<Text,_>(authorization_event).bind::<Text,_>(event_realm_id.as_str()).get_result::<CommitSource>(&mut *conn).await.map_err(PersistenceError::database)?;
     let coordinate = |row: CommitSource| -> PersistenceResult<arkret_wire::CommittedEventRef> {
-        let commit: arkret_wire::RealmCommit =
+        let commit: arkret_wire::StreamCommit =
             serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
         Ok(arkret_wire::CommittedEventRef {
             event_id: commit.event_ref,
@@ -785,7 +802,7 @@ async fn require_applet_producer_inner(
 pub(crate) async fn require_producer_grant(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
     grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
     actor: &ActorId,
@@ -824,7 +841,7 @@ pub(crate) async fn require_producer_grant(
 pub(crate) async fn evaluate_producer_grant(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
     grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
     actor: &ActorId,
@@ -884,7 +901,7 @@ pub(crate) async fn evaluate_producer_grant(
 async fn prepare_producer_grant_approvals(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
     grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
     actions: &[&str],
@@ -935,7 +952,7 @@ async fn prepare_producer_grant_approvals(
 pub(crate) async fn require_source_global_refusals(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
     grants: &[&arkret_models_collaboration::governance::grant_constraint::CapabilityGrant],
     actor: &ActorId,

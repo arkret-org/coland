@@ -1,6 +1,6 @@
 //! Own-Human PCR originals under the native current-device cut.
 
-use arkret_wire::{CommitStreamRef, CommittedEventView, GenesisGovernance, ScopeRef};
+use arkret_wire::{CommittedEventView, GenesisGovernance, ScopeRef, StreamRef};
 use coland_storage::{
     AccountContentDeliveryGuard, HumanPcrHistoryRead, HumanPcrHistoryReader, PersistenceError,
     PersistenceResult,
@@ -81,7 +81,7 @@ async fn own_control_origin(
     if bound.is_some() {
         return Ok(true);
     }
-    let original = sql_query("SELECT e.envelope AS payload FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text) AND c.stream_position=0 AND e.kind='ak.realm.create' AND e.state='committed'")
+    let original = sql_query("SELECT e.envelope AS payload FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1::text) AND c.stream_position=0 AND e.kind='ak.realm.create' AND e.state='committed'")
         .bind::<Text,_>(realm.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?;
     let Some(original) = original else {
@@ -191,7 +191,16 @@ pub(crate) async fn mls_material(
         return Ok(HumanPcrHistoryRead::NotApplicable);
     }
     let mut held = DeliveryGuard::begin(pool).await?;
-    if !own_control_origin(held.connection(), reader, &request.realm_id).await? {
+    if !own_control_origin(
+        held.connection(),
+        reader,
+        request
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?
+    {
         held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
     }
@@ -237,21 +246,26 @@ pub(crate) async fn page(
     request: &arkret_wire::StreamScanRequestBody,
     station: &arkret_wire::DidCoreId,
 ) -> PersistenceResult<HumanPcrHistoryRead<arkret_wire::StreamScanResponseBody>> {
+    let request_realm_id = request
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        .clone();
     request.validate().map_err(unavailable)?;
-    if matches!(&request.stream_ref, CommitStreamRef::Sidecar { .. }) {
+    if matches!(&request.stream_ref, StreamRef::Sidecar { .. }) {
         return Ok(HumanPcrHistoryRead::NotApplicable);
     }
 
     let mut held = DeliveryGuard::begin(pool).await?;
     let Some((owner_pcr, custody_expiry)) =
-        archive_reader(held.connection(), reader, &request.realm_id).await?
+        archive_reader(held.connection(), reader, &request_realm_id).await?
     else {
         held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
     };
     if request.stream_ref
-        != (CommitStreamRef::Realm {
-            realm_id: request.realm_id.clone(),
+        != (StreamRef::Realm {
+            realm_id: request_realm_id.clone(),
         })
     {
         return Err(unavailable(
@@ -298,19 +312,21 @@ pub(crate) async fn event(
     let mut held = DeliveryGuard::begin(pool).await?;
     let token = crate::ids::parse_event_id(event_id.as_str())
         .ok_or_else(|| unavailable("invalid PCR original identifier"))?;
-    let location = sql_query("SELECT c.stream_ref AS payload FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.id=$1 AND e.state='committed'")
+    let location = sql_query("SELECT c.stream_ref AS payload FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.id=$1 AND e.state='committed'")
         .bind::<diesel::sql_types::Binary,_>(token.to_vec()).get_result::<crate::JsonPayloadRow>(held.connection())
         .await.optional().map_err(PersistenceError::database)?;
     let Some(location) = location else {
         held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
     };
-    let stream: CommitStreamRef = serde_json::from_value(location.payload).map_err(unavailable)?;
-    if matches!(stream, CommitStreamRef::Sidecar { .. }) {
+    let stream: StreamRef = serde_json::from_value(location.payload).map_err(unavailable)?;
+    if matches!(stream, StreamRef::Sidecar { .. }) {
         held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
     }
-    let realm = stream.realm_id();
+    let realm = stream
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let Some((owner_pcr, custody_expiry)) =
         archive_reader(held.connection(), reader, realm).await?
     else {
@@ -328,9 +344,13 @@ pub(crate) async fn event(
         crate::committed_disclosure::accepted_full_event_in_connection(held.connection(), event_id)
             .await?
             .ok_or_else(|| unavailable("PCR original missing from its accepted location"))?;
-    if original.event.realm_id != *realm
+    if original
+        .event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != *realm
         || original.commit.stream_ref
-            != (CommitStreamRef::Realm {
+            != (StreamRef::Realm {
                 realm_id: realm.clone(),
             })
         || !matches!(

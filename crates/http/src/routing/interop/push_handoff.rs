@@ -913,10 +913,10 @@ mod tests {
             station_id: source.clone(),
             device_id: device_id.as_str().to_owned(),
             authorization_ref: arkret_wire::CommittedEventRef {
-                commit_id: arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
-                    event_id.as_str().as_bytes(),
-                )),
-                stream_ref: arkret_wire::CommitStreamRef::Realm {
+                commit_id: arkret_wire::StreamCommitId::from_digest(
+                    arkret_canonical::sha256_bytes(event_id.as_str().as_bytes()),
+                ),
+                stream_ref: arkret_wire::StreamRef::Realm {
                     realm_id: arkret_wire::RealmId::new(
                         "ak:realm:ARQRpvtCGBgQfVQzTK4_Hgbg0D0HSnc3gPCvXOQUICir",
                     )

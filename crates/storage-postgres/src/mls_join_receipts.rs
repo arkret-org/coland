@@ -22,10 +22,10 @@ pub(crate) async fn require_governor_leaves(
     let scope = crate::mls_group_current_states::scope_key(&r.effective_scope)?;
     for holder in [&r.committer, &r.successor] {
         let method_matches = match &holder.endpoint {
-            arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } => holder
+            arkret_wire::EndpointId::Device { device_id } => holder
                 .verification_method
                 .binds_device(holder.actor_id.signing_principal_id(), device_id),
-            arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime {
+            arkret_wire::EndpointId::AgentRuntime {
                 verification_method,
             } => verification_method == &holder.verification_method,
         };
@@ -102,7 +102,13 @@ pub(crate) async fn stage(
     verified: Option<coland_storage::VerifiedJoinReceiptStage<'_>>,
 ) -> Result<Option<Response>, PgTransactionError> {
     let (event, r) = command.originals();
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let original = sql_query(
         "SELECT to_jsonb(j) AS payload FROM mls_join_receipt_journals j
         WHERE issuer_station_id=$1 AND admission_id=$2 FOR UPDATE",
@@ -192,9 +198,14 @@ pub(crate) async fn stage(
             "reservation refers to another group cut or expired",
         ));
     }
-    let authority = crate::authority_commit::locked_authority(conn, &event.realm_id)
-        .await?
-        .ok_or_else(|| refused("group authority unavailable"))?;
+    let authority = crate::authority_commit::locked_authority(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?
+    .ok_or_else(|| refused("group authority unavailable"))?;
     if authority.generation != r.governance_generation {
         return Err(refused("group authority changed"));
     }
@@ -341,7 +352,7 @@ impl crate::PgAuthorityCommitStore {
         method: &arkret_wire::DidUrl,
         realm: &arkret_wire::RealmId,
         admission_id: &str,
-        join: &arkret_wire::RealmCommitId,
+        join: &arkret_wire::StreamCommitId,
         sign: &(dyn Fn(&[u8]) -> coland_storage::PersistenceResult<String> + Sync),
     ) -> coland_storage::PersistenceResult<
         arkret_models_collaboration::authority_commit::MembershipCompensationTerminalCertificate,
@@ -379,7 +390,7 @@ impl crate::PgAuthorityCommitStore {
             let scope = crate::mls_group_current_states::scope_key(&r.effective_scope)?;
             let slot = arkret_canonical::canonical_sha256(&json!(["join",station,admission_id])).map_err(PersistenceError::database)?;
             let evidence = sql_query("SELECT to_jsonb(EXISTS(
-                    SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
+                    SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
                     JOIN mls_join_receipt_journals j ON j.issuer_station_id=$3 AND j.admission_id=$4
                     WHERE c.realm_id=$1 AND c.commit_id=$2 AND e.envelope=j.reservation_request->'event'
                     AND NOT EXISTS(SELECT 1 FROM mls_consumed_proposal_provenance a WHERE a.realm_id=c.realm_id

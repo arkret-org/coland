@@ -60,7 +60,7 @@ pub(super) async fn ordinary_winner(
         FROM peer_keypackage_claims l
         JOIN keypackage_claim_welcome_bindings b USING (source_id,claim_request_id)
         JOIN canonical_events e ON e.envelope->>'event_id'=b.commit_event_ref
-        JOIN realm_commits c ON c.event_pk=e.pk
+        JOIN stream_commits c ON c.event_pk=e.pk
         WHERE l.keypackage_id=$1 AND b.claim_id=$2 AND b.welcome_id=$3 AND b.welcome_digest=$4
           AND e.kind='ak.mls.commit' AND e.state='committed' AND l.key_package_use='single_use'",
     )
@@ -85,17 +85,23 @@ pub(super) async fn ordinary_winner(
         .find(|c| c.claim_id == command.claim_id.as_str())
         .ok_or_else(|| conflict("winning claim is absent"))?;
     let proof = &claim.claim_attestation;
-    let source: arkret_wire::RealmCommit = serde_json::from_value(row.payload["commit"].clone())
+    let source: arkret_wire::StreamCommit = serde_json::from_value(row.payload["commit"].clone())
         .map_err(PersistenceError::database)?;
     let Some(generation) = &proof.target_membership_commit_id else {
         require_live_recipient(conn, &source, &proof.actor_id).await?;
         return Ok(false);
     };
-    if source.realm_id != proof.intended_realm_id
+    if *source
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != *proof
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
         || source.committed_at >= proof.expires_at
         || proof.mls_group_id != receipt.mls_group_id
         || proof.keypackage_ref != receipt.keypackage_ref
-        || !matches!(proof.effective_scope, arkret_wire::ScopeRef::Realm { .. })
+        || !matches!(proof.intended_scope, arkret_wire::ScopeRef::Realm { .. })
     {
         return Err(conflict("consume does not bind a timely original Add"));
     }
@@ -105,7 +111,12 @@ pub(super) async fn ordinary_winner(
     if endpoints.is_empty() {
         return Err(denied("missing original consume endpoint"));
     }
-    let mut realms = vec![proof.intended_realm_id.clone()];
+    let mut realms: Vec<_> = proof
+        .intended_scope
+        .realm_id()
+        .cloned()
+        .into_iter()
+        .collect();
     realms.extend(endpoints.iter().map(|e| e.realm().clone()));
     realms.sort();
     realms.dedup();
@@ -118,7 +129,10 @@ pub(super) async fn ordinary_winner(
     }
     crate::mls_keypackage_claim_admission::require_current_generation(
         conn,
-        &proof.intended_realm_id,
+        proof
+            .intended_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &proof.actor_id,
         generation,
         station,
@@ -130,17 +144,23 @@ pub(super) async fn ordinary_winner(
 
 async fn require_live_recipient(
     conn: &mut AsyncPgConnection,
-    source: &arkret_wire::RealmCommit,
+    source: &arkret_wire::StreamCommit,
     actor: &arkret_wire::ActorId,
 ) -> PersistenceResult<()> {
     if actor.as_account_id().is_none() {
         return Ok(());
     }
-    crate::authority_commit::replica::own_terminal::lock_recipient(conn, &source.realm_id, actor)
-        .await?;
+    crate::authority_commit::replica::own_terminal::lock_recipient(
+        conn,
+        source
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        actor,
+    )
+    .await?;
     let closed = sql_query(
         "SELECT to_jsonb(own_terminal_covers_commit(event_pk,$2)) AS payload
-        FROM realm_commits WHERE commit_id=$1",
+        FROM stream_commits WHERE commit_id=$1",
     )
     .bind::<Text, _>(source.commit_id.as_str())
     .bind::<Jsonb, _>(serde_json::json!(actor))
@@ -179,7 +199,13 @@ pub(crate) async fn consume(
         || recipient_device_id != &authority.device_id
         || !matches!(scope, arkret_wire::ScopeRef::Realm { .. })
         || !authority.scopes.contains_scope(scope)
-        || &receipt.realm_id != scope.realm_id()
+        || receipt
+            .effective_scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
         || receipt.mls_group_id
             != scope
                 .canonical_mls_group_id()
@@ -281,20 +307,20 @@ pub(crate) async fn consume(
             || claim.capabilities!=package.capabilities || claim.last_resort.unwrap_or(false)!=package.last_resort
             || arkret_canonical::sha256_digest(&package.key_package_bytes)!=package.keypackage_ref
             || package.keypackage_digest!=package.keypackage_ref
-            || receipt.realm_id!=outcome.claim_receipt.request.intended_realm_id
+            || receipt.effective_scope!=outcome.claim_receipt.request.intended_scope
             || receipt.mls_group_id!=outcome.claim_receipt.request.mls_group_id
             || receipt.welcome_ref.as_str()!=binding.welcome_id || receipt.welcome_digest.as_str()!=binding.welcome_digest
             || ledger.claim_expires_at_unix_ms!=Some(outcome.claim_receipt.expires_at.timestamp_millis()) {
             return Err(conflict("consume differs from its exact original claim and delivery").into());
         }
         let token=ids::event_token_part_or_schema_violation(&binding.commit_event_ref,"event")?;
-        let accepted=sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS payload FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'")
+        let accepted=sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed'")
             .bind::<Binary,_>(token.to_vec()).get_result::<JsonPayloadRow>(&mut *conn).await.optional()?
             .ok_or_else(||conflict("Welcome winning Commit is unavailable"))?;
         let accepted:arkret_wire::CommittedEventFullView=serde_json::from_value(accepted.payload).map_err(PersistenceError::database)?;
         if accepted.event.kind!=arkret_wire::EventKind::MlsCommit
-            || &accepted.event.scope_ref!=scope || accepted.event.realm_id!=receipt.realm_id
-            || accepted.event.event_id.as_str()!=binding.commit_event_ref || accepted.commit.realm_id!=receipt.realm_id {
+            || &accepted.event.scope_ref!=scope || accepted.event.scope_ref!=receipt.effective_scope
+            || accepted.event.event_id.as_str()!=binding.commit_event_ref || accepted.event.stream_ref().map_err(PersistenceError::wire_validation)?!=accepted.commit.stream_ref {
             return Err(conflict("consume differs from its accepted winning Add scope").into());
         }
         let payload:arkret_models_crypto::MlsCommitPayload=serde_json::from_value(serde_json::to_value(&accepted.event.payload).map_err(PersistenceError::database)?).map_err(PersistenceError::database)?;
@@ -317,12 +343,12 @@ pub(crate) async fn consume(
         let late_eligible = !reusable && claim.claim_attestation.target_membership_commit_id.is_some();
         if late_eligible {
             let proof = &claim.claim_attestation;
-            if accepted.commit.committed_at >= proof.expires_at || proof.effective_scope != *scope
+            if accepted.commit.committed_at >= proof.expires_at || proof.intended_scope != *scope
                 || proof.authorization_event_ref != authority.authorization_ref.event_id {
                 return Err(conflict("ordinary consume lacks its original timely winning Add").into());
             }
             if let Some(generation) = &proof.target_membership_commit_id {
-                crate::mls_keypackage_claim_admission::require_current_generation(conn,scope.realm_id(),
+                crate::mls_keypackage_claim_admission::require_current_generation(conn,scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?,
                     &authority.actor_id,generation,&authority.governance_service_id,true).await?;
             }
         }
@@ -331,7 +357,7 @@ pub(crate) async fn consume(
                 || ledger.expires_at<=at.timestamp() || package.lifetime_not_after<=at.timestamp()))
             || (!reusable && (package.claimed_by_mls_group_id.as_deref()!=Some(receipt.mls_group_id.as_str()) || package.consumed_at.is_some()
                 || package.claim_expires_at_unix_ms!=ledger.claim_expires_at_unix_ms))
-            || (reusable && (package.claimed_by_mls_group_id.is_some() || package.consumed_at.is_some() || package.last_resort_realm_id.as_deref()!=Some(scope.realm_id().as_str()))) {
+            || (reusable && (package.claimed_by_mls_group_id.is_some() || package.consumed_at.is_some() || package.last_resort_realm_id.as_deref()!=Some(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()))) {
             return Err(conflict("consume has no live original claim").into());
         }
         if !reusable {

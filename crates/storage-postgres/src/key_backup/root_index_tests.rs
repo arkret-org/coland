@@ -114,7 +114,7 @@ fn root_packet(fixture: &OriginFixture) -> KeyBackup {
         author: content_history::ContentRootBackupAuthor::Device {
             binding: author(fixture),
             source: arkret_models_crypto::KeyBackupSourceCommitRef {
-                realm_commit_id: fixture.controller.history.commits[1].commit_id.clone(),
+                stream_commit_id: fixture.controller.history.commits[1].commit_id.clone(),
                 device_generation_ref: 1,
             },
         },

@@ -558,7 +558,7 @@ fn key_pair_request_body(
         json!({"agent_id":agent_id,"key_id":"runtime-key-01999999000070008000000000000001","verification_method":verification_method,
             "public_key":public_key,"accountable_principal_id":controller_principal_id,
             "agent_key_scope":requested_agent_scope(),"audience":[service_id],"issued_at":"2026-07-06T00:00:00.000Z",
-            "expected_control_commit_id": arkret_wire::RealmCommitId::from_digest([42; 32])}),
+            "expected_control_commit_id": arkret_wire::StreamCommitId::from_digest([42; 32])}),
     )
     .unwrap();
     AgentKeyPairRequestBody {
@@ -905,7 +905,7 @@ fn agent_key_state_projects_control_commit_id() {
         "01234567",
         "2999-01-01T00:00:00.000Z",
     );
-    let control_commit_id = arkret_wire::RealmCommitId::from_digest([42; 32]);
+    let control_commit_id = arkret_wire::StreamCommitId::from_digest([42; 32]);
 
     let key_state = agent_key_state_from_record(
         &record,
@@ -972,7 +972,7 @@ fn runtime_approval_status_reports_pending_request() {
 }
 
 #[test]
-fn runtime_approval_status_lazily_reports_expired_open_pairing() {
+fn runtime_without_authorization_is_pending_when_the_handle_expires() {
     let mut record = pending_pairing_record(
         AGENT_CORE,
         CONTROLLER_CORE,
@@ -991,7 +991,7 @@ fn runtime_approval_status_lazily_reports_expired_open_pairing() {
     .expect("expired status must resolve");
 
     assert_eq!(outcome.lifecycle, AgentLifecycleState::Active);
-    assert_eq!(outcome.runtime_state, AgentRuntimeState::PairingExpired);
+    assert_eq!(outcome.runtime_state, AgentRuntimeState::PendingRuntimeKey);
     assert!(outcome.approval_request_id.is_none());
     assert!(outcome.authorized_event_ref.is_none());
 }
@@ -1712,7 +1712,6 @@ pub(super) fn imported_scope_custody_fixture(
     )
     .unwrap();
     let event = &mut command.authorize_event.event;
-    event.realm_id = fixture.realm.clone();
     event.scope_ref = arkret_wire::ScopeRef::Realm {
         realm_id: fixture.realm.clone(),
     };
@@ -1726,8 +1725,8 @@ pub(super) fn imported_scope_custody_fixture(
         .unwrap();
     let reference = |seed: u8| arkret_wire::CommittedEventRef {
         event_id: EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [seed; 32]),
-        commit_id: arkret_wire::RealmCommitId::from_digest([seed; 32]),
-        stream_ref: arkret_wire::CommitStreamRef::Realm {
+        commit_id: arkret_wire::StreamCommitId::from_digest([seed; 32]),
+        stream_ref: arkret_wire::StreamRef::Realm {
             realm_id: fixture.realm.clone(),
         },
         stream_position: 0,
@@ -1783,7 +1782,7 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
         crate::test_event::station_id(),
     );
     let realm_id = RealmId::new(record.principal_control_realm_id.clone()).unwrap();
-    let control_commit_id = arkret_wire::RealmCommitId::from_digest([42; 32]);
+    let control_commit_id = arkret_wire::StreamCommitId::from_digest([42; 32]);
     let key_state = agent_key_state_from_record(
         &record,
         controller_account_id.clone(),
@@ -1857,23 +1856,23 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
     let sample_hash = |seed: u8| {
         arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&seed).unwrap()).unwrap()
     };
-    let commit = arkret_wire::RealmCommit {
+    let commit = arkret_wire::StreamCommit {
         commit_id: control_commit_id.clone(),
-        realm_id: realm_id.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Realm {
+
+        stream_ref: arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         stream_position: 1,
-        previous_commit_ref: Some(arkret_wire::RealmCommitId::from_digest([1; 32])),
+        previous_commit_ref: Some(arkret_wire::StreamCommitId::from_digest([1; 32])),
         governance_generation: 0,
         event_ref: auth_event_ref.clone(),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             auth_event_ref.clone(),
         ),
         committed_at: chrono::Utc::now(),
         producer_signer_fact_digest: Some(sample_hash(9)),
         signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::RealmCommit,
+            context: arkret_wire::DetachedSignatureContext::StreamCommit,
             signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: arkret_wire::DidUrl::new(
                 "did:web:station.example#notary-key".to_owned(),
@@ -1961,7 +1960,7 @@ fn agent_runtime_key_claim_verifies_pop_and_rejects_outer_expected_commit_id() {
             .is_ok()
     );
     submission_json["expected_commit_id"] =
-        json!(arkret_wire::RealmCommitId::from_digest([99; 32]));
+        json!(arkret_wire::StreamCommitId::from_digest([99; 32]));
     assert!(
         serde_json::from_value::<arkret_wire::EventAdmissionSubmission>(submission_json).is_err(),
         "outer expected_commit_id must be rejected on AgentKeyAuthorize EventAdmissionSubmission"

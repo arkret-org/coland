@@ -9,7 +9,7 @@ use arkret_models_collaboration::governance::realm_join_intake::{
     SelfRealmJoinPrepareResponseBody,
 };
 use arkret_wire::{
-    ActorId, Base64UrlString, CommitStreamRef, EventKind, RealmAuthorityBundleRequestBody,
+    ActorId, Base64UrlString, EventKind, RealmAuthorityBundleRequestBody, StreamRef,
 };
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
@@ -237,9 +237,13 @@ async fn peer_bootstrap(
         .map_err(unavailable)?
         .ok_or_else(|| AppError::not_found("Realm join bootstrap not found"))?;
     let event = &accepted.event;
-    let expected_stream =
-        CommitStreamRef::from_scope(&event.scope_ref, None).map_err(invalid_request)?;
-    if event.realm_id != body.realm_id || accepted.commit.stream_ref != expected_stream {
+    let expected_stream = StreamRef::from_scope(&event.scope_ref, None).map_err(invalid_request)?;
+    if event
+        .require_realm_id()
+        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+        != body.realm_id
+        || accepted.commit.stream_ref != expected_stream
+    {
         return Err(AppError::not_found("Realm join bootstrap not found"));
     }
     let member = ActorId::account(body.member_account_id.clone());

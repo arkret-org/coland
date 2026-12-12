@@ -1,7 +1,7 @@
 use super::{PersistenceResult, Value, async_trait};
 
 fn preview_realm(scope: &arkret_wire::ScopeRef) -> PersistenceResult<&arkret_wire::RealmId> {
-    scope.realm_id_opt().ok_or_else(|| {
+    scope.realm_id().ok_or_else(|| {
         super::PersistenceError::SchemaViolation("preview scope must carry a Realm ID".into())
     })
 }
@@ -360,7 +360,7 @@ pub type AppletCommitAuthor = std::sync::Arc<
             Option<&arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
             Option<&arkret_models_crypto::DeviceProjectionAttestationCore>,
         ) -> PersistenceResult<(
-            arkret_wire::RealmCommit,
+            arkret_wire::StreamCommit,
             Option<arkret_models_identity::AccountDeviceSignerEvidence>,
         )> + Send
         + Sync,

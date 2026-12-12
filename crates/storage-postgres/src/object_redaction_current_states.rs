@@ -1,4 +1,4 @@
-//! The `object_redaction` typed current writer at the accepting RealmCommit cut.
+//! The `object_redaction` typed current writer at the accepting StreamCommit cut.
 //!
 //! `models/event-and-patch.md` §4.2.4 and `sync/current-state.md` make every
 //! committed redaction one assertion in the set of its verbatim target: the
@@ -42,9 +42,12 @@ fn schema_violation(detail: impl std::fmt::Display) -> PersistenceError {
 pub(crate) async fn apply_blob_redaction(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind == arkret_wire::EventKind::Redaction
         && let Some(target) = event
             .payload
@@ -64,7 +67,7 @@ pub(crate) async fn apply_blob_redaction(
         let before = i64::try_from(commit.stream_position).map_err(schema_violation)?;
         crate::scope_access::ensure_scope_target(
             conn,
-            &event.realm_id,
+            &event_realm_id,
             &event.scope_ref,
             target,
             before,
@@ -81,7 +84,7 @@ pub(crate) async fn apply_blob_redaction(
         let mut value = diesel::sql_query(
             "SELECT value FROM object_redaction_current_states WHERE realm_id=$1 AND target_ref=$2",
         )
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(event_realm_id.as_str())
         .bind::<Text, _>(target)
         .get_result::<Previous>(conn)
         .await
@@ -109,7 +112,7 @@ pub(crate) async fn apply_blob_redaction(
              current_stream_position=EXCLUDED.current_stream_position, \
              value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
         )
-        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(event_realm_id.as_str())
         .bind::<Text, _>(target)
         .bind::<Text, _>(commit.commit_id.as_str())
         .bind::<BigInt, _>(before)
@@ -120,7 +123,7 @@ pub(crate) async fn apply_blob_redaction(
         .map_err(PersistenceError::database)?;
         diesel::sql_query("UPDATE blobs SET redacted=true WHERE id=$1 AND realm_id=$2")
             .bind::<Text, _>(target)
-            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event_realm_id.as_str())
             .execute(conn)
             .await
             .map_err(PersistenceError::database)?;
@@ -148,7 +151,7 @@ pub(crate) fn message_redaction_current_value(
 pub(crate) fn commit_message_redact_current_state_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    commit: &'a arkret_wire::RealmCommit,
+    commit: &'a arkret_wire::StreamCommit,
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
     if event.kind != arkret_wire::EventKind::MessageRedact {
@@ -162,24 +165,27 @@ pub(crate) fn commit_message_redact_current_state_in_connection<'a>(
 async fn commit_message_redact_current_state_in_connection_inner(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     require_message_write_carrier(event, commit)?;
     let payload: MessageRedactPayload = serde_json::from_value(
         serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
     )
     .map_err(schema_violation)?;
-    lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let cut = RealmAuthorizationCut::read_for_event(conn, event).await?;
     cut.require_governed_member(&event.kind)?;
-    let target = locked_message_target(conn, &event.realm_id, &payload.message_id).await?;
+    let target = locked_message_target(conn, &event_realm_id, &payload.message_id).await?;
     if target.scope_ref != event.scope_ref {
         return Err(PersistenceError::NotFound("message not found".to_owned()));
     }
     crate::scope_access::ensure_scope_member(
         conn,
-        &event.realm_id,
+        &event_realm_id,
         &event.scope_ref,
         &event.actor_id,
     )
@@ -196,7 +202,7 @@ async fn commit_message_redact_current_state_in_connection_inner(
         prepared,
     )
     .await?;
-    if message_is_redacted(conn, &event.realm_id, &target.message_id).await? {
+    if message_is_redacted(conn, &event_realm_id, &target.message_id).await? {
         return Err(PersistenceError::Conflict(format!(
             "{}: the Message is already redacted",
             ConflictCode::FailedPrecondition
@@ -204,7 +210,7 @@ async fn commit_message_redact_current_state_in_connection_inner(
     }
     // `strand-and-message.md` §4: a Message of a Strand whose discussion
     // track is not active is refused for redact as for create and revise.
-    require_active_discussion_strand(conn, &event.realm_id, &target.strand_id, &event.scope_ref)
+    require_active_discussion_strand(conn, &event_realm_id, &target.strand_id, &event.scope_ref)
         .await?;
     let value = message_redaction_current_value(event, payload)?;
     value
@@ -215,7 +221,7 @@ async fn commit_message_redact_current_state_in_connection_inner(
          (realm_id,target_ref,current_commit_id,current_stream_position,value,updated_at) \
          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
     )
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(target.message_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(

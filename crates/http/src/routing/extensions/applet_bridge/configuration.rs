@@ -198,7 +198,11 @@ async fn route(
     account: &AccountId,
     request: ConfigurationRequest,
 ) -> Result<Outcome, AppError> {
-    let realm = request.intent.effective_scope.realm_id();
+    let realm = request
+        .intent
+        .effective_scope
+        .require_realm_id()
+        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?;
     let observed = state
         .authority_commits()
         .current_authority(realm)
@@ -287,7 +291,11 @@ async fn govern(
     ingress: &Ingress,
 ) -> Result<Outcome, AppError> {
     let request = &ingress.request;
-    let realm = request.intent.effective_scope.realm_id();
+    let realm = request
+        .intent
+        .effective_scope
+        .require_realm_id()
+        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?;
     let governor = state.service_core_id();
     let authority = state
         .authority_commits()

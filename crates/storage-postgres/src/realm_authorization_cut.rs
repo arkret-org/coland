@@ -144,14 +144,14 @@ pub(crate) async fn is_owned_agent_in_connection(
         "SELECT EXISTS(SELECT 1 FROM agent_provisioning_current_states p \
          JOIN pcr_genesis_units g ON g.realm_id=p.realm_id \
          WHERE p.agent_id=$1 AND g.station_id=$2) \
-         OR EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+         OR EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
          WHERE e.state='committed' AND e.kind='ak.agent.provision' \
            AND e.envelope->'payload'->>'agent_id'=$1 \
            AND e.envelope->'actor_id'->'account_id'->>'station_id'=$2 \
            AND c.realm_id=e.realm_id \
            AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',e.realm_id)) \
          OR EXISTS(SELECT 1 FROM member_state_current_states m \
-         JOIN realm_commits c ON c.commit_id=m.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=m.current_commit_id \
            AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
          JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
          WHERE m.realm_id=$3 AND m.member_id=$4 \
@@ -195,7 +195,7 @@ pub(crate) async fn foreign_project_read_pair(
     let role = sql_query("SELECT EXISTS(SELECT 1 FROM realm_authorities a
         JOIN realm_bootstrap_current_states g ON g.realm_id=a.realm_id AND g.state_family='realm_genesis'
         WHERE a.realm_id=$1 AND g.value->>'purpose'='collaboration' AND a.service_id=current_device_inventory_station()
-        AND a.service_id<>$2 AND NOT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
+        AND a.service_id<>$2 AND NOT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
         WHERE c.realm_id=a.realm_id AND c.governance_generation=a.generation AND e.kind='ak.realm.governance_station.change')) AS present")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(account.station_id.as_str())
         .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -327,10 +327,10 @@ pub(crate) async fn owned_source_in_connection(
     let members = vec![controller.to_string(), agent.to_string()];
     let rows = sql_query(format!(
         "SELECT m.member_id,e.envelope FROM member_state_current_states m \
-         JOIN realm_commits c ON c.commit_id=m.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=m.current_commit_id \
            AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
          JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
-         WHERE m.realm_id=$1 AND m.member_id=ANY($2) AND m.membership='join' \
+         WHERE m.realm_id=$1 AND m.member_id=ANY($2) AND m.membership='join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id) \
            AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1) \
            AND e.realm_id=$1 AND e.scope_ref=c.stream_ref \
            AND c.commit_json->>'event_ref'=e.envelope->>'event_id' \
@@ -382,7 +382,7 @@ pub(crate) async fn owned_source_in_connection(
             }
             _ => None,
         };
-        if event.realm_id != *realm
+        if event.realm_id().as_ref() != Some(realm)
             || joined_member.as_ref().map(ToString::to_string).as_deref()
                 != Some(row.member_id.as_str())
             || joins.insert(row.member_id, event).is_some()
@@ -441,7 +441,7 @@ async fn confirmed_resource_scope(
             let Some(id) = target.space_id.as_ref() else {
                 return Ok(None);
             };
-            let row = sql_query("SELECT s.value FROM space_current_states s JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) AND s.realm_id=$1 AND s.space_id=$2")
+            let row = sql_query("SELECT s.value FROM space_current_states s JOIN stream_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) AND s.realm_id=$1 AND s.space_id=$2")
                 .bind::<Text,_>(realm.as_str()).bind::<Text,_>(id.as_str()).get_result::<PolicyBundleRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
             let Some(row) = row else { return Ok(None) };
             let space: arkret_models_collaboration::objects::space::Space =
@@ -457,7 +457,7 @@ async fn confirmed_resource_scope(
             let Some(id) = target.strand_id.as_ref() else {
                 return Ok(None);
             };
-            let row = sql_query("SELECT s.value FROM strand_current_states s JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) AND s.realm_id=$1 AND s.strand_id=$2")
+            let row = sql_query("SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) AND s.realm_id=$1 AND s.strand_id=$2")
                 .bind::<Text,_>(realm.as_str()).bind::<Text,_>(id.as_str()).get_result::<PolicyBundleRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
             let Some(row) = row else { return Ok(None) };
             let strand: arkret_models_collaboration::objects::strand::Strand =
@@ -480,7 +480,7 @@ async fn confirmed_resource_scope(
             Ok(
                 crate::committed_disclosure::accepted_full_event_in_connection(conn, &event_id)
                     .await?
-                    .filter(|row| row.event.realm_id == *realm)
+                    .filter(|row| row.event.realm_id().as_ref() == Some(realm))
                     .map(|row| row.event.scope_ref),
             )
         }
@@ -977,7 +977,7 @@ impl RealmAuthorizationCut {
                 committed_at: chrono::DateTime<chrono::Utc>,
             }
             let originals = sql_query("SELECT g.grant_id, g.current_event_id AS event_id, c.committed_at
-                FROM capability_grant_current_states g JOIN realm_commits c ON c.commit_id=g.current_commit_id
+                FROM capability_grant_current_states g JOIN stream_commits c ON c.commit_id=g.current_commit_id
                 AND c.realm_id=g.realm_id AND c.stream_position=g.current_stream_position AND c.stream_ref=g.current_stream_ref
                 JOIN canonical_events e ON e.pk=c.event_pk AND e.realm_id=g.realm_id
                 AND e.envelope->>'event_id'=g.current_event_id AND c.commit_json->>'event_ref'=g.current_event_id
@@ -1011,7 +1011,7 @@ impl RealmAuthorizationCut {
         let member_id = actor.to_string();
         let actor_membership = sql_query(
             "SELECT membership FROM member_state_current_states \
-             WHERE realm_id=$1 AND member_id=$2",
+             WHERE realm_id=$1 AND member_id=$2 AND member_join_eligible(realm_id,member_id,current_commit_id)",
         )
         .bind::<Text, _>(realm_id.as_str())
         .bind::<Text, _>(&member_id)
@@ -1045,7 +1045,14 @@ impl RealmAuthorizationCut {
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
     ) -> PersistenceResult<Self> {
-        let mut cut = Self::read(conn, &event.realm_id, &event.actor_id).await?;
+        let mut cut = Self::read(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            &event.actor_id,
+        )
+        .await?;
         if event.kind == EventKind::CallRecordingStart {
             let payload: arkret_models_collaboration::events_payloads::call::CallRecordingStartPayload = serde_json::from_value(serde_json::json!(event.payload)).map_err(PersistenceError::database)?;
             let action = match payload.capture_kind {
@@ -1118,6 +1125,25 @@ impl RealmAuthorizationCut {
         self.root
             .as_ref()
             .is_some_and(|root| root.controller_actor_id == self.actor)
+    }
+
+    /// A current but unresolved management path prevents fallback.
+    pub(crate) fn excludes_member_management(&self, at: chrono::DateTime<chrono::Utc>) -> bool {
+        if self.root.is_none()
+            || self.actor_is_root_controller()
+            || self.permits_unreserved_current_actions(
+                &[CapabilityActionId::REALM_ADMIN],
+                &WireResourceSelector::realm(self.realm_id.clone()),
+                at,
+            )
+        {
+            return false;
+        }
+        !self.grants.values().any(|grant|{
+            grant_is_active_at(grant,at)
+                && matches!(&grant.subject, CapabilitySubject::Actor(subject) if subject == &self.actor)
+                && grant.actions.iter().any(|action|action == CapabilityActionId::REALM_ADMIN)
+        })
     }
 
     /// Whether the actor's current `member_state` is `join`.
@@ -1421,7 +1447,7 @@ impl RealmAuthorizationCut {
             EventKind::RealmPolicyBundle.as_str(),
             EventKind::PolicySet.as_str(),
         ];
-        let revoked = sql_query("SELECT (EXISTS(SELECT 1 FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=ANY($2) AND status<>'active' AND updated_at >= $3) OR EXISTS(SELECT 1 FROM realm_authority_root_current_states WHERE realm_id=$1 AND updated_at >= $3) OR EXISTS(SELECT 1 FROM replica_authorization_rows WHERE realm_id=$1 AND updated_at >= $3 AND ((selector->>'kind'='capability_grant' AND selector->>'grant_id'=ANY($2) AND value->>'status'<>'active') OR selector->>'kind' IN ('realm_authority_root','realm_policy_bundle','policy') OR (selector->>'kind'='policy_action' AND value->>'action'=$6))) OR EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND GREATEST(e.received_at,c.committed_at) >= $3 AND (e.kind=ANY($4) OR (e.kind='ak.policy.action' AND e.envelope#>>'{payload,action}'=$6) OR (e.kind IN ('ak.capability.revoke','ak.capability.relinquish') AND (e.envelope#>>'{payload,grant_id}'=ANY($2) OR NOT(e.envelope#>>'{payload,grant_id}'=ANY($5))))))) AS present")
+        let revoked = sql_query("SELECT (EXISTS(SELECT 1 FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=ANY($2) AND status<>'active' AND updated_at >= $3) OR EXISTS(SELECT 1 FROM realm_authority_root_current_states WHERE realm_id=$1 AND updated_at >= $3) OR EXISTS(SELECT 1 FROM replica_authorization_rows WHERE realm_id=$1 AND updated_at >= $3 AND ((selector->>'kind'='capability_grant' AND selector->>'grant_id'=ANY($2) AND value->>'status'<>'active') OR selector->>'kind' IN ('realm_authority_root','realm_policy_bundle','policy') OR (selector->>'kind'='policy_action' AND value->>'action'=$6))) OR EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND GREATEST(e.received_at,c.committed_at) >= $3 AND (e.kind=ANY($4) OR (e.kind='ak.policy.action' AND e.envelope#>>'{payload,action}'=$6) OR (e.kind IN ('ak.capability.revoke','ak.capability.relinquish') AND (e.envelope#>>'{payload,grant_id}'=ANY($2) OR NOT(e.envelope#>>'{payload,grant_id}'=ANY($5))))))) AS present")
             .bind::<Text,_>(self.realm_id.as_str())
             .bind::<diesel::sql_types::Array<Text>,_>(&ids)
             .bind::<diesel::sql_types::Timestamptz,_>(signed_at)
@@ -1927,6 +1953,9 @@ impl RealmAuthorizationCut {
         body: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
         at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<()> {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         body.validate_owned_agent_shape()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
         arkret_schema::validate_event_for_submit(event)
@@ -1956,7 +1985,7 @@ impl RealmAuthorizationCut {
                 .ok_or_else(|| capability_denied("owned grant requires an Agent Account"))?;
             crate::agent_interaction_current_states::governed_join_pair(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 agent,
                 at,
                 true,
@@ -1965,13 +1994,13 @@ impl RealmAuthorizationCut {
             .await?
             .filter(|pair| &pair.controller == home)
             .map(|pair| IssuerAuthorityRef::OwnedAgent {
-                realm_id: event.realm_id.clone(),
+                realm_id: event_realm_id.clone(),
                 controller_account_id: pair.controller,
                 controller_join_event_id: pair.controller_commit.event_ref,
                 agent_join_event_id: pair.agent_commit.event_ref,
             })
         } else {
-            owned_source_in_connection(conn, &event.realm_id, subject, at, true).await?
+            owned_source_in_connection(conn, &event_realm_id, subject, at, true).await?
         };
         if event.executed_by.is_some()
             || event.actor_id != body.issuer_id
@@ -1982,7 +2011,7 @@ impl RealmAuthorizationCut {
                 "owned grant exact current source differs",
             ));
         }
-        let cut = Self::read(conn, &event.realm_id, &event.actor_id).await?;
+        let cut = Self::read(conn, &event_realm_id, &event.actor_id).await?;
         cut.require_governed_member(&EventKind::CapabilityGrant)?;
         let authorization = cut.actor_authorization(at)?;
         let child_expiry = body
@@ -2022,9 +2051,9 @@ impl RealmAuthorizationCut {
                                 | CapabilityActionId::ObjectReadMetadata
                         )
                     ) {
-                    match confirmed_resource_scope(conn, &event.realm_id, resource).await? {
+                    match confirmed_resource_scope(conn, &event_realm_id, resource).await? {
                         Some(scope) => {
-                            scope_member_readable(conn, &event.realm_id, &scope, &event.actor_id)
+                            scope_member_readable(conn, &event_realm_id, &scope, &event.actor_id)
                                 .await?
                         }
                         None => false,
@@ -2202,7 +2231,7 @@ impl RealmAuthorizationCut {
             _ => return None,
         };
         Some((
-            event.realm_id.clone(),
+            event.require_realm_id().ok()?,
             arkret_wire::MessageId::from_event_id(&event.event_id),
             encrypted,
         ))
@@ -2213,6 +2242,9 @@ impl RealmAuthorizationCut {
         event: &arkret_wire::Event,
         action: CapabilityActionId,
     ) -> PersistenceResult<(WireResourceSelector, OperationFacts)> {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         let (mut target, mut facts) = self.event_operation(event);
         facts.write_fields = None;
         facts.target_owner = None;
@@ -2223,19 +2255,19 @@ impl RealmAuthorizationCut {
         facts.executed_by = None;
         facts.registration_epoch = None;
         if action == CapabilityActionId::EventRead {
-            target = WireResourceSelector::realm(event.realm_id.clone());
+            target = WireResourceSelector::realm(event_realm_id.clone());
             target.kind = arkret_wire::ResourceSelectorKind::Event;
             target.event_id = Some(event.event_id.clone());
         } else if event.kind == EventKind::StrandCreate {
             let id = StrandId::from_event_id(&event.event_id);
             facts.strand_id = Some(id.to_string());
-            target = WireResourceSelector::strand(event.realm_id.clone(), id);
+            target = WireResourceSelector::strand(event_realm_id.clone(), id);
         } else if event.kind == EventKind::SpaceCreate {
             let id = arkret_wire::SpaceId::from_event_id(&event.event_id);
             facts.space_id = Some(id.to_string());
-            target = WireResourceSelector::space(event.realm_id.clone(), id);
+            target = WireResourceSelector::space(event_realm_id.clone(), id);
         } else if event.kind == EventKind::MessageCreate {
-            target = WireResourceSelector::realm(event.realm_id.clone());
+            target = WireResourceSelector::realm(event_realm_id.clone());
             target.kind = arkret_wire::ResourceSelectorKind::Message;
             target.message_id = Some(arkret_wire::MessageId::from_event_id(&event.event_id));
         }
@@ -2254,7 +2286,10 @@ impl RealmAuthorizationCut {
         at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<()> {
         if event.kind != EventKind::MessageCreate
-            || event.realm_id != self.realm_id
+            || event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != self.realm_id
             || controller.realm_id != self.realm_id
             || !self.actor_is_joined()
             || !controller.actor_is_joined()
@@ -2887,7 +2922,7 @@ impl RealmAuthorizationCut {
         event: &arkret_wire::Event,
         source: Option<&arkret_wire::SpaceId>,
         destination: &arkret_wire::SpaceId,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
     ) -> PersistenceResult<(bool, Vec<crate::approval_admission::QualifiedApproval>)> {
         let at = commit.committed_at;
@@ -3027,7 +3062,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         action: CapabilityActionId,
         target: &WireResourceSelector,
@@ -3085,7 +3120,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         target: &WireResourceSelector,
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
@@ -3117,7 +3152,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
         self.require_open_lifecycle(event)?;
@@ -3149,7 +3184,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         actor: &ActorId,
     ) -> PersistenceResult<()> {
@@ -3188,12 +3223,19 @@ impl RealmAuthorizationCut {
     pub(crate) async fn require_realm_actor_manager_change(
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         payload: &arkret_models_integration::RealmActorManagerChangePayload,
     ) -> PersistenceResult<()> {
         let service = ActorId::service(payload.new_service_id.clone());
-        let mut cut = Self::read(conn, &event.realm_id, &service).await?;
+        let mut cut = Self::read(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            &service,
+        )
+        .await?;
         cut.require_open_lifecycle(event)?;
         cut.selected_grant = Some(payload.management_authorization_ref.clone());
         let target = WireResourceSelector::realm_actor(event.actor_id.clone())
@@ -3238,7 +3280,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
         self.require_open_lifecycle(event)?;
@@ -3379,7 +3421,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         action: CapabilityActionId,
         target: &WireResourceSelector,
@@ -3396,7 +3438,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         actions: &[&str],
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
@@ -3431,7 +3473,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         target: &WireResourceSelector,
         facts: &OperationFacts,
@@ -3530,7 +3572,7 @@ impl RealmAuthorizationCut {
     pub(crate) async fn require_ghost_creation(
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         grant_id: &GrantId,
         target: &WireResourceSelector,
@@ -3561,7 +3603,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         action: CapabilityActionId,
         target: &WireResourceSelector,
@@ -3603,7 +3645,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         target: &WireResourceSelector,
         facts: &OperationFacts,
@@ -3754,7 +3796,7 @@ impl RealmAuthorizationCut {
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
         target: &AuthoredTarget<'_>,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
     ) -> PersistenceResult<()> {
         let kind = &event.kind;
@@ -3881,6 +3923,9 @@ impl RealmAuthorizationCut {
         event: &arkret_wire::Event,
         facts: &mut OperationFacts,
     ) -> PersistenceResult<()> {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         if let Some(action) =
             crate::managed_forward_admission::VerifiedSessionlessBusiness::action(event)
         {
@@ -3896,8 +3941,8 @@ impl RealmAuthorizationCut {
                     == arkret_models_collaboration::governance::grant_constraint::GrantConstraintConditionKind::ActorIsAssignee)))
             && let Some(strand) = facts.strand_id.as_deref().and_then(|id| StrandId::new(id.to_owned()).ok())
         {
-            let assignees = crate::notifications::active_strand_assignees(conn, &event.realm_id, &strand).await?;
-            facts.strand_assignees = Some((event.realm_id.clone(), strand, std::sync::Arc::new(assignees)));
+            let assignees = crate::notifications::active_strand_assignees(conn, &event_realm_id, &strand).await?;
+            facts.strand_assignees = Some((event_realm_id.clone(), strand, std::sync::Arc::new(assignees)));
         }
         if matches!(
             event.kind,
@@ -3921,7 +3966,7 @@ impl RealmAuthorizationCut {
             let target = crate::boxed_future(|| {
                 crate::message_revision_current_states::locked_message_target(
                     conn,
-                    &event.realm_id,
+                    &event_realm_id,
                     &message,
                 )
             })
@@ -3950,7 +3995,7 @@ impl RealmAuthorizationCut {
                 )
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             let row = diesel::sql_query("SELECT value FROM space_current_states WHERE realm_id=$1 AND space_id=$2 FOR SHARE")
-                .bind::<Text, _>(event.realm_id.as_str())
+                .bind::<Text, _>(event_realm_id.as_str())
                 .bind::<Text, _>(payload.space_id.as_str())
                 .get_result::<PolicyBundleRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
                 .ok_or_else(|| PersistenceError::Conflict("failed_precondition: Space update target is absent".to_owned()))?;
@@ -4000,7 +4045,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         actions: &[&str],
     ) -> PersistenceResult<()> {
@@ -4014,7 +4059,10 @@ impl RealmAuthorizationCut {
                 && actions.iter().all(|action| {
                     matches!(
                         *action,
-                        CapabilityActionId::CALL_JOIN | CapabilityActionId::CALL_SCREEN_SHARE
+                        CapabilityActionId::CALL_JOIN
+                            | CapabilityActionId::CALL_SCREEN_SHARE
+                            | CapabilityActionId::CALL_RECORD
+                            | CapabilityActionId::CALL_TRANSCRIBE
                     )
                 }) {
                 Ok(())
@@ -4073,7 +4121,7 @@ impl RealmAuthorizationCut {
     pub(crate) async fn require_call_service_producer(
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
         grant: &CapabilityGrant,
         target: &WireResourceSelector,
@@ -4081,7 +4129,14 @@ impl RealmAuthorizationCut {
         actions: &[&str],
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
         call_delegated_account::require_active(conn, event).await?;
-        let service = Self::read(conn, &event.realm_id, event.actual_signer()).await?;
+        let service = Self::read(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            event.actual_signer(),
+        )
+        .await?;
         let mut accepted = Vec::new();
         for action in actions {
             let action = CapabilityActionId::from_wire(action)
@@ -4134,7 +4189,7 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
     ) -> PersistenceResult<()> {
         self.require_open_lifecycle(event)?;
@@ -4415,7 +4470,7 @@ struct RealmLifecycleGates {
 impl RealmLifecycleGates {
     async fn read(conn: &mut AsyncPgConnection, realm_id: &RealmId) -> PersistenceResult<Self> {
         let events = sql_query(
-            "SELECT e.kind FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+            "SELECT e.kind FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
              WHERE e.realm_id=$1 AND c.realm_id=e.realm_id AND e.state='committed' \
                AND e.kind IN ('ak.realm.archive','ak.realm.restore','ak.realm.freeze',\
                               'ak.realm.unfreeze','ak.realm.tombstone','ak.realm.destroy') \
@@ -4444,15 +4499,13 @@ impl RealmLifecycleGates {
 pub(crate) async fn prepare_commit_lifecycle_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
-    if event.kind == EventKind::RealmDestroy {
-        return Err(PersistenceError::Conflict(
-            "failed_precondition: v1 has no registered destructive confirmation carrier".to_owned(),
-        ));
-    }
-    let gates = RealmLifecycleGates::read(conn, &event.realm_id).await?;
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let gates = RealmLifecycleGates::read(conn, &event_realm_id).await?;
     if gates.terminal && !arkret_wire::events::kinds::is_audit_kind(&event.kind) {
         return Err(PersistenceError::Conflict(
             "failed_precondition: the Realm is terminal".to_owned(),
@@ -4486,7 +4539,7 @@ pub(crate) async fn prepare_commit_lifecycle_in_connection(
         let typed: arkret_models_collaboration::governance::realm_lifecycle::RealmTombstonePayload =
             serde_json::from_value(payload)
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        if typed.successor_realm_id == event.realm_id {
+        if typed.successor_realm_id == event_realm_id {
             return Err(PersistenceError::Conflict(
                 "failed_precondition: successor must differ from the terminating Realm".to_owned(),
             ));
@@ -4549,7 +4602,7 @@ pub(crate) async fn lock_realm_authorization_cut(
 pub(crate) fn authorize_capability_gated_event_with_approvals<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    commit: &'a arkret_wire::RealmCommit,
+    commit: &'a arkret_wire::StreamCommit,
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = PersistenceResult<RealmAuthorizationCut>> + Send + 'a>,
@@ -4560,13 +4613,16 @@ pub(crate) fn authorize_capability_gated_event_with_approvals<'a>(
 pub(crate) fn authorize_capability_gated_event_with_source<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    commit: &'a arkret_wire::RealmCommit,
+    commit: &'a arkret_wire::StreamCommit,
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = PersistenceResult<RealmAuthorizationCut>> + Send + 'a>,
 > {
     crate::boxed_future(|| async move {
-        lock_realm_authorization_cut(conn, &event.realm_id).await?;
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
+        lock_realm_authorization_cut(conn, &event_realm_id).await?;
         let cut =
             crate::boxed_future(|| RealmAuthorizationCut::read_for_event(conn, event)).await?;
         let approved =
@@ -4599,12 +4655,15 @@ type MessageCreateAuthorizationFuture<'a> = std::pin::Pin<
 pub(crate) fn authorize_message_create_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    commit: &'a arkret_wire::RealmCommit,
+    commit: &'a arkret_wire::StreamCommit,
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
     forwarded: Option<&'a arkret_identity::agent_authority_evidence::VerifiedAgentProducer>,
 ) -> MessageCreateAuthorizationFuture<'a> {
     Box::pin(async move {
-        lock_realm_authorization_cut(conn, &event.realm_id).await?;
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
+        lock_realm_authorization_cut(conn, &event_realm_id).await?;
         let mut cut = RealmAuthorizationCut::read_for_event(conn, event).await?;
         if let Some(home) =
             forwarded.filter(|_| event.executed_by.is_none() && !cut.is_direct_conversation())
@@ -4617,7 +4676,7 @@ pub(crate) fn authorize_message_create_in_connection<'a>(
             }
             let pair = crate::agent_interaction_current_states::governed_join_pair(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 home.account(),
                 commit.committed_at,
                 true,
@@ -4635,7 +4694,7 @@ pub(crate) fn authorize_message_create_in_connection<'a>(
                 capability_denied("forwarded Agent has no current controller binding")
             })?;
             cut.forwarded_message_source = Some(IssuerAuthorityRef::OwnedAgent {
-                realm_id: event.realm_id.clone(),
+                realm_id: event_realm_id.clone(),
                 controller_account_id: pair.controller,
                 controller_join_event_id: pair.controller_commit.event_ref,
                 agent_join_event_id: pair.agent_commit.event_ref,
@@ -4653,10 +4712,16 @@ pub(crate) async fn authorize_strand_position_in_connection(
     event: &arkret_wire::Event,
     source: Option<&arkret_wire::SpaceId>,
     destination: &arkret_wire::SpaceId,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<(bool, Vec<crate::approval_admission::QualifiedApproval>)> {
-    lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    lock_realm_authorization_cut(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let cut = RealmAuthorizationCut::read_for_event(conn, event).await?;
     cut.require_position_in_connection(conn, event, source, destination, commit, prepared)
         .await
@@ -4673,7 +4738,7 @@ mod operation_fact_tests {
             cut.revisions
                 .entry(id.clone())
                 .or_insert_with(|| CurrentRevision {
-                    commit_id: arkret_wire::RealmCommitId::from_digest([index as u8 + 1; 32]),
+                    commit_id: arkret_wire::StreamCommitId::from_digest([index as u8 + 1; 32]),
                     stream_position: index as u64 + 1,
                 });
         }

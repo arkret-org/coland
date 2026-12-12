@@ -148,7 +148,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     "from_ref": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp",
                     "to_ref": "ak:strand:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
                 },
-                "expected_commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+                "expected_commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
                 "relation_id": "ak:relation:AQwWjzRLsPZDMwr_k34oj279cixhgwgnqTCDF9OPB6aA",
                 "patch": {"fields.weight": 1}
             }),
@@ -165,7 +165,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     "from_ref": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp",
                     "to_ref": "ak:strand:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
                 },
-                "expected_commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+                "expected_commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
                 "relation_id": "ak:relation:AQwWjzRLsPZDMwr_k34oj279cixhgwgnqTCDF9OPB6aA"
             }),
             valid: true,
@@ -248,13 +248,6 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                 "schema": "ak.schema.realm_profile.v1",
                 "title": "Launch 2"
             }),
-            valid: true,
-        },
-        OperationVector {
-            name: "space destroy",
-            kind: arkret_wire::EventKind::RealmDestroy,
-            // realm_destroy_payload: required {reason}, additionalProperties=false.
-            payload: json!({"reason": "project_completed"}),
             valid: true,
         },
         OperationVector {

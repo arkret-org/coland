@@ -2,7 +2,7 @@
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::content_history::ContentRecoverySource;
 use arkret_models_crypto::{ContentRecoveryInventoryEntry, ContentScopeCleanup, KeyBackup};
-use arkret_wire::{CommittedEventRef, Event, RealmCommit};
+use arkret_wire::{CommittedEventRef, Event, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{Jsonb, Text};
@@ -23,7 +23,7 @@ fn invalid(detail: impl std::fmt::Display) -> PersistenceError {
 pub(super) async fn forwarded_winner(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> PersistenceResult<()> {
     let row = sql_query(
         "SELECT f.recovery_source_json AS payload FROM authority_forward_attempts f
@@ -52,7 +52,11 @@ pub(super) async fn forwarded_winner(
     arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
         event,
         &fact,
-        event.realm_id.digest_suite_code().digest_suite(),
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .digest_suite_code()
+            .digest_suite(),
     )
     .map_err(invalid)
 }
@@ -60,7 +64,7 @@ pub(super) async fn forwarded_winner(
 async fn verify_remote_removal(
     conn: &mut AsyncPgConnection,
     removed: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     entry: &ContentRecoveryInventoryEntry,
 ) -> PersistenceResult<()> {
     let remove = removed.as_mls_commit().map_err(invalid)?;
@@ -143,16 +147,27 @@ pub(crate) async fn finish_root(
         if entry.genesis_event_ref != ctx.genesis_event_ref || payload.next_epoch() != ctx.epoch {
             return Err(invalid("root and winning epoch differ"));
         }
-        let authority = crate::authority_commit::locked_authority(conn, &event.realm_id)
-            .await
-            .map_err(crate::PgTransactionError::into_persistence)?
-            .ok_or_else(|| invalid("missing Realm authority"))?;
+        let authority = crate::authority_commit::locked_authority(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?
+        .ok_or_else(|| invalid("missing Realm authority"))?;
         let account = backup
             .actor_id
             .as_account_id()
             .ok_or_else(|| invalid("requires a native Account"))?;
-        let declaration =
-            crate::content_dependencies::original_event(conn, &event.realm_id.event_id()).await?;
+        let declaration = crate::content_dependencies::original_event(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .event_id(),
+        )
+        .await?;
         if authority.service_id == account.station_id {
             let group = crate::mls_group_current_states::held_current_value_in_connection(
                 conn,
@@ -207,6 +222,7 @@ pub(crate) async fn finish_root(
             continue;
         }
         let result = ContentScopeCleanup::Rekeyed {
+            state: arkret_models_crypto::content_history::RekeyedState::Rekeyed,
             effective_scope: ctx.effective_scope.clone(),
             genesis_event_ref: ctx.genesis_event_ref.clone(),
             winning_commit: CommittedEventRef {

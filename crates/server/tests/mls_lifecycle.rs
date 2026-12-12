@@ -11,7 +11,7 @@
 //! (a tampered digest or epoch is `conflict`, the exact receipt replays).
 //! Every Realm fact -- the bootstrap unit, the joins, `ak.mls.genesis` and the
 //! inline Add `ak.mls.commit` with its Welcome -- is a formal Event with its
-//! RealmCommit admitted through the authority store's own unit of work, with
+//! StreamCommit admitted through the authority store's own unit of work, with
 //! the public MLS state computed from the real Commit bytes and the Welcome
 //! bound to the ledger row the HTTP claim wrote. A second `AppState` over the
 //! same database then proves the claim ledger, the MLS current and the queue
@@ -292,7 +292,7 @@ impl Response {
 
 /// The ordinary bootstrap unit of a public Realm Alice founds, governed by
 /// the Station under test.
-/// The governing Station's detached signature over one fixture RealmCommit.
+/// The governing Station's detached signature over one fixture StreamCommit.
 fn commit_signature(
     station_did: &arkret_wire::Did,
     at: chrono::DateTime<chrono::Utc>,
@@ -307,7 +307,7 @@ fn commit_signature(
     }
 }
 
-fn seal_fixture_commit(state: &AppState, commit: &mut arkret_wire::RealmCommit) {
+fn seal_fixture_commit(state: &AppState, commit: &mut arkret_wire::StreamCommit) {
     let identity = coland_test_support::fixture_service_identity(state.config());
     let key = SigningKey::from_bytes(&coland_test_support::fixture_signing_seed(
         state.config(),
@@ -315,7 +315,7 @@ fn seal_fixture_commit(state: &AppState, commit: &mut arkret_wire::RealmCommit) 
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         arkret_wire::DidUrl::new(format!("{}#notary-key", state.service_did())).unwrap(),
         commit.committed_at,
         &key,
@@ -351,7 +351,7 @@ fn bootstrap(
         }}),
         at,
     );
-    let realm_id = genesis.realm_id.clone();
+    let realm_id = genesis.require_realm_id().unwrap().clone();
     let realm_scope = || ScopeRef::Realm {
         realm_id: realm_id.clone(),
     };
@@ -385,7 +385,7 @@ fn bootstrap(
         realm_id: realm_id.clone(),
         generation: 0,
         service_id: station.clone(),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             events[0].event_id.clone(),
         ),
         last_handoff_ref: None,
@@ -395,17 +395,17 @@ fn bootstrap(
         .iter()
         .enumerate()
         .map(|(index, event)| {
-            let commit_id = arkret_wire::RealmCommitId::from_digest(
+            let commit_id = arkret_wire::StreamCommitId::from_digest(
                 arkret_canonical::sha256_bytes(format!("{}:{index}", event.event_id).as_bytes()),
             );
             let transaction = AuthorityCommitTransaction {
                 expected_authority: authority.clone(),
                 event: event.clone(),
-                commit: arkret_wire::RealmCommit {
+                commit: arkret_wire::StreamCommit {
                     producer_signer_fact_digest: None,
                     commit_id: commit_id.clone(),
-                    realm_id: realm_id.clone(),
-                    stream_ref: arkret_wire::CommitStreamRef::Realm {
+
+                    stream_ref: arkret_wire::StreamRef::Realm {
                         realm_id: realm_id.clone(),
                     },
                     stream_position: index as u64,
@@ -544,7 +544,7 @@ fn first_leaf_allocation(
     let scope = &genesis.authority_commit.event.scope_ref;
     let signer = |member: &Member| arkret_wire::MlsJoinSigner {
         actor_id: member.actor.clone(),
-        endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+        endpoint: arkret_wire::EndpointId::Device {
             device_id: member.device.clone(),
         },
         authorization_event_ref: member.authorize_event_id.clone(),
@@ -810,7 +810,10 @@ async fn mls_lifecycle_body() {
         .admit_ordinary_realm_bootstrap_unit(&unit, unit.transactions[0].commit.committed_at)
         .await
         .expect("admit the Realm bootstrap unit");
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let scope = ScopeRef::Realm {
         realm_id: realm_id.clone(),
     };
@@ -902,7 +905,7 @@ async fn mls_lifecycle_body() {
                 leaf_signature_key_base64url: arkret_wire::Base64UrlString::new(
                     arkret_canonical::base64url_encode(alice.key.verifying_key().as_bytes()),
                 ).unwrap(),
-                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                endpoint: arkret_wire::EndpointId::Device {
                     device_id: alice.device.clone(),
                 },
                 authorization_event_ref: alice.authorize_event_id.clone(),
@@ -1083,11 +1086,11 @@ async fn mls_lifecycle_body() {
             uuid::Uuid::now_v7()
         ))
         .unwrap(),
-        realm_id: realm_id.clone(),
+
         effective_scope: scope.clone(),
         commit_event_ref: commit_event.event_id.clone(),
         recipient_actor_id: bob.actor.clone(),
-        recipient_endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+        recipient_endpoint: arkret_wire::EndpointId::Device {
             device_id: bob.device.clone(),
         },
         keypackage_claim_ref: add.welcome.keypackage_claim_ref.clone(),
@@ -1299,7 +1302,9 @@ async fn mls_lifecycle_body() {
                 device_verification_method: bob.method.clone(),
             },
             recipient_id: station.clone(),
-            realm_id: realm_id.clone(),
+            effective_scope: arkret_wire::ScopeRef::Realm {
+                realm_id: realm_id.clone(),
+            },
             mls_group_id: group_id.clone(),
             mls_epoch,
             welcome_ref: welcome.welcome_id.clone(),

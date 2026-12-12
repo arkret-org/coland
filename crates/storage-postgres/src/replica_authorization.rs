@@ -74,7 +74,11 @@ pub(crate) async fn save_row(
     if !keeps(selector) {
         return Ok(());
     }
-    if source_stream_ref.realm_id() != realm {
+    if source_stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != realm
+    {
         return Err(invalid("source stream is outside the Realm"));
     }
     let position = i64::try_from(revision.stream_position)
@@ -158,11 +162,11 @@ struct CutRow {
 
 pub(crate) async fn verified_head(
     conn: &mut AsyncPgConnection,
-    stream: &arkret_wire::CommitStreamRef,
+    stream: &arkret_wire::StreamRef,
 ) -> PersistenceResult<Option<arkret_wire::CommitStreamHead>> {
     use horme::OptionalExtension as _;
     diesel::sql_query("SELECT head_commit_id,head_stream_position FROM replica_authorization_cuts WHERE realm_id=$1 AND source_stream_ref=$2")
-        .bind::<Text, _>(stream.realm_id().as_str()).bind::<Jsonb, _>(serde_json::to_value(stream).map_err(invalid)?)
+        .bind::<Text, _>(stream.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb, _>(serde_json::to_value(stream).map_err(invalid)?)
         .get_result::<CutRow>(conn).await.optional().map_err(PersistenceError::database)?.map(|row| Ok(arkret_wire::CommitStreamHead { stream_ref:stream.clone(), commit_id:row.head_commit_id.parse().map_err(invalid)?, stream_position:u64::try_from(row.head_stream_position).map_err(invalid)? })).transpose()
 }
 
@@ -188,16 +192,18 @@ struct MemberEvidenceRow {
 /// exclude unrelated Realm rows and stale bootstrap receipts.
 pub(crate) async fn exact_current_evidence(
     conn: &mut AsyncPgConnection,
-    stream: &arkret_wire::CommitStreamRef,
+    stream: &arkret_wire::StreamRef,
     selectors: &[CurrentSelector],
 ) -> PersistenceResult<Option<(arkret_wire::CommitStreamHead, Vec<CurrentState>)>> {
-    let realm = stream.realm_id();
+    let realm = stream
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let Some(head) = verified_head(conn, stream).await? else {
         return Ok(None);
     };
     let known = diesel::sql_query(
         "SELECT commit_id AS head_commit_id,stream_position AS head_stream_position \
-         FROM realm_commits WHERE stream_key=$1 \
+         FROM stream_commits WHERE stream_key=$1 \
          UNION ALL SELECT anchor_commit_id AS head_commit_id,anchor_stream_position AS head_stream_position \
          FROM replica_stream_anchors WHERE stream_key=$1 AND anchor_commit_id IS NOT NULL \
          ORDER BY head_stream_position DESC LIMIT 1",
@@ -255,7 +261,7 @@ pub(crate) async fn current_join_commit(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     account: &arkret_wire::AccountId,
-) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
     current_actor_join_commit(conn, realm, &arkret_wire::ActorId::account(account.clone())).await
 }
 
@@ -263,8 +269,8 @@ pub(crate) async fn current_actor_join_commit(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     actor: &arkret_wire::ActorId,
-) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
-    let stream = arkret_wire::CommitStreamRef::Realm {
+) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
+    let stream = arkret_wire::StreamRef::Realm {
         realm_id: realm.clone(),
     };
     let selector = CurrentSelector::MemberState {
@@ -281,15 +287,18 @@ pub(crate) async fn current_actor_join_commit(
     else {
         return Ok(None);
     };
-    let row = diesel::sql_query("SELECT commit_json AS payload FROM realm_commits WHERE realm_id=$1 AND commit_id=$2 AND stream_position=$3")
+    let row = diesel::sql_query("SELECT commit_json AS payload FROM stream_commits WHERE realm_id=$1 AND commit_id=$2 AND stream_position=$3")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(revision.commit_id.as_str()).bind::<BigInt,_>(i64::try_from(revision.stream_position).map_err(invalid)?)
         .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(row) = row else {
         return Ok(None);
     };
-    let commit: arkret_wire::RealmCommit = serde_json::from_value(row.payload).map_err(invalid)?;
+    let commit: arkret_wire::StreamCommit = serde_json::from_value(row.payload).map_err(invalid)?;
     commit.validate_content_address().map_err(invalid)?;
-    Ok((commit.realm_id == *realm
+    Ok((*commit
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        == *realm
         && commit.stream_ref == stream
         && commit.commit_id == revision.commit_id
         && commit.stream_position == revision.stream_position)
@@ -322,7 +331,7 @@ pub(crate) async fn authorization_evidence(
     }
     Ok(exact_current_evidence(
         conn,
-        &arkret_wire::CommitStreamRef::Realm {
+        &arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         },
         &selectors,
@@ -339,7 +348,7 @@ pub(crate) async fn direct_current_evidence(
     pair_key: &arkret_wire::Hash,
     participants: &[ActorId; 2],
 ) -> PersistenceResult<Option<(arkret_wire::CommitStreamHead, Vec<CurrentState>)>> {
-    let stream = arkret_wire::CommitStreamRef::Realm {
+    let stream = arkret_wire::StreamRef::Realm {
         realm_id: realm.clone(),
     };
     let mut members = diesel::sql_query(
@@ -429,12 +438,12 @@ mod direct_evidence_tests {
         let genesis =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [1; 32]);
         let realm = RealmId::from_event_id(&genesis);
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let key = crate::authority_commit::stream_key(&stream).unwrap();
-        let commit = arkret_wire::RealmCommitId::from_digest([2; 32]);
-        let next_commit = arkret_wire::RealmCommitId::from_digest([3; 32]);
+        let commit = arkret_wire::StreamCommitId::from_digest([2; 32]);
+        let next_commit = arkret_wire::StreamCommitId::from_digest([3; 32]);
         let pair_key =
             arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"bounded pair")).unwrap();
         let station = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
@@ -452,7 +461,7 @@ mod direct_evidence_tests {
         };
         let at = chrono::Utc::now();
         // This is a storage read fixture, not a signed MLS/product fixture.
-        diesel::sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,'{}',$5)")
+        diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,'{}',$5)")
             .bind::<Text,_>(commit.as_str()).bind::<Text,_>(realm.as_str()).bind::<Text,_>(&key)
             .bind::<Jsonb,_>(serde_json::to_value(&stream).unwrap()).bind::<Timestamptz,_>(at)
             .execute(&mut *conn).await.unwrap();
@@ -520,7 +529,7 @@ mod direct_evidence_tests {
                 realm_id: realm.clone(),
                 generation: 0,
                 service_id: station.clone(),
-                authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis),
+                authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis),
                 last_handoff_ref: None,
             },
             head: head.clone(),
@@ -538,7 +547,7 @@ mod direct_evidence_tests {
                 .1,
             original
         );
-        diesel::sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,1,$5,0,'{}',$6)")
+        diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,1,$5,0,'{}',$6)")
             .bind::<Text,_>(next_commit.as_str()).bind::<Text,_>(realm.as_str()).bind::<Text,_>(&key)
             .bind::<Jsonb,_>(serde_json::to_value(&stream).unwrap()).bind::<Text,_>(commit.as_str()).bind::<Timestamptz,_>(at)
             .execute(&mut *conn).await.unwrap();
@@ -626,7 +635,7 @@ mod direct_evidence_tests {
             ..
         } = &mut bad;
         *value = serde_json::json!({"membership":"join"});
-        *source_stream_ref = arkret_wire::CommitStreamRef::Realm {
+        *source_stream_ref = arkret_wire::StreamRef::Realm {
             realm_id: RealmId::from_event_id(&arkret_wire::EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
                 [4; 32],
@@ -709,7 +718,11 @@ pub(crate) async fn snapshot_current_evidence(
             revision,
             ..
         } = &entry;
-        if source_stream_ref.realm_id() != realm {
+        if source_stream_ref
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != realm
+        {
             return Err(invalid("current evidence belongs to another Realm"));
         }
         if verified.contains(source_stream_ref)
@@ -741,13 +754,13 @@ pub(crate) async fn install_verified_head(
         ));
     }
     diesel::sql_query("INSERT INTO replica_authorization_cuts (realm_id,source_stream_ref,head_commit_id,head_stream_position,verified_at,snapshot_stream_position) VALUES($1,$2,$3,$4,$5,$4) ON CONFLICT(realm_id,source_stream_ref) DO UPDATE SET snapshot_stream_position=EXCLUDED.snapshot_stream_position,head_commit_id=EXCLUDED.head_commit_id,head_stream_position=EXCLUDED.head_stream_position,verified_at=EXCLUDED.verified_at")
-        .bind::<Text, _>(head.stream_ref.realm_id().as_str()).bind::<Jsonb, _>(serde_json::to_value(&head.stream_ref).map_err(invalid)?).bind::<Text, _>(head.commit_id.as_str()).bind::<BigInt, _>(i64::try_from(head.stream_position).map_err(invalid)?).bind::<Timestamptz, _>(at).execute(conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text, _>(head.stream_ref.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb, _>(serde_json::to_value(&head.stream_ref).map_err(invalid)?).bind::<Text, _>(head.commit_id.as_str()).bind::<BigInt, _>(i64::try_from(head.stream_position).map_err(invalid)?).bind::<Timestamptz, _>(at).execute(conn).await.map_err(PersistenceError::database)?;
     Ok(())
 }
 
 pub(crate) async fn advance_verified_head(
     conn: &mut AsyncPgConnection,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
     let Some(previous) = verified_head(conn, &commit.stream_ref).await? else {
         return Ok(());
@@ -763,7 +776,7 @@ pub(crate) async fn advance_verified_head(
     // Advancing a materialized direct successor preserves its segment. It is
     // not a qualified snapshot and cannot create a new observation segment.
     let changed = diesel::sql_query("UPDATE replica_authorization_cuts SET head_commit_id=$3,head_stream_position=$4,verified_at=$5 WHERE realm_id=$1 AND source_stream_ref=$2 AND head_commit_id=$6 AND head_stream_position=$7")
-        .bind::<Text,_>(commit.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(invalid)?)
+        .bind::<Text,_>(commit.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(invalid)?)
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(invalid)?)
         .bind::<Timestamptz,_>(commit.committed_at).bind::<Text,_>(previous.commit_id.as_str())
         .bind::<BigInt,_>(i64::try_from(previous.stream_position).map_err(invalid)?)
@@ -791,12 +804,12 @@ mod snapshot_evidence_tests {
         let genesis =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [61; 32]);
         let realm = RealmId::from_event_id(&genesis);
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let key = crate::authority_commit::stream_key(&stream).unwrap();
-        let commit = arkret_wire::RealmCommitId::from_digest([62; 32]);
-        let later = arkret_wire::RealmCommitId::from_digest([63; 32]);
+        let commit = arkret_wire::StreamCommitId::from_digest([62; 32]);
+        let later = arkret_wire::StreamCommitId::from_digest([63; 32]);
         let source = arkret_wire::DidCoreId::new("ak:did_core:web:governor.example").unwrap();
         let creator = ActorId::account(arkret_wire::AccountId::new(
             arkret_wire::DidCoreId::new("ak:did_core:web:coordinator.example").unwrap(),
@@ -809,9 +822,9 @@ mod snapshot_evidence_tests {
         // Trusted-row storage fixture, not a claim of signed Event admission.
         diesel::sql_query("INSERT INTO realm_authorities(realm_id,generation,service_id,authority_ref) VALUES($1,0,$2,$3)")
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(source.as_str())
-            .bind::<Jsonb,_>(serde_json::to_value(arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(genesis)).unwrap())
+            .bind::<Jsonb,_>(serde_json::to_value(arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis)).unwrap())
             .execute(&mut *conn).await.unwrap();
-        diesel::sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,'{}',$5)")
+        diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,0,0,'{}',$5)")
             .bind::<Text,_>(commit.as_str()).bind::<Text,_>(realm.as_str()).bind::<Text,_>(&key)
             .bind::<Jsonb,_>(serde_json::to_value(&stream).unwrap()).bind::<Timestamptz,_>(at)
             .execute(&mut *conn).await.unwrap();
@@ -919,7 +932,7 @@ mod snapshot_evidence_tests {
             count.present, 0,
             "snapshot reads never manufacture governing admission rows"
         );
-        diesel::sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,1,$5,0,'{}',$6)")
+        diesel::sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,governance_generation,commit_json,committed_at) VALUES($1,$2,$3,$4,1,$5,0,'{}',$6)")
             .bind::<Text,_>(later.as_str()).bind::<Text,_>(realm.as_str()).bind::<Text,_>(&key)
             .bind::<Jsonb,_>(serde_json::to_value(&stream).unwrap()).bind::<Text,_>(commit.as_str()).bind::<Timestamptz,_>(at)
             .execute(&mut *conn).await.unwrap();
@@ -939,7 +952,7 @@ mod snapshot_evidence_tests {
             "refresh preserves original selectors, revisions and values"
         );
         let mut fork = next;
-        fork.commit_id = arkret_wire::RealmCommitId::from_digest([65; 32]);
+        fork.commit_id = arkret_wire::StreamCommitId::from_digest([65; 32]);
         assert!(
             install_verified_head(&mut conn, &fork, at).await.is_err(),
             "same-position forks cannot replace the installed proof cut"

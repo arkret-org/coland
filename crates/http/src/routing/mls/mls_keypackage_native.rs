@@ -29,8 +29,16 @@ pub(super) async fn requester(
         || device_authorize_event_id != &authority.authorization_ref.event_id
         || verification_method.as_str()
             != format!("{}#{}", authority.native_did, authority.device_id)
-        || body.effective_scope != native.metadata.effective_scope
-        || body.intended_realm_id != *native.metadata.effective_scope.realm_id()
+        || body.intended_scope != native.metadata.effective_scope
+        || *body
+            .intended_scope
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            != *native
+                .metadata
+                .effective_scope
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
         || body.mls_group_id
             != native
                 .metadata
@@ -523,7 +531,7 @@ pub(super) async fn targets(
     }
     let mut result = BTreeMap::new();
     for device in devices {
-        if let Some(guard) = target(state, actor, &device, &body.effective_scope).await? {
+        if let Some(guard) = target(state, actor, &device, &body.intended_scope).await? {
             result.insert(device.to_string(), guard);
         }
     }
@@ -548,7 +556,7 @@ pub(super) async fn delivery_guard(
                 state,
                 &claim.actor_id,
                 device,
-                &outcome.claim_receipt.request.effective_scope,
+                &outcome.claim_receipt.request.intended_scope,
             )
             .await?
             {
@@ -571,7 +579,12 @@ pub(super) async fn delivery_guard(
         return Ok(None);
     };
     let input = coland_storage::AccountContentDeliveryInput {
-        realms: vec![primary.effective_scope.realm_id().clone()],
+        realms: primary
+            .effective_scope
+            .realm_id()
+            .cloned()
+            .into_iter()
+            .collect(),
         keypackage_claims: vec![coland_storage::MlsKeyPackageClaimDelivery {
             operation,
             outcome: outcome.clone(),

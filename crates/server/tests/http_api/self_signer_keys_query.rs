@@ -25,8 +25,8 @@ use arkret_models_identity::{
     SignerKeysQueryRequestBody,
 };
 use arkret_wire::{
-    AccountId, ActorId, CommitStreamRef, CommittedEventRef, DeviceId, DidUrl, EventId,
-    RealmCommitId, RequestId,
+    AccountId, ActorId, CommittedEventRef, DeviceId, DidUrl, EventId, RequestId, StreamCommitId,
+    StreamRef,
 };
 
 use super::common::*;
@@ -57,8 +57,8 @@ fn signer_method(index: usize, fragment: &str) -> DidUrl {
 fn committed_event_ref(realm_id: &RealmId, seed: u8) -> CommittedEventRef {
     CommittedEventRef {
         event_id: EventId::from_digest(DigestSuite::Sha256, [seed; 32]),
-        commit_id: RealmCommitId::from_digest([seed.wrapping_add(1); 32]),
-        stream_ref: CommitStreamRef::Realm {
+        commit_id: StreamCommitId::from_digest([seed.wrapping_add(1); 32]),
+        stream_ref: StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         stream_position: 7,
@@ -111,7 +111,9 @@ fn request(
 ) -> Value {
     serde_json::to_value(SignerKeysQueryRequestBody {
         request_id: RequestId::new(REQUEST_ID).unwrap(),
-        realm_id: realm_id.clone(),
+        stream_ref: arkret_wire::StreamRef::Realm {
+            realm_id: realm_id.clone(),
+        },
         recipient_account_id: Some(recipient_account_id),
         recipient_actor_id: None,
         queries,
@@ -629,7 +631,10 @@ async fn human_frozen_body() {
     let target = fixture.unit.transactions.last().unwrap();
     let selector = fixture.selector(target);
     let durable = coland_storage_postgres::PgAuthorityCommitStore { pool: pool.clone() }
-        .historical_producer_signer_key(&target.event.realm_id, &selector)
+        .historical_producer_signer_key(
+            &target.event.require_realm_id().expect("Realm fixture"),
+            &selector,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -645,7 +650,7 @@ async fn human_frozen_body() {
     let queries = vec![selector.clone(), foreign.clone()];
     let body = request(
         fixture.pcr.history.account.clone(),
-        &target.event.realm_id,
+        &target.event.require_realm_id().expect("Realm fixture"),
         queries,
     );
     let (status, response) = send(&app, Some(&token), &body).await;

@@ -24,7 +24,7 @@ impl MemberIdentityStore for PgMemberIdentityStore {
         let mut conn = crate::pg_db(&self.pool);
         let rows = sql_query(
             "SELECT c.commit_json->>'event_ref' AS event_id,e.envelope AS raw_event \
-             FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
+             FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
              WHERE e.kind='ak.member.identity.update' AND e.state='committed' \
                AND c.realm_id=e.realm_id AND c.stream_ref->>'kind'='realm' \
                AND c.stream_ref->>'realm_id'=e.realm_id ORDER BY c.commit_json->>'event_ref'",

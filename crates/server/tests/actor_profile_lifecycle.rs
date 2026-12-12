@@ -2,7 +2,7 @@
 //! cut (`zh/discovery/profiles-presence.md` section 2.3).
 //!
 //! Every profile here is a holder-signed Event admitted by the Actor Profile
-//! PCR unit: the Station signs the covering RealmCommit and writes the
+//! PCR unit: the Station signs the covering StreamCommit and writes the
 //! `actor_profile` typed current in the same transaction. Nothing is inserted
 //! as accepted state behind the admission path.
 
@@ -72,7 +72,10 @@ async fn account_session(state: &AppState, fixture: &PcrGenesisFixture) -> Strin
 }
 
 fn pcr_of(fixture: &PcrGenesisFixture) -> RealmId {
-    fixture.unit.transactions[0].event.realm_id.clone()
+    fixture.unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture")
 }
 
 /// One profile Event of `fixture`'s account in its PCR, signed by the

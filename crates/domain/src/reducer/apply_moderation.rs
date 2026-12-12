@@ -151,6 +151,12 @@ impl ProjectionState {
     /// P2 — project `ak.moderation.decision` as an or_set add on the
     /// moderation_state cell keyed by `payload.target_ref`.
     pub(crate) fn apply_moderation_decision(&mut self, operation: &Operation) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let decision_id = operation.context.event_id.to_string();
         let Some(target_ref) = payload_str(operation, "target_ref") else {
             return ProjectionEffect::Rejected {
@@ -181,7 +187,7 @@ impl ProjectionState {
                 reason: "moderation_request_canonical_digest_missing".to_owned(),
             };
         };
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         if decision_kind == "dismiss" {
             if arkret_identifiers::EventId::new(target_ref.as_str()).is_err() {
                 return ProjectionEffect::Rejected {
@@ -260,6 +266,12 @@ impl ProjectionState {
         operation: &Operation,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
+        let Ok(operation_realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".to_owned(),
+            };
+        };
+
         let Some(decision_id) = payload_str(operation, "decision_ref") else {
             return ProjectionEffect::Rejected {
                 reason: "moderation_lift_decision_ref_missing".to_owned(),
@@ -278,14 +290,14 @@ impl ProjectionState {
             .payload
             .get("expected_commit_id")
             .and_then(Value::as_str)
-            .and_then(|value| value.parse::<arkret_wire::RealmCommitId>().ok())
+            .and_then(|value| value.parse::<arkret_wire::StreamCommitId>().ok())
             .is_none()
         {
             return ProjectionEffect::Rejected {
                 reason: "moderation_lift_expected_revision_missing".to_owned(),
             };
         }
-        let realm_id = operation.realm_id.to_string();
+        let realm_id = operation_realm.to_string();
         let target = FacetRef::new(facet::MODERATION_STATE, &target_ref);
         let _ = now;
         let mut items = self.moderation_entries(&realm_id, &target_ref);

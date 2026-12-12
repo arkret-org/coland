@@ -41,7 +41,7 @@ pub(crate) async fn pending(
     issuer: &DidCoreId,
 ) -> PersistenceResult<Vec<AccountId>> {
     let mut conn = pg_conn(pool).await?;
-    let rows=sql_query("SELECT j.holder_account_id FROM consent_private_effect_jobs j JOIN realm_authorities a ON a.realm_id=j.realm_id WHERE a.service_id=$1 AND NOT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=a.realm_id AND c.governance_generation=a.generation AND e.kind='ak.realm.governance_station.change') ORDER BY j.realm_id LIMIT 32")
+    let rows=sql_query("SELECT j.holder_account_id FROM consent_private_effect_jobs j JOIN realm_authorities a ON a.realm_id=j.realm_id WHERE a.service_id=$1 AND NOT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=a.realm_id AND c.governance_generation=a.generation AND e.kind='ak.realm.governance_station.change') ORDER BY j.realm_id LIMIT 32")
         .bind::<Text,_>(issuer.as_str()).get_results::<Holder>(&mut conn).await.map_err(PersistenceError::database)?;
     rows.into_iter()
         .map(|row| {

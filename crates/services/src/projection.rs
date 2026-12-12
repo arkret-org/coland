@@ -235,7 +235,7 @@ impl ProjectionService {
                             expires_at: record.expires_at,
                             supersedes_statement_id: record.supersedes_statement_id,
                             revokes_statement_id: record.revokes_statement_id,
-                            realm_commit_ref: record.realm_commit_ref,
+                            stream_commit_ref: record.stream_commit_ref,
                             proof_digest: record.proof_digest,
                             delegation_ref: record.delegation_ref,
                             issuer_role: record.issuer_role,
@@ -340,8 +340,7 @@ impl ProjectionService {
                     .ok()
                     .is_some_and(|payload| {
                         payload.membership == arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join
-                            && state
-                            .member(operation.realm_id.as_str(), &payload.member_id.to_string())
+                            && operation.require_realm_id().ok().and_then(|id|state.member(id.as_str(),&payload.member_id.to_string()))
                             .is_some_and(|member| {
                                 member.state == "join"
                                     && member.membership_event_ref.as_deref()
@@ -396,7 +395,9 @@ impl ProjectionService {
         // successor projections that were applied after genesis.
         if staged.operations.first().is_some_and(|operation| {
             operation.event_kind == arkret_wire::EventKind::RealmCreate
-                && live.realm_create_log(operation.realm_id.as_str()).is_some()
+                && operation
+                    .require_realm_id()
+                    .is_ok_and(|id| live.realm_create_log(id.as_str()).is_some())
         }) {
             if staged.direct_conversation_founding {
                 // The genesis Commit can win the race against the local four
@@ -413,8 +414,9 @@ impl ProjectionService {
                                 serde_json::from_value::<arkret_wire::ActorId>(value.clone()).ok()
                             })
                             .is_some_and(|member| {
-                                live.member(operation.realm_id.as_str(), &member.to_string())
-                                    .is_some()
+                                operation.require_realm_id().is_ok_and(|id| {
+                                    live.member(id.as_str(), &member.to_string()).is_some()
+                                })
                             }),
                         arkret_wire::EventKind::StrandCreate => {
                             let strand =
@@ -805,7 +807,7 @@ mod projection_service_tests {
         let join = arkret_wire::test_support::raw_event_for_actor_at(
             arkret_wire::EventKind::MemberState.as_str(),
             ScopeRef::Realm {
-                realm_id: genesis.realm_id.clone(),
+                realm_id: genesis.require_realm_id().expect("fixture Realm").clone(),
             },
             member.clone(),
             serde_json::json!({"member_id": member, "membership": "join"}),
@@ -835,7 +837,10 @@ mod projection_service_tests {
         .unwrap();
         assert_eq!(
             projection
-                .member(genesis.realm_id.as_str(), &member.to_string())
+                .member(
+                    genesis.require_realm_id().expect("fixture Realm").as_str(),
+                    &member.to_string()
+                )
                 .unwrap()
                 .membership_event_ref
                 .as_deref(),
@@ -868,7 +873,10 @@ mod projection_service_tests {
             Utc::now(),
         )
         .unwrap();
-        let realm_id = genesis.realm_id.to_string();
+        let realm_id = genesis
+            .require_realm_id()
+            .expect("fixture Realm")
+            .to_string();
         let operation = Operation::from_accepted_event(
             arkret_identifiers::OperationId::new(
                 "ak:operation:0196419b-0000-7000-8000-000000000001",
@@ -887,8 +895,13 @@ mod projection_service_tests {
                 facet::REALM_CREATE,
                 serde_json::json!([realm_id]),
             );
-            live.realm_join_rules
-                .insert(genesis.realm_id.to_string(), "public".to_owned());
+            live.realm_join_rules.insert(
+                genesis
+                    .require_realm_id()
+                    .expect("fixture Realm")
+                    .to_string(),
+                "public".to_owned(),
+            );
         }
         let staged = StagedRealmBootstrap {
             operations: vec![operation],
@@ -901,7 +914,7 @@ mod projection_service_tests {
             service
                 .snapshot()
                 .realm_join_rules
-                .get(genesis.realm_id.as_str())
+                .get(genesis.require_realm_id().expect("fixture Realm").as_str())
                 .map(String::as_str),
             Some("public"),
             "an exact bootstrap replay must not replace a concurrent successor projection",
@@ -930,7 +943,7 @@ mod projection_service_tests {
         ));
         let join = arkret_wire::test_support::raw_event_for_actor_at(
             arkret_wire::EventKind::MemberState.as_str(),
-            ScopeRef::Realm { realm_id: genesis.realm_id.clone() },
+            ScopeRef::Realm { realm_id: genesis.require_realm_id().expect("fixture Realm").clone() },
             founder.clone(),
             serde_json::json!({"member_id": founder, "membership": "join", "reason": "direct_conversation_bootstrap"}),
             Utc::now(),
@@ -950,9 +963,9 @@ mod projection_service_tests {
         {
             let mut live = service.state.lock();
             live.set_realm_facet(
-                genesis.realm_id.as_str(),
+                genesis.require_realm_id().expect("fixture Realm").as_str(),
                 facet::REALM_CREATE,
-                serde_json::json!([genesis.realm_id.clone()]),
+                serde_json::json!([genesis.require_realm_id().expect("fixture Realm").clone()]),
             );
         }
         let error = service

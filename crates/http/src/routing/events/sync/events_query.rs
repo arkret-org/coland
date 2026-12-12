@@ -46,18 +46,13 @@ pub(crate) fn subscribe_subject(req: &Request, session: Option<&SessionIdentityS
 /// account stream's filter (different `operation_id`), keeping the two streams'
 /// cursors non-interchangeable per `encoding.md` §8.3.1.
 pub(crate) fn events_subscribe_filter_digest(
-    accessible_realms: &[String],
+    streams: &[arkret_wire::StreamRef],
     actors: &BTreeSet<String>,
 ) -> String {
-    let realms = accessible_realms
-        .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
+    let streams = streams.iter().collect::<BTreeSet<_>>();
     sync_filter_digest(Some(&json!({
-        "operation_id": arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_STREAM_SUBSCRIBE_V1,
-        "realm_ids": realms,
+        "operation_id":arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_STREAM_SUBSCRIBE_V1,
+        "stream_refs":streams,
         "actor_ids": actors.iter().map(|actor| serde_json::from_str::<arkret_wire::ActorId>(actor)
             .expect("actor selector was validated before cursor binding")).collect::<Vec<_>>(),
     })))
@@ -444,7 +439,9 @@ mod tests {
     fn subscribe_cursor_scope_binds_station_and_normalizes_selector_order() {
         let first = selector_at("ak:did_core:web:station-a.example").to_string();
         let second = selector_at("ak:did_core:web:station-b.example").to_string();
-        let realms = vec![TEST_REALM.to_owned()];
+        let realms = vec![arkret_wire::StreamRef::Realm {
+            realm_id: arkret_wire::RealmId::new(TEST_REALM).unwrap(),
+        }];
         assert_ne!(
             events_subscribe_filter_digest(&realms, &BTreeSet::from([first.clone()])),
             events_subscribe_filter_digest(&realms, &BTreeSet::from([second.clone()])),

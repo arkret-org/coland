@@ -1,7 +1,7 @@
 //! Native publication-time proof for recovery's permanent old-key exclusion.
 
 use arkret_models_crypto::ContentEndpoint;
-use arkret_wire::{EventId, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{EndpointId, EventId};
 use coland_storage::{MlsKeyPackageRow, PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
@@ -49,13 +49,13 @@ pub(crate) async fn retain(
         &record.agent_key_authorize_event_id,
     ) {
         (Some(device), Some(authorization), None, None) => (
-            MlsWelcomeRecipientEndpoint::Device {
+            EndpointId::Device {
                 device_id: device.parse().map_err(unavailable)?,
             },
             authorization,
         ),
         (None, None, Some(method), Some(authorization)) => (
-            MlsWelcomeRecipientEndpoint::AgentRuntime {
+            EndpointId::AgentRuntime {
                 verification_method: arkret_wire::DidUrl::new(method.clone())
                     .map_err(unavailable)?,
             },

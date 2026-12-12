@@ -31,7 +31,8 @@ pub(crate) async fn validate_audience_mention_operation_policy(
         return Ok(());
     }
     let actor = &operation.context.sender;
-    let realm_id = operation.realm_id.as_str();
+    let operation_realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
+    let realm_id = operation_realm_id.as_str();
     let resource = operation
         .payload
         .get("strand_id")
@@ -108,7 +109,7 @@ async fn validate_sidecar_mention_subjects(
         projection.sidecars.get(sidecar_id).map(|sidecar| {
             (
                 sidecar.controller_account_id.clone(),
-                sidecar.realm_id.clone(),
+                sidecar.source_realm_id.clone(),
             )
         })
     }) else {
@@ -138,14 +139,9 @@ async fn validate_sidecar_mention_subjects(
         .map_err(|_| "addressed_agent_not_eligible")?
         .ok_or("addressed_agent_not_eligible")?;
     let eligible = cut
-        .desired_agent_ids
+        .desired_agents
         .into_iter()
-        .map(|agent| {
-            arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                agent,
-                controller_account.station_id.clone(),
-            ))
-        })
+        .map(|agent| arkret_wire::ActorId::account(agent.agent_account_id))
         .collect::<std::collections::BTreeSet<_>>();
     if subjects.iter().any(|subject| !eligible.contains(subject)) {
         Err("addressed_agent_not_eligible")

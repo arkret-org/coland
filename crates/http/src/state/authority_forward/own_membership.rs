@@ -3,7 +3,7 @@ use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBod
 use arkret_models_collaboration::governance::membership_invite::{
     MembershipPayload, MembershipPayloadState,
 };
-use arkret_wire::{Event, EventKind, GenesisGovernance, RealmCommit, ScopeRef};
+use arkret_wire::{Event, EventKind, GenesisGovernance, ScopeRef, StreamCommit};
 use coland_services::identity::SessionIdentityState;
 use coland_services::{ServiceError, ServiceResult};
 
@@ -24,8 +24,9 @@ pub(super) fn action(
 }
 
 pub(in crate::state) fn ordinary_action(event: &Event) -> Option<MembershipPayloadState> {
+    let event_realm_id = event.require_realm_id().ok()?;
     if event.kind != EventKind::MemberState
-        || !matches!(&event.scope_ref, ScopeRef::Realm { realm_id } if realm_id == &event.realm_id)
+        || !matches!(&event.scope_ref, ScopeRef::Realm { realm_id } if realm_id == &event.require_realm_id().ok()?)
         || event.executed_by.is_some()
         || event.authorization_ref.is_some()
         || event.applet_id.is_some()
@@ -38,7 +39,7 @@ pub(in crate::state) fn ordinary_action(event: &Event) -> Option<MembershipPaylo
         || payload
             .realm_id
             .as_ref()
-            .is_some_and(|id| id != &event.realm_id)
+            .is_some_and(|id| id != &event_realm_id)
         || payload.strand_id.is_some()
         || !payload.gate_proofs.is_empty()
         || payload.membership_cause.is_some()
@@ -58,7 +59,7 @@ pub(super) async fn confirm(
     state: &AppState,
     session: &SessionIdentityState,
     request: &PeerAuthoritySubmitRequestBody,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
     located: &LocatedRealmAuthority,
 ) -> ServiceResult<bool> {
     let PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(forward) = request else {
@@ -99,7 +100,7 @@ pub(in crate::state) async fn original_signer_bound(
     state: &AppState,
     located: &LocatedRealmAuthority,
     event: &Event,
-    commit: &RealmCommit,
+    commit: &StreamCommit,
 ) -> ServiceResult<bool> {
     let head = &located.bundle.realm_stream_head;
     if head.stream_ref == commit.stream_ref

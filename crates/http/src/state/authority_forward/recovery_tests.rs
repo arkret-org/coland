@@ -288,7 +288,7 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
                 } else {
                     arkret_wire::CapabilityActionId::RealmProfile
                 },
-                realm_id: event.realm_id.clone(),
+                realm_id: event.require_realm_id().expect("Realm fixture"),
                 initiating_actor_id: event.actor_id.clone(),
                 approver_did: did,
                 approved_at: arkret_canonical::normalize_timestamp_canonical(Utc::now()),
@@ -771,7 +771,12 @@ async fn accepted_forward_witness_recovery_scenario() {
     governor.admit(&governor_pool).await;
     assert_eq!(
         source
-            .accepted_plaintext_visible_services(&governor.unit.transactions[0].event.realm_id,)
+            .accepted_plaintext_visible_services(
+                &governor.unit.transactions[0]
+                    .event
+                    .require_realm_id()
+                    .unwrap(),
+            )
             .await
             .unwrap(),
         Some(disclosure)
@@ -787,7 +792,7 @@ async fn accepted_forward_witness_recovery_scenario() {
         previous,
         EventKind::StrandCreate,
         serde_json::json!({"object":{
-            "schema":"ak.schema.strand.v1", "realm_id":previous.event.realm_id,
+            "schema":"ak.schema.strand.v1", "realm_id":previous.event.require_realm_id().unwrap(),
             "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
             "metadata":{"title":"forward recovery fixture discussion"}, "state":"active",
             "created_by":owner, "created_at":arkret_canonical::format_timestamp_canonical(at)
@@ -816,7 +821,14 @@ async fn accepted_forward_witness_recovery_scenario() {
             "SELECT controller_actor_id, authority_event_ref, authority_generation \
              FROM realm_authority_root_current_states WHERE realm_id=$1",
         )
-        .bind::<diesel::sql_types::Text, _>(strand.authority_commit.event.realm_id.as_str())
+        .bind::<diesel::sql_types::Text, _>(
+            strand
+                .authority_commit
+                .event
+                .require_realm_id()
+                .expect("Realm fixture")
+                .as_str(),
+        )
         .get_result::<RootCut>(&mut *conn)
         .await
         .unwrap()
@@ -831,13 +843,13 @@ async fn accepted_forward_witness_recovery_scenario() {
     let grant_payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
         serde_json::from_value(serde_json::json!({"grant": {
             "schema":"ak.schema.capability.v1",
-            "realm_id":previous.event.realm_id,
+            "realm_id":previous.event.require_realm_id().unwrap(),
             "issuer_id":owner,
             "subject":actor,
             "actions":["ak.message.create"],
-            "resources":[{"kind":"realm","realm_id":previous.event.realm_id}],
+            "resources":[{"kind":"realm","realm_id":previous.event.require_realm_id().unwrap()}],
             "issuer_authority_refs":[{
-                "kind":"realm_root","realm_id":previous.event.realm_id,
+                "kind":"realm_root","realm_id":previous.event.require_realm_id().unwrap(),
                 "authority_event_ref":root_cut.authority_event_ref,
                 "authority_generation":(root_generation).to_string()
             }],
@@ -867,7 +879,7 @@ async fn accepted_forward_witness_recovery_scenario() {
     admit_fixture_event(&governor_pool, grant.clone()).await;
     let previous = &grant.authority_commit;
     let mut join = scenario_future(|| foreign_request(&origin, &human, &governor, previous, EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.realm_id,"member_id":actor,"membership":"join","reason":"real forward recovery membership"}))).await;
+        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,"membership":"join","reason":"real forward recovery membership"}))).await;
     seal_service_commit(&mut join.authority_commit.commit, &governor_state);
     admit_fixture_event(&governor_pool, join.clone()).await;
     let source = PgAuthorityCommitStore {
@@ -894,7 +906,11 @@ async fn accepted_forward_witness_recovery_scenario() {
         })
         .await
         .unwrap();
-    let realm = &join.authority_commit.event.realm_id;
+    let realm = &join
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let material = source
         .member_station_bootstrap_material(
             realm,
@@ -1050,7 +1066,6 @@ async fn accepted_forward_witness_recovery_scenario() {
         keys,
     };
     let scan = StreamScanRequestBody {
-        realm_id: realm.clone(),
         stream_ref: commit.stream_ref.clone(),
         direction: StreamScanDirection::After(Some(join.authority_commit.commit.stream_position)),
         limit: 128,
@@ -1116,20 +1131,19 @@ async fn accepted_forward_witness_recovery_scenario() {
                 )
             }
             9 => {
-                bad.producer_signer_facts[0].target.stream_ref =
-                    arkret_wire::CommitStreamRef::Realm {
-                        realm_id: arkret_wire::RealmId::from_event_id(
-                            &arkret_wire::EventId::from_digest(
-                                arkret_canonical::DigestSuite::Sha256,
-                                [249; 32],
-                            ),
+                bad.producer_signer_facts[0].target.stream_ref = arkret_wire::StreamRef::Realm {
+                    realm_id: arkret_wire::RealmId::from_event_id(
+                        &arkret_wire::EventId::from_digest(
+                            arkret_canonical::DigestSuite::Sha256,
+                            [249; 32],
                         ),
-                    };
+                    ),
+                };
             }
             10 => bad.producer_signer_facts[0].target.stream_position += 1,
             11 => {
                 bad.producer_signer_facts[0].target.commit_id =
-                    arkret_wire::RealmCommitId::from_digest([248; 32])
+                    arkret_wire::StreamCommitId::from_digest([248; 32])
             }
             13 => {
                 let arkret_wire::CommittedEventView::Full(last) =
@@ -1161,7 +1175,8 @@ async fn accepted_forward_witness_recovery_scenario() {
                 };
                 match mutation {
                     4 => {
-                        target.commit.commit_id = arkret_wire::RealmCommitId::from_digest([252; 32])
+                        target.commit.commit_id =
+                            arkret_wire::StreamCommitId::from_digest([252; 32])
                     }
                     5 => {
                         target.commit.signature.signed_digest =
@@ -1496,15 +1511,15 @@ fn station_with_webvh_provider(
     (state, pool, keep_lease)
 }
 
-fn seal_service_commit(commit: &mut arkret_wire::RealmCommit, governor: &AppState) {
+fn seal_service_commit(commit: &mut arkret_wire::StreamCommit, governor: &AppState) {
     let body =
         arkret_canonical::canonical::unsigned_value(commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&body).unwrap(),
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         governor.service_verification_method("notary-key").unwrap(),
         commit.committed_at,
         &ed25519_dalek::SigningKey::from_bytes(&historical_human::station_authority_seed()),
@@ -1598,7 +1613,12 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
     governor.admit(&governor_pool).await;
     assert_eq!(
         source
-            .accepted_plaintext_visible_services(&governor.unit.transactions[0].event.realm_id,)
+            .accepted_plaintext_visible_services(
+                &governor.unit.transactions[0]
+                    .event
+                    .require_realm_id()
+                    .unwrap(),
+            )
             .await
             .unwrap(),
         Some(disclosure)
@@ -1614,7 +1634,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
         previous,
         EventKind::StrandCreate,
         serde_json::json!({"object":{
-            "schema":"ak.schema.strand.v1", "realm_id":previous.event.realm_id,
+            "schema":"ak.schema.strand.v1", "realm_id":previous.event.require_realm_id().unwrap(),
             "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
             "metadata":{"title":"forward recovery fixture discussion"}, "state":"active",
             "created_by":owner, "created_at":arkret_canonical::format_timestamp_canonical(at)
@@ -1646,7 +1666,14 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
             "SELECT controller_actor_id, authority_event_ref, authority_generation \
              FROM realm_authority_root_current_states WHERE realm_id=$1",
         )
-        .bind::<diesel::sql_types::Text, _>(strand.authority_commit.event.realm_id.as_str())
+        .bind::<diesel::sql_types::Text, _>(
+            strand
+                .authority_commit
+                .event
+                .require_realm_id()
+                .expect("Realm fixture")
+                .as_str(),
+        )
         .get_result::<RootCut>(&mut *conn)
         .await
         .unwrap()
@@ -1661,13 +1688,13 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
     let grant_payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
         serde_json::from_value(serde_json::json!({"grant": {
             "schema":"ak.schema.capability.v1",
-            "realm_id":previous.event.realm_id,
+            "realm_id":previous.event.require_realm_id().unwrap(),
             "issuer_id":owner,
             "subject":actor,
             "actions":["ak.message.create"],
-            "resources":[{"kind":"realm","realm_id":previous.event.realm_id}],
+            "resources":[{"kind":"realm","realm_id":previous.event.require_realm_id().unwrap()}],
             "issuer_authority_refs":[{
-                "kind":"realm_root","realm_id":previous.event.realm_id,
+                "kind":"realm_root","realm_id":previous.event.require_realm_id().unwrap(),
                 "authority_event_ref":root_cut.authority_event_ref,
                 "authority_generation":(root_generation).to_string()
             }],
@@ -1699,7 +1726,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
         .unwrap();
     let previous = &grant.authority_commit;
     let mut join = scenario_future(|| async { foreign_request(&origin, &human, &governor, previous, EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.realm_id,"member_id":actor,"membership":"join","reason":"real forward recovery membership"})).await }).await;
+        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,"membership":"join","reason":"real forward recovery membership"})).await }).await;
     seal_service_commit(&mut join.authority_commit.commit, &governor_state);
     scenario_future(|| async { uow.commit_event(join.clone()).await })
         .await
@@ -1710,7 +1737,11 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
     let store = PgAuthorityCommitStore {
         pool: origin_pool.clone(),
     };
-    let realm = &join.authority_commit.event.realm_id;
+    let realm = &join
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let event = &join.authority_commit.event;
     let commit = &join.authority_commit.commit;
     let key = ed25519_dalek::SigningKey::from_bytes(&historical_human::station_authority_seed());
@@ -1847,7 +1878,6 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
     );
     assert_eq!(opening_footprint(&origin_pool, realm).await, no_write);
     let scan = StreamScanRequestBody {
-        realm_id: realm.clone(),
         stream_ref: commit.stream_ref.clone(),
         direction: StreamScanDirection::Before(Some(commit.stream_position + 1)),
         limit: 1,
@@ -2087,7 +2117,6 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
         .await
         .unwrap();
     let opening_scan = StreamScanRequestBody {
-        realm_id: realm.clone(),
         stream_ref: commit.stream_ref.clone(),
         direction: StreamScanDirection::Before(Some(bob_commit.stream_position + 1)),
         limit: 1,
@@ -2355,7 +2384,12 @@ fn accepted_own_leave_scenario(
         governor.admit(&governor_pool).await;
         assert_eq!(
             source
-                .accepted_plaintext_visible_services(&governor.unit.transactions[0].event.realm_id,)
+                .accepted_plaintext_visible_services(
+                    &governor.unit.transactions[0]
+                        .event
+                        .require_realm_id()
+                        .unwrap(),
+                )
                 .await
                 .unwrap(),
             Some(disclosure)
@@ -2371,7 +2405,7 @@ fn accepted_own_leave_scenario(
             previous,
             EventKind::StrandCreate,
             serde_json::json!({"object":{
-                "schema":"ak.schema.strand.v1", "realm_id":previous.event.realm_id,
+                "schema":"ak.schema.strand.v1", "realm_id":previous.event.require_realm_id().unwrap(),
                 "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
                 "metadata":{"title":"forward recovery fixture discussion"}, "state":"active",
                 "created_by":owner, "created_at":arkret_canonical::format_timestamp_canonical(at)
@@ -2403,7 +2437,14 @@ fn accepted_own_leave_scenario(
                 "SELECT controller_actor_id, authority_event_ref, authority_generation \
              FROM realm_authority_root_current_states WHERE realm_id=$1",
             )
-            .bind::<diesel::sql_types::Text, _>(strand.authority_commit.event.realm_id.as_str())
+            .bind::<diesel::sql_types::Text, _>(
+                strand
+                    .authority_commit
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture")
+                    .as_str(),
+            )
             .get_result::<RootCut>(&mut *conn)
             .await
             .unwrap()
@@ -2418,13 +2459,13 @@ fn accepted_own_leave_scenario(
         let grant_payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
             serde_json::from_value(serde_json::json!({"grant": {
                 "schema":"ak.schema.capability.v1",
-                "realm_id":previous.event.realm_id,
+                "realm_id":previous.event.require_realm_id().unwrap(),
                 "issuer_id":owner,
                 "subject":actor,
                 "actions":["ak.message.create"],
-                "resources":[{"kind":"realm","realm_id":previous.event.realm_id}],
+                "resources":[{"kind":"realm","realm_id":previous.event.require_realm_id().unwrap()}],
                 "issuer_authority_refs":[{
-                    "kind":"realm_root","realm_id":previous.event.realm_id,
+                    "kind":"realm_root","realm_id":previous.event.require_realm_id().unwrap(),
                     "authority_event_ref":root_cut.authority_event_ref,
                     "authority_generation":(root_generation).to_string()
                 }],
@@ -2458,7 +2499,7 @@ fn accepted_own_leave_scenario(
             .unwrap();
         let previous = &grant.authority_commit;
         let mut join = scenario_future(|| async { foreign_request(&origin, &human, &governor, previous, EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.realm_id,"member_id":actor,"membership":"join","reason":"real forward recovery membership"})).await }).await;
+        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,"membership":"join","reason":"real forward recovery membership"})).await }).await;
         seal_service_commit(&mut join.authority_commit.commit, &governor_state);
         scenario_future(|| async { uow.commit_event(join.clone()).await })
             .await
@@ -2469,7 +2510,11 @@ fn accepted_own_leave_scenario(
         let store = PgAuthorityCommitStore {
             pool: origin_pool.clone(),
         };
-        let realm = &join.authority_commit.event.realm_id;
+        let realm = &join
+            .authority_commit
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let event = &join.authority_commit.event;
         let commit = &join.authority_commit.commit;
         if let Some(opened) = pending {
@@ -2755,7 +2800,6 @@ fn accepted_own_leave_scenario(
         );
         assert_eq!(opening_footprint(&origin_pool, realm).await, no_write);
         let scan = StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: commit.stream_ref.clone(),
             direction: StreamScanDirection::Before(Some(commit.stream_position + 1)),
             limit: 1,
@@ -2973,7 +3017,6 @@ fn accepted_own_leave_scenario(
             .await
             .unwrap();
         let scan = StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: lc.stream_ref.clone(),
             direction: StreamScanDirection::After(Some(final_parent.commit.stream_position)),
             limit: 128,
@@ -3060,7 +3103,6 @@ fn accepted_own_leave_scenario(
                 .unwrap()
         );
         let read = StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: lc.stream_ref.clone(),
             direction: StreamScanDirection::Before(Some(lc.stream_position + 1)),
             limit: 1,
@@ -3108,7 +3150,6 @@ fn accepted_own_leave_scenario(
             .await
             .unwrap();
         let future_read = StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: lc.stream_ref.clone(),
             direction: StreamScanDirection::After(Some(lc.stream_position)),
             limit: 1,
@@ -3262,7 +3303,7 @@ fn accepted_own_leave_scenario(
         // Corrupt durable coordinates only as a negative, then restore the original.
         {
             let mut conn = origin_pool.get().await.unwrap();
-            diesel::sql_query("UPDATE replica_stream_anchors SET join_commit_id=$2 WHERE realm_id=$1 AND stream_key=(SELECT stream_key FROM realm_commits WHERE commit_id=$2)")
+            diesel::sql_query("UPDATE replica_stream_anchors SET join_commit_id=$2 WHERE realm_id=$1 AND stream_key=(SELECT stream_key FROM stream_commits WHERE commit_id=$2)")
             .bind::<diesel::sql_types::Text, _>(realm.as_str())
             .bind::<diesel::sql_types::Text, _>(lc.commit_id.as_str())
             .execute(&mut *conn)
@@ -3297,7 +3338,7 @@ fn accepted_own_leave_scenario(
         );
         {
             let mut conn = origin_pool.get().await.unwrap();
-            diesel::sql_query("UPDATE replica_stream_anchors SET join_commit_id=$2 WHERE realm_id=$1 AND stream_key=(SELECT stream_key FROM realm_commits WHERE commit_id=$2)")
+            diesel::sql_query("UPDATE replica_stream_anchors SET join_commit_id=$2 WHERE realm_id=$1 AND stream_key=(SELECT stream_key FROM stream_commits WHERE commit_id=$2)")
             .bind::<diesel::sql_types::Text, _>(realm.as_str())
             .bind::<diesel::sql_types::Text, _>(commit.commit_id.as_str())
             .execute(&mut *conn)
@@ -3342,7 +3383,7 @@ async fn tcp_opening_bootstrap(
     governor: AppState,
     pool: PgPool,
     from: AccountId,
-    expected: arkret_wire::RealmCommit,
+    expected: arkret_wire::StreamCommit,
     history_stop: Arc<std::sync::atomic::AtomicBool>,
 ) -> usize {
     use coland_storage::DeliveryPolicyStoreRegistry as _;
@@ -3406,7 +3447,7 @@ async fn tcp_opening_bootstrap(
     }
     let actual: arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody =
         serde_json::from_slice(&bytes[end..end + length]).unwrap();
-    assert_eq!(actual.realm_id, expected.realm_id);
+    assert_eq!(actual.realm_id, expected.require_realm_id().unwrap().clone());
     assert_eq!(actual.member_account_id, from);
     assert_eq!(actual.membership_commit_id, expected.commit_id);
     let outcome = tokio::runtime::Handle::current().block_on(async {
@@ -3506,9 +3547,9 @@ async fn opening_footprint(pool: &PgPool, realm: &arkret_wire::RealmId) -> (i64,
     let mut conn = pool.get().await.unwrap();
     let c = diesel::sql_query(
         "SELECT (SELECT count(*) FROM canonical_events WHERE realm_id=$1 AND state='committed') AS events, \
-         (SELECT count(*) FROM realm_commits WHERE realm_id=$1) AS commits, \
+         (SELECT count(*) FROM stream_commits WHERE realm_id=$1) AS commits, \
          (SELECT count(*) FROM replica_stream_anchors WHERE realm_id=$1) AS anchors, \
-         (SELECT count(*) FROM agent_producer_signer_keys f JOIN realm_commits c ON c.commit_id=f.commit_id \
+         (SELECT count(*) FROM agent_producer_signer_keys f JOIN stream_commits c ON c.commit_id=f.commit_id \
           WHERE c.realm_id=$1 AND f.producer_source_fact IS NOT NULL) AS facts"
     ).bind::<diesel::sql_types::Text,_>(realm.as_str())
      .get_result::<Counts>(&mut *conn).await.unwrap();
@@ -3525,7 +3566,7 @@ async fn recovery_acceptance_rows(pool: &PgPool) -> serde_json::Value {
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("SELECT jsonb_build_object(\
         'events',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM canonical_events r),\
-        'commits',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM realm_commits r),\
+        'commits',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM stream_commits r),\
         'anchors',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM replica_stream_anchors r),\
         'facts',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM agent_producer_signer_keys r),\
         'authority',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM realm_authorities r),\

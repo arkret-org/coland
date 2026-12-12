@@ -6,7 +6,7 @@ use arkret_models_collaboration::authority_commit::{
     MembershipCompensationSignerFact, MembershipCompensationUnitSubmission,
     PeerAuthorityForwardCompensationRequestBody, authority_forward_body_digest,
 };
-use arkret_wire::{ActorId, CommittedEventFullView, RealmCommitId};
+use arkret_wire::{ActorId, CommittedEventFullView, StreamCommitId};
 use coland_storage::{
     MembershipCompensationActivation, MembershipCompensationExecutorSource,
     MembershipCompensationSigner,
@@ -23,7 +23,7 @@ fn inconsistent() -> PersistenceError {
 pub(super) async fn activation(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-    join: &RealmCommitId,
+    join: &StreamCommitId,
 ) -> PersistenceResult<Option<MembershipCompensationActivation>> {
     #[derive(QueryableByName)]
     struct Row {
@@ -38,7 +38,7 @@ pub(super) async fn activation(
     }
     let source = sql_query(
         "SELECT a.receipt,a.delegation,e.envelope,c.commit_json FROM mls_join_activations a
-        JOIN realm_commits c ON c.commit_id=a.join_commit_id AND c.realm_id=a.realm_id
+        JOIN stream_commits c ON c.commit_id=a.join_commit_id AND c.realm_id=a.realm_id
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
         WHERE a.realm_id=$1 AND a.join_commit_id=$2",
     )
@@ -65,7 +65,7 @@ pub(super) async fn activation(
 pub(super) async fn accepted(
     conn: &mut AsyncPgConnection,
     unit: &MembershipCompensationUnitSubmission,
-) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
     #[derive(QueryableByName)]
     struct Row {
         #[diesel(sql_type=Binary)]
@@ -75,8 +75,8 @@ pub(super) async fn accepted(
     }
     let delegation = &unit.membership_compensation_evidence.delegation;
     let original = sql_query("SELECT b.canonical_bytes,c.commit_json FROM membership_compensation_evidence b
-        JOIN realm_commits c ON c.event_pk=b.event_pk WHERE c.realm_id=$1 AND b.admission_id=$2 AND b.delegation_id=$3")
-        .bind::<Text,_>(unit.event_submission.event.realm_id.as_str())
+        JOIN stream_commits c ON c.event_pk=b.event_pk WHERE c.realm_id=$1 AND b.admission_id=$2 AND b.delegation_id=$3")
+        .bind::<Text,_>(unit.event_submission.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Text,_>(delegation.core.admission_id.to_string())
         .bind::<Text,_>(delegation.delegation_id.as_str()).get_result::<Row>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?;
@@ -161,7 +161,7 @@ async fn executor(
                 })
                 .map_err(invalid)?;
             let f = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                device,event,&core.executor_service_id,local,&digest,event.realm_id.digest_suite_code().digest_suite(),at,
+                device,event,&core.executor_service_id,local,&digest,event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(),at,
             ).map_err(invalid)?;
             Ok(CompensationExecutorSignerFact::AccountDevice(f.into_fact()))
         }
@@ -180,13 +180,32 @@ pub(super) async fn commit(
     let evidence = &unit.membership_compensation_evidence;
     let cert = &evidence.terminal_certificate;
     let core = &evidence.delegation.core;
-    crate::unit_of_work::advisory_lock(conn, format!("realm-snapshot-capacity:{}", event.realm_id))
-        .await?;
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
-    let authority = locked_authority(conn, &event.realm_id)
-        .await?
-        .filter(|a| &a.service_id == local)
-        .ok_or_else(inconsistent)?;
+    crate::unit_of_work::advisory_lock(
+        conn,
+        format!(
+            "realm-snapshot-capacity:{}",
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+        ),
+    )
+    .await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
+    let authority = locked_authority(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?
+    .filter(|a| &a.service_id == local)
+    .ok_or_else(inconsistent)?;
     if let Some(commit) = accepted(conn, unit).await? {
         return Ok(MembershipCompensationAcceptanceOutcome {
             unit_kind: unit.unit_kind,
@@ -199,9 +218,15 @@ pub(super) async fn commit(
         .as_ref()
         .or(core.join_commit_ref.as_ref())
         .ok_or_else(inconsistent)?;
-    let activation = activation(conn, &event.realm_id, join)
-        .await?
-        .ok_or_else(inconsistent)?;
+    let activation = activation(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        join,
+    )
+    .await?
+    .ok_or_else(inconsistent)?;
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     if evidence.delegation != activation.delegation
         || cert.certified_at > at
@@ -209,7 +234,7 @@ pub(super) async fn commit(
             .producer_proof
             .as_ref()
             .is_none_or(|p| p.created_at > at)
-        || !matches!(&event.scope_ref,arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.realm_id)
+        || !matches!(&event.scope_ref,arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)
     {
         return Err(inconsistent().into());
     }
@@ -227,7 +252,7 @@ pub(super) async fn commit(
     }
     let cut = sql_query("SELECT EXISTS(SELECT 1 FROM member_state_current_states m WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND m.current_commit_id=$3)
         AND NOT EXISTS(SELECT 1 FROM mls_consumed_proposal_provenance WHERE realm_id=$1 AND scope_key=$4 AND commit_stream_position>$5 AND proposal_type=1 AND target_after_actor_id=$6) AS eligible")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(core.subject_id.to_string()).bind::<Text,_>(join.as_str())
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(core.subject_id.to_string()).bind::<Text,_>(join.as_str())
         .bind::<Text,_>(scope).bind::<BigInt,_>(position).bind::<Jsonb,_>(serde_json::to_value(&core.subject_id).map_err(invalid)?)
         .get_result::<Cut>(&mut *conn).await?;
     if !cut.eligible {
@@ -248,10 +273,12 @@ pub(super) async fn commit(
             compensation_basis_digest: opening.basis_digest().map_err(invalid)?,
             executor_signer_fact: executor(conn, unit, source, local, at).await?,
         });
-    let stream = arkret_wire::CommitStreamRef::Realm {
-        realm_id: event.realm_id.clone(),
+    let stream = arkret_wire::StreamRef::Realm {
+        realm_id: event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
     };
-    let head = sql_query("SELECT stream_ref,stream_position,commit_id FROM realm_commits WHERE stream_key=$1 ORDER BY stream_position DESC LIMIT 1")
+    let head = sql_query("SELECT stream_ref,stream_position,commit_id FROM stream_commits WHERE stream_key=$1 ORDER BY stream_position DESC LIMIT 1")
         .bind::<Text,_>(stream_key(&stream)?).get_result::<HeadRow>(&mut *conn).await?;
     let head = arkret_wire::CommitStreamHead {
         stream_ref: decode_json(head.stream_ref, "membership stream")?,
@@ -263,7 +290,11 @@ pub(super) async fn commit(
         event: event.clone(),
         commit: commit.clone(),
     };
-    let suite = event.realm_id.digest_suite_code().digest_suite();
+    let suite = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        .digest_suite_code()
+        .digest_suite();
     fact.validate_commit_binding(&full, suite)
         .map_err(invalid)?;
     arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
@@ -311,7 +342,12 @@ pub(super) async fn commit(
         event: coland_storage::CanonicalEventRecord {
             event_id: event.event_id.to_string(),
             actor_id: event.actor_id.to_string(),
-            realm_id: Some(event.realm_id.to_string()),
+            realm_id: Some(
+                event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .to_string(),
+            ),
             kind: event.kind.as_str().into(),
             schema_id: arkret_wire::SchemaId::EVENT_V1.into(),
             digest_suite: suite,
@@ -327,7 +363,10 @@ pub(super) async fn commit(
         },
         projections: vec![coland_storage::ProjectionEventRecord {
             event_id: event.event_id.to_string(),
-            realm_id: event.realm_id.to_string(),
+            realm_id: event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .to_string(),
             event_kind: event.kind.as_str().into(),
             operation_kind: "create".into(),
             operation_id: Some(operation.to_string()),
@@ -360,7 +399,7 @@ pub(super) async fn commit(
 pub(crate) async fn require_private_opening(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     fact: &MembershipCompensationSignerFact,
 ) -> PersistenceResult<()> {
     #[derive(QueryableByName)]

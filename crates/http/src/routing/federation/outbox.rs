@@ -2646,7 +2646,7 @@ mod tests {
             .remove("approval_signatures");
         let event = &submission["event"];
         let source_commit = serde_json::json!({
-            "commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+            "commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
             "realm_id": event["realm_id"],
             "stream_ref": event["scope_ref"],
             "stream_position": 0,
@@ -2656,7 +2656,7 @@ mod tests {
             "authority_ref": event["event_id"],
             "committed_at": "2026-09-20T00:00:00.000Z",
             "signature": {
-                "context": "ak.realm_commit_signature.v1",
+                "context": "ak.stream_commit_signature.v1",
                 "signature_algorithm": "Ed25519",
                 "verification_method": "did:web:station.example#authority",
                 "signed_digest": format!("sha256:{}", "4".repeat(64)),

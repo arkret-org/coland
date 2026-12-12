@@ -35,7 +35,10 @@ pub(in super::super) async fn custodian(
         .actor_id
         .as_account_id()
         .ok_or_else(|| unavailable("missing Agent subject"))?;
-    let realm = cut.stream_ref.realm_id();
+    let realm = cut
+        .stream_ref
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let Some(custody) = crate::pcr_history_read::custody::resolve(conn, owner, realm).await? else {
         return Err(unavailable("missing original Agent provision"));
     };

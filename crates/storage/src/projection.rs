@@ -18,7 +18,7 @@ pub trait RealmMetaStore: Send + Sync {
     async fn delete(&self, realm_id: &str) -> PersistenceResult<()>;
 }
 /// One consistent restart snapshot of registered Space and Strand typed
-/// current results. These values come from RealmCommit-backed current rows,
+/// current results. These values come from StreamCommit-backed current rows,
 /// never the older reducer mirror tables.
 #[derive(Clone, Debug)]
 pub struct ObjectCurrentSnapshot {
@@ -34,7 +34,7 @@ pub trait ObjectCurrentSnapshotStore: Send + Sync {
 /// Authoritative current Relation value for one typed primary conflict domain.
 ///
 /// Unlike the rebuildable in-memory relation index, this row carries the exact
-/// accepting RealmCommit revision used by admission CAS. Restart hydration
+/// accepting StreamCommit revision used by admission CAS. Restart hydration
 /// reads this port so queries and subsequent validation observe the same
 /// current value the transaction boundary serialized.
 #[derive(Clone, Debug)]
@@ -93,7 +93,11 @@ impl CapabilityGrantCurrentStateRecord {
         }
         if source.commit_id != revision.commit_id
             || source.stream_position != revision.stream_position
-            || source.stream_ref.realm_id() != &realm_id
+            || source
+                .stream_ref
+                .require_realm_id()
+                .map_err(crate::PersistenceError::wire_validation)?
+                != &realm_id
         {
             return Err(PersistenceError::Database(
                 "stored Capability Grant source does not match its revision".to_owned(),
@@ -614,14 +618,14 @@ impl ActorRealmAuthorization {
     /// Never return a historical authorization view or a new permission result.
     pub fn original_quota_reservation_paths(
         &self,
-        accepted_start: &arkret_wire::RealmCommit,
+        accepted_start: &arkret_wire::StreamCommit,
         actions: &[&str],
         target: &arkret_wire::WireResourceSelector,
         facts: &crate::OperationFacts,
         approvals: &[crate::VerifiedGrantApproval],
     ) -> PersistenceResult<Vec<(arkret_wire::GrantId, Vec<crate::QuotaReservation>)>> {
         let live = self.evaluate_with_approvals_checked(actions, target, facts, approvals)?;
-        if accepted_start.realm_id != self.realm_id
+        if accepted_start.realm_id() != Some(&self.realm_id)
             || accepted_start.committed_at > self.evaluated_at
             || accepted_start.validate_content_address().is_err()
             || !matches!(live, crate::GrantEvaluation::Allowed(_))
@@ -1087,7 +1091,7 @@ pub struct HomeContentQueries {
     pub governor: arkret_wire::DidCoreId,
     pub generation: u64,
     pub realm: arkret_wire::RealmId,
-    pub membership: arkret_wire::RealmCommitId,
+    pub membership: arkret_wire::StreamCommitId,
     pub service_operations: Vec<String>,
     pub intents:
         Vec<arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentIntent>,
@@ -1172,7 +1176,7 @@ pub trait CapabilityGrantCurrentStateStore: Send + Sync {
     ) -> PersistenceResult<()>;
 
     /// Fixture-only: install one `active` grant issued by the Realm's current
-    /// root controller under the current root, as the accepting RealmCommit
+    /// root controller under the current root, as the accepting StreamCommit
     /// would have materialized it. The Realm must already have a root.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -1211,7 +1215,7 @@ mod capability_grant_current_state_tests {
 
     const REALM_ID: &str = "ak:realm:AUGIFvQctz4TjQTmvvO4Wdy-xdc5XP2ZnJ5Qpbh4s8Ru";
     const GRANT_ID: &str = "ak:grant:AcFfzgdHkT6eFkto1gjLaKniVuMXx9sD0GKQwk8BXykz";
-    const COMMIT_ID: &str = "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4";
+    const COMMIT_ID: &str = "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4";
 
     fn subject() -> arkret_wire::ActorId {
         arkret_wire::ActorId::account(arkret_wire::AccountId::new(
@@ -1271,7 +1275,7 @@ mod capability_grant_current_state_tests {
                     [0x44; 32],
                 ),
                 commit_id: COMMIT_ID.parse().unwrap(),
-                stream_ref: arkret_wire::CommitStreamRef::Realm {
+                stream_ref: arkret_wire::StreamRef::Realm {
                     realm_id: REALM_ID.parse().unwrap(),
                 },
                 stream_position: 41,

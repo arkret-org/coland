@@ -123,13 +123,19 @@ fn target(
     arkret_schema::validate_event_for_submit(event).map_err(invalid)?;
     event
         .verify_event_id_matches_content_with_digest_suite(
-            event.realm_id.digest_suite_code().digest_suite(),
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite(),
         )
         .map_err(invalid)?;
     if request.effective_scope != event.scope_ref
         || request.effective_scope
             != (ScopeRef::Realm {
-                realm_id: event.realm_id.clone(),
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
             })
         || event.executed_by.is_some()
         || request.requester_actor_id != event.actor_id
@@ -189,7 +195,10 @@ fn target(
 
 fn realm(request: &ManagementReviewRequestBody) -> PersistenceResult<&arkret_wire::RealmId> {
     request.validate().map_err(invalid)?;
-    Ok(request.effective_scope.realm_id())
+    Ok(request
+        .effective_scope
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?)
 }
 fn beneficiary(request: &ManagementReviewRequestBody) -> PersistenceResult<ActorId> {
     if applet::creation(request) {
@@ -227,6 +236,9 @@ fn requirements(
     operation: ManagementOperation,
     at: DateTime<Utc>,
 ) -> PersistenceResult<Vec<ManagementReviewRequirement>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::governance::operation_wire::{
         PolicyResourceKind, PolicyResourceSelector,
     };
@@ -237,11 +249,11 @@ fn requirements(
     };
     let resources = [PolicyResourceSelector {
         kind: PolicyResourceKind::Realm,
-        realm_id: Some(event.realm_id.clone()),
-        resource_ref: Some(event.realm_id.to_string()),
+        realm_id: Some(event_realm_id.clone()),
+        resource_ref: Some(event_realm_id.to_string()),
     }];
     let context = arkret_policy::agent_management::AgentManagementContext {
-        realm_id: &event.realm_id,
+        realm_id: &event_realm_id,
         ownership: Some((controller, agent)),
         operation,
         content_action: None,
@@ -288,10 +300,10 @@ fn requirements(
                     && rule.resources.as_ref().is_none_or(|selectors| {
                         selectors.iter().any(|s| {
                             s.kind == PolicyResourceKind::Realm
-                                && s.realm_id.as_ref().is_none_or(|r| r == &event.realm_id)
+                                && s.realm_id.as_ref().is_none_or(|r| r == &event_realm_id)
                                 && s.resource_ref
                                     .as_deref()
-                                    .is_none_or(|r| r == event.realm_id.as_str())
+                                    .is_none_or(|r| r == event_realm_id.as_str())
                         })
                     })
             })
@@ -336,7 +348,13 @@ async fn producer_pin(
     at: DateTime<Utc>,
 ) -> PersistenceResult<Value> {
     let producer = event
-        .verify_producer_proof_self_consistency(event.realm_id.digest_suite_code().digest_suite())
+        .verify_producer_proof_self_consistency(
+            event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite(),
+        )
         .map_err(invalid)?
         .ok_or_else(hidden)?;
     let selector = crate::device_revocations::current_device_binding_in_transaction(
@@ -373,18 +391,26 @@ async fn pins(
         return Box::pin(applet::event_pins(conn, request, at, current)).await;
     }
     let (event, controller, agent) = target(request)?;
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    )
+    .await?;
     let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &event.actor_id,
     )
     .await?;
     cut.require_open_lifecycle(event)?;
     cut.require_governed_member(&event.kind)?;
     let producer = producer_pin(conn, event, at).await?;
-    let joined = sql_query("SELECT jsonb_build_object('membership',m.membership,'current_commit_id',m.current_commit_id,'current_stream_position',m.current_stream_position,'event',e.envelope,'commit',c.commit_json) AS value FROM member_state_current_states m LEFT JOIN realm_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 FOR SHARE OF m")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(ActorId::account(controller.clone()).to_string()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(hidden)?;
+    let joined = sql_query("SELECT jsonb_build_object('membership',m.membership,'current_commit_id',m.current_commit_id,'current_stream_position',m.current_stream_position,'event',e.envelope,'commit',c.commit_json) AS value FROM member_state_current_states m LEFT JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 FOR SHARE OF m")
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(ActorId::account(controller.clone()).to_string()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(hidden)?;
     if joined.value["membership"] != "join" {
         return Err(hidden());
     }
@@ -410,7 +436,9 @@ async fn pins(
         }
     } else if crate::agent_interaction_current_states::controller_in_connection(
         conn,
-        &event.realm_id,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         &agent,
         at,
     )
@@ -432,7 +460,9 @@ async fn pins(
     let policies =
         crate::policy_current_states::read_scoped_agent_management_policies_in_connection(
             conn,
-            &event.realm_id,
+            &event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
         )
         .await?;
     let required = requirements(
@@ -444,16 +474,22 @@ async fn pins(
         at,
     )?;
     let policy_pins = evidence::policy_revisions(conn, &policies).await?;
-    let membership =
-        evidence::membership(conn, &event.realm_id, &ActorId::account(agent.clone())).await?;
+    let membership = evidence::membership(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        &ActorId::account(agent.clone()),
+    )
+    .await?;
     let mode = sql_query("SELECT realm_id, current_key, agent_account_id, current_commit_id, current_stream_position, value FROM agent_interaction_current_states WHERE realm_id=$1 AND agent_account_id=$2 FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(agent)).get_result::<evidence::InteractionPin>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(json!(agent)).get_result::<evidence::InteractionPin>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if request.management_operation == ManagementOperation::Publish {
         let payload: arkret_models_collaboration::agent_interaction::AgentInteractionSetPayload =
             serde_json::from_value(json!(&event.payload)).map_err(invalid)?;
         let revision = mode
             .as_ref()
-            .map(|row| row.current_commit_id.parse::<arkret_wire::RealmCommitId>())
+            .map(|row| row.current_commit_id.parse::<arkret_wire::StreamCommitId>())
             .transpose()
             .map_err(invalid)?;
         if revision != payload.expected_commit_id {
@@ -730,7 +766,9 @@ async fn current_administrator(
     };
     require_current_accounts(
         conn,
-        scope.realm_id(),
+        scope
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         std::slice::from_ref(account),
         current,
     )
@@ -1333,7 +1371,7 @@ pub(crate) async fn event_material_in_connection(
     if applet::creation(&request) || crate::applet_scope_profiles::is_profile(event) {
         let fact = reviewed_producer_fact(&row.immutable_pins["producer"], row.created_at)?;
         arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
-            event, &fact, event.realm_id.digest_suite_code().digest_suite(),
+            event, &fact, event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(),
         ).map_err(invalid)?;
     } else {
         let authority =
@@ -1424,7 +1462,15 @@ pub(crate) async fn require_approved_in_connection(
         )
     })?;
     let accounts = material_accounts(&row, &request.requester_actor_id, &[])?;
-    require_current_accounts(conn, &event.realm_id, &accounts, current).await?;
+    require_current_accounts(
+        conn,
+        &event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+        &accounts,
+        current,
+    )
+    .await?;
     require_active_caller(&request.requester_actor_id, current)?;
     refresh(conn, &mut row, at, current).await?;
     if row.status != "approved" {
@@ -1465,7 +1511,7 @@ pub(crate) async fn require_approved_in_connection(
 pub(crate) async fn consume_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    commit: &arkret_wire::RealmCommit,
+    commit: &arkret_wire::StreamCommit,
     qualified: &[crate::approval_admission::QualifiedApproval],
 ) -> PersistenceResult<()> {
     if qualified.is_empty() {
@@ -1517,6 +1563,9 @@ pub(crate) async fn lock_candidate_current_realms_in_connection(
     producer: Option<&coland_storage::SelfProducerCommitGuard>,
     welcomes: &[coland_storage::VerifiedMlsWelcome],
 ) -> PersistenceResult<()> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let mut extra_realms = welcomes
         .iter()
         .filter_map(|welcome| {
@@ -1553,7 +1602,7 @@ pub(crate) async fn lock_candidate_current_realms_in_connection(
             ));
         }
         if !extra_realms.is_empty() {
-            lock_current_account_realms(conn, &event.realm_id, &[], None, &extra_realms).await?;
+            lock_current_account_realms(conn, &event_realm_id, &[], None, &extra_realms).await?;
         }
         return Ok(());
     };
@@ -1575,7 +1624,7 @@ pub(crate) async fn lock_candidate_current_realms_in_connection(
         if !accounts.is_empty() || !extra_realms.is_empty() {
             lock_current_account_realms(
                 conn,
-                &event.realm_id,
+                &event_realm_id,
                 &accounts,
                 prepared.management_current.as_ref(),
                 &extra_realms,
@@ -1633,7 +1682,7 @@ pub(crate) async fn lock_candidate_current_realms_in_connection(
             .into_iter()
             .collect()
     };
-    lock_current_account_realms(conn, &event.realm_id, &accounts, current, &extra_realms).await?;
+    lock_current_account_realms(conn, &event_realm_id, &accounts, current, &extra_realms).await?;
     Ok(())
 }
 
@@ -1644,6 +1693,9 @@ pub(crate) async fn prepare_admission_in_connection(
     at: DateTime<Utc>,
     producer: Option<&coland_storage::SelfProducerCommitGuard>,
 ) -> PersistenceResult<Option<ReviewAdmission>> {
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if let Some(candidate) = crate::realm_actor_control::creation(event)? {
         applet::require_creation_original(conn, event, &candidate).await?;
     }
@@ -1665,7 +1717,7 @@ pub(crate) async fn prepare_admission_in_connection(
                          WHERE realm_id=$1 AND target_digest=$2 AND created_at<$3
                            AND status IN ('pending','approved') AND expires_at>$4)) AS value",
                     )
-                    .bind::<Text, _>(event.realm_id.as_str())
+                    .bind::<Text, _>(event_realm_id.as_str())
                     .bind::<Text, _>(arkret_canonical::canonical_sha256(event).map_err(invalid)?)
                     .bind::<Timestamptz, _>(candidate.expires_at)
                     .bind::<Timestamptz, _>(at)
@@ -1710,7 +1762,7 @@ pub(crate) async fn prepare_admission_in_connection(
         }
         return Ok(None);
     }
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let qualified = require_approved_in_connection(conn, event, prepared, at).await?;
     Ok(Some(ReviewAdmission {
         target_digest: arkret_canonical::canonical_sha256(event).map_err(invalid)?,
@@ -1733,7 +1785,7 @@ mod tests {
             kind: RealmControlHistoricalSignerFactKind::RealmControl,
             event_id: event.event_id.clone(),
             actor_id: ActorId::realm(arkret_wire::RealmActorId::new(
-                event.realm_id.clone(),
+                event.require_realm_id().expect("Realm fixture"),
                 principal,
             )),
             verification_method: arkret_wire::DidUrl::new(
@@ -1746,10 +1798,10 @@ mod tests {
             .unwrap(),
             accepted_at: event.created_at,
             control_event_ref: arkret_wire::CommittedEventRef {
-                event_id: event.event_id,
-                commit_id: arkret_wire::RealmCommitId::from_digest([8; 32]),
-                stream_ref: arkret_wire::CommitStreamRef::RealmControl {
-                    realm_id: event.realm_id,
+                event_id: event.event_id.clone(),
+                commit_id: arkret_wire::StreamCommitId::from_digest([8; 32]),
+                stream_ref: arkret_wire::StreamRef::RealmControl {
+                    realm_id: event.require_realm_id().expect("Realm fixture"),
                 },
                 stream_position: 1,
             },
@@ -1834,7 +1886,7 @@ mod tests {
     fn policy(event: &Event, rules: Value) -> Policy {
         serde_json::from_value(json!({
             "schema":"ak.schema.policy.v1","id":"ak:policy:0198ff00-0000-7000-8000-000000000001",
-            "realm_id":event.realm_id,"policy_kind":"agent","rules":rules,"default_effect":"allow",
+            "realm_id":event.require_realm_id().unwrap(),"policy_kind":"agent","rules":rules,"default_effect":"allow",
             "created_by":ActorId::account(account("controller")),"created_at":arkret_canonical::format_timestamp_canonical(event.created_at)
         }))
         .unwrap()

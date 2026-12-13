@@ -233,3 +233,9 @@ async fn private_project_heads_expire_and_recover() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     Box::pin(applet_authoring::project_head_recovery(database.pool())).await;
 }
+
+#[tokio::test]
+async fn signed_bot_preview_is_bound_to_one_service_and_request() {
+    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+    Box::pin(applet_authoring::signed_bot_preview(database.pool())).await;
+}

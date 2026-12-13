@@ -609,6 +609,7 @@ impl Fixture {
         let signature = sign_http_message_for_scenario(
             &signed_request,
             if [
+                arkret_wire::ServiceOperationId::SELF_APPLET_BOT_COMMAND_PREPARE_V1,
                 arkret_wire::ServiceOperationId::SELF_APPLET_AUTHORITY_READ_MATERIAL_V1,
                 arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
                 arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
@@ -628,6 +629,7 @@ impl Fixture {
                     "destination-trust-domain",
                 ]
             } else if [
+                arkret_wire::ServiceOperationId::SELF_APPLET_BOT_COMMAND_PREPARE_V1,
                 arkret_wire::ServiceOperationId::SELF_APPLET_AUTHORITY_READ_MATERIAL_V1,
                 arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
                 arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
@@ -7807,7 +7809,7 @@ mod realm_native_fixture {
             candidate
         };
         let actor = candidate.actor_id.clone();
-        boxed_step(|| native_applet_reads(&factory.fixture, &native, &candidate, bot)).await;
+        boxed_step(|| native_applet_reads(&factory.fixture, &native, &candidate, &edge)).await;
         assert!(
             edge.installed_managed_authoring(&candidate.creation_scope, &actor)
                 .unwrap()
@@ -9765,4 +9767,8 @@ pub async fn realm_native_bridge_epoch_ack_recovery(pool: PgPool) {
         realm_native_fixture::bridge_epoch_ack_loss_recovers_original(pool)
     })
     .await;
+}
+
+pub async fn signed_bot_preview(pool: PgPool) {
+    realm_native_fixture::run_signed_bot_preview(pool).await;
 }

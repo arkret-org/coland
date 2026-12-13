@@ -206,10 +206,14 @@ pub(crate) async fn read(
             selectors: [selector],
             ..
         } => {
-            let row = sql_query("SELECT jsonb_build_object('current',g.value,'commit',c.commit_json) AS value
+            let row = sql_query("SELECT jsonb_build_object('current',g.value,'commit',c.commit_json,
+                    'mapping',jsonb_build_object('protocol',g.protocol,'instance_id',g.instance_id,'external_user_id',g.external_user_id),
+                    'creation',origin.commit_json) AS value
                 FROM realm_ghost_current_states g LEFT JOIN stream_commits c ON c.realm_id=g.realm_id AND c.commit_id=g.current_commit_id
+                LEFT JOIN realm_ghost_private_signer_facts f ON f.realm_id=g.realm_id AND f.event_id=$3
+                LEFT JOIN stream_commits origin ON origin.commit_id=f.commit_id AND origin.realm_id=g.realm_id
                 WHERE g.realm_id=$1 AND g.ghost_id=$2")
-                .bind::<Text,_>(realm.as_str()).bind::<Text,_>(ghost.ghost_id.as_str())
+                .bind::<Text,_>(realm.as_str()).bind::<Text,_>(ghost.ghost_id.as_str()).bind::<Text,_>(ghost.ghost_id.event_id().as_str())
                 .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
             let Some(row) = row else {
                 let event_id = ghost.ghost_id.event_id();
@@ -233,6 +237,23 @@ pub(crate) async fn read(
                 stream_position: commit.stream_position,
                 stream_ref: commit.stream_ref,
             };
+            let current: RealmGhostStatusValue =
+                serde_json::from_value(row.value["current"].clone()).map_err(unavailable)?;
+            let origin: StreamCommit =
+                serde_json::from_value(row.value["creation"].clone()).map_err(unavailable)?;
+            if current.realm_ghost_id != *ghost
+                || source.stream_ref != stream
+                || origin.stream_ref != stream
+                || origin.event_ref != ghost.ghost_id.event_id()
+                || origin.stream_position > source.stream_position
+                || current.updated_at != commit.committed_at
+                || serde_json::to_value(&current.external_ref).map_err(unavailable)?
+                    != row.value["mapping"]
+            {
+                return Err(unavailable(
+                    "Ghost current state does not match its mapping or control stream",
+                ));
+            }
             let (original, _) = crate::realm_actor_control_source::original(conn, &source)
                 .await
                 .map_err(unavailable)?;
@@ -242,6 +263,33 @@ pub(crate) async fn read(
                 != Some(ghost)
             {
                 return Err(unavailable("Ghost state writer refers to another subject"));
+            }
+            let created = if source.commit_id == origin.commit_id {
+                original
+            } else {
+                let creation_source = CommittedEventRef {
+                    event_id: origin.event_ref,
+                    commit_id: origin.commit_id,
+                    stream_position: origin.stream_position,
+                    stream_ref: origin.stream_ref,
+                };
+                crate::realm_actor_control_source::original(conn, &creation_source)
+                    .await
+                    .map_err(unavailable)?
+                    .0
+            };
+            let initial = creation(&created)
+                .map_err(unavailable)?
+                .ok_or_else(|| unavailable("Ghost creation original missing"))?;
+            if initial.external_ref != current.external_ref
+                || (source.event_id == created.event_id
+                    && (current.status != RealmGhostStatus::Active
+                        || current.display_name != initial.display_name
+                        || current.avatar_blob_ref != initial.avatar_blob_ref))
+            {
+                return Err(unavailable(
+                    "Ghost mapping or initial state differs from accepted creation",
+                ));
             }
             (
                 RealmActorMaterialPurpose::Current,

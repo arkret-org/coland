@@ -1225,3 +1225,73 @@ pub(super) async fn admission_pause_target(fixture: &Fixture, candidate: &RealmA
             .is_some()
     );
 }
+
+pub(super) async fn run_signed_bot_preview(pool: PgPool) {
+    let (fixture, _station) = boxed_step(|| network_fixture(pool)).await;
+    let factory = AppletAuthoringFactory {
+        fixture,
+        packages: Default::default(),
+        scopes: Default::default(),
+    };
+    let id = AppletId::new(format!("ak:applet:{}", uuid::Uuid::now_v7())).unwrap();
+    let station = factory.fixture.state.service_core_id();
+    let mut services = [
+        NativeService::new(&id, &station),
+        NativeService::new(&id, &station),
+    ];
+    let scope = factory.scope("bot-preview").await;
+    for service in &mut services {
+        realm_actor_mls_fixture::enable(&mut service.package);
+        factory
+            .packages
+            .lock()
+            .await
+            .insert(id.to_string(), service.package.clone());
+        let install = boxed_step(|| factory.prepare_install(&id, "bot-preview")).await;
+        boxed_step(|| commit_install_http(&factory.fixture, &install)).await;
+    }
+    let [a, b] = &services;
+    assert_ne!(a.package.service_id, b.package.service_id);
+    let before = install_admission_footprint(&factory.fixture).await;
+    let path = format!("/_arkret/self/applets/{id}/bots/provision/prepare");
+    let operation = arkret_wire::ServiceOperationId::SELF_APPLET_BOT_COMMAND_PREPARE_V1;
+    let request_id = arkret_wire::new_prefixed_uuid7("ak:request:");
+    let mut body =
+        json!({"effective_scope":scope,"service_id":a.package.service_id,"request_id":request_id});
+    let mut winner = None;
+    for service in [a, b, a] {
+        let key = uuid::Uuid::now_v7().to_string();
+        let (status, response) = boxed_step(|| {
+            factory
+                .fixture
+                .service_post(&service.package, &path, operation, &body, &key)
+        })
+        .await;
+        if service.package.service_id == b.package.service_id {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+            continue;
+        }
+        assert_eq!(status, StatusCode::OK, "{response}");
+        let request = &response["authoring_request"];
+        assert_eq!(request["purpose"], "provision_bot");
+        assert_eq!(request["basis"]["request_id"], request_id);
+        assert_eq!(request["basis"]["service_id"], body["service_id"]);
+        assert_eq!(winner.get_or_insert(response.clone()), &response);
+    }
+    body["service_id"] = json!(b.package.service_id);
+    body["request_id"] = json!(arkret_wire::new_prefixed_uuid7("ak:request:"));
+    body["display_name"] = json!("Second Bot");
+    let key = uuid::Uuid::now_v7().to_string();
+    let (status, response) = boxed_step(|| {
+        factory
+            .fixture
+            .service_post(&b.package, &path, operation, &body, &key)
+    })
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(
+        response["authoring_request"]["basis"]["service_id"],
+        body["service_id"]
+    );
+    assert_eq!(before, install_admission_footprint(&factory.fixture).await);
+}

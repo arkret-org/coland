@@ -12,7 +12,6 @@ use salvo::prelude::*;
 
 use super::endpoints::issue_applet_authoring_preview;
 use super::install::registration_epoch_evidence_from_event;
-use super::record::{applet_id_param, applet_record, ensure_not_revoked};
 use super::signature::VerifiedAppletProvisionService;
 use crate::state::AppState;
 
@@ -39,7 +38,7 @@ fn authorization(record: &super::types::AppletRecord) -> Result<arkret_wire::Gra
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.applet.bot.command.prepare",
+        operation_id = "ak.self.applet.bot.command.prepare.v1",
         tags("extensions")
     )
 )]
@@ -47,25 +46,18 @@ fn authorization(record: &super::types::AppletRecord) -> Result<arkret_wire::Gra
 pub(super) async fn preview(
     body: JsonBody<AppletBotPreviewRequestBody>,
     depot: &mut Depot,
-    req: &mut Request,
 ) -> JsonResult<AppletBotPreviewResponseBody> {
     let verified = depot
         .remove_typed::<VerifiedAppletProvisionService>()
         .map_err(|_| AppError::unauthenticated("Applet Service signature missing"))?;
     let state = depot.get_typed::<AppState>().expect("state injected");
     let body = body.into_inner();
-    let path = applet_id_param(req)?;
-    let record = applet_record(
-        state,
-        &path,
-        body.service_id.as_str(),
-        &body.effective_scope,
-    )
-    .await?
-    .ok_or_else(|| AppError::not_found("Applet installation absent"))?;
-    ensure_not_revoked(&record)?;
-    if verified.install.effective_scope != record.effective_scope
-        || verified.install.package.service_id != record.package.service_id
+    // The signature middleware already selected the active installation by
+    // path Applet, authenticated Service and signed scope. Never look up a
+    // second installation using an untrusted body Service.
+    let record = verified.install;
+    if body.service_id != record.package.service_id
+        || body.effective_scope != record.effective_scope
     {
         return Err(AppError::capability_denied(
             "Service installation binding differs",

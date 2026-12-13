@@ -451,7 +451,7 @@ async fn in_connection_for_state(
         }
     }
     let digest = arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
-        sidecar,
+        &arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
         realm,
         controller,
         &controller_join_event_ref,
@@ -963,8 +963,8 @@ pub(crate) async fn list_views(
                 sidecar, access_readiness, mls_context,
                 participant_authority:SidecarParticipantAuthorityPreimage {
                     domain:SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN.to_owned(),
-                    sidecar_id:cut.sidecar_id,source_realm_id:cut.source_realm_id,controller_account_id:cut.controller_account_id,
-                    controller_join_event_ref:cut.controller_join_event_ref,desired_agents:cut.desired_agents,
+                    realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()), mode: arkret_models_collaboration::sidecar::SidecarAudienceMode::Project, solo_intent_event_ref: None,source_realm_id:cut.source_realm_id,controller_account_id:cut.controller_account_id,
+                    controller_join_event_ref: Some(cut.controller_join_event_ref),desired_agents: Some(cut.desired_agents),
                 },
                 effective_endpoints,
             };

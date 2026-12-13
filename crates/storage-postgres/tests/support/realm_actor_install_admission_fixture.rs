@@ -201,13 +201,19 @@ async fn station_excludes_applet_queries(fixture: &Fixture) {
         .unwrap();
     assert_eq!(response.status().as_u16(), 200);
     let describe: arkret::ServiceDescribe = response.json().await.unwrap();
+    // Only the retired reverse lookup is absent unconditionally. The new
+    // Ghost resolver belongs to Station and needs a separate grant.
+    let retired = client
+        .get(format!(
+            "{base}/_arkret/edge/applet/third-party/users?protocol=fixture&external_id=known"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retired.status().as_u16(), 404);
     for (operation, path) in [
         (Op::EdgeAppletRealmReadResolveV1, "realms/known-portal"),
         (Op::EdgeAppletReadProtocolMetadataV1, "protocols/fixture"),
-        (
-            Op::EdgeAppletThirdPartyUsersReadListV1,
-            "third-party/users?protocol=fixture&external_id=known",
-        ),
         (
             Op::EdgeAppletThirdPartyLocationsReadListV1,
             "third-party/locations?protocol=fixture&external_id=known",
@@ -1258,6 +1264,25 @@ pub(super) async fn run_signed_bot_preview(pool: PgPool) {
     let request_id = arkret_wire::new_prefixed_uuid7("ak:request:");
     let mut body =
         json!({"effective_scope":scope,"service_id":a.package.service_id,"request_id":request_id});
+    // Unprepared Unicode cannot be signed as canonical JSON. Exercise this
+    // rejection before transport, then use signable invalid names over HTTP.
+    for invalid in ["e\u{301}", "\u{feff}bot"] {
+        let mut unprepared = body.clone();
+        unprepared["display_name"] = json!(invalid);
+        assert!(arkret_canonical::canonical_json_bytes(&unprepared).is_err());
+    }
+    for invalid in [" ", "a\nb", "a\u{2028}b", "a\u{2029}b"] {
+        let mut rejected = body.clone();
+        rejected["display_name"] = json!(invalid);
+        let key = uuid::Uuid::now_v7().to_string();
+        let (status, response) = boxed_step(|| {
+            factory
+                .fixture
+                .service_post(&a.package, &path, operation, &rejected, &key)
+        })
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
+    }
     let mut winner = None;
     for service in [a, b, a] {
         let key = uuid::Uuid::now_v7().to_string();

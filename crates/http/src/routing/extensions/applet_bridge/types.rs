@@ -371,6 +371,17 @@ impl AppletRecord {
                 .iter()
                 .any(|action| action == arkret_wire::CapabilityActionId::REALM_GHOST_CREATE);
             let mut expected_binding = expected_constraint.clone();
+            if let [binding] = applet_authority_constraints.as_slice() {
+                binding
+                    .validate_identifiers()
+                    .map_err(|error| error.to_string())?;
+                expected_binding
+                    .allowed_channel_bindings
+                    .clone_from(&binding.allowed_channel_bindings);
+                expected_binding
+                    .ghost_lookup_namespaces
+                    .clone_from(&binding.ghost_lookup_namespaces);
+            }
             let authority_source_is_valid = if creates_ghost {
                 let [binding] = applet_authority_constraints.as_slice() else {
                     return Err("stored Ghost grant has no exact Applet authority binding".into());

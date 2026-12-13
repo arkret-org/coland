@@ -875,7 +875,7 @@ async fn sidecar_mls_genesis_refuses_mismatched_current_creator_without_membersh
     .await;
     let authority_digest =
         arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
-            &arkret_wire::SidecarId::from_event_id(&create.authority_commit.event.event_id),
+            &arkret_wire::RealmId::from_event_id(&create.authority_commit.event.event_id),
             &discussion.realm_id(),
             controller,
             &discussion.unit.transactions.last().unwrap().event.event_id,

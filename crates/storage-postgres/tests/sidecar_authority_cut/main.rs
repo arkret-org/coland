@@ -778,7 +778,7 @@ async fn case_sidecar_cut_requires_exact_controller_and_survives_source_project_
     assert_eq!(
         cut.participant_authority_digest,
         arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
-            &sidecar,
+            &arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
             realm_id,
             &controller,
             &join.authority_commit.event.event_id,
@@ -1020,7 +1020,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
     assert_eq!(
         joined.participant_authority_digest,
         arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
-            &sidecar,
+            &arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
             realm_id,
             controller,
             &parent.event.event_id,
@@ -1351,11 +1351,13 @@ async fn confirm_welcome_audience(
     let payload = SidecarAudienceConfirmPayload {
         participant_authority: SidecarParticipantAuthorityPreimage {
             domain: SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN.to_owned(),
-            sidecar_id: cut.sidecar_id.clone(),
+            realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()),
+            mode: arkret_models_collaboration::sidecar::SidecarAudienceMode::Project,
+            solo_intent_event_ref: None,
             source_realm_id: cut.source_realm_id.clone(),
             controller_account_id: cut.controller_account_id.clone(),
-            controller_join_event_ref: cut.controller_join_event_ref.clone(),
-            desired_agents: cut.desired_agents.clone(),
+            controller_join_event_ref: Some(cut.controller_join_event_ref.clone()),
+            desired_agents: Some(cut.desired_agents.clone()),
         },
         participant_authority_digest: cut.participant_authority_digest.clone(),
         encryption_mode: SidecarEncryptionMode::MlsRequired,
@@ -4665,7 +4667,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
     assert_eq!(
         joined.participant_authority_digest,
         arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
-            &sidecar,
+            &arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
             home,
             controller,
             &parent.event.event_id,

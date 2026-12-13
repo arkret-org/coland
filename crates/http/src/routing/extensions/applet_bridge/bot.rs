@@ -1,13 +1,12 @@
 //! Service-authenticated preview for independent Realm Bot creation.
 use arkret_models_collaboration::events_payloads::CapabilityGrantPayload;
 use arkret_models_integration::{
-    AppletBotAuthoringRequestBasis, AppletBotPreviewRequestBody, AppletBotPreviewResponseBody,
+    AppletBotAuthoringRequestBasis, AppletBotPreviewResponseBody,
     AppletManagedActorAuthoringRequest, AppletManagedActorPurpose,
 };
 use arkret_wire::CapabilityActionId;
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use salvo::extract::JsonBody;
 use salvo::prelude::*;
 
 use super::endpoints::issue_applet_authoring_preview;
@@ -43,15 +42,12 @@ fn authorization(record: &super::types::AppletRecord) -> Result<arkret_wire::Gra
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-pub(super) async fn preview(
-    body: JsonBody<AppletBotPreviewRequestBody>,
-    depot: &mut Depot,
-) -> JsonResult<AppletBotPreviewResponseBody> {
+pub(super) async fn preview(depot: &mut Depot) -> JsonResult<AppletBotPreviewResponseBody> {
     let verified = depot
         .remove_typed::<VerifiedAppletProvisionService>()
         .map_err(|_| AppError::unauthenticated("Applet Service signature missing"))?;
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let body = body.into_inner();
+    let body = verified.body;
     // The signature middleware already selected the active installation by
     // path Applet, authenticated Service and signed scope. Never look up a
     // second installation using an untrusted body Service.

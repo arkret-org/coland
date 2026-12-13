@@ -126,6 +126,11 @@ async fn require_allocation_basis(
         )
         .await?
         {
+            Some(RealmPurpose::Sidecar) => {
+                return Err(super::denied(
+                    "Sidecar keys cannot be allocated by an ordinary peer",
+                ));
+            }
             Some(RealmPurpose::Collaboration) => {
                 return Err(super::denied(
                     "ordinary Human allocation requires the winning receipt or a leaf authorization",

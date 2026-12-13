@@ -114,6 +114,7 @@ pub(crate) async fn commit_ordinary_bootstrap_singleton_current_state_in_connect
                 RealmPurpose::DirectConversation
                     | RealmPurpose::PrincipalControl
                     | RealmPurpose::AgentControl
+                    | RealmPurpose::Sidecar
             ) {
                 rows.push((
                     "realm_history_access",

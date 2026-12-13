@@ -220,7 +220,6 @@ pub async fn run(pool: PgPool) {
     let records = records.lock().unwrap();
     let expected = [
         "ak.edge.applet.actor.read.resolve.v1",
-        "ak.edge.applet.third_party_users.read.list.v1",
         "ak.open.identity.read.resolution.v1",
         "ak.self.identity.read.resolution_audit.v1",
         "ak.self.actor_profile.read.resolve.v1",

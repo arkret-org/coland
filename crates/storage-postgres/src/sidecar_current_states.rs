@@ -1045,14 +1045,14 @@ async fn audience_at(
     Ok(
         (confirmed.encryption_mode == SidecarEncryptionMode::MlsRequired) == genesis.is_some()
             && confirmed.genesis_event_ref.as_ref() == genesis
-            && prior.sidecar_id == cut.sidecar_id
+            && prior.realm_id == arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id())
             && prior.source_realm_id == cut.source_realm_id
             && prior.controller_account_id == cut.controller_account_id
-            && prior.controller_join_event_ref == cut.controller_join_event_ref
+            && prior.controller_join_event_ref.as_ref() == Some(&cut.controller_join_event_ref)
             && cut
                 .desired_agents
                 .iter()
-                .all(|agent| prior.desired_agents.contains(agent)),
+                .all(|agent| prior.agents().contains(agent)),
     )
 }
 
@@ -1116,11 +1116,11 @@ async fn validate_control<'a>(
             }
             if audience.encryption_mode != sidecar.encryption_mode
                 || audience.participant_authority_digest != cut.participant_authority_digest
-                || p.sidecar_id != cut.sidecar_id
+                || p.realm_id != arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id())
                 || p.source_realm_id != cut.source_realm_id
                 || p.controller_account_id != cut.controller_account_id
-                || p.controller_join_event_ref != cut.controller_join_event_ref
-                || p.desired_agents != cut.desired_agents
+                || p.controller_join_event_ref.as_ref() != Some(&cut.controller_join_event_ref)
+                || p.agents() != cut.desired_agents
             {
                 return Err(denied("private audience changed"));
             }
@@ -1168,12 +1168,15 @@ async fn validate_control<'a>(
                     .map_err(PersistenceError::database)?;
             if audience.value["event_id"] != json!(endpoint.audience_event_ref)
                 || confirmed.encryption_mode != sidecar.encryption_mode
-                || confirmed.participant_authority.controller_join_event_ref
-                    != cut.controller_join_event_ref
+                || confirmed
+                    .participant_authority
+                    .controller_join_event_ref
+                    .as_ref()
+                    != Some(&cut.controller_join_event_ref)
                 || !cut
                     .desired_agents
                     .iter()
-                    .all(|a| confirmed.participant_authority.desired_agents.contains(a))
+                    .all(|a| confirmed.participant_authority.agents().contains(a))
             {
                 return Err(denied("current audience confirmation required"));
             }

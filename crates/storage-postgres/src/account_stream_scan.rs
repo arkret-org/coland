@@ -1295,12 +1295,11 @@ pub(crate) async fn committed_event_for_member_in_connection(
         return Ok(Read::OutsideOrdinaryRealmStream);
     }
     use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
-    // A control Realm's since_join history profile does not give it
-    // ordinary membership. Its read path applies principal/controller gates.
-    if matches!(
-        realm_purpose(conn, &realm_id).await?,
-        Some(RealmPurpose::PrincipalControl | RealmPurpose::AgentControl)
-    ) {
+    // Authoring an event never substitutes for a verified member Realm.
+    if !realm_purpose(conn, &realm_id)
+        .await?
+        .is_some_and(RealmPurpose::is_member_realm)
+    {
         return Ok(Read::OutsideOrdinaryRealmStream);
     }
     let Some(history) = realm_history_access(conn, &realm_id).await? else {

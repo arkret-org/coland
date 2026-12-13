@@ -453,7 +453,7 @@ async fn hydrate_canonical_realm_bootstraps(
             })?;
         if matches!(
             create_payload.object.purpose,
-            RealmPurpose::PrincipalControl | RealmPurpose::AgentControl
+            RealmPurpose::PrincipalControl | RealmPurpose::AgentControl | RealmPurpose::Sidecar
         ) {
             continue;
         }

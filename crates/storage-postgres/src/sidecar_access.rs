@@ -347,18 +347,20 @@ pub(crate) async fn admission(
         return Ok(None);
     }
     let prior = &confirmed.participant_authority;
-    Ok((prior.sidecar_id == *id
-        && prior.source_realm_id == project
-        && prior.controller_account_id == cut.controller_account_id
-        && prior.controller_join_event_ref == cut.controller_join_event_ref
-        && cut
-            .desired_agents
-            .iter()
-            .all(|a| prior.desired_agents.contains(a)))
-    .then(|| SidecarAdmission {
-        sidecar_id: id.clone(),
-        admission_generation: agent.admission_generation,
-    }))
+    Ok(
+        (prior.realm_id == arkret_wire::RealmId::from_event_id(&id.event_id())
+            && prior.source_realm_id == project
+            && prior.controller_account_id == cut.controller_account_id
+            && prior.controller_join_event_ref.as_ref() == Some(&cut.controller_join_event_ref)
+            && cut
+                .desired_agents
+                .iter()
+                .all(|a| prior.agents().contains(a)))
+        .then(|| SidecarAdmission {
+            sidecar_id: id.clone(),
+            admission_generation: agent.admission_generation,
+        }),
+    )
 }
 
 pub(crate) async fn admissions(

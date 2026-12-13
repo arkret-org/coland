@@ -2723,7 +2723,13 @@ async fn acquire_with_native_reply(
         .collect::<std::collections::BTreeSet<_>>();
     for realm in &candidates {
         let purpose = crate::account_stream_scan::realm_purpose(guard.connection(), realm).await?;
-        let direct = purpose == Some(arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation);
+        use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+        if purpose == Some(RealmPurpose::Sidecar) {
+            return Err(unavailable(
+                "no authenticated current governing delivery barrier",
+            ));
+        }
+        let direct = purpose == Some(RealmPurpose::DirectConversation);
         let agent_profile = input.agent_endpoint.is_some()
             || input.agent_session_scope.is_some()
             || input.qualified_agent_scope_evidence.is_some()

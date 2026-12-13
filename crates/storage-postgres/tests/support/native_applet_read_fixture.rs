@@ -102,76 +102,22 @@ async fn native_applet_reads(
         fixture.realm.clone(),
         authored.event_id(),
     ));
-    let originals = json!({"creation":{"event":accepted.event,"commit":accepted.commit},"applet_package":native.package});
-    let client = arkret_http_client::Client::builder(native.package.base_url.parse().unwrap())
-        .http_client(native_http_client(std::time::Duration::from_secs(30)))
-        .retry(arkret_http_client::RetryConfig::disabled())
-        .http_message_signer(arkret_http_client::HttpMessageSigner::new(
-            fixture
-                .state
-                .service_verification_method("notary-key")
-                .unwrap()
-                .to_string(),
-            fixture.state.notary_signing_key().as_ref().clone(),
-        ))
-        .build()
-        .unwrap();
-    let query = arkret_models_integration::ThirdPartyUserQuery {
-        applet_id: candidate.applet_id.clone(),
-        realm_id: fixture.realm.clone(),
-        protocol: external.protocol.clone(),
-        instance_id: external.instance_id.clone(),
-        external_id: external.external_id.clone(),
-    };
-    let governor = fixture.state.service_core_id();
-    let response = boxed_step(|| {
-        client.applet_third_party_user(&governor, &native.package.service_id, &query)
-    })
-    .await
-    .unwrap();
-    assert!(response.exists);
-    assert_eq!(response.actor_id.as_ref(), Some(&actor));
-    assert_eq!(response.external_ref.as_ref(), Some(&external));
-    let encoded = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs([
-            ("applet_id", query.applet_id.as_str()),
-            ("realm_id", query.realm_id.as_str()),
-            ("protocol", query.protocol.as_str()),
-            ("instance_id", query.instance_id.as_str()),
-            ("external_id", query.external_id.as_str()),
-        ])
-        .finish();
-    super::native_read_evidence::capture(
-        arkret_wire::ServiceOperationId::EdgeAppletThirdPartyUsersReadListV1,
-        "GET",
-        &format!("/_arkret/edge/applet/third-party/users?{encoded}"),
-        None,
-        json!(response),
-        originals,
+    // Creation receipts prove identity but do not attest the current status.
+    assert_eq!(actor.realm_ghost_id().realm_id, fixture.realm);
+    let original: arkret_models_collaboration::events_payloads::realm::RealmGhostCreatePayload =
+        serde_json::from_value(json!(accepted.event.payload)).unwrap();
+    assert_eq!(
+        arkret_models_integration::GhostExternalTuple::from(&original.external_ref),
+        external
     );
-    let mut unknown = query.clone();
-    unknown.external_id.push_str("-unknown");
-    let unavailable = boxed_step(|| {
-        client.applet_third_party_user(&governor, &native.package.service_id, &unknown)
-    })
-    .await
-    .unwrap_err();
-    // This bridge has no authoritative absence receipt for a local journal miss.
-    assert!(
-        matches!(
-            &unavailable,
-            arkret_http_client::Error::Api { status: 503, .. }
-        ),
-        "{unavailable:?}"
+    let old = format!(
+        "{}/_arkret/edge/applet/third-party/users",
+        native.package.base_url.trim_end_matches('/')
     );
-    assert!(
-        boxed_step(|| client.applet_third_party_user(
-            &native.package.service_id,
-            &native.package.service_id,
-            &query
-        ))
+    let response = native_http_client(std::time::Duration::from_secs(30))
+        .get(old)
+        .send()
         .await
-        .is_err(),
-        "a source identifier does not turn a Service into the current governor"
-    );
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
 }

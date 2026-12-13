@@ -664,7 +664,7 @@ impl PersistenceHandle {
         owner: &arkret_wire::AccountId,
         realm_id: Option<&RealmId>,
     ) -> PersistenceResult<
-        Vec<arkret_models_collaboration::objects::read_receipts::ReadMarkerResponseBody>,
+        Vec<arkret_models_collaboration::objects::read_receipts::ReadCursorMarker>,
     > {
         self.persistence.read_cursors().list(owner, realm_id).await
     }

@@ -121,7 +121,6 @@ pub(super) async fn peer_submit(req: &mut Request, depot: &mut Depot, res: &mut 
                         "source-trust-domain",
                         "destination-trust-domain",
                         "content-digest",
-                        "destination-service-endpoint-digest",
                         "idempotency-key",
                         "content-type",
                     ]

@@ -1230,22 +1230,12 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
 
     let revoke_unit = PreparedEventUnit::new(
         arkret_canonical::DigestSuite::Sha256,
-        arkret_wire::EventsSubmitBatchRequestBody {
-            events: (vec![revoke.clone()])
-                .into_iter()
-                .map(arkret_wire::EventAdmissionSubmission::new)
-                .collect(),
-        },
+        arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
     )
     .unwrap();
     let active_unit = PreparedEventUnit::new(
         arkret_canonical::DigestSuite::Sha256,
-        arkret_wire::EventsSubmitBatchRequestBody {
-            events: (vec![active_series.clone()])
-                .into_iter()
-                .map(arkret_wire::EventAdmissionSubmission::new)
-                .collect(),
-        },
+        arkret_wire::EventAdmissionSubmission::new(active_series.clone()),
     )
     .unwrap();
     let new_series_id =
@@ -1620,12 +1610,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         at + chrono::TimeDelta::hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
-            arkret_wire::EventsSubmitBatchRequestBody {
-                events: (vec![reject_event.clone()])
-                    .into_iter()
-                    .map(arkret_wire::EventAdmissionSubmission::new)
-                    .collect(),
-            },
+            arkret_wire::EventAdmissionSubmission::new(reject_event.clone()),
         )
         .unwrap(),
         hash("second-secret"),
@@ -2929,12 +2914,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         now + chrono::TimeDelta::hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
-            arkret_wire::EventsSubmitBatchRequestBody {
-                events: (vec![revoke.clone()])
-                    .into_iter()
-                    .map(arkret_wire::EventAdmissionSubmission::new)
-                    .collect(),
-            },
+            arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
         )
         .unwrap(),
         hash("rotated-secret"),
@@ -2957,12 +2937,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
             new_backup_envelopes: vec![envelope],
             active_series_unit: PreparedEventUnit::new(
                 arkret_canonical::DigestSuite::Sha256,
-                arkret_wire::EventsSubmitBatchRequestBody {
-                    events: (vec![rotation_pointer.clone()])
-                        .into_iter()
-                        .map(arkret_wire::EventAdmissionSubmission::new)
-                        .collect(),
-                },
+                arkret_wire::EventAdmissionSubmission::new(rotation_pointer.clone()),
             )
             .unwrap(),
         }],
@@ -3613,12 +3588,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             now + chrono::TimeDelta::hours(1),
             PreparedEventUnit::new(
                 arkret_canonical::DigestSuite::Sha256,
-                arkret_wire::EventsSubmitBatchRequestBody {
-                    events: (vec![revoke.clone()])
-                        .into_iter()
-                        .map(arkret_wire::EventAdmissionSubmission::new)
-                        .collect(),
-                },
+                arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
             )
             .unwrap(),
             hash("rotated-secret"),
@@ -3637,12 +3607,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
                 new_backup_envelopes: envelopes,
                 active_series_unit: PreparedEventUnit::new(
                     arkret_canonical::DigestSuite::Sha256,
-                    arkret_wire::EventsSubmitBatchRequestBody {
-                        events: (vec![pointer.clone()])
-                            .into_iter()
-                            .map(arkret_wire::EventAdmissionSubmission::new)
-                            .collect(),
-                    },
+                    arkret_wire::EventAdmissionSubmission::new(pointer.clone()),
                 )
                 .unwrap(),
             }],

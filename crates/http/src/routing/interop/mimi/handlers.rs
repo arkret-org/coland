@@ -1907,9 +1907,7 @@ mod consent_proof_tests {
         let unit = |event| {
             PreparedEventUnit::new(
                 arkret_canonical::DigestSuite::Sha256,
-                arkret_wire::EventsSubmitBatchRequestBody {
-                    events: vec![EventAdmissionSubmission::new(event)],
-                },
+                EventAdmissionSubmission::new(event),
             )
             .unwrap()
         };

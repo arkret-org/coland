@@ -221,12 +221,7 @@ async fn erase_fixture() -> EraseFixture {
         chrono::Utc::now() + chrono::TimeDelta::hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
-            arkret_wire::EventsSubmitBatchRequestBody {
-                events: (vec![revoke.clone()])
-                    .into_iter()
-                    .map(arkret_wire::EventAdmissionSubmission::new)
-                    .collect(),
-            },
+            arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
         )
         .unwrap(),
         test_hash("new-secret"),
@@ -235,12 +230,7 @@ async fn erase_fixture() -> EraseFixture {
             new_backup_envelopes: vec![new_backup],
             active_series_unit: PreparedEventUnit::new(
                 arkret_canonical::DigestSuite::Sha256,
-                arkret_wire::EventsSubmitBatchRequestBody {
-                    events: (vec![pointer_event])
-                        .into_iter()
-                        .map(arkret_wire::EventAdmissionSubmission::new)
-                        .collect(),
-                },
+                arkret_wire::EventAdmissionSubmission::new(pointer_event),
             )
             .unwrap(),
         }],
@@ -393,12 +383,7 @@ async fn propose_authorizer_revocation(fixture: &mut EraseFixture) -> SecurityTr
         covering.committed_at + chrono::TimeDelta::hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
-            arkret_wire::EventsSubmitBatchRequestBody {
-                events: (vec![revoke.clone()])
-                    .into_iter()
-                    .map(arkret_wire::EventAdmissionSubmission::new)
-                    .collect(),
-            },
+            arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
         )
         .unwrap(),
         test_hash("revoked-authorizer-secret"),
@@ -417,12 +402,7 @@ async fn propose_authorizer_revocation(fixture: &mut EraseFixture) -> SecurityTr
             new_backup_envelopes: vec![replacement],
             active_series_unit: PreparedEventUnit::new(
                 arkret_canonical::DigestSuite::Sha256,
-                arkret_wire::EventsSubmitBatchRequestBody {
-                    events: (vec![replacement_pointer_event])
-                        .into_iter()
-                        .map(arkret_wire::EventAdmissionSubmission::new)
-                        .collect(),
-                },
+                arkret_wire::EventAdmissionSubmission::new(replacement_pointer_event),
             )
             .unwrap(),
         }],

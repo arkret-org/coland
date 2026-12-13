@@ -39,9 +39,9 @@ use arkret_models_collaboration::objects::account_status::AccountStatus;
 use arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence;
 use arkret_models_identity::account::{
     AccountDeviceSummary, AccountRegistrationAudit, AccountRegistrationAuditOutcome,
-    AccountRegistrationEvidenceSummary, AccountRegistrationPolicy,
-    AccountRegistrationPolicyEvidence, AccountRegistrationRateLimitPolicy,
+    AccountRegistrationEvidenceSummary, AccountRegistrationPolicyEvidence,
 };
+use crate::state::{AccountRegistrationPolicy, AccountRegistrationRateLimitPolicy};
 use arkret_models_identity::actor_profile::{AccountMaterializedProfile, ActorProfile};
 use arkret_models_identity::actor_profile_operations::{
     ActorProfileResolveFailure, ActorProfileResolveFailureReason, ActorProfileResolveRequestBody,

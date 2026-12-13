@@ -589,10 +589,7 @@ async fn try_advance_rotation_revoke(
     if resource.expires_at <= now {
         return expire_rotation_revoke(state, transaction).await;
     }
-    let [submission] = plan.revoke_unit.request.events.as_slice() else {
-        return abort_rotation_revoke(state, transaction, None).await;
-    };
-    let event = &submission.event;
+    let event = &plan.revoke_unit.request.event;
 
     let proposed = match &resource.revoke_proposal {
         Some(_) => transaction,
@@ -938,15 +935,7 @@ async fn try_advance_rotation_switch(
         )
         .await;
     };
-    let [submission] = rotation.active_series_unit.request.events.as_slice() else {
-        return stop_rotation(
-            state,
-            transaction,
-            Some(Some("schema_violation".to_owned())),
-        )
-        .await;
-    };
-    let event = &submission.event;
+    let event = &rotation.active_series_unit.request.event;
     let method = DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
             state.service_did().as_str(),

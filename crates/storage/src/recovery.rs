@@ -105,7 +105,7 @@ impl RevokeProposalCommitWrite {
         if resource.revoke_command_outcome.is_some()
             || resource.terminal_outcome.is_some()
             || !resource.accepted_steps.is_empty()
-            || !matches!(plan.revoke_unit.request.events.as_slice(), [slot] if slot.event == self.commit.event)
+            || plan.revoke_unit.request.event != self.commit.event
             || proposal.proposal_event_id != self.commit.event.event_id
             || proposal.covering_commit_id != self.commit.commit.commit_id
             || self.commit.event.actor_id
@@ -302,7 +302,7 @@ impl RotationPointerSwitchWrite {
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
         let plan = &resource.prepared_plan;
         let rotation = single_backup_rotation(plan)?;
-        if !matches!(rotation.active_series_unit.request.events.as_slice(), [slot] if slot.event == self.commit.event)
+        if rotation.active_series_unit.request.event != self.commit.event
             || self.commit.event.event_id != rotation.binding.active_series_event_id
             || self.commit.event.kind != arkret_wire::EventKind::KeyBackupActiveSeries
             || self.commit.event.actor_id

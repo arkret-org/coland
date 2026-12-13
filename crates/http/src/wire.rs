@@ -681,15 +681,12 @@ pub fn describe(
         interop_surfaces,
         invite_addressing: None,
         development_mode,
-        // service-describe.schema.json requires `rate_limit_policy` or
-        // `rate_limit_policy_id`. Derive the advertised per-class policy from the SAME runtime
-        // config the HTTP middleware enforces so wire and
-        // enforcement can never drift — a conformant client budgeting against
-        // this policy cannot trip a 429 it could not predict.
-        rate_limit_policy: Some(
-            config.rate_limiter.advertised_policy(),
-        ),
-        rate_limit_policy_id: None,
+        // service-describe.schema.json requires `rate_limit_policy`. Derive
+        // the advertised per-class policy from the SAME runtime config the
+        // HTTP middleware enforces so wire and enforcement can never drift —
+        // a conformant client budgeting against this policy cannot trip a 429
+        // it could not predict.
+        rate_limit_policy: config.rate_limiter.advertised_policy(),
         egress_network_policy: Some(arkret_models_discovery::service_description::EgressNetworkPolicy::deny_private_defaults()),
         resource_kinds: Vec::new(),
         supported_features: vec![

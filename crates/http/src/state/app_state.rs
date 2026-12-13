@@ -9,7 +9,7 @@ use arkret_identity::service_identity::DidCoreIdentityState;
 use arkret_identity::service_identity::{DidCoreIdentityKeyRef, LocalDidCoreIdentity};
 use arkret_models_collaboration::objects::account_status::AccountStatus;
 use arkret_models_identity::ResolutionCommitment;
-use arkret_models_identity::account::AccountRegistrationPolicy;
+use super::account_registration_policy::AccountRegistrationPolicy;
 #[cfg(test)]
 use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
 #[cfg(test)]

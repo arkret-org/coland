@@ -2,6 +2,10 @@
 pub mod did_resolver_chain;
 
 mod account_authority_device_pairing;
+mod account_registration_policy;
+pub(crate) use account_registration_policy::{
+    AccountRegistrationPolicy, AccountRegistrationRateLimitPolicy,
+};
 mod actor_private;
 mod app_state;
 mod applet_completion;

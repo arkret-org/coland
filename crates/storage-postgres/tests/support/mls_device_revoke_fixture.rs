@@ -135,9 +135,7 @@ pub async fn accept_revoke(
     let unit = |event| {
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
-            arkret_wire::EventsSubmitBatchRequestBody {
-                events: vec![arkret_wire::EventAdmissionSubmission::new(event)],
-            },
+            arkret_wire::EventAdmissionSubmission::new(event),
         )
         .unwrap()
     };

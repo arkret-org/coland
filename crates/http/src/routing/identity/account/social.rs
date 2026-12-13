@@ -501,7 +501,6 @@ async fn contact_list_rows(
             .filter_map(|scope| contact_scope_model(scope))
             .collect(),
             bidirectional_scopes: Vec::new(),
-            effective_scopes: None,
             direct_conversation: None,
             contact_agent_projections: Vec::new(),
             peer_endpoint,
@@ -519,7 +518,6 @@ async fn contact_list_rows(
     for mut row in rows.into_values() {
         row.bidirectional_scopes =
             intersection(&row.granted_to_peer_scopes, &row.granted_by_peer_scopes);
-        row.effective_scopes = Some(row.bidirectional_scopes.clone());
         if let Ok(pair_key) = direct_pair_key(state, actor, &row.peer.contact_actor_id())
             .inspect_err(|_| {
                 contact_summary_diagnostic("pair_key_failed");
@@ -550,11 +548,9 @@ async fn contact_list_rows(
     let mut agents_by_controller = BTreeMap::<String, Vec<ContactAgentProjection>>::new();
     for row in &out {
         let can_receive_direct_messages = row.state == ContactState::Accepted
-            && row.effective_scopes.as_ref().is_some_and(|scopes| {
-                scopes.contains(
-                    &arkret_models_collaboration::contact_operations::ContactScope::DirectMessage,
-                )
-            });
+            && row.bidirectional_scopes.contains(
+                &arkret_models_collaboration::contact_operations::ContactScope::DirectMessage,
+            );
         if !can_receive_direct_messages {
             continue;
         }

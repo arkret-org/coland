@@ -157,7 +157,7 @@ async fn verify_inbound_peer_http_signature_inner(
     // deriving and comparing a domain from the DID would reject valid peers.
     let target_uri = signature_target_uri(req, state);
     let authority = signature_authority(req, state);
-    let endpoint_digest = validate_destination_authority(state, req, &authority, &destination_id)?;
+    validate_destination_authority(state, &authority)?;
     let signature_input = http_signature::parse_signature_input_header(req)
         .map_err(|error| federation_verification_error(error, "outer", closed_peer_submit))?;
     validate_signature_input(&signature_input, &source_id, "outer")?;
@@ -177,9 +177,6 @@ async fn verify_inbound_peer_http_signature_inner(
     }
     if idempotency_key.is_some() {
         applicable_conditionals.push("idempotency-key");
-    }
-    if endpoint_digest.is_some() {
-        applicable_conditionals.push("destination-service-endpoint-digest");
     }
     let policy = SignatureVerificationPolicy::for_scenario(scenario, &applicable_conditionals)
         .map_err(|error| {
@@ -253,17 +250,7 @@ async fn verify_inbound_peer_http_signature_inner(
 /// the endpoint registered for the Destination-Service-ID. Because the inbound
 /// path already enforces `destination_id == this service`, the
 /// authoritative endpoint is this service's own published `public_base_url`.
-///
-/// Returns the `Destination-Service-Endpoint-Digest` to bind into the transcript
-/// when the request carries that header (required on shared ingress, line 180);
-/// when present it MUST equal the sha256 digest of the registered endpoint
-/// canonical URL.
-fn validate_destination_authority(
-    state: &AppState,
-    req: &Request,
-    authority: &str,
-    destination_id: &str,
-) -> Result<Option<String>, AppError> {
+fn validate_destination_authority(state: &AppState, authority: &str) -> Result<(), AppError> {
     // The registered endpoint authority for this (destination) service.
     if let Some(expected_authority) = public_base_url_authority(state)
         && !authority.eq_ignore_ascii_case(&expected_authority)
@@ -273,34 +260,7 @@ fn validate_destination_authority(
             "signed @authority host does not match the Destination-Service-ID endpoint",
         ));
     }
-
-    // Optional endpoint-digest binding (conditional-required on shared ingress).
-    let observed = req
-        .headers()
-        .get("destination-service-endpoint-digest")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned);
-    if let Some(observed_digest) = observed {
-        let expected_digest = arkret_canonical::sha256_digest(
-            state
-                .config()
-                .public_base_url
-                .trim_end_matches('/')
-                .as_bytes(),
-        );
-        if observed_digest != expected_digest {
-            crate::metrics::record_digest_mismatch("federation_endpoint_digest_mismatch");
-            return Err(signature_error(
-                "Destination-Service-Endpoint-Digest does not match the registered endpoint",
-            ));
-        }
-        // Sanity: the digest must be for *this* service's destination DID.
-        debug_assert_eq!(destination_id, state.service_id());
-        return Ok(Some(observed_digest));
-    }
-    Ok(None)
+    Ok(())
 }
 
 fn required_header(req: &Request, name: &str) -> Result<String, AppError> {

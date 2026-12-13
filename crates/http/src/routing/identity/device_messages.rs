@@ -129,7 +129,7 @@ pub(crate) struct ActorPrivateDeviceUpdate {
 /// producers from accepting or copying a caller-supplied service identity.
 pub(crate) fn station_device_message_sender(state: &AppState) -> DeviceMessageSender {
     DeviceMessageSender::Station {
-        sender_id: arkret_identifiers::DidCoreId::new(state.service_id().to_owned())
+        sender_station_id: arkret_identifiers::DidCoreId::new(state.service_id().to_owned())
             .expect("the loaded Station identity is a core DID"),
     }
 }
@@ -292,8 +292,8 @@ fn sender_idempotency_identity(
             "sender_agent_id": sender_agent_id,
             "device_message_id": device_message_id,
         }),
-        DeviceMessageSender::Station { sender_id } => json!({
-            "sender_id": sender_id,
+        DeviceMessageSender::Station { sender_station_id } => json!({
+            "sender_station_id": sender_station_id,
             "device_message_id": device_message_id,
         }),
     }
@@ -723,11 +723,11 @@ pub(crate) async fn fanout_actor_private_update(
                 sender_revocation_gate,
             )
         }
-        DeviceMessageSender::Station { sender_id } => {
-            if sender_id.as_str() != state.service_id() {
+        DeviceMessageSender::Station { sender_station_id } => {
+            if sender_station_id.as_str() != state.service_id() {
                 tracing::warn!(
                     actor,
-                    sender_id = sender_id.as_str(),
+                    sender_station_id = sender_station_id.as_str(),
                     local_service_id = state.service_id(),
                     "actor-private fanout rejected because the service sender is not local"
                 );
@@ -738,7 +738,7 @@ pub(crate) async fn fanout_actor_private_update(
             // the holder whose cell changed, does not borrow a holder device's
             // authority, and has neither a device-revocation gate nor an
             // origin device to exclude.
-            (None, sender_id.as_str(), None)
+            (None, sender_station_id.as_str(), None)
         }
         DeviceMessageSender::Agent { .. } => {
             tracing::warn!(
@@ -1090,8 +1090,8 @@ fn device_message_envelope_from_record(
     ) {
         return None;
     }
-    if let DeviceMessageSender::Station { sender_id } = &envelope.sender
-        && (*sender_id != state.service_core_id()
+    if let DeviceMessageSender::Station { sender_station_id } = &envelope.sender
+        && (*sender_station_id != state.service_core_id()
             || !matches!(
                 envelope.kind.as_str(),
                 "ak.account_data.update" | "ak.read_cursor.update"
@@ -1362,8 +1362,8 @@ mod tests {
         assert_eq!(envelope.recipient_device_id.as_str(), holder_device);
         assert!(matches!(
             &envelope.sender,
-            DeviceMessageSender::Station { sender_id }
-                if sender_id.as_str() == state.service_id()
+            DeviceMessageSender::Station { sender_station_id }
+                if sender_station_id.as_str() == state.service_id()
         ));
         let content = serde_json::to_value(&envelope.content).unwrap();
         assert_eq!(content.get("revision"), Some(&json!(7)));

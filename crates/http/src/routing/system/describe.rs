@@ -388,13 +388,11 @@ pub(crate) fn build_server_description(state: &AppState) -> ServiceDescribe {
     // Advertise the LIVE rate-limit ceilings (from the runtime overlay, which
     // the middleware also enforces) rather than the boot-config defaults, so
     // the advertised==enforced invariant holds after an admin hot-swap.
-    description.rate_limit_policy = Some(
-        state
-            .settings()
-            .rate_limit
-            .to_limiter_config()
-            .advertised_policy(),
-    );
+    description.rate_limit_policy = state
+        .settings()
+        .rate_limit
+        .to_limiter_config()
+        .advertised_policy();
     // Partition conformance claims while the response remains the SDK's
     // closed ServiceDescribe type.
     apply_conformance_evidence(&mut description, state.verified_profiles());

@@ -11,7 +11,7 @@
 //! prove stays provisional: it is refused and the durable winner is kept.
 
 use arkret_models_collaboration::objects::read_receipts::{
-    ReadCursor, ReadCursorCausalRelation, ReadMarkerResponseBody, merge_read_cursors,
+    ReadCursor, ReadCursorCausalRelation, ReadCursorMarker, merge_read_cursors,
 };
 use arkret_wire::{AccountId, ActorId, RealmId, StreamRef};
 use coland_storage::{
@@ -93,8 +93,8 @@ fn scope_key(cursor: &ReadCursor) -> PersistenceResult<String> {
 fn marker(
     cursor: &ReadCursor,
     updated_at: chrono::DateTime<chrono::Utc>,
-) -> ReadMarkerResponseBody {
-    ReadMarkerResponseBody {
+) -> ReadCursorMarker {
+    ReadCursorMarker {
         realm_id: cursor.realm_id.clone(),
         actor_id: cursor.actor_id.clone(),
         device_id: cursor.device_id.clone(),
@@ -388,7 +388,7 @@ impl ReadCursorStore for PgReadCursorStore {
         &self,
         owner: &AccountId,
         realm_id: Option<&RealmId>,
-    ) -> PersistenceResult<Vec<ReadMarkerResponseBody>> {
+    ) -> PersistenceResult<Vec<ReadCursorMarker>> {
         let mut conn = pg_conn(&self.pool).await?;
         let rows = sql_query(
             "SELECT winning_event_id, cursor, derived_updated_at, position_stream_key, position_stream_position \

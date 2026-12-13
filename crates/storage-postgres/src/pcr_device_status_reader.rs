@@ -195,13 +195,7 @@ pub(crate) async fn confirmed_pcr_device_status_from_authority(
         if resource.revoke_proposal.as_ref().is_none_or(|proposal| {
             Some(proposal.proposal_event_id.as_str()) != event_id
                 || Some(proposal.covering_commit_id.as_str()) != commit_id
-        }) || plan
-            .revoke_unit
-            .request
-            .events
-            .as_slice()
-            .first()
-            .is_none_or(|slot| Some(slot.event.event_id.as_str()) != event_id)
+        }) || Some(plan.revoke_unit.request.event.event_id.as_str()) != event_id
         {
             return Err(incomplete("PCR revoke typed transaction changed its proposal").into());
         }

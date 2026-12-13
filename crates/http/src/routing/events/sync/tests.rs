@@ -1460,12 +1460,7 @@ async fn admit_sync_revoke_terminal(
         at + chrono::TimeDelta::hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
-            arkret_wire::EventsSubmitBatchRequestBody {
-                events: (vec![revoke.clone()])
-                    .into_iter()
-                    .map(arkret_wire::EventAdmissionSubmission::new)
-                    .collect(),
-            },
+            arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
         )
         .unwrap(),
         Hash::new(arkret_canonical::sha256_digest(b"sync-revoke-secret")).unwrap(),
@@ -1488,12 +1483,7 @@ async fn admit_sync_revoke_terminal(
             new_backup_envelopes: vec![backup],
             active_series_unit: PreparedEventUnit::new(
                 arkret_canonical::DigestSuite::Sha256,
-                arkret_wire::EventsSubmitBatchRequestBody {
-                    events: (vec![pointer_event])
-                        .into_iter()
-                        .map(arkret_wire::EventAdmissionSubmission::new)
-                        .collect(),
-                },
+                arkret_wire::EventAdmissionSubmission::new(pointer_event),
             )
             .unwrap(),
         }],

@@ -2,7 +2,7 @@
 //! Coalesce only updates that have not acquired a durable queue position.
 //! The immutable first acceptance outcome remains the sole payload source.
 use arkret_models_collaboration::device_messages::{DeviceMessageEnvelope, DeviceMessageSender};
-use arkret_wire::{AccountId, DeviceId, ReadMarkerResponseBody};
+use arkret_wire::{AccountId, DeviceId, ReadCursorMarker};
 
 use super::*;
 use crate::device_revocations::{
@@ -130,7 +130,7 @@ impl Pending {
         account: &AccountId,
         binding: &DeviceRevocationGateSelector,
     ) -> PersistenceResult<DeviceMessageRecord> {
-        let marker: ReadMarkerResponseBody =
+        let marker: ReadCursorMarker =
             serde_json::from_value(self.outcome.clone()).map_err(PersistenceError::database)?;
         if marker.actor_id.as_account_id() != Some(account)
             || marker.device_id.as_str() == binding.device_id

@@ -2163,12 +2163,7 @@ async fn boundary_terminal_human_revoke(
         at + chrono::Duration::hours(1),
         PreparedEventUnit::new(
             arkret_canonical::DigestSuite::Sha256,
-            arkret_wire::EventsSubmitBatchRequestBody {
-                events: (vec![revoke.clone()])
-                    .into_iter()
-                    .map(arkret_wire::EventAdmissionSubmission::new)
-                    .collect(),
-            },
+            arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
         )
         .unwrap(),
         Hash::new(arkret_canonical::sha256_digest(
@@ -2193,12 +2188,7 @@ async fn boundary_terminal_human_revoke(
             new_backup_envelopes: vec![new],
             active_series_unit: PreparedEventUnit::new(
                 arkret_canonical::DigestSuite::Sha256,
-                arkret_wire::EventsSubmitBatchRequestBody {
-                    events: (vec![active])
-                        .into_iter()
-                        .map(arkret_wire::EventAdmissionSubmission::new)
-                        .collect(),
-                },
+                arkret_wire::EventAdmissionSubmission::new(active),
             )
             .unwrap(),
         }],

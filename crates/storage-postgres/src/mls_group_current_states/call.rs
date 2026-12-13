@@ -256,6 +256,108 @@ pub(crate) async fn leg_current(
     }
 }
 
+// A pending exclusion is evaluated against the winning *base* tree. Checking
+// only the surviving roster cannot detect an extra removal of a retained leg.
+async fn require_call_repair(
+    conn: &mut AsyncPgConnection,
+    key: &str,
+    roster: &Roster,
+    event: &Event,
+    current: &MlsGroupValue,
+    public_state: &[u8],
+    installation: &MlsStateInstallation,
+) -> PersistenceResult<()> {
+    #[derive(QueryableByName)]
+    struct Binding {
+        #[diesel(sql_type = BigInt)]
+        leaf_index: i64,
+        #[diesel(sql_type = Jsonb)]
+        binding: serde_json::Value,
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        revoked: bool,
+    }
+    let rows = sql_query(
+        "SELECT b.leaf_index::bigint AS leaf_index, b.binding, EXISTS (
+            SELECT 1 FROM call_mls_leg_revocations r WHERE r.scope_key=b.scope_key
+            AND r.actor_id=b.actor_id AND r.origin_event_ref=b.origin_event_ref
+         ) AS revoked FROM mls_endpoint_current_bindings b
+         WHERE b.scope_key=$1 AND b.current_event_ref=$2 ORDER BY b.leaf_index",
+    )
+    .bind::<Text, _>(key)
+    .bind::<Text, _>(current.current_mls_commit_event_ref.as_str())
+    .load::<Binding>(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    let gid = event
+        .scope_ref
+        .canonical_mls_group_id()
+        .map_err(binding_mismatch)?;
+    let mut tracker =
+        arkret_mls::MlsPublicGroupTracker::restore(public_state, gid.as_str(), current.epoch)
+            .map_err(binding_mismatch)?;
+    let mut leaves = tracker.leaves().map_err(binding_mismatch)?;
+    leaves.sort_by_key(|leaf| leaf.leaf_index);
+    if leaves.len() != rows.len() {
+        return Err(stale());
+    }
+    let mut required = Vec::new();
+    for (row, leaf) in rows.into_iter().zip(leaves) {
+        let binding: arkret_models_crypto::ContentEndpoint =
+            serde_json::from_value(row.binding).map_err(|_| stale())?;
+        if row.leaf_index != i64::from(leaf.leaf_index)
+            || binding.actor_id != leaf.actor_id
+            || binding.signature_key_base64url != leaf.signature_key.as_str()
+        {
+            return Err(stale());
+        }
+        if row.revoked
+            || roster
+                .joined(&binding.actor_id, &binding.endpoint)
+                .is_none()
+            || !leg_current(
+                conn,
+                &event.scope_ref,
+                &binding.actor_id,
+                &binding.endpoint,
+                &binding.authorization_event_ref,
+            )
+            .await?
+        {
+            required.push(leaf.leaf_index);
+        }
+    }
+    let payload = event.as_mls_commit().map_err(binding_mismatch)?;
+    let bytes =
+        arkret_canonical::base64url_decode(payload.commit_base64url()).map_err(binding_mismatch)?;
+    let arkret_mls::MlsPublicHandshakeTransition::Commit {
+        pure_removals: Some(mut removed),
+        sender_leaf: Some(sender),
+        ..
+    } = tracker
+        .process_public_handshake(&bytes)
+        .map_err(binding_mismatch)?
+    else {
+        return Err(stale());
+    };
+    removed.sort_unstable();
+    if required.is_empty()
+        || removed != required
+        || sender.actor_id != event.actor_id
+        || required.contains(&sender.leaf_index)
+        || tracker.leaves().map_err(binding_mismatch)?
+            != arkret_mls::MlsPublicGroupTracker::restore(
+                &installation.public_state,
+                gid.as_str(),
+                installation.epoch,
+            )
+            .and_then(|tree| tree.leaves())
+            .map_err(binding_mismatch)?
+    {
+        return Err(stale());
+    }
+    Ok(())
+}
+
 async fn install(
     conn: &mut AsyncPgConnection,
     event: &Event,
@@ -315,7 +417,8 @@ async fn install(
             }
         }
         EventKind::MlsCommit => {
-            let current = current.ok_or_else(stale)?.value;
+            let locked = current.ok_or_else(stale)?;
+            let current = locked.value;
             let payload = event.as_mls_commit().map_err(binding_mismatch)?;
             let base = installation.base.as_ref().ok_or_else(stale)?;
             let rev = current.current_key_access_revision;
@@ -329,14 +432,16 @@ async fn install(
                 || payload.governance_binding().effective_scope() != scope
                 || payload.governance_binding().key_access_revision() != rev
                 || payload.covers_key_access_revision() != rev
-                || (current.covered_key_access_revision != rev
-                    && (!welcomes.is_empty()
-                        || !installation
-                            .consumed_proposals
-                            .iter()
-                            .any(|p| p.proposal_type == 3)))
             {
                 return Err(stale());
+            }
+            if current.covered_key_access_revision != rev {
+                if !welcomes.is_empty() {
+                    return Err(stale());
+                }
+                require_call_repair(
+                    conn, &key, &roster, event, &current, &locked.public_state, installation,
+                ).await?;
             }
             let known=sql_query("SELECT EXISTS(SELECT 1 FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND actor_id=$2
                  AND current_event_ref=$3 AND binding->'endpoint'=$4 AND binding->>'authorization_event_ref'=$5) AS present")

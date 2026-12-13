@@ -3382,6 +3382,7 @@ CREATE TABLE content_recovery_cleanup_intents (
     nonce_base64url TEXT NOT NULL CHECK(nonce_base64url ~ '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'),
     request_digest TEXT NOT NULL CHECK(request_digest ~ '^sha256:[0-9a-f]{64}$'),
     predecessor_authorization_event_refs TEXT[] NOT NULL,
+    superseded_endpoints JSONB NOT NULL CHECK(jsonb_typeof(superseded_endpoints)='array'),
     UNIQUE(custodian, actor_id, authorization_event_ref, nonce_base64url),
     UNIQUE(custodian, actor_id, authorization_event_ref, effective_scope, genesis_event_ref)
 );
@@ -3440,23 +3441,23 @@ CREATE TABLE content_recovery_cleanup_receipts (
 -- Reserve separately from the scope write so a domain refusal keeps its I.
 CREATE FUNCTION reserve_content_recovery_cleanup_intent(
     role_name TEXT, endpoint JSONB, inventory TEXT, entry JSONB, nonce TEXT,
-    digest TEXT, predecessors TEXT[]
+    digest TEXT, predecessors TEXT[], superseded JSONB
 ) RETURNS BIGINT LANGUAGE plpgsql AS $$
 DECLARE
     retained content_recovery_cleanup_intents%ROWTYPE;
 BEGIN
     INSERT INTO content_recovery_cleanup_intents
         (custodian,replacement,inventory_digest,inventory_entry,nonce_base64url,request_digest,
-         predecessor_authorization_event_refs)
-    VALUES(role_name,endpoint,inventory,entry,nonce,digest,predecessors)
+         predecessor_authorization_event_refs,superseded_endpoints)
+    VALUES(role_name,endpoint,inventory,entry,nonce,digest,predecessors,superseded)
     ON CONFLICT DO NOTHING;
     SELECT * INTO retained FROM content_recovery_cleanup_intents
     WHERE custodian=role_name AND actor_id=endpoint->'actor_id'
       AND authorization_event_ref=endpoint->>'authorization_event_ref' AND nonce_base64url=nonce
     FOR UPDATE;
     IF NOT FOUND OR (retained.replacement,retained.inventory_digest,retained.inventory_entry,
-                     retained.request_digest,retained.predecessor_authorization_event_refs)
-        IS DISTINCT FROM (endpoint,inventory,entry,digest,predecessors) THEN
+                     retained.request_digest,retained.predecessor_authorization_event_refs,retained.superseded_endpoints)
+        IS DISTINCT FROM (endpoint,inventory,entry,digest,predecessors,superseded) THEN
         RAISE EXCEPTION 'duplicate_conflict: recovery cleanup intent binding changed';
     END IF;
     RETURN retained.id;
@@ -3561,6 +3562,15 @@ CREATE INDEX content_recovery_episodes_active_actor
 -- Episode-local discovery cut, not a prepared inventory or an absence proof.
 -- Pending claims/forwards and unfinished predecessor episodes remain native
 -- reconciliation obligations even without a current leaf, root or Welcome.
+-- Private native evidence, never part of the inventory or its digest.
+CREATE TABLE content_recovery_endpoint_sets (
+ authorization_event_ref TEXT NOT NULL REFERENCES content_recovery_episodes(authorization_event_ref),
+ effective_scope JSONB NOT NULL,
+ genesis_event_ref TEXT NOT NULL,
+ superseded_endpoints JSONB NOT NULL CHECK(jsonb_typeof(superseded_endpoints)='array'),
+ PRIMARY KEY(authorization_event_ref,effective_scope,genesis_event_ref)
+);
+
 CREATE TABLE content_recovery_census_sources (
  authorization_event_ref TEXT NOT NULL REFERENCES content_recovery_episodes(authorization_event_ref),
  source_kind TEXT NOT NULL CHECK(source_kind IN ('admission','outgoing_claim','incoming_claim','outgoing_event','predecessor')),
@@ -4800,6 +4810,7 @@ CREATE TABLE project_head_observations (
 );
 
 CREATE TABLE sidecar_current_states (
+ audience_revision NUMERIC(20,0) NOT NULL DEFAULT 0 CHECK(audience_revision BETWEEN 0 AND 18446744073709551615),
  deposit_series_id TEXT NOT NULL UNIQUE,
  source_realm_id TEXT NOT NULL,
  sidecar_id TEXT NOT NULL PRIMARY KEY,
@@ -4812,9 +4823,9 @@ CREATE TABLE sidecar_current_states (
  updated_at TIMESTAMPTZ NOT NULL,
  UNIQUE(source_realm_id,controller_account_id),
  CHECK(jsonb_typeof(value)='object'),
- CHECK(source_stream_ref->>'kind'='sidecar'),
- CHECK(source_stream_ref->>'sidecar_id'=sidecar_id),
- CHECK(value->>'id'=sidecar_id),
+ CHECK(source_stream_ref->>'kind'='realm'),
+ CHECK(source_stream_ref->>'realm_id'='ak:realm:'||split_part(sidecar_id,':',3)),
+ CHECK(value->>'id'=source_stream_ref->>'realm_id'),
  CHECK(value->>'source_realm_id'=source_realm_id),
  CHECK(value->'controller_account_id'=controller_account_id)
 );
@@ -4844,8 +4855,8 @@ CREATE TABLE sidecar_context_current_states (
  updated_at TIMESTAMPTZ NOT NULL,
  PRIMARY KEY(sidecar_id,context_ref_digest),
  CHECK(jsonb_typeof(value)='object'),
- CHECK(source_stream_ref->>'kind'='sidecar'),
- CHECK(source_stream_ref->>'sidecar_id'=sidecar_id),
+ CHECK(source_stream_ref->>'kind'='realm'),
+ CHECK(source_stream_ref->>'realm_id'='ak:realm:'||split_part(sidecar_id,':',3)),
  CHECK(value->'source_context_ref'=context_ref),
  CHECK((version=1 AND predecessor_event_ref IS NULL) OR (version>1 AND predecessor_event_ref IS NOT NULL))
 );
@@ -4862,8 +4873,8 @@ CREATE TABLE sidecar_exchange_controls_current_states (
  updated_at TIMESTAMPTZ NOT NULL,
  PRIMARY KEY(sidecar_id,context_ref_digest),
  CHECK(jsonb_typeof(context_ref)='object'),
- CHECK(source_stream_ref->>'kind'='sidecar'),
- CHECK(source_stream_ref->>'sidecar_id'=sidecar_id),
+ CHECK(source_stream_ref->>'kind'='realm'),
+ CHECK(source_stream_ref->>'realm_id'='ak:realm:'||split_part(sidecar_id,':',3)),
  CHECK(jsonb_typeof(value)='object'),
  CHECK(jsonb_typeof(value->'assertions')='array')
 );
@@ -5524,6 +5535,40 @@ CREATE TRIGGER sidecar_project_membership BEFORE UPDATE OF membership ON member_
  FOR EACH ROW EXECUTE FUNCTION public.end_sidecar_admission();
 CREATE TRIGGER sidecar_agent_status BEFORE UPDATE OF value ON agent_status_current_states
  FOR EACH ROW EXECUTE FUNCTION public.end_sidecar_admission();
+
+-- A confirmed roster can be invalidated between two reads. Advance at
+-- the native writer, even when consecutive transitions restore the same set.
+CREATE FUNCTION public.advance_sidecar_audience() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_TABLE_NAME='member_state_current_states' THEN
+   IF TG_OP='UPDATE' AND OLD.current_commit_id=NEW.current_commit_id THEN RETURN NEW; END IF;
+   IF NEW.membership='join' OR (TG_OP='UPDATE' AND OLD.membership='join') THEN
+     UPDATE sidecar_current_states s SET audience_revision=audience_revision+1
+      WHERE s.source_realm_id=NEW.realm_id AND EXISTS (
+        SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+        WHERE c.commit_id IN (NEW.current_commit_id,CASE WHEN TG_OP='UPDATE' THEN OLD.current_commit_id END)
+          AND c.realm_id=NEW.realm_id AND (
+            e.envelope#>'{payload,agent_controller_binding,controller_account_id}'=s.controller_account_id
+            OR e.envelope#>'{payload,member_id,account_id}'=s.controller_account_id));
+   END IF;
+ ELSIF TG_TABLE_NAME='agent_status_current_states' THEN
+   IF (OLD.value='"active"'::jsonb) IS DISTINCT FROM (NEW.value='"active"'::jsonb) THEN
+     UPDATE sidecar_current_states s SET audience_revision=audience_revision+1
+       WHERE EXISTS (SELECT 1 FROM member_state_current_states m
+        JOIN stream_commits c ON c.commit_id=m.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk
+        WHERE m.realm_id=s.source_realm_id AND m.membership='join'
+        AND e.envelope#>'{payload,member_id}'=NEW.actor_id
+        AND e.envelope#>'{payload,agent_controller_binding,controller_account_id}'=s.controller_account_id);
+   END IF;
+ END IF;
+ RETURN NEW;
+END
+$$;
+CREATE TRIGGER sidecar_membership_revision AFTER INSERT OR UPDATE ON member_state_current_states
+ FOR EACH ROW EXECUTE FUNCTION public.advance_sidecar_audience();
+CREATE TRIGGER sidecar_status_revision AFTER UPDATE OF value ON agent_status_current_states
+ FOR EACH ROW EXECUTE FUNCTION public.advance_sidecar_audience();
 
 CREATE TABLE agent_key_current_states (
  realm_id TEXT NOT NULL,

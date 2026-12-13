@@ -9,6 +9,35 @@ use salvo::extract::QueryParam;
 
 use super::*;
 
+fn sign_audience(
+    state: &AppState,
+) -> impl Fn(
+    arkret_models_collaboration::sidecar::SidecarAudienceUnsigned,
+) -> coland_storage::PersistenceResult<
+    arkret_models_collaboration::sidecar::SidecarAudienceState,
+> + '_ {
+    move |unsigned| {
+        use ed25519_dalek::Signer as _;
+        if unsigned.governance_station_id != state.service_core_id() {
+            return Err(coland_storage::PersistenceError::Conflict(
+                "foreign Sidecar governance".into(),
+            ));
+        }
+        let method = crate::routing::federation::federation_service_signature_key_id(
+            state.service_did().as_str(),
+        );
+        let bytes = unsigned
+            .signing_bytes()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
+        let signature = arkret_signatures::keypackages::keypackage_signature_from_bytes(
+            &method,
+            &state.notary_signing_key().sign(&bytes).to_bytes(),
+        )
+        .map_err(coland_storage::PersistenceError::database)?;
+        Ok(unsigned.signed(signature))
+    }
+}
+
 fn ensure_error(error: coland_services::ServiceError) -> AppError {
     use coland_services::ServiceError;
     use coland_storage::ConflictCode;
@@ -64,7 +93,7 @@ pub(super) async fn ensure_sidecar(
     let device = controller_device(&session)?;
     let body = body.into_inner();
     let create = &body.create_event;
-    let attach = &body.context_attach_event;
+    let attach = &body.main_strand_event;
     if create.actor_id.as_account_id() != Some(&owner)
         || attach.actor_id != create.actor_id
         || owner.station_id != state.service_core_id()
@@ -80,9 +109,11 @@ pub(super) async fn ensure_sidecar(
             .map_err(|error| AppError::schema_violation(error.to_string()))?;
     }
     let source = create
-        .as_sidecar_create()
+        .as_realm_create()
         .map_err(|error| AppError::schema_violation(error.to_string()))?
-        .source_realm_id;
+        .object
+        .source_realm_id
+        .ok_or_else(|| AppError::schema_violation("missing source Realm"))?;
     if let Some(receipt) = crate::state::commit_sidecar_ensure_unit(state, &session, &body)
         .await
         .map_err(ensure_error)?
@@ -91,7 +122,7 @@ pub(super) async fn ensure_sidecar(
     }
     let existing = state
         .authority_commits()
-        .sidecar_views_for_controller(&owner, Some(&source), &device)
+        .sidecar_views_for_controller(&owner, Some(&source), &device, &sign_audience(state))
         .await
         .map_err(ensure_error)?
         .into_iter()
@@ -121,7 +152,7 @@ pub(super) async fn get_sidecar(
     let device = controller_device(&session)?;
     let view = state
         .authority_commits()
-        .sidecar_views_for_controller(&owner, None, &device)
+        .sidecar_views_for_controller(&owner, None, &device, &sign_audience(state))
         .await
         .map_err(ensure_error)?
         .into_iter()
@@ -167,6 +198,7 @@ pub(super) async fn list_sidecars(
                     &controller_account_id,
                     source_realm_id.as_ref(),
                     &device,
+                    &sign_audience(state),
                 )
                 .await
                 .map_err(|error| AppError::internal(error.to_string()))
@@ -185,7 +217,12 @@ pub(super) async fn list_sidecars(
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
     let current = state
         .authority_commits()
-        .sidecar_views_for_controller(&controller_account_id, source_realm_id.as_ref(), &device)
+        .sidecar_views_for_controller(
+            &controller_account_id,
+            source_realm_id.as_ref(),
+            &device,
+            &sign_audience(state),
+        )
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
     if page

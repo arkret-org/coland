@@ -382,10 +382,18 @@ pub(crate) async fn projection_record_visible_to_session(
     }
     let projection = state.projections().snapshot();
     let sidecar_id = match &event.event_kind {
-        arkret_wire::EventKind::SidecarCreate => event
-            .event_id
-            .strip_prefix("ak:event:")
-            .map(|event_token| format!("ak:sidecar:{event_token}")),
+        arkret_wire::EventKind::RealmCreate
+            if event
+                .payload
+                .pointer("/object/purpose")
+                .and_then(Value::as_str)
+                == Some("sidecar") =>
+        {
+            event
+                .event_id
+                .strip_prefix("ak:event:")
+                .map(|event_token| format!("ak:sidecar:{event_token}"))
+        }
         arkret_wire::EventKind::SidecarContextAttach
         | arkret_wire::EventKind::SidecarExchangeControl => event
             .payload

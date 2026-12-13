@@ -1538,7 +1538,7 @@ pub(crate) async fn advance_in_connection(
             .await?;
         }
         arkret_wire::EventKind::SidecarExchangeControl
-        | arkret_wire::EventKind::SidecarCreate
+        | arkret_wire::EventKind::SidecarSoloBegin
         | arkret_wire::EventKind::SidecarContextAttach => {
             return Err(malformed("private Sidecar events have no peer projection"));
         }
@@ -1786,7 +1786,9 @@ pub(crate) async fn advance_in_connection(
             )
             .await?;
         }
-        arkret_wire::EventKind::StrandMove | arkret_wire::EventKind::StrandReorder | arkret_wire::EventKind::SpaceRebalanceRanks => {
+        arkret_wire::EventKind::StrandMove
+        | arkret_wire::EventKind::StrandReorder
+        | arkret_wire::EventKind::SpaceRebalanceRanks => {
             crate::strand_position_current_states::project_verified_event_in_connection(
                 conn, event, commit,
             )

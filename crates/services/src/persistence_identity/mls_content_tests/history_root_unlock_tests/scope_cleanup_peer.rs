@@ -116,6 +116,7 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
             inventory_entry: &r.inventory_entry,
             destination_service_id: &home,
             predecessor_authorization_event_refs: &r.predecessor_authorization_event_refs,
+            superseded_endpoints: &r.superseded_endpoints,
             nonce_base64url: &request.nonce_base64url,
             delivery_challenge_base64url: &request.delivery_challenge_base64url,
             verification_method: &method,
@@ -137,6 +138,7 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
                 predecessor_authorization_event_refs: r
                     .predecessor_authorization_event_refs
                     .clone(),
+                superseded_endpoints: r.superseded_endpoints.clone(),
                 nonce_base64url: request.nonce_base64url.clone(),
                 delivery_challenge_base64url: request.delivery_challenge_base64url.clone(),
                 verification_method: method.clone(),
@@ -170,6 +172,10 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
         panic!("no retry")
     };
     assert_eq!(first, retry);
+    assert!(!first.attestation.superseded_endpoints.is_empty());
+    assert!(first.attestation.superseded_endpoints.iter().all(|old| {
+        old.authorization_event_ref != first.attestation.replacement.authorization_event_ref
+    }));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
     let governor = RecoveryScopeCleanupGovernor {

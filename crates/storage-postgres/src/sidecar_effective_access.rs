@@ -31,16 +31,16 @@ async fn accepted_group_in_connection(
     _realm: &arkret_wire::RealmId,
     sidecar: &arkret_wire::SidecarId,
 ) -> PersistenceResult<Option<GroupRow>> {
-    let scope = ScopeRef::Sidecar {
-        sidecar_id: sidecar.clone(),
+    let scope = ScopeRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
     };
     let scope_key = crate::mls_group_current_states::scope_key(&scope)?;
     let group = sql_query("SELECT g.value,g.public_state,COALESCE(e.envelope,'null'::jsonb) AS envelope FROM mls_group_current_states g \
-        LEFT JOIN stream_commits c ON c.realm_id IS NULL AND c.commit_id=g.current_commit_id AND c.stream_position=g.current_stream_position \
-          AND c.stream_ref=jsonb_build_object('kind','sidecar','sidecar_id',$2) \
+        LEFT JOIN stream_commits c ON c.stream_ref=g.value->'effective_scope' AND c.commit_id=g.current_commit_id AND c.stream_position=g.current_stream_position \
+          AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$2) \
         LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind IN ('ak.mls.genesis','ak.mls.commit') \
         WHERE g.scope_key=$1")
-        .bind::<Text,_>(&scope_key).bind::<Text,_>(sidecar.as_str())
+        .bind::<Text,_>(&scope_key).bind::<Text,_>(arkret_wire::RealmId::from_event_id(&sidecar.event_id()).as_str())
         .get_result::<GroupRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if group.as_ref().is_some_and(|group| group.envelope.is_null()) {
         return Err(PersistenceError::Conflict(format!(
@@ -78,8 +78,8 @@ pub(crate) async fn accepted_tree_contains_actor_in_connection(
     };
     let current: MlsGroupValue =
         serde_json::from_value(group.value).map_err(PersistenceError::database)?;
-    let scope = ScopeRef::Sidecar {
-        sidecar_id: sidecar.clone(),
+    let scope = ScopeRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
     };
     if current.effective_scope != scope {
         return Err(PersistenceError::SchemaViolation(
@@ -127,8 +127,8 @@ pub(crate) async fn effective_endpoints_in_connection(
         Option<&arkret_wire::EventId>,
     )>,
 ) -> PersistenceResult<Vec<SidecarEffectiveEndpoint>> {
-    let scope = ScopeRef::Sidecar {
-        sidecar_id: cut.sidecar_id.clone(),
+    let scope = ScopeRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()),
     };
     let group = accepted_group_in_connection(conn, &cut.source_realm_id, &cut.sidecar_id).await?;
     let protected = if let Some(group) = group {
@@ -331,7 +331,7 @@ pub(crate) async fn plaintext_floor(
         AND a.envelope->'payload'->'participant_authority'->>'controller_join_event_ref'=$6
         AND a.envelope->'payload'->'participant_authority'->'desired_agents' @> $7
         ORDER BY c.stream_position LIMIT 1")
-        .bind::<Jsonb,_>(serde_json::json!(ScopeRef::Sidecar{sidecar_id:cut.sidecar_id.clone()}))
+        .bind::<Jsonb,_>(serde_json::json!(ScopeRef::Realm { realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()) }))
         .bind::<Jsonb,_>(serde_json::json!(ActorId::account(desired.agent_account_id.clone())))
         .bind::<Jsonb,_>(serde_json::json!(endpoint)).bind::<Text,_>(authorization.as_str())
         .bind::<Text,_>(desired.admission_generation.to_string()).bind::<Text,_>(cut.controller_join_event_ref.as_str())

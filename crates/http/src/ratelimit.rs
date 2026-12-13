@@ -180,16 +180,14 @@ impl RateLimiterConfig {
                 // NOTE: `arkret_models_discovery::service_description::RateLimitScope` (crate root)
                 // is the authz constraints enum; the describe entry needs the
                 // service-description scope, which lives under `models`.
-                rate_limit_scope: Some(arkret_models_discovery::RateLimitScope::Single(
-                    "ip".to_owned(),
-                )),
+                rate_limit_scope: arkret_models_discovery::RateLimitScope::Single("ip".to_owned()),
                 window_ms: Some(u64::from(window_seconds) * 1000),
                 max_request_count: Some(max_request_count.max(1)),
                 ..arkret_models_discovery::service_description::RateLimitEntry::default()
             }
         };
         arkret_models_discovery::service_description::RateLimitPolicy {
-            policy_tag: Some("1".to_owned()),
+            policy_tag: "1".to_owned(),
             entries: vec![
                 entry(DESCRIBE_PROBE_PATH.to_owned(), self.probe_max_requests),
                 entry(AUTH_REGISTER_PATH.to_owned(), self.auth_max_requests),
@@ -197,7 +195,7 @@ impl RateLimiterConfig {
                 entry(AUTH_AGENT_KEY_PAIR_PATH.to_owned(), self.auth_max_requests),
                 entry(format!("{COLAND_AUTH_PREFIX}*"), self.auth_max_requests),
                 entry(format!("{ARKRET_PREFIX}*"), self.api_max_requests),
-                entry("*".to_owned(), self.max_request_count),
+                entry("/".to_owned(), self.max_request_count),
             ],
             ..arkret_models_discovery::service_description::RateLimitPolicy::default()
         }

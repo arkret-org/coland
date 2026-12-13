@@ -18,13 +18,13 @@ async fn prepare_view(
     let cut = Box::pin(current(
         conn,
         input,
-        Some(&query.sidecar_id),
+        Some(&SidecarId::from_event_id(&query.realm_id.event_id())),
         Some((query, None)),
     ))
     .await?;
     let (series_sequence, supersedes_id, supersedes_digest) = next_sequence(conn, &cut).await?;
     let result = SidecarCaptureSeriesContextResponseBody {
-        sidecar_id: query.sidecar_id.clone(),
+        realm_id: query.realm_id.clone(),
         start_event_ref: query.start_event_ref.clone(),
         series_id: cut.series_id,
         series_sequence,
@@ -60,8 +60,8 @@ pub(super) async fn require_source(
     if event.kind != EventKind::CallRecordingStart
         || event.actor_id != actor
         || event.scope_ref
-            != (ScopeRef::Sidecar {
-                sidecar_id: query.sidecar_id.clone(),
+            != (ScopeRef::Realm {
+                realm_id: query.realm_id.clone(),
             })
     {
         return Err(denied());
@@ -99,7 +99,7 @@ pub(super) async fn require_source(
     let floor = crate::sidecar_authority_cut::caller_floor_in_connection(
         conn,
         project,
-        &query.sidecar_id,
+        &SidecarId::from_event_id(&query.realm_id.event_id()),
         &actor,
     )
     .await?
@@ -107,10 +107,14 @@ pub(super) async fn require_source(
     if floor.oldest_position > original.commit.stream_position {
         return Err(denied());
     }
-    let cut =
-        crate::sidecar_authority_cut::locked_in_connection(conn, project, &query.sidecar_id, owner)
-            .await?
-            .ok_or_else(denied)?;
+    let cut = crate::sidecar_authority_cut::locked_in_connection(
+        conn,
+        project,
+        &SidecarId::from_event_id(&query.realm_id.event_id()),
+        owner,
+    )
+    .await?
+    .ok_or_else(denied)?;
     if !crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
         conn,
         &cut,
@@ -169,7 +173,7 @@ impl AccountContentDeliveryGuard for SegmentDelivery {
                 self.held.connection(),
                 &self.input,
                 &SidecarCapturePrepareQuery {
-                    sidecar_id: self.expected.sidecar_id.clone(),
+                    realm_id: self.expected.realm_id.clone(),
                     start_event_ref: self.expected.start_event_ref.clone(),
                 },
             )

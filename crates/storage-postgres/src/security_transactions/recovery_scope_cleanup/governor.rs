@@ -71,7 +71,16 @@ pub(in super::super) async fn reconcile(
     let auth = &source.attestation;
     let entry = &auth.inventory_entry;
     let scope = &entry.effective_scope;
-    if let ScopeRef::Sidecar { sidecar_id } = scope {
+    if caller == governor.service
+        && super::super::recovery_inventory::frozen_endpoints(conn, &auth.replacement, entry)
+            .await?
+            != auth.superseded_endpoints
+    {
+        return Err(PersistenceError::Conflict(
+            "duplicate_conflict: cleanup differs from the local frozen endpoint set".into(),
+        ));
+    }
+    if let Some(ref sidecar_id) = crate::sidecar_authority_cut::private_id(conn, scope).await? {
         let account = auth
             .replacement
             .actor_id
@@ -124,10 +133,10 @@ pub(in super::super) async fn reconcile(
         .iter()
         .map(|id| id.as_str())
         .collect::<Vec<_>>();
-    let row=sql_query("SELECT to_jsonb(reserve_content_recovery_cleanup_intent('governor',$1,$2,$3,$4,$5,$6)) AS payload")
+    let row=sql_query("SELECT to_jsonb(reserve_content_recovery_cleanup_intent('governor',$1,$2,$3,$4,$5,$6,$7)) AS payload")
         .bind::<Jsonb,_>(json!(auth.replacement)).bind::<Text,_>(auth.inventory_digest.as_str())
         .bind::<Jsonb,_>(json!(entry)).bind::<Text,_>(&auth.nonce_base64url)
-        .bind::<Text,_>(auth.intent_digest().map_err(unavailable)?.as_str()).bind::<Array<Text>,_>(&refs)
+        .bind::<Text,_>(auth.intent_digest().map_err(unavailable)?.as_str()).bind::<Array<Text>,_>(&refs).bind::<Jsonb,_>(json!(auth.superseded_endpoints))
         .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(conflict)?;
     let intent = row
         .payload
@@ -164,22 +173,31 @@ pub(in super::super) async fn reconcile(
         held.finish().await?;
         return result;
     }
+    // The authenticated fence survives a domain refusal and any later
+    // retirement read failure. It is installed under the original group lock.
+    let key = &crate::mls_group_current_states::scope_key(scope)?;
+    let native = &history::read(
+        conn,
+        &auth.replacement,
+        Some(&auth.superseded_endpoints),
+        &group,
+        participation,
+    )
+    .await?;
+    sql_query("INSERT INTO content_recovery_scope_obligations(intent_id,authorization_event_ref,scope_key,genesis_event_ref,
+            first_challenge,excluded_endpoints,first_native_evidence) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(intent_id) DO NOTHING")
+            .bind::<BigInt,_>(intent).bind::<Text,_>(auth.replacement.authorization_event_ref.as_str()).bind::<Text,_>(key)
+            .bind::<Text,_>(entry.genesis_event_ref.as_str()).bind::<Text,_>(&auth.delivery_challenge_base64url)
+            .bind::<Jsonb,_>(json!(native.excluded)).bind::<Jsonb,_>(&native.evidence)
+            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    check(source, caller, governor)?;
     // A transient native read must not roll back the accepted minimum I; the
     // caller can use the same challenge again until it has a domain observation.
     sql_query("SAVEPOINT cleanup_effects")
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    let outcome = observe(
-        conn,
-        intent,
-        source,
-        caller,
-        governor,
-        &group,
-        participation,
-    )
-    .await;
+    let outcome = observe(conn, intent, source, caller, governor, &group, native).await;
     let (state, response) = match outcome {
         Ok(Some(result)) => (
             if matches!(result, Response::Pending(_)) {
@@ -238,7 +256,7 @@ async fn observe(
     caller: &DidCoreId,
     governor: &Governor<'_>,
     group: &MlsGroupCurrentRecord,
-    participation: history::Participation,
+    native: &history::History,
 ) -> PersistenceResult<Option<Response>> {
     let auth = &source.attestation;
     let entry = &auth.inventory_entry;
@@ -299,7 +317,9 @@ async fn observe(
     }
     let terminal = terminal(conn, scope).await?;
     if terminal.is_none() {
-        let source = if let ScopeRef::Sidecar { sidecar_id } = scope {
+        let source = if let Some(ref sidecar_id) =
+            crate::sidecar_authority_cut::private_id(conn, scope).await?
+        {
             crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?
         } else {
             scope
@@ -316,22 +336,6 @@ async fn observe(
         {
             return Ok(None);
         }
-    }
-    let native = &history::read(
-        conn,
-        &auth.replacement,
-        &auth.predecessor_authorization_event_refs,
-        group,
-        participation,
-    )
-    .await?;
-    if record.is_none() {
-        sql_query("INSERT INTO content_recovery_scope_obligations(intent_id,authorization_event_ref,scope_key,genesis_event_ref,
-            first_challenge,excluded_endpoints,first_native_evidence) VALUES($1,$2,$3,$4,$5,$6,$7)")
-            .bind::<BigInt,_>(intent).bind::<Text,_>(auth.replacement.authorization_event_ref.as_str()).bind::<Text,_>(key)
-            .bind::<Text,_>(entry.genesis_event_ref.as_str()).bind::<Text,_>(&auth.delivery_challenge_base64url)
-            .bind::<Jsonb,_>(json!(native.excluded)).bind::<Jsonb,_>(&native.evidence)
-            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     }
     if terminal.is_none() && native.old_leaf_present {
         return Ok(pending());
@@ -504,7 +508,7 @@ pub(in super::super) async fn isolated_before_rekey(
         return Ok(false);
     }
     let accepted = history::participation(conn, &entry, &replacement.actor_id, &group).await?;
-    let native = history::read(conn, replacement, &[], &group, accepted).await?;
+    let native = history::read(conn, replacement, None, &group, accepted).await?;
     Ok(!native.old_leaf_present && removals(conn, &native, key).await?)
 }
 
@@ -555,7 +559,7 @@ pub(in super::super) async fn require_sendable(
         let native = history::read(
             conn,
             &source.attestation.replacement,
-            &source.attestation.predecessor_authorization_event_refs,
+            Some(&source.attestation.superseded_endpoints),
             &group,
             participation,
         )

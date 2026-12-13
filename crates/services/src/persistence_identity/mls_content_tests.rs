@@ -688,12 +688,10 @@ async fn mismatched_sidecar_creator(
     wrong_creator: &str,
 ) -> EventCommitRequest {
     let scope = head.event.scope_ref.clone();
-    let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &scope else {
-        unreachable!()
-    };
+    let sidecar_id =
+        arkret_wire::SidecarId::from_event_id(&scope.require_realm_id().unwrap().event_id());
     let binding =
-        MlsGovernanceBindingPayload::sidecar(sidecar_id.clone(), None, 0, 0, 0, authority_digest)
-            .unwrap();
+        MlsGovernanceBindingPayload::sidecar(sidecar_id, None, 0, 0, 0, authority_digest).unwrap();
     let actor = ActorId::account(fixture.pcr.history.account.clone());
     let identity = ArkretMlsIdentity::new_human_device(
         actor.clone(),

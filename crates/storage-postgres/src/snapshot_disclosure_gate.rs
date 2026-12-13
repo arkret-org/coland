@@ -102,7 +102,7 @@ pub(crate) fn member_shared_event_kind(kind: &EventKind) -> bool {
             | arkret_wire::event_kind_str::AGENT_PROVISION
             | arkret_wire::CapabilityActionId::AGENT_KEY_AUTHORIZE
             | arkret_wire::CapabilityActionId::AGENT_KEY_REVOKE
-            | arkret_wire::event_kind_str::SIDECAR_CREATE
+            | arkret_wire::event_kind_str::SIDECAR_SOLO_BEGIN
     ) && !kind.as_str().starts_with("ak.realm.actor.")
         && !kind.as_str().starts_with("ak.realm.ghost.")
         && !kind.as_str().starts_with("ak.device.")
@@ -1592,21 +1592,23 @@ pub(crate) async fn owner_history_material(
             .await?
             .ok_or_else(|| rejected("Sidecar definition original is unavailable"))?;
     let create = &original_create;
-    if create.event.kind != arkret_wire::EventKind::SidecarCreate
+    if !create.event.is_sidecar_genesis()
         || create.event.actor_id != owner
         || create.event.executed_by.is_some()
         || create.event.applet_id.is_some()
         || create
             .event
-            .as_sidecar_create()
+            .as_realm_create()
             .map_err(|_| rejected("invalid private history source"))?
+            .object
             .source_realm_id
-            != defined.source_realm_id
+            .as_ref()
+            != Some(&defined.source_realm_id)
         || defined.source_realm_id == *realm_id
         || defined.created_at != create.event.created_at
         || defined.state != arkret_models_collaboration::sidecar::SidecarState::Active
         || &create.commit.stream_ref != stream
-        || create.event.scope_ref != arkret_wire::ScopeRef::SidecarGenesis
+        || create.event.scope_ref != arkret_wire::ScopeRef::RealmGenesis
         || arkret_wire::SidecarId::from_event_id(&create.event.event_id) != *sidecar_id
         || create.commit.event_ref != create.event.event_id
         || create.commit.commit_id != creation.0.commit_id

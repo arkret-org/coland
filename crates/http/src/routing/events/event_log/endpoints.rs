@@ -52,7 +52,7 @@ async fn get_committed_event(
             .committed_event(&event_id)
             .await
             .map_err(|e| AppError::internal(e.to_string()))?
-        && raw.event.kind == arkret_wire::EventKind::SidecarCreate
+        && raw.event.is_sidecar_genesis()
         && let Some((reader, home)) = super::super::pcr_history::private_reader(
             state,
             &session,

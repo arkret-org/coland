@@ -94,30 +94,27 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
         .await
         .unwrap();
     let create = h.admin_event(
-        EventKind::SidecarCreate,
-        ScopeRef::SidecarGenesis,
-        json!({"source_realm_id":g.realm,"encryption_mode":"plaintext_allowed"}),
+        EventKind::RealmCreate,
+        ScopeRef::RealmGenesis,
+        json!({"object":{"schema":"ak.schema.realm_genesis.v1","purpose":"sidecar","source_realm_id":g.realm,
+            "genesis_salt":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","trust_domain":"ak:trust_domain:station.example",
+            "security_class":"standard","governance_station_id":h.state.service_core_id(),
+            "initial_join_rule":"closed","initial_history_access":"since_join","initial_discoverability":"invite_only",
+            "initial_encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1","encryption_mode":"plaintext_allowed"}}),
     );
     let id = arkret_wire::SidecarId::from_event_id(&create.event_id);
-    let mut attach = h.admin_event(
-        EventKind::SidecarContextAttach,
-        ScopeRef::Sidecar {
-            sidecar_id: id.clone(),
-        },
-        json!({"source_context_ref":{"kind":"strand","strand_id":strand_id},"version":1}),
+    let realm_id = arkret_wire::RealmId::from_event_id(&create.event_id);
+    let main = h.admin_event(
+        EventKind::StrandCreate, ScopeRef::Realm {realm_id:realm_id.clone()},
+        json!({"object":arkret_models_collaboration::objects::strand::Strand::new_create(realm_id,"Main",create.actor_id.clone())}),
     );
-    attach.semantic_refs = vec![arkret_wire::SemanticRef::new(
-        create.event_id.to_string(),
-        "after",
-    )];
-    attach = h.sign_admin(attach);
     let (status, response) = h
         .admin_post(
             "/_arkret/self/sidecars/ensure",
             arkret_wire::ServiceOperationId::SELF_SIDECAR_COMMAND_ENSURE_V1,
             &json!({
                 "create_event":create,
-                "context_attach_event":attach,
+                "main_strand_event":main,
                 "idempotency_key":uuid::Uuid::now_v7().to_string()
             }),
             None,
@@ -131,8 +128,17 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
     let owner = &h.pcr.history.account;
     let project = &g.realm;
     let device = &h.pcr.history.founding_device_id;
+    let sign = |unsigned: arkret_models_collaboration::sidecar::SidecarAudienceUnsigned| {
+        let signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+            &[8; 32],
+            "did:web:station.example#assertion",
+            &unsigned.signing_bytes().unwrap(),
+        )
+        .unwrap();
+        Ok(unsigned.signed(signature))
+    };
     let view = store
-        .sidecar_views_for_controller(owner, Some(project), device)
+        .sidecar_views_for_controller(owner, Some(project), device, &sign)
         .await
         .unwrap()
         .pop()
@@ -199,7 +205,7 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
     assert!(outage.is_connect(), "{outage}");
     tokio::time::sleep_until(deadline.into()).await;
     let frozen = store
-        .sidecar_views_for_controller(owner, Some(project), device)
+        .sidecar_views_for_controller(owner, Some(project), device, &sign)
         .await
         .unwrap()
         .pop()

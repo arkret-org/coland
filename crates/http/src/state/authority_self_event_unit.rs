@@ -131,7 +131,7 @@ fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
             | arkret_wire::EventKind::PollClose
             | arkret_wire::EventKind::ProfileCreate
             | arkret_wire::EventKind::ProfileUpdate
-            | arkret_wire::EventKind::SidecarCreate
+            | arkret_wire::EventKind::SidecarSoloBegin
             | arkret_wire::EventKind::SidecarAudienceConfirm
             | arkret_wire::EventKind::SidecarPermissionSet
             | arkret_wire::EventKind::SidecarEndpointConfirm

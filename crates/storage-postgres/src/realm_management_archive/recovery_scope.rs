@@ -49,6 +49,7 @@ struct ArchivedIntent {
     request_digest: Hash,
     basis_public_state: String,
     predecessors: Vec<EventId>,
+    superseded_endpoints: Vec<arkret_models_crypto::ContentSupersededEndpoint>,
     challenges: Vec<Challenge>,
     obligation: Option<Obligation>,
 }
@@ -59,7 +60,7 @@ pub(super) async fn export(
 ) -> PersistenceResult<Vec<Value>> {
     let rows=sql_query("SELECT jsonb_build_object('replacement',i.replacement,'inventory_digest',i.inventory_digest,
         'inventory_entry',i.inventory_entry,'basis_public_state',encode(i.basis_public_state,'hex'),'nonce_base64url',i.nonce_base64url,'request_digest',i.request_digest,
-        'predecessors',i.predecessor_authorization_event_refs,'challenges',
+        'predecessors',i.predecessor_authorization_event_refs,'superseded_endpoints',i.superseded_endpoints,'challenges',
         (SELECT jsonb_agg(jsonb_build_object('challenge_base64url',c.challenge_base64url,
             'authorization_digest',c.authorization_digest,'source',convert_from(c.source_bytes,'UTF8')::jsonb,
             'observed_state',c.observed_state,'response',convert_from(c.response_bytes,'UTF8')::jsonb)
@@ -104,6 +105,7 @@ impl ArchivedIntent {
             || a.inventory_entry != self.inventory_entry
             || a.nonce_base64url != self.nonce_base64url
             || a.predecessor_authorization_event_refs != self.predecessors
+            || a.superseded_endpoints != self.superseded_endpoints
             || a.intent_digest().map_err(invalid)? != self.request_digest
         {
             return Err(invalid("cleanup source differs from stable intent"));
@@ -207,9 +209,9 @@ pub(super) async fn import(
             .iter()
             .map(|id| id.as_str())
             .collect::<Vec<_>>();
-        let found=sql_query("SELECT to_jsonb(reserve_content_recovery_cleanup_intent('governor',$1,$2,$3,$4,$5,$6)) AS payload")
+        let found=sql_query("SELECT to_jsonb(reserve_content_recovery_cleanup_intent('governor',$1,$2,$3,$4,$5,$6,$7)) AS payload")
             .bind::<Jsonb,_>(json!(i.replacement)).bind::<Text,_>(i.inventory_digest.as_str()).bind::<Jsonb,_>(json!(i.inventory_entry))
-            .bind::<Text,_>(&i.nonce_base64url).bind::<Text,_>(i.request_digest.as_str()).bind::<Array<Text>,_>(&refs)
+            .bind::<Text,_>(&i.nonce_base64url).bind::<Text,_>(i.request_digest.as_str()).bind::<Array<Text>,_>(&refs).bind::<Jsonb,_>(json!(i.superseded_endpoints))
             .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(invalid)?;
         let id = found
             .payload

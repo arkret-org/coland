@@ -280,6 +280,14 @@ pub enum MembershipCompensationExecutorSource {
     LocalDevice(crate::DeviceRevocationGateSelector),
 }
 
+pub type SidecarAudienceSigner<'a> = &'a (
+        dyn Fn(
+    arkret_models_collaboration::sidecar::SidecarAudienceUnsigned,
+) -> PersistenceResult<arkret_models_collaboration::sidecar::SidecarAudienceState>
+            + Send
+            + Sync
+    );
+
 pub type MembershipCompensationSigner<'a> = &'a (
         dyn Fn(
     &CurrentRealmAuthority,
@@ -3478,6 +3486,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _controller: &arkret_wire::AccountId,
         _realm: Option<&arkret_wire::RealmId>,
         _device: &arkret_wire::DeviceId,
+        _sign: SidecarAudienceSigner<'_>,
     ) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>> {
         Err(crate::PersistenceError::Internal(
             "Sidecar list cut is unavailable".into(),

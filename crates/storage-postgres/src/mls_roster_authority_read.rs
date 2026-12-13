@@ -503,11 +503,12 @@ pub(crate) async fn original_facts(
                     return Ok(unavailable());
                 }
                 let strategy = create
-                    .as_sidecar_create()
+                    .as_realm_create()
                     .map_err(PersistenceError::database)?
-                    .encryption_backup_strategy;
-                match (strategy, payload.encryption_backup_strategy) {
-                    (Some(strategy), None) | (None, Some(strategy)) => Some(strategy),
+                    .object
+                    .initial_encryption_backup_strategy;
+                match payload.encryption_backup_strategy {
+                    None => Some(strategy),
                     _ => return Ok(unavailable()),
                 }
             } else {

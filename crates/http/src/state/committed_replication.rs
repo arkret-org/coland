@@ -257,7 +257,7 @@ async fn prepare_or_replicate_one(
     }
     super::authority_port::refuse_actor_private_event(&event.kind)?;
     let commit = &item.source_commit;
-    if event.kind == arkret_wire::EventKind::SidecarCreate
+    if event.is_sidecar_genesis()
         || matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
         || !matches!(commit.stream_ref, StreamRef::Realm { .. })
     {

@@ -655,7 +655,7 @@ pub(super) async fn assert_accepted_agent_source_after_consume(
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(original.event.kind, EventKind::SidecarCreate);
+    assert!(original.event.is_sidecar_genesis());
     assert_eq!(original.event.actor_id.as_account_id(), Some(controller));
     assert_eq!(original.event.payload["source_realm_id"], json!(realm));
     assert_eq!(original.event.scope_ref, ScopeRef::SidecarGenesis);

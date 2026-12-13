@@ -191,7 +191,7 @@ async fn current(
             return Err(denied());
         }
         if let Some((query, item)) = capture {
-            if query.sidecar_id != *sidecar {
+            if query.realm_id != arkret_wire::RealmId::from_event_id(&sidecar.event_id()) {
                 return Err(denied());
             }
             let action = Box::pin(segment::require_source(
@@ -368,8 +368,8 @@ pub(crate) async fn sidecar_context(
     conn: &mut AsyncPgConnection,
     sidecar: &SidecarId,
 ) -> PersistenceResult<ContentRootContext> {
-    let scope = ScopeRef::Sidecar {
-        sidecar_id: sidecar.clone(),
+    let scope = ScopeRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
     };
     let group =
         crate::mls_group_current_states::held_current_value_in_connection(conn, &scope, None)
@@ -379,45 +379,49 @@ pub(crate) async fn sidecar_context(
         crate::committed_disclosure::accepted_full_event_in_connection(conn, &sidecar.event_id())
             .await?
             .ok_or_else(denied)?;
-    let creation: arkret_models_collaboration::events_payloads::sidecar::SidecarCreatePayload =
+    let creation: arkret_models_collaboration::events_payloads::RealmCreatePayload =
         serde_json::from_value(serde_json::json!(create.event.payload)).map_err(|_| denied())?;
     if group.effective_scope != scope
-        || create.event.kind != arkret_wire::EventKind::SidecarCreate
-        || create.event.scope_ref != ScopeRef::SidecarGenesis
+        || !create.event.is_sidecar_genesis()
+        || create.event.scope_ref != ScopeRef::RealmGenesis
         || create.commit.stream_position != 0
         || create.commit.stream_ref.scope_ref() != scope
         || create.commit.event_ref != sidecar.event_id()
-        || creation.source_realm_id
-            != crate::sidecar_authority_cut::source_project(conn, sidecar).await?
+        || creation.object.source_realm_id
+            != Some(crate::sidecar_authority_cut::source_project(conn, sidecar).await?)
     {
         return Err(denied());
     }
-    let (encryption_backup_strategy, backup_strategy_ref) =
-        if let Some(strategy) = creation.encryption_backup_strategy {
-            (strategy, create.event.event_id)
-        } else {
-            let genesis = crate::committed_disclosure::accepted_full_event_in_connection(
-                conn,
-                &group.genesis_event_ref,
-            )
-            .await?
-            .ok_or_else(denied)?;
-            if genesis.event.scope_ref != scope
-                || genesis.commit.stream_ref != create.commit.stream_ref
-                || genesis.commit.event_ref != group.genesis_event_ref
-            {
-                return Err(denied());
-            }
-            (
-                genesis
-                    .event
-                    .as_mls_genesis()
-                    .map_err(|_| denied())?
-                    .encryption_backup_strategy
-                    .ok_or_else(denied)?,
-                genesis.event.event_id,
-            )
-        };
+    let (encryption_backup_strategy, backup_strategy_ref) = if creation.object.encryption_mode
+        == Some(arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired)
+    {
+        (
+            creation.object.initial_encryption_backup_strategy,
+            create.event.event_id,
+        )
+    } else {
+        let genesis = crate::committed_disclosure::accepted_full_event_in_connection(
+            conn,
+            &group.genesis_event_ref,
+        )
+        .await?
+        .ok_or_else(denied)?;
+        if genesis.event.scope_ref != scope
+            || genesis.commit.stream_ref != create.commit.stream_ref
+            || genesis.commit.event_ref != group.genesis_event_ref
+        {
+            return Err(denied());
+        }
+        (
+            genesis
+                .event
+                .as_mls_genesis()
+                .map_err(|_| denied())?
+                .encryption_backup_strategy
+                .ok_or_else(denied)?,
+            genesis.event.event_id,
+        )
+    };
     Ok(ContentRootContext {
         effective_scope: scope,
         genesis_event_ref: group.genesis_event_ref,
@@ -556,7 +560,7 @@ async fn current_prepare(
     let (series_sequence, supersedes_id, supersedes_digest) = next_sequence(conn, &cut).await?;
     let current_epoch_covered_backup = covered_root(conn, &cut, &root_context).await?;
     let prepare = SidecarBackupSeriesContextResponseBody {
-        sidecar_id: sidecar.clone(),
+        realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
         root_context,
         series_id: cut.series_id,
         series_sequence,
@@ -623,7 +627,7 @@ impl AccountContentDeliveryGuard for PreparedDelivery {
             && current_prepare(
                 self.held.connection(),
                 &self.input,
-                &self.expected.sidecar_id,
+                &SidecarId::from_event_id(&self.expected.realm_id.event_id()),
             )
             .await
             .is_ok_and(|(prepare, _)| prepare == self.expected)
@@ -670,13 +674,13 @@ pub(crate) async fn put(
     {
         let coords = item.capture_segment.as_ref().ok_or_else(denied)?;
         let query = SidecarCapturePrepareQuery {
-            sidecar_id: coords.sidecar_id.clone(),
+            realm_id: arkret_wire::RealmId::from_event_id(&coords.sidecar_id.event_id()),
             start_event_ref: coords.start_event_ref.clone(),
         };
         Box::pin(current(
             held.connection(),
             input,
-            Some(&query.sidecar_id),
+            Some(&coords.sidecar_id),
             Some((&query, Some(item))),
         ))
         .await?
@@ -687,12 +691,16 @@ pub(crate) async fn put(
             .and_then(|item| item.root_context.as_ref())
             .ok_or_else(denied)?;
         let sidecar = match &first.effective_scope {
-            ScopeRef::Sidecar { sidecar_id, .. } if backup.contents.len() == 1 => Some(sidecar_id),
             ScopeRef::Realm { realm_id } if realm_id == &endpoint.pcr_realm_id => None,
+            ScopeRef::Realm { .. } if backup.contents.len() == 1 => Some(
+                crate::sidecar_authority_cut::private_id(held.connection(), &first.effective_scope)
+                    .await?
+                    .ok_or_else(denied)?,
+            ),
             _ => return Err(denied()),
         };
-        let cut = current(held.connection(), input, sidecar, None).await?;
-        if let Some(id) = sidecar {
+        let cut = current(held.connection(), input, sidecar.as_ref(), None).await?;
+        if let Some(id) = sidecar.as_ref() {
             let item = &backup.contents[0];
             if item.item_kind != SecretStorageItemKind::ContentEpochRoot
                 || item.root_ref.is_none()

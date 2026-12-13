@@ -268,7 +268,12 @@ pub(super) async fn assert_current(
     );
     let payload =
         arkret_models_collaboration::events_payloads::sidecar::SidecarExchangeControlPayload {
-            source_context_ref: context.clone(),
+            strand_id: match &context {
+                arkret_wire::SidecarContextRef::Strand { strand_id } => strand_id.clone(),
+                _ => panic!("expected Strand"),
+            },
+            audience_revision: None,
+            participant_authority_digest: None,
             encrypted_payload: Some(envelope),
             plaintext_control: None,
         };
@@ -351,12 +356,12 @@ pub(super) async fn assert_current(
             wrong["encrypted_payload"]["encryption_context"]["epoch"] =
                 serde_json::json!(current.epoch + 1);
         } else {
-            wrong["source_context_ref"]["strand_id"] = serde_json::to_value(
-                arkret_wire::StrandId::from_event_id(&arkret_wire::EventId::from_digest(
+            wrong["strand_id"] = serde_json::to_value(arkret_wire::StrandId::from_event_id(
+                &arkret_wire::EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
                     [119; 32],
-                )),
-            )
+                ),
+            ))
             .unwrap();
         }
         let refused = make(
@@ -413,27 +418,31 @@ async fn publish_human_root(
         .await
         .unwrap()
         .unwrap();
-    let create: arkret_models_collaboration::events_payloads::sidecar::SidecarCreatePayload =
+    let create: arkret_models_collaboration::events_payloads::RealmCreatePayload =
         serde_json::from_value(serde_json::json!(creation.event.payload)).unwrap();
-    let (encryption_backup_strategy, backup_strategy_ref) =
-        if let Some(strategy) = create.encryption_backup_strategy {
-            (strategy, creation.event.event_id)
-        } else {
-            let genesis = store
-                .committed_event(&current.genesis_event_ref)
-                .await
+    let (encryption_backup_strategy, backup_strategy_ref) = if create.object.encryption_mode
+        == Some(arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired)
+    {
+        (
+            create.object.initial_encryption_backup_strategy,
+            creation.event.event_id,
+        )
+    } else {
+        let genesis = store
+            .committed_event(&current.genesis_event_ref)
+            .await
+            .unwrap()
+            .unwrap();
+        (
+            genesis
+                .event
+                .as_mls_genesis()
                 .unwrap()
-                .unwrap();
-            (
-                genesis
-                    .event
-                    .as_mls_genesis()
-                    .unwrap()
-                    .encryption_backup_strategy
-                    .unwrap(),
-                genesis.event.event_id,
-            )
-        };
+                .encryption_backup_strategy
+                .unwrap(),
+            genesis.event.event_id,
+        )
+    };
     let context = ContentRootContext {
         effective_scope: group.scope().clone(),
         genesis_event_ref: current.genesis_event_ref.clone(),

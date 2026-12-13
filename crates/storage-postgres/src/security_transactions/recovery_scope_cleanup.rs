@@ -109,17 +109,20 @@ pub(super) async fn reserve(
     } else {
         recovery_inventory::predecessors(conn, value, &entry).await?
     };
+    let superseded_endpoints =
+        recovery_inventory::frozen_endpoints(conn, replacement, &entry).await?;
     let refs = predecessors
         .iter()
         .map(|id| id.as_str())
         .collect::<Vec<_>>();
-    let intent = sql_query("SELECT to_jsonb(reserve_content_recovery_cleanup_intent('origin',$1,$2,$3,$4,$5,$6)) AS payload")
+    let intent = sql_query("SELECT to_jsonb(reserve_content_recovery_cleanup_intent('origin',$1,$2,$3,$4,$5,$6,$7)) AS payload")
         .bind::<Jsonb, _>(json!(replacement))
         .bind::<Text, _>(digest.as_str())
         .bind::<Jsonb, _>(json!(entry))
         .bind::<Text, _>(&request.nonce_base64url)
         .bind::<Text, _>(intent_digest.as_str())
         .bind::<Array<Text>, _>(refs)
+        .bind::<Jsonb, _>(json!(superseded_endpoints))
         .get_result::<crate::JsonPayloadRow>(&mut *conn)
         .await
         .map_err(|err| match &err {
@@ -138,6 +141,7 @@ pub(super) async fn reserve(
         replacement: replacement.clone(),
         inventory_entry: entry,
         predecessor_authorization_event_refs: predecessors,
+        superseded_endpoints,
         request_digest: intent_digest,
     };
     let existing = sql_query(
@@ -151,7 +155,16 @@ pub(super) async fn reserve(
     .optional()
     .map_err(PersistenceError::database)?;
     let result = if let Some(original) = existing {
-        let source = serde_json::from_slice(&original.source_bytes).map_err(unavailable)?;
+        let source: coland_storage::RecoveryScopeCleanupSource =
+            serde_json::from_slice(&original.source_bytes).map_err(unavailable)?;
+        if source.attestation.superseded_endpoints != reservation.superseded_endpoints
+            || source.attestation.predecessor_authorization_event_refs
+                != reservation.predecessor_authorization_event_refs
+        {
+            return Err(unavailable(
+                "held source differs from the frozen associations",
+            ));
+        }
         if let Some(delivery) = delivery {
             receipt::accept(conn, intent_id, request, &inventory, &source, delivery).await?
         } else {
@@ -177,6 +190,7 @@ pub(super) async fn reserve(
             || attestation.inventory_entry != reservation.inventory_entry
             || attestation.predecessor_authorization_event_refs
                 != reservation.predecessor_authorization_event_refs
+            || attestation.superseded_endpoints != reservation.superseded_endpoints
             || attestation.nonce_base64url != request.nonce_base64url
             || attestation.delivery_challenge_base64url != request.delivery_challenge_base64url
         {

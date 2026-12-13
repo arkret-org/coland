@@ -942,6 +942,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                     let claimed=validated_keypackage_row(claimed)?;
                     if !candidate.same_publication(&claimed) {return Err(PersistenceError::Conflict("duplicate_conflict: KeyPackage original changed during claim".into()).into());}
                     let ledger = crate::mls_keypackage_claim_admission::finalize_claim_ledger(&attempt, &claimed, claimed_at_ms)?;
+                crate::security_transactions::rekey_exclusions::guard_allocation(conn, &ledger).await?;
                 let attempt = PeerKeyPackageClaimAttempt {ledger: &ledger, ..attempt};
                 crate::mls_keypackage_claim_admission::require_outcome(&attempt,&claimed)?;
                     crate::boxed_future(||crate::mls_keypackage_claim_admission::require_admission(conn,&attempt)).await?;
@@ -997,6 +998,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 let claimed=validated_keypackage_row(claimed)?;
                 if !candidate.same_publication(&claimed) {return Err(PersistenceError::Conflict("duplicate_conflict: KeyPackage original changed during claim".into()).into());}
                 let ledger = crate::mls_keypackage_claim_admission::finalize_claim_ledger(&attempt, &claimed, claimed_at_ms)?;
+                crate::security_transactions::rekey_exclusions::guard_allocation(conn, &ledger).await?;
                 let attempt = PeerKeyPackageClaimAttempt {ledger: &ledger, ..attempt};
                 crate::mls_keypackage_claim_admission::require_outcome(&attempt,&claimed)?;
                 crate::boxed_future(||crate::mls_keypackage_claim_admission::require_admission(conn,&attempt)).await?;

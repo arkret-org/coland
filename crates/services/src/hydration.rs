@@ -186,7 +186,7 @@ pub async fn hydrate_sidecar_projections(
 
     let events = hydration_replay_records(persistence).await?;
     for event in events {
-        if event.kind == arkret_wire::EventKind::SidecarCreate.as_str() {
+        if event.kind == arkret_wire::EventKind::RealmCreate.as_str() {
             let Ok(event_id) = arkret_wire::EventId::new(event.event_id.clone()) else {
                 continue;
             };

@@ -6484,8 +6484,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         controller: &arkret_wire::AccountId,
         realm: Option<&arkret_wire::RealmId>,
         device: &arkret_wire::DeviceId,
+        sign: coland_storage::SidecarAudienceSigner<'_>,
     ) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>> {
-        crate::sidecar_authority_cut::list_views(&self.pool, controller, realm, device).await
+        crate::sidecar_authority_cut::list_views(&self.pool, controller, realm, device, sign).await
     }
 
     async fn sidecar_access_cut(

@@ -84,7 +84,7 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::RealmActorStatusSet
         | EventKind::RealmActorRecoverySet
         | EventKind::AppletBridgeError
-        | EventKind::SidecarCreate
+        | EventKind::SidecarSoloBegin
         | EventKind::SidecarAudienceConfirm
         | EventKind::SidecarPermissionSet
         | EventKind::SidecarEndpointConfirm
@@ -1135,7 +1135,7 @@ mod tests {
             EventKind::PinRemove,
             EventKind::PinReorder,
             EventKind::MimiRoomBinding,
-            EventKind::SidecarCreate,
+            EventKind::SidecarSoloBegin,
             EventKind::SidecarContextAttach,
             EventKind::SidecarExchangeControl,
             EventKind::SpaceUpdate,
@@ -1306,7 +1306,7 @@ mod tests {
             EventKind::SchemaDefine,
             EventKind::SidecarContextAttach,
             EventKind::SidecarExchangeControl,
-            EventKind::SidecarCreate,
+            EventKind::SidecarSoloBegin,
             EventKind::SidecarAudienceConfirm,
             EventKind::SidecarPermissionSet,
             EventKind::SidecarEndpointConfirm,

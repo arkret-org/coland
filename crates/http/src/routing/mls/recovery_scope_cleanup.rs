@@ -210,6 +210,7 @@ impl OriginSigner {
             inventory_entry: &reservation.inventory_entry,
             destination_service_id: &self.destination,
             predecessor_authorization_event_refs: &reservation.predecessor_authorization_event_refs,
+            superseded_endpoints: &reservation.superseded_endpoints,
             nonce_base64url: &request.nonce_base64url,
             delivery_challenge_base64url: &request.delivery_challenge_base64url,
             verification_method: &self.method,
@@ -232,6 +233,7 @@ impl OriginSigner {
                 predecessor_authorization_event_refs: reservation
                     .predecessor_authorization_event_refs
                     .clone(),
+                superseded_endpoints: reservation.superseded_endpoints.clone(),
                 nonce_base64url: request.nonce_base64url.clone(),
                 delivery_challenge_base64url: request.delivery_challenge_base64url.clone(),
                 verification_method: self.method.clone(),

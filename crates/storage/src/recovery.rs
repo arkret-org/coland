@@ -564,6 +564,7 @@ pub struct RecoveryScopeCleanupReservation {
     pub replacement: arkret_models_crypto::ContentEndpoint,
     pub inventory_entry: arkret_models_crypto::ContentRecoveryInventoryEntry,
     pub predecessor_authorization_event_refs: Vec<arkret_wire::EventId>,
+    pub superseded_endpoints: Vec<arkret_models_crypto::ContentSupersededEndpoint>,
     pub request_digest: arkret_wire::Hash,
 }
 

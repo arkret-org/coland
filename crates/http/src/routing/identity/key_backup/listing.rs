@@ -45,7 +45,10 @@ pub(crate) async fn list_key_backups(
             let input = super::sidecar::writer(state, &session).await?;
             let (result, guard) = state
                 .persistence()
-                .prepare_sidecar_backup(&input, &query.sidecar_id)
+                .prepare_sidecar_backup(
+                    &input,
+                    &arkret_wire::SidecarId::from_event_id(&query.realm_id.event_id()),
+                )
                 .await
                 .map_err(super::native::storage_error)?;
             return coland_http::result::guarded_json_ok(

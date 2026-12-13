@@ -1,5 +1,5 @@
 use arkret_models_collaboration::events_payloads::sidecar::{
-    SidecarContextAttachPayload, SidecarCreatePayload, SidecarExchangeControlPayload,
+    SidecarContextAttachPayload, SidecarExchangeControlPayload,
 };
 use arkret_models_collaboration::sidecar::SidecarState;
 use arkret_models_collaboration::sidecar_operations::SidecarContextRef;
@@ -20,7 +20,7 @@ fn context_key(context_ref: &SidecarContextRef) -> String {
 
 impl ProjectionState {
     pub(crate) fn apply_sidecar_create(&mut self, operation: &Operation) -> ProjectionEffect {
-        if operation.context.accepted_scope_ref != arkret_wire::ScopeRef::SidecarGenesis {
+        if operation.context.accepted_scope_ref != arkret_wire::ScopeRef::RealmGenesis {
             return ProjectionEffect::Rejected {
                 reason: "sidecar_genesis_required".to_owned(),
             };
@@ -36,14 +36,28 @@ impl ProjectionState {
                 reason: "sidecar_create_invalid".to_owned(),
             };
         };
-        let Ok(payload) = serde_json::from_value::<SidecarCreatePayload>(operation.payload.clone())
-        else {
+        let Ok(payload) = serde_json::from_value::<
+            arkret_models_collaboration::events_payloads::RealmCreatePayload,
+        >(operation.payload.clone()) else {
             return ProjectionEffect::Rejected {
                 reason: "sidecar_create_invalid".to_owned(),
             };
         };
+        if payload.object.purpose
+            != arkret_models_collaboration::events_payloads::RealmPurpose::Sidecar
+            || payload.object.validate().is_err()
+        {
+            return ProjectionEffect::Rejected {
+                reason: "sidecar_create_invalid".into(),
+            };
+        }
+        let Some(source) = payload.object.source_realm_id else {
+            return ProjectionEffect::Rejected {
+                reason: "sidecar_create_invalid".into(),
+            };
+        };
         if let Some(existing) = self.sidecars.values().find(|existing| {
-            existing.source_realm_id == payload.source_realm_id.as_str()
+            existing.source_realm_id == source.as_str()
                 && existing.controller_account_id == *controller_account_id
                 && existing.state != SidecarState::Tombstoned
         }) {
@@ -59,7 +73,7 @@ impl ProjectionState {
             sidecar_id.clone(),
             SidecarProjection {
                 sidecar_id: sidecar_id.clone(),
-                source_realm_id: payload.source_realm_id.to_string(),
+                source_realm_id: source.to_string(),
                 controller_account_id: controller_account_id.clone(),
                 state: SidecarState::Active,
                 state_changed_at: None,
@@ -200,7 +214,7 @@ impl ProjectionState {
             || payload.validate().is_err()
             || !self.sidecar_contexts.contains_key(&(
                 sidecar_id.to_string(),
-                context_key(&payload.source_context_ref),
+                context_key(&payload.strand_context()),
             ))
         {
             return ProjectionEffect::Rejected {
@@ -225,14 +239,14 @@ mod tests {
                 "ak:realm:AQcksDTzb8Sxrn1BUVVlHtH4vBOy99RKUB4EwOq_413b",
             )
             .unwrap(),
-            arkret_wire::EventKind::SidecarCreate.as_str(),
+            arkret_wire::EventKind::RealmCreate.as_str(),
             serde_json::json!({
                 "event_id": format!("ak:event:{event_suffix}"),
                 "sender": "ak:did_core:web:example.com:users:alice",
                 "encryption_mode":"plaintext_allowed", "source_realm_id": "ak:realm:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw"
             }),
         );
-        op.context.accepted_scope_ref = arkret_wire::ScopeRef::SidecarGenesis;
+        op.context.accepted_scope_ref = arkret_wire::ScopeRef::RealmGenesis;
         op
     }
 

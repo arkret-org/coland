@@ -758,11 +758,11 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::Shared(apply_sidecar_context_attach_dispatch),
     },
     EffectRegistration {
-        kind: arkret_wire::event_kind_str::SIDECAR_CREATE,
-        owner: EventEffectOwnership::TypedStateWriter,
+        kind: arkret_wire::event_kind_str::SIDECAR_SOLO_BEGIN,
+        owner: EventEffectOwnership::DurableFactNoCurrentProjection,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
-        slot: CacheSlot::Shared(apply_sidecar_create_dispatch),
+        slot: CacheSlot::Shared(apply_durable_fact_dispatch),
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::SIDECAR_AUDIENCE_CONFIRM,

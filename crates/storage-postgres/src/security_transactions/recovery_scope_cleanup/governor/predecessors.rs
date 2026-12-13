@@ -84,7 +84,7 @@ pub(super) async fn settle(
     let key = crate::mls_group_current_states::scope_key(scope)?;
     for prior in refs {
         let row=sql_query("SELECT jsonb_build_object('id',i.id,'intent',i.request_digest,'replacement',i.replacement,
-            'inventory',i.inventory_digest,'entry',i.inventory_entry,'nonce',i.nonce_base64url,'refs',i.predecessor_authorization_event_refs,
+            'inventory',i.inventory_digest,'entry',i.inventory_entry,'nonce',i.nonce_base64url,'refs',i.predecessor_authorization_event_refs,'superseded',i.superseded_endpoints,
             'source',convert_from(c.source_bytes,'UTF8')::jsonb,'excluded',o.excluded_endpoints,'evidence',o.first_native_evidence,
             'satisfied',o.satisfaction,'proof',o.retirement_proof) AS payload
             FROM content_recovery_cleanup_intents i JOIN content_recovery_scope_obligations o ON i.id=o.intent_id
@@ -107,6 +107,7 @@ pub(super) async fn settle(
             || json!(first.attestation.inventory_digest) != held["inventory"]
             || json!(first.attestation.nonce_base64url) != held["nonce"]
             || json!(first.attestation.predecessor_authorization_event_refs) != held["refs"]
+            || json!(first.attestation.superseded_endpoints) != held["superseded"]
             || json!(first.attestation.intent_digest().map_err(unavailable)?) != held["intent"]
         {
             return Err(unavailable("changed original predecessor intent"));

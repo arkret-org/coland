@@ -1,5 +1,6 @@
 //! Reconcile frozen endpoint sources before publishing the private preparation.
 mod census;
+mod endpoints;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_models_crypto::{
@@ -15,6 +16,7 @@ use coland_storage::{
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncConnection as _;
+pub(super) use endpoints::frozen_endpoints;
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 use serde_json::{Value, json};
 
@@ -199,36 +201,11 @@ pub(super) async fn claim_commits(
     scope: &ScopeRef,
     source: &Value,
 ) -> PersistenceResult<Option<Vec<EventId>>> {
+    let Some(outcome) = verified_allocation(conn, scope, source).await? else {
+        return Ok(None);
+    };
     let source_id = field(source, "source_id")?;
     let request_id = field(source, "claim_request_id")?;
-    let request_digest = field(source, "request_digest")?;
-    let batch = sql_query("SELECT jsonb_build_object('outcome', l.outcome,
-            'history', COALESCE(h.resolution, i.claim_issuer_resolution, o.claim_issuer_resolution)) AS payload
-        FROM peer_keypackage_claims l
-        LEFT JOIN keypackage_claim_sources i USING(source_id,claim_request_id,request_digest)
-        LEFT JOIN ordinary_keypackage_claim_sources o USING(source_id,claim_request_id,request_digest)
-        LEFT JOIN realm_claim_issuer_histories h ON h.source_id=l.source_id AND h.claim_request_id=l.claim_request_id
-        WHERE l.source_id=$1 AND l.claim_request_id=$2 AND l.request_digest=$3 AND l.outcome IS NOT NULL")
-        .bind::<Text,_>(source_id).bind::<Text,_>(request_id).bind::<Text,_>(request_digest)
-        .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    let Some(batch) = batch else { return Ok(None) };
-    if batch.payload["history"].is_null() {
-        return Ok(None);
-    }
-    let history = serde_json::from_value(batch.payload["history"].clone()).map_err(invalid)?;
-    let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
-        serde_json::from_value(batch.payload["outcome"].clone()).map_err(invalid)?;
-    arkret::verify_keypackage_claim_outcome(&outcome, &history).map_err(invalid)?;
-    let receipt = &outcome.claim_receipt;
-    if receipt.source_id.as_str() != source_id
-        || receipt.claim_request_id.as_str() != request_id
-        || receipt.request_digest.as_str() != request_digest
-        || &receipt.request.intended_scope != scope
-    {
-        return Err(invalid(
-            "signed allocation differs from frozen recovery source",
-        ));
-    }
     let key = crate::mls_group_current_states::scope_key(scope)?;
     let mut events = BTreeSet::new();
     for entry in &outcome.claims {
@@ -409,7 +386,7 @@ async fn prepare(
     }
     // The census is frozen by the native replacement. A governor's
     // current RFC tree is evidence for settlement, never for enumeration.
-    let entries = groups
+    let entries: Vec<_> = groups
         .into_values()
         .map(
             |(effective_scope, genesis_event_ref)| ContentRecoveryInventoryEntry {
@@ -418,6 +395,13 @@ async fn prepare(
             },
         )
         .collect();
+    let mut sets = Vec::new();
+    for entry in &entries {
+        let Some(set) = endpoints::collect(conn, &replacement, &cut, entry).await? else {
+            return Ok(false);
+        };
+        sets.push(set);
+    }
     if valid_until.is_some_and(|until| until <= chrono::Utc::now()) {
         return Ok(false);
     }
@@ -442,6 +426,12 @@ async fn prepare(
     sql_query("INSERT INTO content_recovery_inventory_blobs(blob_ref,authorization_event_ref,inventory_digest,canonical_bytes) VALUES($1,$2,$3,$4)")
         .bind::<Text,_>(&reference).bind::<Text,_>(authorization.as_str()).bind::<Text,_>(digest.as_str()).bind::<Binary,_>(&bytes)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    for (entry, set) in inventory.entries.iter().zip(sets) {
+        sql_query("INSERT INTO content_recovery_endpoint_sets(authorization_event_ref,effective_scope,genesis_event_ref,superseded_endpoints) VALUES($1,$2,$3,$4)")
+            .bind::<Text,_>(authorization.as_str()).bind::<Jsonb,_>(json!(entry.effective_scope))
+            .bind::<Text,_>(entry.genesis_event_ref.as_str()).bind::<Jsonb,_>(json!(set))
+            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    }
     let published=sql_query("UPDATE content_recovery_episodes SET state='prepared',inventory_blob_ref=$2 WHERE authorization_event_ref=$1 AND state='pending' AND inventory_blob_ref IS NULL")
         .bind::<Text,_>(authorization.as_str()).bind::<Text,_>(&reference).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if published != 1 {
@@ -487,4 +477,42 @@ pub(super) async fn sweep(
         }
     }
     first_error.map_or(Ok(count), Err)
+}
+
+async fn verified_allocation(
+    conn: &mut AsyncPgConnection,
+    scope: &ScopeRef,
+    source: &Value,
+) -> PersistenceResult<Option<arkret_models_crypto::KeyPackagesClaimResponseBody>> {
+    let source_id = field(source, "source_id")?;
+    let request_id = field(source, "claim_request_id")?;
+    let request_digest = field(source, "request_digest")?;
+    let batch = sql_query("SELECT jsonb_build_object('outcome', l.outcome,
+            'history', COALESCE(h.resolution, i.claim_issuer_resolution, o.claim_issuer_resolution)) AS payload
+        FROM peer_keypackage_claims l
+        LEFT JOIN keypackage_claim_sources i USING(source_id,claim_request_id,request_digest)
+        LEFT JOIN ordinary_keypackage_claim_sources o USING(source_id,claim_request_id,request_digest)
+        LEFT JOIN realm_claim_issuer_histories h ON h.source_id=l.source_id AND h.claim_request_id=l.claim_request_id
+        WHERE l.source_id=$1 AND l.claim_request_id=$2 AND l.request_digest=$3 AND l.outcome IS NOT NULL")
+        .bind::<Text,_>(source_id).bind::<Text,_>(request_id).bind::<Text,_>(request_digest)
+        .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let Some(batch) = batch else { return Ok(None) };
+    if batch.payload["history"].is_null() {
+        return Ok(None);
+    }
+    let history = serde_json::from_value(batch.payload["history"].clone()).map_err(invalid)?;
+    let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
+        serde_json::from_value(batch.payload["outcome"].clone()).map_err(invalid)?;
+    arkret::verify_keypackage_claim_outcome(&outcome, &history).map_err(invalid)?;
+    let receipt = &outcome.claim_receipt;
+    if receipt.source_id.as_str() != source_id
+        || receipt.claim_request_id.as_str() != request_id
+        || receipt.request_digest.as_str() != request_digest
+        || &receipt.request.intended_scope != scope
+    {
+        return Err(invalid(
+            "signed allocation differs from frozen recovery source",
+        ));
+    }
+    Ok(Some(outcome))
 }

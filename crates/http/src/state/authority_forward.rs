@@ -1001,7 +1001,7 @@ pub(crate) async fn forward_self_event_with_session(
 }
 
 fn require_federated_scope(event: &Event) -> ServiceResult<()> {
-    if event.kind == arkret_wire::EventKind::SidecarCreate
+    if event.is_sidecar_genesis()
         || matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
     {
         return Err(ServiceError::Conflict(

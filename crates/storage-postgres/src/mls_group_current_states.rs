@@ -151,6 +151,9 @@ pub(crate) async fn install_sidecar_genesis(
         .map_err(|e| failed_precondition(e.to_string()))?;
     let key = scope_key(&event.scope_ref)?;
     let scope = &payload.governance_binding;
+    scope
+        .validate_for_scope(&event.scope_ref, true)
+        .map_err(binding_mismatch)?;
     if installation.base.is_some()
         || installation.epoch != 0
         || installation.recovery_source.is_some()
@@ -240,6 +243,9 @@ pub(crate) async fn install_sidecar_commit(
     let base = installation.base.as_ref().ok_or_else(fail)?;
     let payload = event.as_mls_commit().map_err(binding_mismatch)?;
     let binding = payload.governance_binding();
+    binding
+        .validate_for_scope(&event.scope_ref, true)
+        .map_err(binding_mismatch)?;
     let cut = crate::sidecar_authority_cut::validate_mls_binding_in_connection(
         conn,
         binding,
@@ -613,6 +619,9 @@ async fn install_authorized_mls_group(
             let payload: MlsGenesisPayload = serde_json::from_value(payload)
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             let binding = &payload.governance_binding;
+            binding
+                .validate_for_scope(&event.scope_ref, false)
+                .map_err(binding_mismatch)?;
             MlsGroupValue {
                 effective_scope: event.scope_ref.clone(),
                 genesis_event_ref: event.event_id.clone(),
@@ -630,6 +639,9 @@ async fn install_authorized_mls_group(
             let payload: MlsCommitPayload = serde_json::from_value(payload)
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             let binding = payload.governance_binding();
+            binding
+                .validate_for_scope(&event.scope_ref, false)
+                .map_err(binding_mismatch)?;
             let base = installation.base.as_ref().ok_or_else(|| {
                 PersistenceError::SchemaViolation(
                     "an MLS Commit installs over one verified base".to_owned(),

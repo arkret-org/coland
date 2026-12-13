@@ -2410,7 +2410,7 @@ impl AuthorityCommitApplication {
             stream_position: create.commit.stream_position,
             commit_id: create.commit.commit_id.clone(),
         };
-        let attach = prepare(&request.context_attach_event, attach_guard, Some(&head)).await?;
+        let attach = prepare(&request.main_strand_event, attach_guard, Some(&head)).await?;
         Ok(self
             .store()
             .commit_sidecar_ensure(request, &[create, attach])
@@ -2462,10 +2462,11 @@ impl AuthorityCommitApplication {
         controller: &arkret_wire::AccountId,
         realm: Option<&arkret_wire::RealmId>,
         device: &arkret_wire::DeviceId,
+        sign: coland_storage::SidecarAudienceSigner<'_>,
     ) -> ServiceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>> {
         Ok(self
             .store()
-            .sidecar_views_for_controller(controller, realm, device)
+            .sidecar_views_for_controller(controller, realm, device, sign)
             .await?)
     }
 

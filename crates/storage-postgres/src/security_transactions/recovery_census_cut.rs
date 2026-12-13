@@ -83,8 +83,12 @@ async fn claims(
             || request.claim_request_id.as_str() != row.claim_request_id
             || arkret_canonical::canonical_sha256(&request).map_err(unavailable)?
                 != row.request_digest
-            || (kind == "outgoing_claim" && request.requester_account_id.as_ref() != Some(account))
-            || (kind == "incoming_claim" && request.target_account_id.as_ref() != Some(account))
+            || (kind == "outgoing_claim"
+                && request.requester_account_id.as_ref() != Some(account)
+                && request.requester_actor_id.as_ref() != Some(&episode.replacement.actor_id))
+            || (kind == "incoming_claim"
+                && request.target_account_id.as_ref() != Some(account)
+                && request.target_actor_id.as_ref() != Some(&episode.replacement.actor_id))
         {
             return Err(unavailable(
                 "claim original differs from its native identity",
@@ -149,8 +153,8 @@ pub(super) async fn retain(
     let outgoing = sql_query("SELECT source_id,claim_request_id,request_digest,request_body FROM ordinary_keypackage_claim_sources WHERE actor_id=$1")
         .bind::<Jsonb,_>(&actor_json).get_results::<ClaimSource>(&mut *conn).await.map_err(PersistenceError::database)?;
     claims(conn, episode, "outgoing_claim", outgoing).await?;
-    let incoming = sql_query("SELECT source_id,claim_request_id,request_digest,request_body FROM keypackage_claim_sources WHERE request_body->'target_account_id'=$1")
-        .bind::<Jsonb,_>(&account_json).get_results::<ClaimSource>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let incoming = sql_query("SELECT source_id,claim_request_id,request_digest,request_body FROM keypackage_claim_sources WHERE request_body->'target_account_id'=$1 OR request_body->'target_actor_id'=$2")
+        .bind::<Jsonb,_>(&account_json).bind::<Jsonb,_>(&actor_json).get_results::<ClaimSource>(&mut *conn).await.map_err(PersistenceError::database)?;
     claims(conn, episode, "incoming_claim", incoming).await?;
     // A source may have been signed before a crash that prevented transport
     // enqueue, a destination outcome, replication or current-tree install.

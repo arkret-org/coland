@@ -1349,6 +1349,7 @@ async fn confirm_welcome_audience(
         SidecarParticipantAuthorityPreimage,
     };
     let payload = SidecarAudienceConfirmPayload {
+        expected_audience_revision: 0,
         participant_authority: SidecarParticipantAuthorityPreimage {
             domain: SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN.to_owned(),
             realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()),

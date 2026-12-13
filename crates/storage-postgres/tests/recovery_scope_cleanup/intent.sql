@@ -11,26 +11,33 @@ DECLARE
     peer BIGINT;
     held content_recovery_cleanup_challenges%ROWTYPE;
 BEGIN
-    intent := reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,entry,nonce,digest,'{}');
-    ASSERT intent=reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,entry,nonce,digest,'{}');
-    peer := reserve_content_recovery_cleanup_intent('governor',endpoint,inventory,entry,nonce,digest,'{}');
+    intent := reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,entry,nonce,digest,'{}','[]');
+    ASSERT intent=reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,entry,nonce,digest,'{}','[]');
+    peer := reserve_content_recovery_cleanup_intent('governor',endpoint,inventory,entry,nonce,digest,'{}','[]');
     ASSERT intent<>peer;
     BEGIN
-        PERFORM reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,entry,challenge,digest,'{}');
+        PERFORM reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,entry,challenge,digest,'{}','[]');
         RAISE EXCEPTION 'accepted a second nonce for the same entry';
     EXCEPTION WHEN raise_exception THEN
         IF SQLERRM NOT LIKE 'duplicate_conflict:%' THEN RAISE; END IF;
     END;
     BEGIN
         PERFORM reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,
-            jsonb_set(entry,'{genesis_event_ref}','"another"'),nonce,digest,'{}');
+            jsonb_set(entry,'{genesis_event_ref}','"another"'),nonce,digest,'{}','[]');
         RAISE EXCEPTION 'accepted another intent under an existing nonce';
     EXCEPTION WHEN raise_exception THEN
         IF SQLERRM NOT LIKE 'duplicate_conflict:%' THEN RAISE; END IF;
     END;
     BEGIN
-        PERFORM reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,entry,nonce,digest,ARRAY['another']);
+        PERFORM reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,entry,nonce,digest,ARRAY['another'],'[]');
         RAISE EXCEPTION 'changed an existing predecessor set';
+    EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM NOT LIKE 'duplicate_conflict:%' THEN RAISE; END IF;
+    END;
+
+    BEGIN
+        PERFORM reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,entry,nonce,digest,'{}','[{"authorization_event_ref":"prior"}]');
+        RAISE EXCEPTION 'changed an existing replacement set';
     EXCEPTION WHEN raise_exception THEN
         IF SQLERRM NOT LIKE 'duplicate_conflict:%' THEN RAISE; END IF;
     END;

@@ -157,7 +157,8 @@ async fn admit_context_attach(
     event: &Event,
     commit: &StreamCommit,
 ) -> PersistenceResult<()> {
-    let ScopeRef::Sidecar { sidecar_id } = &event.scope_ref else {
+    let private_id = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?;
+    let Some(sidecar_id) = private_id.as_ref() else {
         return Err(invalid(
             "Sidecar context requires the native private stream",
         ));
@@ -260,7 +261,7 @@ pub(crate) async fn admit_in_connection(
 ) -> PersistenceResult<()> {
     match event.kind {
         EventKind::SidecarContextAttach => admit_context_attach(conn, event, commit).await,
-        EventKind::SidecarCreate => Err(denied(
+        EventKind::RealmCreate if event.is_sidecar_genesis() => Err(denied(
             "Sidecar creation requires the atomic ensure operation",
         )),
         _ => Ok(()),
@@ -273,7 +274,8 @@ pub(crate) async fn commit_in_connection(
     commit: &StreamCommit,
 ) -> PersistenceResult<()> {
     if event.kind == EventKind::SidecarContextAttach {
-        let ScopeRef::Sidecar { sidecar_id } = &event.scope_ref else {
+        let private_id = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?;
+        let Some(sidecar_id) = private_id.as_ref() else {
             return Err(invalid(
                 "Sidecar context requires the native private stream",
             ));
@@ -322,7 +324,7 @@ pub(crate) async fn commit_in_connection(
         }
         return Ok(());
     }
-    if event.kind != EventKind::SidecarCreate {
+    if !event.is_sidecar_genesis() {
         return Ok(());
     }
     let controller = event
@@ -334,13 +336,15 @@ pub(crate) async fn commit_in_connection(
         .map_err(|_| invalid("Sidecar stream position exceeds storage"))?;
     use arkret_event_draft::EventPayloadExt as _;
     let source = event
-        .as_sidecar_create()
+        .as_realm_create()
         .map_err(PersistenceError::database)?
-        .source_realm_id;
+        .object
+        .source_realm_id
+        .ok_or_else(|| invalid("missing source Realm"))?;
     let value: Value = json!({
-        "id": id,
+        "id": arkret_wire::RealmId::from_event_id(&event.event_id),
         "schema": arkret_wire::SchemaId::SIDECAR_V1,
-        "encryption_mode": event.payload.get("encryption_mode").ok_or_else(|| invalid("Sidecar creation lacks its protection mode"))?,
+        "encryption_mode": event.payload.get("object").and_then(|v|v.get("encryption_mode")).ok_or_else(|| invalid("Sidecar creation lacks its protection mode"))?,
         "source_realm_id":source,
         "controller_account_id": controller,
         "state": "active",
@@ -394,11 +398,11 @@ async fn append(
     crate::authority_commit::queue_event_in_connection(conn, event, c.committed_at).await?;
     let written = sql_query(
         "WITH accepted AS (UPDATE canonical_events SET state='committed', committed_at=$2
-            WHERE id=$1 AND state='queued' AND realm_id IS NULL AND realm_pk IS NULL RETURNING pk)
+            WHERE id=$1 AND state='queued' AND realm_id IS NOT DISTINCT FROM ($5::jsonb->>'realm_id') RETURNING pk,realm_id)
          INSERT INTO stream_commits
-           (commit_id, stream_key, stream_ref, stream_position, previous_commit_ref, event_pk,
+           (commit_id, stream_key, stream_ref, stream_position, previous_commit_ref, event_pk,realm_id,
             governance_generation, commit_json, committed_at)
-         SELECT $3,$4,$5,$6,$7,pk,0,$8,$2 FROM accepted",
+         SELECT $3,$4,$5,$6,$7,pk,realm_id,0,$8,$2 FROM accepted",
     )
     .bind::<Binary, _>(event.event_id.token_bytes().to_vec())
     .bind::<Timestamptz, _>(c.committed_at)
@@ -450,18 +454,21 @@ pub(crate) async fn ensure(
 ) -> Result<Option<SidecarEnsureResponseBody>, PgTransactionError> {
     use arkret_event_draft::EventPayloadExt as _;
     let create = &request.create_event;
-    let attach = &request.context_attach_event;
+    let attach = &request.main_strand_event;
     let owner = create
         .actor_id
         .as_account_id()
         .ok_or_else(|| denied("Sidecar controller account required"))?;
     let sidecar_id = SidecarId::from_event_id(&create.event_id);
-    let stream = StreamRef::Sidecar {
-        sidecar_id: sidecar_id.clone(),
-    };
-    if create.kind != EventKind::SidecarCreate
-        || create.scope_ref != ScopeRef::SidecarGenesis
-        || attach.kind != EventKind::SidecarContextAttach
+    request
+        .validate_shape()
+        .map_err(PersistenceError::wire_validation)?;
+    let stream = create
+        .stream_ref()
+        .map_err(PersistenceError::wire_validation)?;
+    if !create.is_sidecar_genesis()
+        || create.scope_ref != ScopeRef::RealmGenesis
+        || attach.kind != EventKind::StrandCreate
         || attach.scope_ref != stream.scope_ref()
         || attach.actor_id != create.actor_id
         || positions[0].commit.stream_position != 0
@@ -518,7 +525,7 @@ pub(crate) async fn ensure(
         }
     }
     let rows=sql_query("SELECT e.envelope,c.commit_json FROM sidecar_ensure_receipts r
-        JOIN stream_commits c ON c.stream_ref->>'sidecar_id'=r.sidecar_id AND c.stream_position IN (0,1)
+        JOIN sidecar_current_states s ON s.sidecar_id=r.sidecar_id JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.stream_position IN (0,1)
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
         WHERE r.controller_account_id=$1 AND r.idempotency_key=$2 ORDER BY c.stream_position")
         .bind::<Jsonb,_>(json!(owner)).bind::<Text,_>(request.idempotency_key.as_str()).load::<Original>(&mut *conn).await?;
@@ -542,9 +549,11 @@ pub(crate) async fn ensure(
         }));
     }
     let source = create
-        .as_sidecar_create()
+        .as_realm_create()
         .map_err(PersistenceError::database)?
-        .source_realm_id;
+        .object
+        .source_realm_id
+        .ok_or_else(|| invalid("missing source Realm"))?;
     if sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_current_states WHERE controller_account_id=$1 AND source_realm_id=$2) AS present")
         .bind::<Jsonb,_>(json!(owner)).bind::<Text,_>(source.as_str())
         .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await?.present {
@@ -566,16 +575,16 @@ pub(crate) async fn ensure(
     }
     crate::project_head::require_current(conn, &source, &owner.station_id).await?;
     let choice = create
-        .as_sidecar_create()
+        .as_realm_create()
         .map_err(PersistenceError::wire_validation)?;
     choice
+        .object
         .validate()
         .map_err(PersistenceError::wire_validation)?;
-    if choice.encryption_mode == SidecarEncryptionMode::PlaintextAllowed {
+    if choice.object.encryption_mode == Some(SidecarEncryptionMode::PlaintextAllowed) {
         require_unencrypted_source(conn, &source).await?;
     }
     append(conn, create, &positions[0]).await?;
-    admit_context_attach(conn, attach, &positions[1].commit).await?;
     append(conn, attach, &positions[1]).await?;
     sql_query("INSERT INTO sidecar_ensure_receipts(controller_account_id,idempotency_key,sidecar_id) VALUES($1,$2,$3)")
         .bind::<Jsonb,_>(json!(owner)).bind::<Text,_>(request.idempotency_key.as_str()).bind::<Text,_>(sidecar_id.as_str()).execute(conn).await?;
@@ -597,15 +606,16 @@ pub(crate) async fn control(
     use arkret_wire::{AuthorityCommitStatus as Status, AuthoritySubmitResponseBody as Response};
     let call_mls = matches!(event.scope_ref, ScopeRef::Call { .. })
         && matches!(event.kind, EventKind::MlsGenesis | EventKind::MlsCommit);
-    let Some(sidecar_id) = event
-        .scope_ref
-        .sidecar_id()
-        .filter(|_| call_mls || matches!(event.scope_ref, ScopeRef::Sidecar { .. }))
-    else {
-        return Err(denied("private genesis requires ensure").into());
+    let id = if call_mls {
+        event.scope_ref.sidecar_id().cloned()
+    } else {
+        crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?
     };
-    let stream = StreamRef::Sidecar {
-        sidecar_id: sidecar_id.clone(),
+    let sidecar_id = id
+        .as_ref()
+        .ok_or_else(|| denied("private genesis requires ensure"))?;
+    let stream = StreamRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
     };
     let c = &position.commit;
     if c.stream_ref != stream
@@ -741,6 +751,17 @@ pub(crate) async fn control(
                 }
             } else {
                 require_plaintext(conn, &sidecar, &cut).await?;
+                let revision=sql_query("SELECT to_jsonb(audience_revision::text) AS value FROM sidecar_current_states WHERE sidecar_id=$1 FOR UPDATE")
+                    .bind::<Text,_>(sidecar_id.as_str()).get_result::<SourceValue>(&mut *conn).await?;
+                if control.participant_authority_digest.as_ref()
+                    != Some(&cut.participant_authority_digest)
+                    || control.audience_revision.map(|v| v.to_string()).as_deref()
+                        != revision.value.as_str()
+                {
+                    return Err(
+                        conflict(ConflictCode::CasConflict, "Sidecar audience changed").into(),
+                    );
+                }
                 if control.plaintext_control.is_none() {
                     return Err(invalid("private control must use plaintext").into());
                 }
@@ -1023,8 +1044,8 @@ async fn audience_at(
     }
     use arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload;
     use arkret_models_collaboration::sidecar::SidecarEncryptionMode;
-    let stream = StreamRef::Sidecar {
-        sidecar_id: cut.sidecar_id.clone(),
+    let stream = StreamRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()),
     };
     let row = sql_query(
         "SELECT e.envelope->'payload' AS value FROM stream_commits c
@@ -1110,6 +1131,14 @@ async fn validate_control<'a>(
             audience
                 .validate()
                 .map_err(PersistenceError::wire_validation)?;
+            let revision = sql_query("SELECT to_jsonb(audience_revision::text) AS value FROM sidecar_current_states WHERE sidecar_id=$1 FOR UPDATE")
+                .bind::<Text,_>(cut.sidecar_id.as_str()).get_result::<SourceValue>(&mut *conn).await.map_err(PersistenceError::database)?;
+            if revision.value != json!(audience.expected_audience_revision.to_string()) {
+                return Err(conflict(
+                    ConflictCode::CasConflict,
+                    "Sidecar audience revision changed",
+                ));
+            }
             let p = &audience.participant_authority;
             if sidecar.encryption_mode == SidecarEncryptionMode::PlaintextAllowed {
                 require_unencrypted_source(conn, &sidecar.source_realm_id).await?;

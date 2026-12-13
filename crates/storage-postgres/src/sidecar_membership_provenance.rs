@@ -94,8 +94,8 @@ fn full(sidecar: &SidecarId, row: &OriginalRow) -> PersistenceResult<CommittedEv
         .verify_commit_id_matches_content()
         .map_err(invalid)?;
     if full.commit.stream_ref
-        != (StreamRef::Sidecar {
-            sidecar_id: sidecar.clone(),
+        != (StreamRef::Realm {
+            realm_id: RealmId::from_event_id(&sidecar.event_id()),
         })
         || full.commit.stream_ref != full.event.stream_ref().map_err(invalid)?
     {
@@ -114,8 +114,8 @@ async fn original(
         FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk
         WHERE c.stream_ref=$1 AND e.envelope->>'event_id'=$2 AND e.state='committed'",
     )
-    .bind::<Jsonb, _>(serde_json::json!(StreamRef::Sidecar {
-        sidecar_id: sidecar.clone()
+    .bind::<Jsonb, _>(serde_json::json!(StreamRef::Realm {
+        realm_id: RealmId::from_event_id(&sidecar.event_id())
     }))
     .bind::<Text, _>(reference.as_str())
     .get_result(conn)
@@ -138,10 +138,10 @@ pub(crate) async fn controller_in_connection(
         create_event_id: String,
     }
     let owner = sql_query("SELECT s.controller_account_id AS controller,s.create_event_id \
-        FROM sidecar_current_states s JOIN stream_commits c ON c.realm_id IS NULL \
+        FROM sidecar_current_states s JOIN stream_commits c ON c.realm_id IS NOT NULL \
           AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position \
           AND c.stream_ref=s.source_stream_ref \
-        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.create' \
+        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.realm.create' AND e.envelope#>>'{payload,object,purpose}'='sidecar' \
         WHERE s.source_realm_id=$1 AND s.sidecar_id=$2 AND s.value->>'state'='active'")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(sidecar.as_str())
         .get_result::<Owner>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -150,9 +150,9 @@ pub(crate) async fn controller_in_connection(
     let create = EventId::new(owner.create_event_id).map_err(invalid)?;
     let source = full(sidecar, &original(conn, sidecar, &create).await?)?;
     if SidecarId::from_event_id(&create) != *sidecar
-        || source.event.kind != EventKind::SidecarCreate
+        || !source.event.is_sidecar_genesis()
         || source.event.actor_id.as_account_id() != Some(&controller)
-        || source.event.scope_ref != ScopeRef::SidecarGenesis
+        || source.event.scope_ref != ScopeRef::RealmGenesis
     {
         return Err(invalid("Create does not establish the stored controller"));
     }
@@ -230,7 +230,8 @@ pub(crate) async fn freeze_original(
     commit: &arkret_wire::StreamCommit,
     installation: &MlsStateInstallation,
 ) -> PersistenceResult<()> {
-    let ScopeRef::Sidecar { sidecar_id } = &event.scope_ref else {
+    let private_id = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?;
+    let Some(sidecar_id) = private_id.as_ref() else {
         return Ok(());
     };
     let realm = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
@@ -298,8 +299,8 @@ pub(crate) async fn current_state_is_confirmed(
     current: &MlsGroupCurrentRecord,
 ) -> PersistenceResult<bool> {
     if current.value.effective_scope
-        != (ScopeRef::Sidecar {
-            sidecar_id: sidecar.clone(),
+        != (ScopeRef::Realm {
+            realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
         })
     {
         return Err(invalid("group current belongs to another scope"));
@@ -358,8 +359,8 @@ pub(crate) async fn agent_floor_in_connection(
         )
         .await;
     }
-    let scope = ScopeRef::Sidecar {
-        sidecar_id: sidecar.clone(),
+    let scope = ScopeRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
     };
     let row = sql_query(
         "SELECT e.envelope AS event,c.commit_json AS commit,c.sidecar_membership_basis AS basis
@@ -370,8 +371,8 @@ pub(crate) async fn agent_floor_in_connection(
           AND c.sidecar_membership_basis->'agents' @> $3
         ORDER BY c.stream_position LIMIT 1",
     )
-    .bind::<Jsonb, _>(serde_json::json!(StreamRef::Sidecar {
-        sidecar_id: sidecar.clone()
+    .bind::<Jsonb, _>(serde_json::json!(StreamRef::Realm {
+        realm_id: RealmId::from_event_id(&sidecar.event_id())
     }))
     .bind::<Text, _>(cut.controller_join_event_ref.as_str())
     .bind::<Jsonb, _>(serde_json::json!([agent]))

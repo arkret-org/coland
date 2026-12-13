@@ -444,13 +444,18 @@ pub(crate) async fn require_private_item_access(
     item: &arkret_models_crypto::SecretStorageContentIndex,
 ) -> PersistenceResult<()> {
     let actor = ActorId::account(owner.clone());
+    let private;
     let sidecar = if let Some(segment) = &item.capture_segment {
         &segment.sidecar_id
     } else {
-        item.root_context
+        let context = item
+            .root_context
             .as_ref()
-            .and_then(|v| v.effective_scope.sidecar_id())
-            .ok_or_else(|| denied("private chat root required"))?
+            .ok_or_else(|| denied("private chat root required"))?;
+        private = crate::sidecar_authority_cut::private_id(conn, &context.effective_scope)
+            .await?
+            .ok_or_else(|| denied("private chat root required"))?;
+        &private
     };
     let project = crate::sidecar_authority_cut::source_project(conn, sidecar).await?;
     let floor = crate::sidecar_authority_cut::controller_floor_in_connection(
@@ -459,8 +464,8 @@ pub(crate) async fn require_private_item_access(
     .await?
     .ok_or_else(|| denied("private history unavailable"))?;
     if let Some(segment) = &item.capture_segment {
-        let scope = arkret_wire::ScopeRef::Sidecar {
-            sidecar_id: sidecar.clone(),
+        let scope = arkret_wire::ScopeRef::Realm {
+            realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
         };
         let original = crate::committed_disclosure::accepted_full_event_in_connection(
             conn,

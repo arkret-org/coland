@@ -25,7 +25,7 @@ pub(crate) fn validate_trusted_sidecar_create_operation(
     operation: &Operation,
     controller: &str,
 ) -> Result<(), &'static str> {
-    if kinds::canonical_kind_for_operation(operation) != Some(arkret_wire::EventKind::SidecarCreate)
+    if kinds::canonical_kind_for_operation(operation) != Some(arkret_wire::EventKind::RealmCreate)
         || operation.context.sender.as_account_id().is_none()
     {
         return Err("sidecar_create_denied");
@@ -163,7 +163,12 @@ async fn validate_one_operation_policy(
             validate_agent_operation_membership(state, operation).await?;
         }
         if kinds::canonical_kind_for_operation(operation)
-            == Some(arkret_wire::EventKind::SidecarCreate)
+            == Some(arkret_wire::EventKind::RealmCreate)
+            && operation
+                .payload
+                .pointer("/object/purpose")
+                .and_then(Value::as_str)
+                == Some("sidecar")
         {
             // Only the authenticated ensure aggregate may construct this
             // reducer-derived event; the generic submit path is closed.
@@ -322,7 +327,7 @@ mod tests {
                 "ak:realm:AQcksDTzb8Sxrn1BUVVlHtH4vBOy99RKUB4EwOq_413b",
             )
             .unwrap(),
-            arkret_wire::EventKind::SidecarCreate.as_str(),
+            arkret_wire::EventKind::RealmCreate.as_str(),
             serde_json::json!({
                 "encryption_profile": "mls_rfc9420",
                 "event_id": "ak:event:AXo80MUBfEyZDoQCP8SJ2j6fRF_ZCzJnhiTSomOJGLCB",

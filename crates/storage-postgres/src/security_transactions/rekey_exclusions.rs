@@ -24,6 +24,17 @@ pub(super) async fn replaced(
     if predecessors.contains(&before.authorization_event_ref) {
         return Ok(true);
     }
+    replaced_authorization(conn, &before.authorization_event_ref, after).await
+}
+
+pub(super) async fn replaced_authorization(
+    conn: &mut AsyncPgConnection,
+    prior: &arkret_wire::EventId,
+    after: &ContentEndpoint,
+) -> PersistenceResult<bool> {
+    if prior == &after.authorization_event_ref {
+        return Ok(false);
+    }
     let row=sql_query("WITH RECURSIVE auth AS (
        SELECT e.envelope->>'event_id' AS id, e.kind, e.envelope->'payload' AS body, c.stream_ref,c.stream_position
        FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
@@ -37,12 +48,12 @@ pub(super) async fn replaced(
     )
     SELECT to_jsonb(CASE WHEN old.kind='ak.device.authorize' THEN
        new.body->>'authorization_binding_kind'='pcr_recovery'
-       AND (old.body->>'authorized_generation_ref')::bigint < (new.body->>'authorized_generation_ref')::bigint
+       AND (old.body->>'authorized_generation_ref')::numeric < (new.body->>'authorized_generation_ref')::numeric
        ELSE EXISTS(SELECT 1 FROM chain WHERE id=old.id) END) AS payload
     FROM auth old JOIN auth new ON new.stream_ref=old.stream_ref AND new.kind=old.kind
     WHERE old.id=$2 AND new.id=$3")
     .bind::<Jsonb,_>(serde_json::json!(after.actor_id))
-    .bind::<Text,_>(before.authorization_event_ref.as_str()).bind::<Text,_>(after.authorization_event_ref.as_str())
+    .bind::<Text,_>(prior.as_str()).bind::<Text,_>(after.authorization_event_ref.as_str())
     .get_result::<JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
     row.and_then(|v| v.payload.as_bool()).ok_or_else(|| {
         PersistenceError::Conflict(
@@ -67,7 +78,7 @@ pub(super) async fn verified_predecessors(
         )
     };
     let row=sql_query("SELECT jsonb_build_object('source',convert_from(c.source_bytes,'UTF8')::jsonb,
-        'refs',i.predecessor_authorization_event_refs,'nonce',i.nonce_base64url,'challenge',c.challenge_base64url) AS payload
+        'refs',i.predecessor_authorization_event_refs,'superseded',i.superseded_endpoints,'nonce',i.nonce_base64url,'challenge',c.challenge_base64url) AS payload
         FROM content_recovery_cleanup_intents i JOIN content_recovery_cleanup_challenges c ON c.intent_id=i.id
         WHERE i.custodian=$1 AND i.replacement=$2 AND i.inventory_digest=$3 AND i.inventory_entry=$4
         AND convert_from(c.source_bytes,'UTF8')::jsonb->'attestation'->>'destination_service_id'=$5
@@ -96,6 +107,7 @@ pub(super) async fn verified_predecessors(
             || a.inventory_entry != *entry
             || a.inventory_digest != binding.inventory_digest
             || json!(a.predecessor_authorization_event_refs) != row.payload["refs"]
+            || json!(a.superseded_endpoints) != row.payload["superseded"]
             || a.nonce_base64url != row.payload["nonce"]
             || a.delivery_challenge_base64url != row.payload["challenge"]
         {
@@ -249,6 +261,9 @@ pub(crate) async fn guard_transition(
     // A local census is already a durable authorization fence before any
     // External Commit. A previously issued package cannot reopen its old key.
     for welcome in welcomes {
+        if let Some(source) = &welcome.claim_source {
+            require_unfenced_claim(conn, &source.claim_attestation).await?;
+        }
         let actors = sql_query(
             "SELECT e.replacement AS payload FROM content_recovery_episodes e
             WHERE e.actor_id=$1 AND EXISTS(SELECT 1 FROM content_recovery_census_sources s
@@ -438,6 +453,42 @@ pub(crate) async fn record_isolation(
     .bind::<Text,_>(key)
     .bind::<Text,_>(a.replacement.authorization_event_ref.as_str())
     .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    }
+    Ok(())
+}
+
+// A claim-only endpoint has no RFC leaf, yet the same signed fence applies.
+pub(crate) async fn require_unfenced_claim(
+    conn: &mut AsyncPgConnection,
+    proof: &arkret_wire::KeyPackageClaimAttestation,
+) -> PersistenceResult<()> {
+    use serde_json::json;
+    let row = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM content_recovery_cleanup_intents i
+        JOIN content_recovery_scope_obligations o ON o.intent_id=i.id
+        WHERE i.custodian='governor' AND i.actor_id=$1 AND i.effective_scope=$2
+        AND i.superseded_endpoints @> $3)) AS payload")
+        .bind::<Jsonb,_>(json!(proof.actor_id))
+        .bind::<Jsonb,_>(json!(proof.intended_scope))
+        .bind::<Jsonb,_>(json!([{"endpoint":proof.endpoint,"authorization_event_ref":proof.authorization_event_ref}]))
+        .get_result::<JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
+    if row.payload != false {
+        return Err(PersistenceError::Conflict(
+            "failed_precondition: superseded endpoint authorization".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn guard_allocation(
+    conn: &mut AsyncPgConnection,
+    ledger: &coland_storage::PeerKeyPackageClaimLedgerRecord,
+) -> PersistenceResult<()> {
+    if let Some(outcome) = &ledger.outcome {
+        let batch: arkret_models_crypto::KeyPackagesClaimResponseBody =
+            serde_json::from_value(outcome.clone()).map_err(PersistenceError::database)?;
+        for claim in &batch.claims {
+            require_unfenced_claim(conn, &claim.claim_attestation).await?;
+        }
     }
     Ok(())
 }

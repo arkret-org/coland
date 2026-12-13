@@ -838,7 +838,7 @@ async fn require_visible(
     local_service_id: &arkret_wire::DidCoreId,
 ) -> Result<(), PgTransactionError> {
     if matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
-        || event.kind == arkret_wire::EventKind::SidecarCreate
+        || event.is_sidecar_genesis()
     {
         return Err(conflict(
             ConflictCode::CapabilityDenied,
@@ -1360,7 +1360,7 @@ async fn install_replica_commit_in_connection(
 ) -> Result<CommittedReplicaOutcome, PgTransactionError> {
     let event = &replica.event;
     let commit = &replica.commit;
-    if event.kind == arkret_wire::EventKind::SidecarCreate
+    if event.is_sidecar_genesis()
         || matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
     {
         return Err(conflict(

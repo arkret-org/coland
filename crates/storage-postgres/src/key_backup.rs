@@ -173,7 +173,9 @@ async fn require_personal_root_writer(
         let Some(context) = &item.root_context else {
             continue;
         };
-        let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &context.effective_scope else {
+        let private =
+            crate::sidecar_authority_cut::private_id(conn, &context.effective_scope).await?;
+        let Some(sidecar_id) = private.as_ref() else {
             continue;
         };
         let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;

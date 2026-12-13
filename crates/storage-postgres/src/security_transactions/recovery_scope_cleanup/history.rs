@@ -113,9 +113,6 @@ pub(super) async fn participation(
             admissions.push((origin.clone(), endpoint));
         }
     }
-    if admissions.is_empty() {
-        return Err(unavailable("missing accepted original participation"));
-    }
     Ok(Participation {
         head_commit,
         admissions,
@@ -126,7 +123,7 @@ pub(super) async fn participation(
 pub(super) async fn read(
     conn: &mut AsyncPgConnection,
     replacement: &ContentEndpoint,
-    predecessors: &[EventId],
+    manifest: Option<&[arkret_models_crypto::ContentSupersededEndpoint]>,
     group: &MlsGroupCurrentRecord,
     participation: Participation,
 ) -> PersistenceResult<History> {
@@ -141,9 +138,21 @@ pub(super) async fn read(
     let mut admissions = Vec::new();
     let mut excluded = Vec::new();
     for (origin, endpoint) in all {
-        if super::super::rekey_exclusions::replaced(conn, &endpoint, replacement, predecessors)
-            .await?
-        {
+        let replaced = if let Some(items) = manifest {
+            if items.iter().any(|item| {
+                item.authorization_event_ref == endpoint.authorization_event_ref
+                    && item.endpoint != endpoint.endpoint
+            }) {
+                return Err(unavailable("signed endpoint conflicts with its admission"));
+            }
+            items.iter().any(|item| {
+                item.endpoint == endpoint.endpoint
+                    && item.authorization_event_ref == endpoint.authorization_event_ref
+            })
+        } else {
+            super::super::rekey_exclusions::replaced(conn, &endpoint, replacement, &[]).await?
+        };
+        if replaced {
             if !excluded.contains(&endpoint) {
                 excluded.push(endpoint.clone());
             }
@@ -171,6 +180,20 @@ pub(super) async fn read(
             .ok_or_else(|| unavailable("missing provenance of an occupied RFC leaf"))?;
         let (bound, original_key): (ContentEndpoint, String) =
             serde_json::from_value(row.payload).map_err(unavailable)?;
+        if bound.actor_id != *actor
+            || manifest.is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.endpoint == bound.endpoint
+                        && item.authorization_event_ref == bound.authorization_event_ref
+                })
+            }) && !excluded.iter().any(|e| {
+                e.endpoint == bound.endpoint
+                    && e.authorization_event_ref == bound.authorization_event_ref
+                    && e.signature_key_base64url == original_key
+            })
+        {
+            return Err(unavailable("occupied leaf lacks its original admission"));
+        }
         if excluded.iter().any(|e| {
             e.actor_id == bound.actor_id
                 && e.endpoint == bound.endpoint

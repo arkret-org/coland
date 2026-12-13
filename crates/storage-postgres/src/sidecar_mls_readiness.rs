@@ -47,8 +47,8 @@ pub(crate) async fn tree_authorized_in_connection(
     candidate: Option<&coland_storage::AuthorityCommitTransaction>,
 ) -> coland_storage::PersistenceResult<bool> {
     use coland_storage::PersistenceError;
-    let scope = ScopeRef::Sidecar {
-        sidecar_id: cut.sidecar_id.clone(),
+    let scope = ScopeRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()),
     };
     if current.effective_scope != scope {
         return Ok(false);
@@ -365,15 +365,15 @@ pub(crate) async fn controller_device_ready_in_connection(
     let key = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(key))
         .map_err(PersistenceError::database)?;
     let actor = ActorId::account(cut.controller_account_id.clone());
-    let scope = ScopeRef::Sidecar {
-        sidecar_id: cut.sidecar_id.clone(),
+    let scope = ScopeRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()),
     };
     if current.effective_scope != scope {
         return Ok(false);
     }
     let scope_key = crate::mls_group_current_states::scope_key(&scope)?;
     let group = diesel::sql_query("SELECT g.public_state,e.envelope,genesis.envelope AS genesis FROM mls_group_current_states g \
-        JOIN stream_commits c ON c.commit_id=g.current_commit_id AND c.realm_id IS NULL AND c.stream_position=g.current_stream_position \
+        JOIN stream_commits c ON c.commit_id=g.current_commit_id AND c.stream_ref=g.value->'effective_scope' AND c.stream_position=g.current_stream_position \
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
         JOIN canonical_events genesis ON genesis.envelope->>'event_id'=g.value->>'genesis_event_ref' AND genesis.state='committed' \
         WHERE g.scope_key=$1 AND (g.value->>'epoch')::bigint=$2")
@@ -530,14 +530,14 @@ pub(crate) async fn consumed_endpoint_in_connection(
         JOIN mls_group_current_states g ON g.scope_key=w.scope_key \
         WHERE k.actor_id=$1 AND a.principal_id=$9 AND a.station_id=$3 AND w.scope_key=$2 AND w.recipient_station_id=$3 \
         AND p.state='consumed' AND p.consume_receipt IS NOT NULL \
-        AND b.welcome_digest=w.delivery_digest AND c.stream_ref=jsonb_build_object('kind','sidecar','sidecar_id',$4) \
+        AND b.welcome_digest=w.delivery_digest AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$4) \
         AND c.stream_position<=g.current_stream_position \
         AND (($5<>'' AND k.device_id=$5 AND k.device_authorize_event_id=$7) \
           OR ($6<>'' AND k.endpoint_verification_method=$6 AND k.agent_key_authorize_event_id=$7)) \
         AND ((NOT k.last_resort AND p.key_package_use='single_use' AND k.consumed_at IS NOT NULL AND k.claimed_by_mls_group_id=$8) \
           OR (k.last_resort AND p.key_package_use='last_resort'))")
         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(&scope_key).bind::<Text,_>(account.station_id.as_str())
-        .bind::<Text,_>(scope.sidecar_id().ok_or_else(|| invalid("Sidecar readiness requires native scope"))?.as_str())
+        .bind::<Text,_>(scope.require_realm_id().map_err(PersistenceError::wire_validation)?.as_str())
         .bind::<Text,_>(device).bind::<Text,_>(method).bind::<Binary,_>(token.to_vec()).bind::<Text,_>(group.as_str()).bind::<Text,_>(owner_account.principal_id.as_str())
         .load::<Evidence>(&mut *conn).await.map_err(PersistenceError::database)?;
     for evidence in evidence {

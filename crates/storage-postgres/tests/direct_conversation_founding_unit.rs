@@ -5987,7 +5987,12 @@ async fn exercise_flat_topics(
                 &head,
                 EventKind::StrandCreate,
                 founder.clone(),
-                serde_json::to_value(StrandCreatePayload { object: chat }).unwrap(),
+                serde_json::to_value(StrandCreatePayload {
+                    object: chat,
+                    participant_authority_digest: None,
+                    audience_revision: None,
+                })
+                .unwrap(),
                 Cites::Participant(binding),
             )
         })

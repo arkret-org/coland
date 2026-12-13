@@ -569,7 +569,7 @@ async fn membership_targets(
         return Ok(BTreeMap::new());
     }
     if matches!(&event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
-        || event.kind == arkret_wire::EventKind::SidecarCreate
+        || event.is_sidecar_genesis()
     {
         return Ok(BTreeMap::new());
     }
@@ -744,7 +744,7 @@ pub(crate) async fn plan_realm_fanout_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    if event.kind == arkret_wire::EventKind::SidecarCreate
+    if event.is_sidecar_genesis()
         || matches!(&event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
     {
         if welcomes.iter().any(|w| {

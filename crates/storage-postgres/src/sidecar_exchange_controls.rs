@@ -5,7 +5,7 @@ use arkret_models_collaboration::exact_current_state::CanonicalEventDot;
 use arkret_models_collaboration::sidecar::{
     SidecarExchangeControlAssertion, SidecarExchangeControlsValue,
 };
-use arkret_wire::{Event, EventKind, ScopeRef, StreamCommit, StreamRef};
+use arkret_wire::{Event, EventKind, StreamCommit, StreamRef};
 use coland_storage::{ConflictCode, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncPgConnection;
@@ -19,12 +19,6 @@ struct Current {
     source_stream_ref: serde_json::Value,
     #[diesel(sql_type = BigInt)]
     current_stream_position: i64,
-}
-
-#[derive(diesel::QueryableByName)]
-struct Attached {
-    #[diesel(sql_type = Jsonb)]
-    context_ref: serde_json::Value,
 }
 
 fn refused(code: ConflictCode, detail: impl std::fmt::Display) -> PersistenceError {
@@ -51,11 +45,12 @@ pub(crate) async fn commit_in_connection(
     payload
         .validate()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let ScopeRef::Sidecar { sidecar_id } = &event.scope_ref else {
+    let private_id = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?;
+    let Some(sidecar_id) = private_id.as_ref() else {
         return Err(corrupt("private stream required"));
     };
-    let stream = StreamRef::Sidecar {
-        sidecar_id: sidecar_id.clone(),
+    let stream = StreamRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
     };
     if commit.stream_ref != stream
         || commit.event_ref != event.event_id
@@ -67,8 +62,8 @@ pub(crate) async fn commit_in_connection(
         ));
     }
     let context =
-        serde_json::to_value(&payload.source_context_ref).map_err(PersistenceError::database)?;
-    let digest = arkret_canonical::canonical_sha256(&payload.source_context_ref)
+        serde_json::to_value(&payload.strand_context()).map_err(PersistenceError::database)?;
+    let digest = arkret_canonical::canonical_sha256(&payload.strand_context())
         .map_err(PersistenceError::database)?;
     if authorize {
         let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
@@ -91,22 +86,23 @@ pub(crate) async fn commit_in_connection(
             ));
         }
         crate::pcr_private_authority::require_active_human_account(conn, account).await?;
-        let attached = diesel::sql_query(
-            "SELECT context_ref FROM sidecar_context_current_states \
-             WHERE sidecar_id=$1 AND context_ref_digest=$2 FOR SHARE",
-        )
-        .bind::<Text, _>(sidecar_id.as_str())
-        .bind::<Text, _>(&digest)
-        .get_result::<Attached>(&mut *conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?;
-        if attached.is_none_or(|attached| attached.context_ref != context) {
-            return Err(refused(
-                ConflictCode::FailedPrecondition,
-                "Sidecar source context is not attached",
-            ));
-        }
+    }
+    let strand = diesel::sql_query(
+        "SELECT EXISTS (SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+         WHERE c.stream_ref=$1 AND e.state='committed' AND e.kind='ak.strand.create'
+         AND e.id=$2 AND c.stream_position<$3) AS present",
+    )
+    .bind::<Jsonb, _>(serde_json::json!(stream))
+    .bind::<diesel::sql_types::Binary, _>(payload.strand_id.token_bytes().to_vec())
+    .bind::<BigInt, _>(i64::try_from(commit.stream_position).map_err(PersistenceError::database)?)
+    .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if !strand.present {
+        return Err(refused(
+            ConflictCode::FailedPrecondition,
+            "Strand does not belong to this private Realm",
+        ));
     }
     let source = serde_json::to_value(&stream).map_err(PersistenceError::database)?;
     let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;
@@ -136,7 +132,7 @@ pub(crate) async fn commit_in_connection(
         None => SidecarExchangeControlsValue::new(Vec::new()).map_err(corrupt)?,
     };
     current
-        .validate_for_context(&payload.source_context_ref)
+        .validate_for_context(&payload.strand_context())
         .map_err(corrupt)?;
     let current = current
         .with_assertion(SidecarExchangeControlAssertion {

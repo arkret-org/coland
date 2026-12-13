@@ -80,7 +80,8 @@ pub(crate) async fn handshake_event_in_connection(
     event: &arkret_wire::Event,
     actor: &ActorId,
 ) -> PersistenceResult<bool> {
-    let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &event.scope_ref else {
+    let private_id = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?;
+    let Some(sidecar_id) = private_id.as_ref() else {
         return Ok(false);
     };
     let binding = match event.kind {
@@ -229,8 +230,8 @@ pub(crate) async fn reply_allowed(
          AND e.envelope->'payload'->>'admission_generation'=$6 AND c.stream_position<=$7
        ORDER BY c.stream_position DESC LIMIT 1),FALSE) AS present",
     )
-    .bind::<Jsonb, _>(serde_json::json!(arkret_wire::StreamRef::Sidecar {
-        sidecar_id: cut.sidecar_id.clone()
+    .bind::<Jsonb, _>(serde_json::json!(arkret_wire::StreamRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id())
     }))
     .bind::<Jsonb, _>(serde_json::json!(ActorId::account(
         cut.controller_account_id.clone()
@@ -319,8 +320,8 @@ pub(crate) async fn admission(
     else {
         return Ok(None);
     };
-    let stream = arkret_wire::StreamRef::Sidecar {
-        sidecar_id: id.clone(),
+    let stream = arkret_wire::StreamRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&id.event_id()),
     };
     let row=sql_query("SELECT e.envelope->'payload' AS payload FROM stream_commits c
         JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_ref=$1

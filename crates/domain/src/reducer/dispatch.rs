@@ -259,6 +259,14 @@ fn apply_realm_create_dispatch(
     op: &Operation,
     _hlc: &ServerHlc,
 ) -> ProjectionEffect {
+    if op
+        .payload
+        .pointer("/object/purpose")
+        .and_then(|v| v.as_str())
+        == Some("sidecar")
+    {
+        return apply_sidecar_create_dispatch(s, op, _hlc);
+    }
     s.apply_realm_lifecycle(op, op.created_at, arkret_wire::EventKind::RealmCreate)
 }
 fn apply_identity_resolution_update_dispatch(

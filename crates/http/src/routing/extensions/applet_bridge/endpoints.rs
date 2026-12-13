@@ -42,6 +42,73 @@ use super::types::{AppletRecord, COLAND_EDGE_APPLET_ID};
 use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
 
+fn ghost_query(raw: &str) -> Result<arkret_models_integration::AppletGhostLookupQuery, AppError> {
+    let invalid = || AppError::param_invalid("invalid exact Ghost query");
+    let mut fields = serde_json::Map::new();
+    let decode = |part: &str| {
+        let mut bytes = part.bytes();
+        let mut out = Vec::new();
+        while let Some(b) = bytes.next() {
+            out.push(match b {
+                b'%' => {
+                    let mut digit = || {
+                        bytes
+                            .next()
+                            .and_then(|c| (c as char).to_digit(16))
+                            .ok_or_else(invalid)
+                    };
+                    (digit()? * 16 + digit()?) as u8
+                }
+                b'+' => b' ',
+                _ => b,
+            });
+        }
+        String::from_utf8(out).map_err(|_| invalid())
+    };
+    for pair in raw.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        if fields
+            .insert(decode(key)?, Value::String(decode(value)?))
+            .is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    let query: arkret_models_integration::AppletGhostLookupQuery =
+        serde_json::from_value(Value::Object(fields)).map_err(|_| invalid())?;
+    query.validate().map_err(|_| invalid())?;
+    Ok(query)
+}
+
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(tags("extensions")))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
+async fn resolve_ghost(
+    req: &mut Request,
+    depot: &mut Depot,
+) -> JsonResult<arkret_models_integration::AppletGhostLookupResponseBody> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let verified = super::signature::verify_ghost_lookup(state, req).await?;
+    let query = ghost_query(req.uri().query().unwrap_or_default())?;
+    let body = state
+        .authority_commits()
+        .resolve_applet_ghost(
+            &query,
+            &verified.service_id,
+            &verified.authenticated_document,
+            &verified.verification_method,
+            verified.expires_at,
+            &state.service_core_id(),
+        )
+        .await
+        .map_err(|error| match error {
+            coland_services::ServiceError::NotFound(_) => {
+                AppError::not_found("Ghost mapping not found")
+            }
+            _ => crate::app_error!(TemporarilyUnavailable, "Ghost lookup evidence unavailable"),
+        })?;
+    json_ok(body)
+}
+
 pub(in crate::routing::extensions) fn protocol_router() -> Router {
     Router::new()
         .push(
@@ -52,6 +119,7 @@ pub(in crate::routing::extensions) fn protocol_router() -> Router {
             Router::with_path("edge").push(
                 Router::with_path("applet")
                     .push(Router::with_path("ping").get(protocol_ping_endpoint))
+                    .push(Router::with_path("ghosts/resolve").get(resolve_ghost))
                     .push(Router::with_path("describe").get(protocol_describe_endpoint))
                     .push(
                         Router::with_path("transactions")
@@ -2129,5 +2197,19 @@ mod revoke_saga_tests {
         }))
         .unwrap();
         assert!(revoke_outcome_ready_for_local_effect(&all_events_committed));
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    #[test]
+    fn exact_ghost_query_preserves_tuple_and_rejects_ambiguous_keys() {
+        let raw = "applet_id=ak%3Aapplet%3A01904100-0000-7000-8000-000000000001&realm_id=ak%3Arealm%3AAcDBmaLJmexYp8de9kbZez_sjHqo3WTTKGdS8F_Tamb6&protocol=slack&instance_id=T123&external_id=U%2B123";
+        assert_eq!(ghost_query(raw).unwrap().external_id, "U+123");
+        for suffix in ["&external%5Fid=another", "&limit=10", "%FF", "%", "%zz"] {
+            assert!(ghost_query(&format!("{raw}{suffix}")).is_err());
+        }
     }
 }

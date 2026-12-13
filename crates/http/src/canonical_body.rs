@@ -220,6 +220,19 @@ impl Handler for CanonicalJsonBodyLimitMiddleware {
             let class = WireBodyClass::NonStreamingJsonOperation {
                 max_canonical_body_bytes: operation_canonical_body_limit(&method, &path),
             };
+            // The signature gate owns raw digest, canonical bytes and authentication.
+            // The wire budget still applies before it sees the request.
+            if ServiceOperationId::from_http_request(&method, &path)
+                == Some(ServiceOperationId::SelfAppletBotCommandPrepareV1)
+            {
+                if payload.len() > class.canonical_byte_limit() {
+                    write_payload_too_large(req, depot, res).await;
+                    ctrl.skip_rest();
+                    return;
+                }
+                ctrl.call_next(req, depot, res).await;
+                return;
+            }
             match class.admit_canonical(&payload) {
                 Ok(_) => {}
                 Err(
@@ -315,11 +328,30 @@ mod tests {
             .push(Router::with_path("_arkret/peer/signal").post(echo_raw_body))
             .push(Router::with_path("_arkret/self/events").post(self_events_body_boundary))
             .push(
+                Router::with_path("_arkret/self/applets/{applet_id}/bots/provision/prepare")
+                    .post(echo_raw_body),
+            )
+            .push(
                 Router::with_path("_arkret/open/mimi/strands/{strand_id}/notify")
                     .post(echo_raw_body),
             )
             .push(Router::with_path("_arkret/open/mimi/provider-directory").get(echo_raw_body));
         Service::new(router)
+    }
+
+    #[tokio::test]
+    async fn preview_preserves_exact_noncanonical_bytes_for_signature_verification() {
+        let service = canonical_body_test_service(128);
+        let url = "http://server/_arkret/self/applets/ak:applet:01904100-0000-7000-8000-000000000001/bots/provision/prepare";
+        for raw in [r#"{"display_name":"é"}"#, r#"{"display_name":"﻿"}"#, "{ }"] {
+            let mut response = TestClient::post(url)
+                .add_header("content-type", "application/json", true)
+                .body(raw)
+                .send(&service)
+                .await;
+            assert_eq!(response.status_code, Some(StatusCode::OK));
+            assert_eq!(response.take_string().await.unwrap(), raw);
+        }
     }
 
     #[test]

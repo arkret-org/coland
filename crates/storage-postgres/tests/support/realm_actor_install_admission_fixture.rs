@@ -1271,6 +1271,57 @@ pub(super) async fn run_signed_bot_preview(pool: PgPool) {
         unprepared["display_name"] = json!(invalid);
         assert!(arkret_canonical::canonical_json_bytes(&unprepared).is_err());
     }
+    // Sign the actual wire bytes without canonicalizing hostile input.
+    for raw in [
+        "{\"display_name\":\"e\u{301}\"}",
+        r#"{"display_name":"\uFEFF"}"#,
+        "\u{feff}{}",
+        "{ }",
+        r#"{"z":1,"a":2}"#,
+    ] {
+        use salvo::test::{ResponseExt as _, TestClient};
+        let router = coland_http::service(factory.fixture.state.clone());
+        let mut response = boxed_step(|| async {
+            TestClient::post(format!("http://server{path}"))
+                .add_header("content-type", "application/json", true)
+                .body(raw)
+                .send(&router)
+                .await
+        })
+        .await;
+        let problem: Value = response.take_json().await.unwrap();
+        assert_eq!(
+            response.status_code,
+            Some(StatusCode::UNAUTHORIZED),
+            "{problem}"
+        );
+        assert_eq!(
+            problem["type"],
+            "https://arkret.org/problems/http_signature_required"
+        );
+        for (age, expected) in [
+            (3600, "signature_window_invalid"),
+            (0, "http_signature_invalid"),
+        ] {
+            let key = uuid::Uuid::now_v7().to_string();
+            let (status, problem) = boxed_step(|| {
+                factory.fixture.service_post_bytes(
+                    &a.package,
+                    &path,
+                    operation,
+                    raw.as_bytes().to_vec(),
+                    &key,
+                    chrono::Utc::now().timestamp() - age,
+                )
+            })
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
+            assert_eq!(
+                problem["type"],
+                format!("https://arkret.org/problems/{expected}")
+            );
+        }
+    }
     for invalid in [" ", "a\nb", "a\u{2028}b", "a\u{2029}b"] {
         let mut rejected = body.clone();
         rejected["display_name"] = json!(invalid);
@@ -1293,7 +1344,11 @@ pub(super) async fn run_signed_bot_preview(pool: PgPool) {
         })
         .await;
         if service.package.service_id == b.package.service_id {
-            assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{response}");
+            assert_eq!(
+                response["type"],
+                "https://arkret.org/problems/http_signature_invalid"
+            );
             continue;
         }
         assert_eq!(status, StatusCode::OK, "{response}");

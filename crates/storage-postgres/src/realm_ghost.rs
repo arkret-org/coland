@@ -113,6 +113,191 @@ fn unavailable(error: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("temporarily_unavailable: {error}"))
 }
 
+pub(crate) async fn resolve(
+    conn: &mut AsyncPgConnection,
+    query: &arkret_models_integration::AppletGhostLookupQuery,
+    service: &DidCoreId,
+    document: &arkret_identity::DidDocument,
+    method: &arkret_wire::DidUrl,
+    expires_at: DateTime<Utc>,
+    governor: &DidCoreId,
+) -> PersistenceResult<arkret_models_integration::AppletGhostLookupResponseBody> {
+    use arkret_models_collaboration::events_payloads::GhostExternalNamespace;
+    use arkret_models_collaboration::governance::grant_constraint::CapabilitySubject;
+    use arkret_models_integration::{AppletGhostLookupResponseBody, AppletRegistrationPayload};
+    query.validate().map_err(|_| hidden())?;
+    let realm = &query.realm_id;
+    let stream = StreamRef::RealmControl {
+        realm_id: realm.clone(),
+    };
+    let scope = ScopeRef::Realm {
+        realm_id: realm.clone(),
+    };
+    let action = CapabilityActionId::REALM_GHOST_RESOLVE;
+    let binding = sql_query("SELECT jsonb_build_object('registration',r.value,'sources',COALESCE((
+            SELECT jsonb_object_agg(s.grant_id,
+                a.instance_event_ref=original.instance_event_ref AND
+                (s.install_id IS NULL OR s.install_id=i.record->>'install_id'))
+            FROM applet_grant_registration_sources s
+            JOIN applet_registration_instances original ON original.realm_id=s.realm_id
+              AND original.applet_id=s.applet_id AND original.registration_event_ref=s.registration_event_ref
+            WHERE s.realm_id=r.realm_id AND s.applet_id=r.applet_id AND s.service_id=r.service_id
+        ),'{}'::jsonb)) AS value FROM applet_registration_current_states r
+        JOIN stream_commits c ON c.realm_id=r.realm_id AND c.commit_id=r.current_commit_id AND c.stream_position=r.current_stream_position
+        JOIN canonical_events e ON e.pk=c.event_pk AND e.kind='ak.applet.registration' AND e.state='committed'
+        JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref
+        JOIN applet_installations i ON i.applet_id=r.applet_id AND i.service_id=r.service_id AND i.record#>>'{registration_event,event_id}'=a.registration_event_ref
+        JOIN applet_managed_identities m ON m.applet_id=i.applet_id AND m.target_station_id=i.record->>'target_station_id'
+        JOIN realm_authorities g ON g.realm_id=r.realm_id
+        WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND i.effective_scope_key=$4
+        AND e.envelope->'scope_ref'=$5 AND g.service_id=$6
+        AND i.record->>'status' IN ('installed','partially_installed') AND i.record->>'revoked_at' IS NULL
+        AND m.record->>'globally_fenced_at' IS NULL
+        AND i.record#>>'{package,registration_epoch}'=r.value->>'registration_epoch'
+        AND i.record#>>'{package,webhook_signature_policy,key_ref}'=$7
+        FOR SHARE OF r,i,m,g")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(query.applet_id.as_str())
+        .bind::<Text,_>(service.as_str()).bind::<Text,_>(coland_storage::applet_effective_scope_key(&scope)?)
+        .bind::<Jsonb,_>(json!(scope)).bind::<Text,_>(governor.as_str()).bind::<Text,_>(method.as_str())
+        .get_result::<JsonRow>(&mut *conn).await.optional().map_err(unavailable)?.ok_or_else(hidden)?;
+    let registration: AppletRegistrationPayload =
+        serde_json::from_value(binding.value["registration"].clone()).map_err(unavailable)?;
+    let sources = binding.value["sources"]
+        .as_object()
+        .ok_or_else(|| unavailable("missing Grant sources"))?;
+    if registration.service_id != *service
+        || registration.applet_id != query.applet_id
+        || !registration
+            .claimed_profiles
+            .iter()
+            .any(|profile| profile == "ak.profile.applet_bridge.v1")
+        || !registration
+            .requested_scopes
+            .iter()
+            .any(|scope| scope == action)
+    {
+        return Err(hidden());
+    }
+    registration
+        .manifest
+        .registration_epoch_evidence
+        .validate_against_did_document(document)
+        .map_err(|_| hidden())?;
+    let actor = ActorId::service(service.clone());
+    let cut =
+        crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, realm, &actor).await?;
+    if !cut.ghost_lookup_open() {
+        return Err(unavailable("Ghost authority cut unavailable"));
+    }
+    let target = WireResourceSelector::realm(realm.clone());
+    let facts = coland_storage::OperationFacts {
+        applet_id: Some(query.applet_id.to_string()),
+        executed_by: Some(actor.clone()),
+        registration_epoch: Some(registration.registration_epoch.to_string()),
+        ghost_external_namespace: Some(GhostExternalNamespace {
+            protocol: query.protocol.clone(),
+            instance_id: query.instance_id.clone(),
+        }),
+        ..Default::default()
+    };
+    let authorize = |at| -> PersistenceResult<()> {
+        if at >= expires_at {
+            return Err(hidden());
+        }
+        let mut incomplete = false;
+        for grant in cut.evaluate(&[action], &target, &facts, at).unreserved() {
+            if !matches!(&grant.subject, CapabilitySubject::Actor(authorized) if authorized == &actor)
+                || grant.resources.as_slice() != std::slice::from_ref(&target)
+                || grant.validate_ghost_lookup_authority().is_err()
+            {
+                continue;
+            }
+            match sources.get(grant.id.as_str()).and_then(Value::as_bool) {
+                Some(true) => return Ok(()),
+                Some(false) => (),
+                None => incomplete = true,
+            }
+        }
+        Err(if incomplete {
+            unavailable("missing Grant installation evidence")
+        } else {
+            hidden()
+        })
+    };
+    let now = Utc::now();
+    authorize(now)?;
+    if crate::policy_action_admission::current_operation_quorum(
+        conn,
+        realm,
+        CapabilityActionId::RealmGhostResolve,
+        &target,
+        &facts,
+        now,
+    )
+    .await?
+    .is_some()
+    {
+        return Err(hidden());
+    }
+    // A missing projection is not evidence of absence. Check the immutable
+    // tuple against the originating control stream in the same snapshot.
+    let rows = sql_query("SELECT jsonb_build_object('current',g.value,'origin',e.envelope->>'event_id') AS value
+        FROM (SELECT ce.envelope FROM canonical_events ce JOIN stream_commits c ON c.event_pk=ce.pk
+              WHERE c.realm_id=$1 AND c.stream_ref=$2 AND ce.kind='ak.realm.ghost.create' AND ce.state='committed'
+                AND ce.envelope#>>'{payload,external_ref,protocol}'=$3
+                AND ce.envelope#>>'{payload,external_ref,instance_id}'=$4
+                AND ce.envelope#>>'{payload,external_ref,external_user_id}'=$5) e
+        FULL JOIN (SELECT value FROM realm_ghost_current_states WHERE realm_id=$1 AND protocol=$3 AND instance_id=$4 AND external_user_id=$5) g
+          ON true LIMIT 2")
+        .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(stream))
+        .bind::<Text,_>(&query.protocol).bind::<Text,_>(&query.instance_id).bind::<Text,_>(&query.external_id)
+        .load::<JsonRow>(&mut *conn).await.map_err(unavailable)?;
+    let response = match rows.as_slice() {
+        [] => AppletGhostLookupResponseBody {
+            exists: false,
+            actor_id: None,
+            external_ref: None,
+            status: None,
+        },
+        [row] => {
+            let current: RealmGhostStatusValue =
+                serde_json::from_value(row.value["current"].clone()).map_err(unavailable)?;
+            if row.value["origin"] != json!(current.realm_ghost_id.ghost_id.event_id())
+                || current.realm_ghost_id.realm_id != *realm
+                || current.external_ref.protocol != query.protocol
+                || current.external_ref.instance_id != query.instance_id
+                || current.external_ref.external_user_id != query.external_id
+            {
+                return Err(unavailable("Ghost mapping evidence differs"));
+            }
+            let latest = sql_query("SELECT e.envelope->'payload' AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+                WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.kind='ak.realm.ghost.status.set' AND e.state='committed'
+                AND e.envelope#>'{payload,realm_ghost_id}'=$3 ORDER BY c.stream_position DESC LIMIT 1")
+                .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(stream)).bind::<Jsonb,_>(json!(current.realm_ghost_id))
+                .get_result::<JsonRow>(&mut *conn).await.optional().map_err(unavailable)?;
+            let status = if let Some(latest) = latest {
+                serde_json::from_value::<
+                    arkret_models_collaboration::events_payloads::realm::RealmGhostStatusSetPayload,
+                >(latest.value)
+                .map_err(unavailable)?
+                .status
+            } else {
+                current.status
+            };
+            AppletGhostLookupResponseBody {
+                exists: true,
+                actor_id: Some(arkret_wire::GhostActorId::new(current.realm_ghost_id)),
+                external_ref: Some(query.external_ref()),
+                status: Some(status),
+            }
+        }
+        _ => return Err(unavailable("nonunique Ghost mapping")),
+    };
+    response.validate_for_query(query).map_err(unavailable)?;
+    authorize(Utc::now())?;
+    Ok(response)
+}
+
 pub(crate) async fn require_account_audit(
     conn: &mut AsyncPgConnection,
     ghost: &RealmGhostId,

@@ -2380,6 +2380,21 @@ pub trait AuthorityCommitStore: Send + Sync {
         ))
     }
 
+    async fn resolve_applet_ghost(
+        &self,
+        query: &arkret_models_integration::AppletGhostLookupQuery,
+        service: &arkret_wire::DidCoreId,
+        document: &arkret_identity::DidDocument,
+        method: &arkret_wire::DidUrl,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        governor: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<arkret_models_integration::AppletGhostLookupResponseBody> {
+        let _ = (query, service, document, method, expires_at, governor);
+        Err(PersistenceError::Conflict(
+            "dependency_missing: Ghost resolution unavailable".into(),
+        ))
+    }
+
     async fn read_realm_ghost_material(
         &self,
         request: &arkret_models_integration::RealmGhostMaterialRequestBody,

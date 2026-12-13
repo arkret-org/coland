@@ -99,6 +99,23 @@ pub(crate) async fn verify_self_control_service(
     verify_self_service(state, req, false).await
 }
 
+pub(super) async fn verify_ghost_lookup(
+    state: &AppState,
+    req: &mut Request,
+) -> Result<VerifiedAppletService, AppError> {
+    if !inbound_transaction_signature_present(req) {
+        return Err(applet_signature_error_required(
+            "Ghost lookup requires a Service signature",
+        ));
+    }
+    if req.headers().contains_key("content-digest") {
+        return Err(applet_signature_error_invalid(
+            "Ghost GET must omit Content-Digest",
+        ));
+    }
+    verify_self_service(state, req, true).await
+}
+
 pub(crate) async fn verify_self_service_grant_read(
     state: &AppState,
     req: &mut Request,
@@ -205,6 +222,32 @@ async fn verify_self_service(
         &conditional,
     )
     .map_err(|e| applet_verification_error(HttpMessageVerificationError::Policy(e)))?;
+    if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+        == Some(arkret_wire::ServiceOperationId::SelfAppletBotCommandPrepareV1)
+    {
+        if input.algorithm != "ed25519" {
+            return Err(applet_signature_error_invalid(
+                "invalid preview signature algorithm",
+            ));
+        }
+        if req.headers().get_all("content-digest").iter().count() != 1 {
+            return Err(applet_signature_error_invalid(
+                "expected exactly one preview digest",
+            ));
+        }
+        let digest = applet_required_header(req, "content-digest")?;
+        policy
+            .validate(&input, Some(&digest), chrono::Utc::now().timestamp())
+            .map_err(|e| applet_verification_error(HttpMessageVerificationError::Policy(e)))?;
+        arkret_signatures::http_signature::verify_http_content_digest(
+            [("content-digest", digest.as_str())],
+            &bytes,
+            true,
+        )
+        .map_err(applet_verification_error)?;
+        arkret_signatures::http_signature::validate_signed_canonical_json_body(false, &bytes)
+            .map_err(applet_verification_error)?;
+    }
     let (key, authenticated_document) =
         authority_material_current_service_identity(state, source.as_str(), &input.key_id).await?;
     let verified = if read {
@@ -388,6 +431,13 @@ pub(super) async fn require_provision_preview_signature(
         let body: serde_json::Value =
             serde_json::from_slice(bytes).map_err(|e| AppError::json_invalid(e.to_string()))?;
         let scope = signed_preview_scope(&body)?;
+        let service: arkret_wire::DidCoreId = serde_json::from_value(body["service_id"].clone())
+            .map_err(|e| AppError::schema_violation(e.to_string()))?;
+        if service != verified.service_id {
+            return Err(applet_signature_error_invalid(
+                "signed preview Service differs from its source",
+            ));
+        }
         let applet = applet_id_param(req)?;
         let install =
             active_install_for_service_id(&state, verified.service_id.as_str(), &applet, &scope)
@@ -701,14 +751,19 @@ async fn verify_inbound_applet_service_signature(
 }
 
 fn signed_preview_scope(body: &serde_json::Value) -> Result<arkret_wire::ScopeRef, AppError> {
-    serde_json::from_value(
-        body.pointer("/effective_scope").cloned().ok_or_else(|| {
-            applet_signature_error_invalid("signed preview requires effective_scope")
-        })?,
-    )
-    .map_err(|error| {
-        applet_signature_error_invalid(format!("invalid exact preview scope: {error}"))
-    })
+    let scope =
+        serde_json::from_value(body.pointer("/effective_scope").cloned().ok_or_else(|| {
+            AppError::schema_violation("signed preview requires effective_scope")
+        })?)
+        .map_err(|error| {
+            AppError::schema_violation(format!("invalid exact preview scope: {error}"))
+        })?;
+    if !matches!(scope, arkret_wire::ScopeRef::Realm { .. }) {
+        return Err(AppError::schema_violation(
+            "preview scope must be an exact Realm",
+        ));
+    }
+    Ok(scope)
 }
 
 fn inbound_transaction_signature_present(req: &Request) -> bool {
@@ -918,7 +973,18 @@ mod tests {
             scope
         );
         assert!(signed_preview_scope(&serde_json::json!({"effective_scope":realm})).is_err());
-        assert!(signed_preview_scope(&serde_json::json!({})).is_err());
+        let wrong =
+            serde_json::json!({"effective_scope":{"kind":"realm_control","realm_id":realm}});
+        assert_eq!(
+            signed_preview_scope(&wrong).unwrap_err().wire_code(),
+            "schema_violation"
+        );
+        assert_eq!(
+            signed_preview_scope(&serde_json::json!({}))
+                .unwrap_err()
+                .wire_code(),
+            "schema_violation"
+        );
     }
 }
 

@@ -1815,6 +1815,21 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
+    pub async fn resolve_applet_ghost(
+        &self,
+        query: &arkret_models_integration::AppletGhostLookupQuery,
+        service: &arkret_wire::DidCoreId,
+        document: &arkret_identity::DidDocument,
+        method: &arkret_wire::DidUrl,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        governor: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<arkret_models_integration::AppletGhostLookupResponseBody> {
+        Ok(self
+            .store()
+            .resolve_applet_ghost(query, service, document, method, expires_at, governor)
+            .await?)
+    }
+
     pub async fn read_realm_ghost_material(
         &self,
         request: &arkret_models_integration::RealmGhostMaterialRequestBody,

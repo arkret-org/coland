@@ -358,6 +358,9 @@ impl AppletRecord {
                 serde_json::from_value(event_payload_value(event)).map_err(|error| {
                     format!("stored capability grant payload is invalid: {error}")
                 })?;
+            payload
+                .validate_identifiers()
+                .map_err(|error| error.to_string())?;
             let grant = payload.grant;
             let applet_authority_constraints = grant
                 .constraints
@@ -382,7 +385,7 @@ impl AppletRecord {
                     .ghost_lookup_namespaces
                     .clone_from(&binding.ghost_lookup_namespaces);
             }
-            let authority_source_is_valid = if creates_ghost {
+            if creates_ghost {
                 let [binding] = applet_authority_constraints.as_slice() else {
                     return Err("stored Ghost grant has no exact Applet authority binding".into());
                 };
@@ -392,6 +395,12 @@ impl AppletRecord {
                     .ok_or_else(|| "stored Ghost grant has no external namespace".to_owned())?;
                 namespace.validate().map_err(|error| error.to_string())?;
                 expected_binding.ghost_external_namespace = Some(namespace.clone());
+            }
+            let resolves_ghost = grant
+                .actions
+                .iter()
+                .any(|action| action == arkret_wire::CapabilityActionId::REALM_GHOST_RESOLVE);
+            let authority_source_is_valid = if creates_ghost || resolves_ghost {
                 // The accepting Grant unit checks the explicit Realm admin
                 // source. The retained record must preserve that signed edge.
                 grant

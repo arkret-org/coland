@@ -2669,6 +2669,10 @@ impl RealmAuthorizationCut {
     }
 
     /// Current content reads retain their own membership and disclosure gates.
+    pub(crate) fn ghost_lookup_open(&self) -> bool {
+        !self.lifecycle.terminal && self.root.is_some() && self.policy_bundle.is_some()
+    }
+
     pub(crate) fn require_open_content_read(&self) -> PersistenceResult<()> {
         self.require_membership_basis("current content read")?;
         if self.lifecycle.terminal {

@@ -155,6 +155,9 @@ pub(super) fn validate_admin_install_events(
                     format!("capability_grant_event payload is invalid: {error}")
                 )
             })?;
+        payload
+            .validate_identifiers()
+            .map_err(|error| AppError::schema_violation(error.to_string()))?;
         let grant = payload.grant;
         if grant.issuer_id != event.actor_id
             || grant.realm_id.as_ref() != Some(realm_id)

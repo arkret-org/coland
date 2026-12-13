@@ -645,6 +645,17 @@ async fn require_profile_registration_binding(
     let [binding] = bindings.as_slice() else {
         return Err(exceeds());
     };
+    if rule.grantable_action == arkret_wire::CapabilityActionId::REALM_GHOST_RESOLVE {
+        body.validate_action_constraints()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
+        if body.resources.as_slice()
+            != [arkret_wire::WireResourceSelector::realm(
+                event_realm_id.clone(),
+            )]
+        {
+            return Err(exceeds());
+        }
+    }
     if rule.grantable_action == arkret_wire::CapabilityActionId::REALM_GHOST_CREATE
         && (binding.ghost_external_namespace.is_none()
             || body.resources.as_slice()

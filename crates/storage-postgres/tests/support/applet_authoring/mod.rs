@@ -535,6 +535,19 @@ impl Fixture {
         created: i64,
     ) -> (StatusCode, Value) {
         let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
+        self.service_post_bytes(package, path, operation, bytes, key, created)
+            .await
+    }
+
+    async fn service_post_bytes(
+        &self,
+        package: &AppletPackage,
+        path: &str,
+        operation: &str,
+        bytes: Vec<u8>,
+        key: &str,
+        created: i64,
+    ) -> (StatusCode, Value) {
         let digest = content_digest_header(&bytes);
         let scheme = self
             .state

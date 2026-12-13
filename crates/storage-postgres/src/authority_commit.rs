@@ -3660,6 +3660,31 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
+    async fn resolve_applet_ghost(
+        &self,
+        query: &arkret_models_integration::AppletGhostLookupQuery,
+        service: &arkret_wire::DidCoreId,
+        document: &arkret_identity::DidDocument,
+        method: &arkret_wire::DidUrl,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        governor: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<arkret_models_integration::AppletGhostLookupResponseBody> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                .execute(&mut *conn)
+                .await
+                .map_err(PersistenceError::database)?;
+            crate::realm_ghost::resolve(
+                conn, query, service, document, method, expires_at, governor,
+            )
+            .await
+            .map_err(Into::into)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
     async fn read_realm_ghost_material(
         &self,
         request: &arkret_models_integration::RealmGhostMaterialRequestBody,

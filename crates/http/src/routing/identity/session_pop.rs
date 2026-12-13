@@ -8,7 +8,7 @@
 //! - When the client presents an RFC 9421 HTTP Message Signature, it MUST verify against the
 //!   session's `session_public_key`: covered components, `content-digest` over the body, the
 //!   `created`/`expires` window (≤300s, ±30s skew, same scale as the federation rail) and the
-//!   `keyid` binding. Any failure is rejected as `unauthenticated`.
+//!   `keyid` binding. Transport errors retain the registered RFC 9421 codes.
 //! - On a high-security deployment (`sovereign_enclave_enabled`), protected self-surface operations
 //!   are classified from generated operation descriptors and MUST be PoP-presented; unknown
 //!   operations fail closed. Explicit public-projection exceptions are treated as unauthenticated
@@ -23,8 +23,8 @@
 //! `AuthArgs::authenticated_session`; this hoop only adds the RFC 9421 layer.
 
 use arkret_signatures::http_signature::{
-    ContentDigest, HttpSignatureScenario, SignatureVerificationPolicy, public_key_from_bytes,
-    verify_content_digest, verify_signed_http_message,
+    HttpSignatureScenario, SignatureVerificationPolicy, public_key_from_bytes,
+    verify_signed_http_message,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -39,6 +39,16 @@ use crate::state::AppState;
 
 /// Hoop mounted on the `self` surface. Continues the chain on success, renders
 /// the canonical error envelope and stops on PoP failure.
+fn mixed_credentials(req: &Request) -> bool {
+    let selectors = [
+        req.headers().contains_key("authorization") || req.headers().contains_key("dpop"),
+        req.headers().contains_key("source-service-id"),
+        req.headers().contains_key("arkret-realm-actor-control"),
+        req.headers().contains_key("arkret-managed-device"),
+    ];
+    selectors.into_iter().filter(|v| *v).count() > 1
+}
+
 #[handler]
 pub async fn verify_session_pop(
     req: &mut Request,
@@ -50,6 +60,13 @@ pub async fn verify_session_pop(
         .get_typed::<AppState>()
         .expect("state injected")
         .clone();
+    if mixed_credentials(req) {
+        AppError::unauthenticated("mixed self credentials")
+            .write(req, depot, res)
+            .await;
+        ctrl.skip_rest();
+        return;
+    }
     if req.headers().contains_key("arkret-realm-actor-control") {
         match super::realm_actor_control::verify(&state, req).await {
             Ok(verified) => {
@@ -137,18 +154,18 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
     {
         return Ok(());
     }
-    let presented = req.headers().contains_key("signature-input");
-    if !presented {
-        if pop_required(state, req) {
-            return Err(AppError::unauthenticated(
-                "RFC 9421 PoP signature required for this operation on this deployment",
-            ));
-        }
+    let presented =
+        req.headers().contains_key("signature-input") || req.headers().contains_key("signature");
+    if !presented && !pop_required(state, req) {
         return Ok(());
     }
-
-    // A signature is present: it MUST verify against the session signing key.
     let jwk = session_signing_key_jwk(state, req).await?;
+    if !req.headers().contains_key("signature-input") || !req.headers().contains_key("signature") {
+        return Err(crate::app_error!(
+            HttpSignatureRequired,
+            "session signature pair required"
+        ));
+    }
     let (public_key, explicit_kid, thumbprint) = parse_session_jwk(&jwk)?;
 
     coland_http::http_signature::reject_content_encoding(req, || {
@@ -164,30 +181,6 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
             )
         })?
         .to_vec();
-    if !body.is_empty() {
-        let content_digest = req
-            .headers()
-            .get("content-digest")
-            .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| {
-                AppError::unauthenticated("PoP-signed request is missing Content-Digest")
-            })?;
-        let content_digest = ContentDigest::parse(content_digest).map_err(|error| {
-            AppError::unauthenticated(format!("PoP Content-Digest is invalid: {error}"))
-        })?;
-        verify_content_digest(&content_digest, &body).map_err(|error| {
-            AppError::unauthenticated(format!(
-                "PoP Content-Digest does not match exact request bytes: {error}"
-            ))
-        })?;
-        arkret_signatures::http_signature::validate_signed_canonical_json_body(false, &body)
-            .map_err(|error| {
-                AppError::unauthenticated(format!(
-                    "PoP-signed request body is not canonical JSON: {error}"
-                ))
-            })?;
-    }
-
     let method = req.method().as_str().to_owned();
     let target_uri = signature_target_uri(req, state);
     let authority = signature_authority(req, state);
@@ -220,6 +213,9 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
         AppError::unauthenticated(format!("RFC 9421 PoP policy is invalid: {error}"))
     })?;
 
+    let json = arkret_wire::ServiceOperationId::from_http_request(&method, &path)
+        .is_none_or(|op| op.descriptor().body_class != Some("binary_stream"));
+    coland_http::http_signature::preflight(req, &body, &policy, json)?;
     let verified = verify_signed_http_message(
         &method,
         &target_uri,
@@ -233,9 +229,7 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
         &policy,
         chrono::Utc::now().timestamp(),
     )
-    .map_err(|error| {
-        AppError::unauthenticated(format!("RFC 9421 PoP verification failed: {error}"))
-    })?;
+    .map_err(coland_http::http_signature::transport_error)?;
 
     // The generated scenario policy enforces the shared created/expires
     // freshness profile as well as this request's conditional covered set.
@@ -248,7 +242,8 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
     let key_id = &verified.signature_input.key_id;
     let key_id_bound = *key_id == thumbprint || explicit_kid.as_deref() == Some(key_id.as_str());
     if !key_id_bound {
-        return Err(AppError::unauthenticated(
+        return Err(crate::app_error!(
+            HttpSignatureInvalid,
             "PoP signature keyid is not bound to the session signing key",
         ));
     }
@@ -491,6 +486,48 @@ mod tests {
         assert_eq!(
             ServiceOperationId::from_http_request("GET", &format!("{route}/extra")),
             None,
+        );
+    }
+
+    #[test]
+    fn credential_groups_are_disjoint_but_dpop_accepts_an_extra_signature() {
+        let names = [
+            "authorization",
+            "dpop",
+            "source-service-id",
+            "arkret-managed-device",
+            "arkret-realm-actor-control",
+        ];
+        for (i, first) in names.iter().enumerate() {
+            for second in &names[i + 1..] {
+                let mut req = Request::new();
+                for header in [*first, *second, "signature", "signature-input"] {
+                    req.headers_mut().insert(header, "test".parse().unwrap());
+                }
+                assert_eq!(
+                    mixed_credentials(&req),
+                    !(*first == "authorization" && *second == "dpop")
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn lone_signature_never_downgrades_to_an_unsigned_session() {
+        let state = AppState::new(
+            crate::config::AppConfig::test_default(),
+            coland_storage_postgres::Db { pool: None },
+        );
+        let mut req = Request::new();
+        *req.uri_mut() = "/_arkret/self/events".parse().unwrap();
+        req.headers_mut()
+            .insert("signature", "sig1=:AA==:".parse().unwrap());
+        assert_eq!(
+            enforce_session_pop(&state, &mut req)
+                .await
+                .unwrap_err()
+                .wire_code(),
+            "unauthenticated"
         );
     }
 

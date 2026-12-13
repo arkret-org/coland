@@ -222,32 +222,7 @@ async fn verify_self_service(
         &conditional,
     )
     .map_err(|e| applet_verification_error(HttpMessageVerificationError::Policy(e)))?;
-    if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
-        == Some(arkret_wire::ServiceOperationId::SelfAppletBotCommandPrepareV1)
-    {
-        if input.algorithm != "ed25519" {
-            return Err(applet_signature_error_invalid(
-                "invalid preview signature algorithm",
-            ));
-        }
-        if req.headers().get_all("content-digest").iter().count() != 1 {
-            return Err(applet_signature_error_invalid(
-                "expected exactly one preview digest",
-            ));
-        }
-        let digest = applet_required_header(req, "content-digest")?;
-        policy
-            .validate(&input, Some(&digest), chrono::Utc::now().timestamp())
-            .map_err(|e| applet_verification_error(HttpMessageVerificationError::Policy(e)))?;
-        arkret_signatures::http_signature::verify_http_content_digest(
-            [("content-digest", digest.as_str())],
-            &bytes,
-            true,
-        )
-        .map_err(applet_verification_error)?;
-        arkret_signatures::http_signature::validate_signed_canonical_json_body(false, &bytes)
-            .map_err(applet_verification_error)?;
-    }
+    http_signature::preflight(req, &bytes, &policy, true)?;
     let (key, authenticated_document) =
         authority_material_current_service_identity(state, source.as_str(), &input.key_id).await?;
     let verified = if read {
@@ -323,7 +298,11 @@ async fn authority_material_current_service_identity(
                 Ok(current) => current.document,
                 Err(error) => {
                     state.discard_federation_peer_verification_keys(source, verification_method);
-                    return Err(applet_signature_error_invalid(error.to_string()));
+                    tracing::warn!(%error, "current Service identity unavailable");
+                    return Err(crate::app_error!(
+                        TemporarilyUnavailable,
+                        "current Service identity unavailable"
+                    ));
                 }
             }
         };
@@ -531,6 +510,29 @@ async fn verify_inbound_applet_service_signature(
         ));
     }
 
+    let policy =
+        SignatureVerificationPolicy::for_scenario(HttpSignatureScenario::AppletTransactionV1, &[])
+            .map_err(|e| applet_verification_error(HttpMessageVerificationError::Policy(e)))?;
+    let signature_input = http_signature::preflight(req, body_bytes, &policy, true)?;
+    if signature_input.label != "sig1" {
+        return Err(applet_signature_error_invalid(
+            "unexpected transaction signature label",
+        ));
+    }
+    let (verifying_key, authenticated_document) =
+        authority_material_current_service_identity(state, &header_source, &signature_input.key_id)
+            .await?;
+    let target_uri = crate::routing::federation::signature_target_uri(req, state);
+    let authority = crate::routing::federation::signature_authority(req, state);
+    let verified = http_signature::verify_signed_canonical_json_request(
+        req,
+        &target_uri,
+        &authority,
+        body_bytes,
+        &verifying_key,
+        &policy,
+    )
+    .map_err(applet_verification_error)?;
     let request_body =
         serde_json::from_slice::<serde_json::Value>(body_bytes).map_err(|error| {
             applet_signature_error_invalid(format!("invalid Applet service request JSON: {error}"))
@@ -579,26 +581,6 @@ async fn verify_inbound_applet_service_signature(
         .map_err(|error| applet_signature_error_invalid(error.to_string()))?
         .clone();
 
-    // The freshness window is a self-contained property of Signature-Input.
-    // Evaluate it before registration lookup so an expired signed delivery is
-    // always the spec-pinned 401 `signature_window_invalid`, rather than
-    // leaking whether this edge currently has an effective Applet install.
-    let signature_input =
-        http_signature::parse_signature_input_header(req).map_err(applet_verification_error)?;
-    let policy =
-        SignatureVerificationPolicy::for_scenario(HttpSignatureScenario::AppletTransactionV1, &[])
-            .map_err(|error| {
-                applet_verification_error(HttpMessageVerificationError::Policy(error))
-            })?;
-    let content_digest_header = applet_required_header(req, "content-digest")?;
-    policy
-        .validate(
-            &signature_input,
-            Some(&content_digest_header),
-            chrono::Utc::now().timestamp(),
-        )
-        .map_err(|error| applet_verification_error(HttpMessageVerificationError::Policy(error)))?;
-
     let native_only = !transaction.events.is_empty()
         && transaction.signals.is_empty()
         && transaction
@@ -609,8 +591,7 @@ async fn verify_inbound_applet_service_signature(
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
     let service = arkret_wire::DidCoreId::new(header_source.clone())
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
-    // Only the explicit common Realm/Applet/Service pair selects a current key;
-    // submitted resources or installation status never select its identity.
+    // Only authenticated bytes may select a registration.
     let registration = state
         .authority_commits()
         .applet_registration(&realm, &applet, &service)
@@ -634,9 +615,7 @@ async fn verify_inbound_applet_service_signature(
             "current registration does not permit ed25519",
         ));
     }
-    let (verifying_key, authenticated_document) =
-        authority_material_current_service_identity(state, &header_source, &verification_method)
-            .await?;
+    applet_validate_signature_input(&signature_input, &verification_method)?;
     registration
         .manifest
         .registration_epoch_evidence
@@ -667,18 +646,6 @@ async fn verify_inbound_applet_service_signature(
         None
     };
 
-    let target_uri = crate::routing::federation::signature_target_uri(req, state);
-    let authority = crate::routing::federation::signature_authority(req, state);
-    applet_validate_signature_input(&signature_input, &verification_method)?;
-    let verified = http_signature::verify_signed_canonical_json_request(
-        req,
-        &target_uri,
-        &authority,
-        body_bytes,
-        &verifying_key,
-        &policy,
-    )
-    .map_err(applet_verification_error)?;
     let content_digest = verified
         .content_digest
         .as_ref()

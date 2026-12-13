@@ -1565,7 +1565,7 @@ async fn realm_review_message_grants(
         GrantConstraintEffect::Allow,
     );
     control.authority_regrant_allowed = Some(false);
-    control.max_authority_depth = Some(0);
+    control.max_authority_depth = Some(1);
     control.allowed_managed_actor_roles = vec![ManagedActorRole::Bot, ManagedActorRole::Ghost];
     let quota: GrantConstraint=serde_json::from_value(json!({"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"P1D","constraint_scope":"per_realm"})).unwrap();
     let parent = CapabilityGrantCreateBody {
@@ -1615,6 +1615,7 @@ async fn realm_review_message_grants(
             constraint.executed_by = Some(candidate.actor_id.clone());
         } else if constraint.constraint_kind == GrantConstraintKind::AuthorityControl {
             constraint.allowed_managed_actor_roles.clear();
+            constraint.max_authority_depth = Some(0);
         }
     }
     let event = realm_review_service_event(

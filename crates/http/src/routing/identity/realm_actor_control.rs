@@ -85,19 +85,6 @@ pub(crate) async fn verify(
     .map_err(refused)?;
     http_signature::reject_content_encoding(req, || refused("Content-Encoding is not permitted"))?;
     let bytes = req.payload().await.map_err(refused)?.to_vec();
-    if !bytes.is_empty() {
-        arkret_signatures::http_signature::validate_signed_canonical_json_body(false, &bytes)
-            .map_err(refused)?;
-    }
-    let carrier = state
-        .authority_commits()
-        .realm_actor_control_carrier(&metadata, &state.service_core_id())
-        .await
-        .map_err(authority_error)?;
-    let input = http_signature::parse_signature_input_header(req).map_err(refused)?;
-    if input.label != "sig1" || input.key_id != carrier.verification_method.as_str() {
-        return Err(refused("keyid is not the exact accepted control method"));
-    }
     let mut conditional = Vec::new();
     if !bytes.is_empty() {
         conditional.push("content-digest");
@@ -110,6 +97,21 @@ pub(crate) async fn verify(
         &conditional,
     )
     .map_err(refused)?;
+    let input = http_signature::preflight(
+        req,
+        &bytes,
+        &policy,
+        operation.descriptor().body_class != Some("binary_stream"),
+    )?;
+
+    let carrier = state
+        .authority_commits()
+        .realm_actor_control_carrier(&metadata, &state.service_core_id())
+        .await
+        .map_err(authority_error)?;
+    if input.label != "sig1" || input.key_id != carrier.verification_method.as_str() {
+        return Err(refused("keyid is not the exact accepted control method"));
+    }
     let key = ed25519_dalek::VerifyingKey::from_bytes(&carrier.public_key).map_err(refused)?;
     let verified = http_signature::verify_signed_http_request(
         req,
@@ -119,7 +121,7 @@ pub(crate) async fn verify(
         &key,
         &policy,
     )
-    .map_err(refused)?;
+    .map_err(http_signature::transport_error)?;
     let expires_at = chrono::DateTime::from_timestamp(verified.signature_input.expires, 0)
         .ok_or_else(|| refused("invalid signature expiry"))?;
     state

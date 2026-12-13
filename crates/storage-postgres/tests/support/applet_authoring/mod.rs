@@ -1630,6 +1630,13 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
             actions.extend(["ak.event.read", "ak.mls.commit", "ak.mls.genesis"]);
         }
 
+        if package
+            .requested_scopes
+            .iter()
+            .any(|action| action == "ak.realm.ghost.resolve")
+        {
+            actions.push("ak.realm.ghost.resolve");
+        }
         if scope_label.contains("call-capture") {
             actions.push("ak.call.record");
         }
@@ -1652,13 +1659,16 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
                     ActorId::service(package.service_id.clone()),
                     package.registration_epoch.clone(),
                 );
-                let (source, constraints) = if *action == arkret_wire::CapabilityActionId::REALM_GHOST_CREATE {
-                    binding.ghost_external_namespace = Some(
-                        arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace {
-                            protocol: "fixture".into(),
-                            instance_id: "bridge-native".into(),
-                        },
-                    );
+                let (source, constraints) = if matches!(*action, arkret_wire::CapabilityActionId::REALM_GHOST_CREATE | arkret_wire::CapabilityActionId::REALM_GHOST_RESOLVE) {
+                    let namespace = arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace {
+                        protocol: "fixture".into(),
+                        instance_id: "bridge-native".into(),
+                    };
+                    if *action == arkret_wire::CapabilityActionId::REALM_GHOST_RESOLVE {
+                        binding.ghost_lookup_namespaces = Some(vec![namespace]);
+                    } else {
+                        binding.ghost_external_namespace = Some(namespace);
+                    }
                     (
                         IssuerAuthorityRef::Grant {
                             grant_id: bridge_admin.clone(),

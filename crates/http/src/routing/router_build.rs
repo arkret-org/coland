@@ -177,9 +177,9 @@ pub fn router_with_rate_limiter_and_request_size_config(
         )
         // Step 5: after the 16 MiB transport precheck, apply the independent
         // 8 MiB JCS-canonical operation-body bound to valid JSON.
+        .hoop(affix_state::inject(state))
         .hoop(coland_http::canonical_body::CanonicalJsonBodyLimitMiddleware)
         .hoop(affix_state::inject(error_exposure))
-        .hoop(affix_state::inject(state))
         .hoop(rate_limit_middleware);
     let router = mount_application_routes(router, conformance_harness_enabled);
     let registered_routes =

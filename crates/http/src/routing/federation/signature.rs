@@ -74,8 +74,7 @@ pub(in crate::routing) struct VerifiedPeerKeyDigest(pub [u8; 32]);
 /// the origin is the `source-service-id` header, so there is no relay-inner
 /// hop to verify. The function handles both bodied requests (POST submit /
 /// query_post / resolve / invites / contacts) and bodyless GETs (query /
-/// frontier / snapshot.head), binding the signature to an empty-body
-/// Content-Digest in the latter case.
+/// frontier / snapshot.head), omitting Content-Digest in the latter case.
 pub(in crate::routing) async fn verify_inbound_peer_http_signature(
     state: &AppState,
     req: &mut Request,
@@ -104,11 +103,35 @@ pub(in crate::routing) async fn verify_inbound_peer_http_signature(
     Ok(())
 }
 
+fn peer_scenario(operation: Option<ServiceOperationId>) -> HttpSignatureScenario {
+    use arkret_signatures::http_signature::http_signature_scenario_descriptor;
+    for scenario in [
+        HttpSignatureScenario::CallInvitationV1,
+        HttpSignatureScenario::ConsentCurrentReadV1,
+        HttpSignatureScenario::SignalRelayV1,
+    ] {
+        if operation.is_some_and(|op| {
+            http_signature_scenario_descriptor(scenario)
+                .operations
+                .contains(&op.as_str())
+        }) {
+            return scenario;
+        }
+    }
+    HttpSignatureScenario::ServiceToServiceV1
+}
+
 async fn verify_inbound_peer_http_signature_inner(
     state: &AppState,
     req: &Request,
     body_bytes: Option<&[u8]>,
 ) -> Result<[u8; 32], AppError> {
+    if !req.headers().contains_key("signature") || !req.headers().contains_key("signature-input") {
+        return Err(signature_error_with_code(
+            "missing transport signature",
+            ErrorCode::HttpSignatureRequired,
+        ));
+    }
     let closed_peer_submit = is_closed_peer_submit(req.method().as_str(), req.uri().path());
     if body_bytes.is_some() {
         validate_federation_request_binding(state.config().trust_domain.as_str(), req)?;
@@ -144,6 +167,30 @@ async fn verify_inbound_peer_http_signature_inner(
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    let scenario = peer_scenario(ServiceOperationId::from_http_request(
+        req.method().as_str(),
+        req.uri().path(),
+    ));
+    let mut applicable_conditionals = vec!["source-trust-domain", "destination-trust-domain"];
+    if body_bytes.is_some() {
+        applicable_conditionals.push("content-digest");
+    }
+    if idempotency_key.is_some() {
+        applicable_conditionals.push("idempotency-key");
+    }
+    if endpoint_digest.is_some() {
+        applicable_conditionals.push("destination-service-endpoint-digest");
+    }
+    let policy = SignatureVerificationPolicy::for_scenario(scenario, &applicable_conditionals)
+        .map_err(|error| {
+            federation_verification_error(
+                HttpMessageVerificationError::Policy(error),
+                "outer",
+                closed_peer_submit,
+            )
+        })?;
+    http_signature::preflight(req, body_bytes.unwrap_or_default(), &policy, true)
+        .map_err(|error| signature_error_with_code("transport preflight failed", error.code))?;
     let (source_verifying_key, key_state_digest) = verifying_key_and_current_state_for_service_id(
         state,
         &source_id,
@@ -168,29 +215,6 @@ async fn verify_inbound_peer_http_signature_inner(
         state.invalidate_did_bindings(&source_did);
         return Err(current_peer_key_error(error, closed_peer_submit));
     }
-    let scenario = if endpoint_digest.is_some() {
-        HttpSignatureScenario::SignalRelayV1
-    } else {
-        HttpSignatureScenario::ServiceToServiceV1
-    };
-    let mut applicable_conditionals = vec!["source-trust-domain", "destination-trust-domain"];
-    if body_bytes.is_some() {
-        applicable_conditionals.push("content-digest");
-    }
-    if idempotency_key.is_some() {
-        applicable_conditionals.push("idempotency-key");
-    }
-    if endpoint_digest.is_some() {
-        applicable_conditionals.push("destination-service-endpoint-digest");
-    }
-    let policy = SignatureVerificationPolicy::for_scenario(scenario, &applicable_conditionals)
-        .map_err(|error| {
-            federation_verification_error(
-                HttpMessageVerificationError::Policy(error),
-                "outer",
-                closed_peer_submit,
-            )
-        })?;
     let verification = match body_bytes {
         Some(body) => http_signature::verify_signed_canonical_json_request(
             req,
@@ -437,9 +461,13 @@ async fn verifying_key_and_current_state_for_service_id(
         Ok(current) => current,
         Err(error) => {
             state.discard_federation_peer_verification_keys(service_id, verification_method);
-            return Err(current_peer_key_error(
+            return Err(signature_error_with_code(
                 format!("current source service key state unavailable: {error}"),
-                closed_peer_submit,
+                if closed_peer_submit {
+                    ErrorCode::SignatureInvalid
+                } else {
+                    ErrorCode::TemporarilyUnavailable
+                },
             ));
         }
     };
@@ -547,14 +575,14 @@ fn public_base_url_authority(state: &AppState) -> Option<String> {
 }
 
 fn signature_error(message: impl Into<String>) -> AppError {
-    signature_error_with_code(message, ErrorCode::Unauthenticated)
+    signature_error_with_code(message, ErrorCode::HttpSignatureInvalid)
 }
 
 fn current_peer_key_error(message: impl Into<String>, closed_peer_submit: bool) -> AppError {
     let code = if closed_peer_submit {
         ErrorCode::SignatureInvalid
     } else {
-        ErrorCode::Unauthenticated
+        ErrorCode::HttpSignatureInvalid
     };
     signature_error_with_code(message, code)
 }
@@ -600,6 +628,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scenario_comes_from_the_operation_not_an_optional_endpoint_header() {
+        use HttpSignatureScenario as Scenario;
+        use ServiceOperationId as Op;
+        for (op, expected) in [
+            (Op::PeerConsentReadCurrentV1, Scenario::ConsentCurrentReadV1),
+            (
+                Op::PeerCallInvitationCommandRelayV1,
+                Scenario::CallInvitationV1,
+            ),
+            (
+                Op::PeerCallMediaExchangeIssueTokenV1,
+                Scenario::CallInvitationV1,
+            ),
+            (Op::PeerSignalCommandRelayV1, Scenario::SignalRelayV1),
+            (Op::PeerEventsCommandSubmitV1, Scenario::ServiceToServiceV1),
+        ] {
+            assert_eq!(peer_scenario(Some(op)), expected);
+        }
+    }
+
+    #[test]
     fn federation_auth_errors_share_public_message() {
         assert_eq!(
             signature_error("missing required federation header: signature")
@@ -624,7 +673,7 @@ mod tests {
             let expected = if closed {
                 ErrorCode::SignatureInvalid
             } else {
-                ErrorCode::Unauthenticated
+                ErrorCode::HttpSignatureInvalid
             };
             let current_key = current_peer_key_error("private key-state reason", closed);
             let invalid_signature = federation_verification_error(

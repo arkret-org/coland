@@ -1,7 +1,87 @@
+use arkret_signatures::http_signature::{
+    HttpMessageVerificationError, SignatureError, SignatureInput, SignaturePolicyError,
+    SignatureVerificationPolicy,
+};
 use ed25519_dalek::VerifyingKey;
 use salvo::prelude::Request;
 
 use crate::error::AppError;
+
+pub(crate) fn transport_error(error: HttpMessageVerificationError) -> AppError {
+    match error {
+        HttpMessageVerificationError::MissingHeader("Signature" | "Signature-Input") => {
+            crate::app_error!(HttpSignatureRequired, error.to_string())
+        }
+        HttpMessageVerificationError::Signature(
+            SignatureError::MissingSignatureInputParameter("created" | "expires"),
+        )
+        | HttpMessageVerificationError::Policy(
+            SignaturePolicyError::InvalidValidityWindow
+            | SignaturePolicyError::CreatedInFuture
+            | SignaturePolicyError::CreatedTooOld
+            | SignaturePolicyError::Expired,
+        ) => crate::app_error!(SignatureWindowInvalid, error.to_string()),
+        _ => crate::app_error!(HttpSignatureInvalid, error.to_string()),
+    }
+}
+
+/// Check the exact representation before resolving any external key.
+pub(crate) fn preflight(
+    req: &Request,
+    bytes: &[u8],
+    policy: &SignatureVerificationPolicy,
+    json: bool,
+) -> Result<SignatureInput, AppError> {
+    use arkret_signatures::http_signature::{
+        validate_signed_canonical_json_body, verify_http_content_digest,
+    };
+    for name in ["signature", "signature-input"] {
+        if !req.headers().contains_key(name) {
+            return Err(crate::app_error!(
+                HttpSignatureRequired,
+                "signature pair required"
+            ));
+        }
+    }
+    for name in ["signature", "signature-input", "content-digest"] {
+        if req.headers().get_all(name).iter().count() > 1 {
+            return Err(crate::app_error!(
+                HttpSignatureInvalid,
+                format!("duplicate {name}")
+            ));
+        }
+    }
+    let input = parse_signature_input_header(req).map_err(transport_error)?;
+    if input.algorithm != "ed25519" {
+        return Err(crate::app_error!(
+            HttpSignatureInvalid,
+            "unsupported signature algorithm"
+        ));
+    }
+    let digest = req
+        .headers()
+        .get("content-digest")
+        .and_then(|v| v.to_str().ok());
+    if bytes.is_empty() && req.headers().contains_key("content-digest") {
+        return Err(crate::app_error!(
+            HttpSignatureInvalid,
+            "unexpected digest without content"
+        ));
+    }
+    policy
+        .validate(&input, digest, chrono::Utc::now().timestamp())
+        .map_err(|e| transport_error(e.into()))?;
+    verify_http_content_digest(
+        digest.map(|v| ("content-digest", v)),
+        bytes,
+        !bytes.is_empty(),
+    )
+    .map_err(transport_error)?;
+    if json && !bytes.is_empty() {
+        validate_signed_canonical_json_body(false, bytes).map_err(transport_error)?;
+    }
+    Ok(input)
+}
 
 pub fn rfc9530_content_digest(bytes: &[u8]) -> String {
     arkret_signatures::http_signature::ContentDigest::compute(

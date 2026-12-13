@@ -198,7 +198,7 @@ async fn business_authority(
         GrantConstraintEffect::Allow,
     );
     control.authority_regrant_allowed = Some(false);
-    control.max_authority_depth = Some(0);
+    control.max_authority_depth = Some(1);
     control.allowed_managed_actor_roles = vec![ManagedActorRole::Bot, ManagedActorRole::Ghost];
     let parent = CapabilityGrantCreateBody {
         schema: arkret_wire::SchemaId::CAPABILITY_V1.into(),
@@ -305,6 +305,7 @@ async fn business_terminal_child(
             constraint.executed_by = Some(actor.clone());
         } else if constraint.constraint_kind == GrantConstraintKind::AuthorityControl {
             constraint.allowed_managed_actor_roles.clear();
+            constraint.max_authority_depth = Some(0);
         }
     }
     let signer = Ed25519PayloadSigner::new(

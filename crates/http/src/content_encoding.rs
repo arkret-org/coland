@@ -7,10 +7,8 @@
 //! decompression-bomb surface, and undermine the deterministic byte semantics that producer proofs
 //! and JCS depend on.
 //!
-//! The middleware keys on the request `Content-Type` rather than on the operation registry: every
-//! `non_streaming_json` binding declares `application/json`, while the streaming and binary
-//! bindings (NDJSON subscribe, multipart Blob upload, Blob/media download) use their own media
-//! types and are excluded by §2.1.7. Requests without a body carry no coding to reject.
+//! A missing or forged media type cannot relax a registered JSON operation's
+//! wire limits. Unregistered routes retain their media-type fallback.
 
 use salvo::prelude::*;
 
@@ -19,6 +17,15 @@ use crate::error::AppError;
 const CANONICAL_JSON_CONTENT_TYPE: &str = "application/json";
 
 pub(crate) fn is_canonical_json_request(req: &Request) -> bool {
+    if let Some(op) =
+        arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+    {
+        match op.descriptor().body_class {
+            Some("non_streaming_json") => return true,
+            Some(_) => return false,
+            None => {}
+        }
+    }
     req.headers()
         .get("content-type")
         .and_then(|value| value.to_str().ok())

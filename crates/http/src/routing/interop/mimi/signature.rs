@@ -107,6 +107,7 @@ async fn verify_mimi_provider_signature(
         &applicable_conditionals,
     )
     .map_err(|error| mimi_verification_error(HttpMessageVerificationError::Policy(error)))?;
+    http_signature::preflight(req, &body_bytes, &policy, true)?;
     let verifying_key = if station_provider && !native_claim {
         let key = crate::routing::federation::verifying_key_for_service_id(
             state,
@@ -115,7 +116,13 @@ async fn verify_mimi_provider_signature(
             false,
         )
         .await
-        .map_err(|_| mimi_signature_error_invalid("MIMI provider has no current assertion key"))?;
+        .map_err(|error| {
+            if error.code == arkret_wire::ErrorCode::TemporarilyUnavailable {
+                error
+            } else {
+                mimi_signature_error_invalid("MIMI provider has no current assertion key")
+            }
+        })?;
         let did = arkret_identity::verification_method_did(&verification_method)
             .map_err(|_| mimi_signature_error_invalid("invalid MIMI provider DID"))?;
         let method = arkret_wire::DidUrl::new(verification_method.clone())

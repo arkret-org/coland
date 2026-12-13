@@ -57,7 +57,7 @@ fn non_event_grant_original(
     payload.grant.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     fixture.admin_event(
         EventKind::CapabilityGrant,
-        ScopeRef::realm(fixture.realm.clone()),
+        installation.effective_scope.clone(),
         json!(payload),
     )
 }
@@ -119,7 +119,7 @@ async fn non_event_grant_source_id(fixture: &Fixture, event: &Event) -> Option<S
     }
     let mut conn = fixture.pool.get().await.unwrap();
     diesel::sql_query("SELECT install_id FROM applet_grant_registration_sources WHERE realm_id=$1 AND grant_id=$2")
-        .bind::<Text, _>(fixture.realm.as_str())
+        .bind::<Text, _>(event.require_realm_id().unwrap().as_str())
         .bind::<Text, _>(arkret_wire::GrantId::from_event_id(&event.event_id).as_str())
         .get_result::<Row>(&mut conn).await.unwrap().install_id
 }
@@ -239,6 +239,22 @@ pub(super) async fn run_non_event_grant_sources(pool: PgPool) {
     };
     let fixture = &factory.fixture;
     let applet = AppletId::new(format!("ak:applet:{}", uuid::Uuid::now_v7())).unwrap();
+    let mut package = signed_applet_package(
+        applet.as_str(),
+        &format!("lookup-{}", uuid::Uuid::now_v7().simple()),
+        &fixture.state.service_core_id(),
+        None,
+    );
+    package
+        .requested_scopes
+        .push("ak.realm.ghost.resolve".into());
+    package.requested_scopes.sort();
+    install_admission_resign_package(&mut package);
+    factory
+        .packages
+        .lock()
+        .await
+        .insert(applet.to_string(), package);
     let first = boxed_step(|| async {
         Box::new(
             factory
@@ -259,7 +275,11 @@ pub(super) async fn run_non_event_grant_sources(pool: PgPool) {
         .await
         .unwrap()
         .unwrap();
-    let actions = ["ak.applet.bot.provision", "ak.realm.ghost.create"];
+    let actions = [
+        "ak.applet.bot.provision",
+        "ak.realm.ghost.create",
+        "ak.realm.ghost.resolve",
+    ];
 
     for action in actions {
         let event = non_event_grant_original(
@@ -303,7 +323,7 @@ pub(super) async fn run_non_event_grant_sources(pool: PgPool) {
                 vec![non_event_exact_resource(&missing_scope)],
             ),
             (
-                "realm-is-not-circle-installation",
+                "unrelated-realm-installation",
                 vec![arkret_wire::WireResourceSelector::realm(
                     fixture.realm.clone(),
                 )],
@@ -338,6 +358,9 @@ pub(super) async fn run_non_event_grant_sources(pool: PgPool) {
         None
     );
 
+    // A different Realm does not invalidate this independent registration.
+    // Explicitly revoke its installation before testing a stale source.
+    boxed_step(|| non_event_grant_revoke_installation(fixture, &first)).await;
     let coland_storage::AppletAdmissionRequest::Install(first_body) = &first.input.request;
     let mut changed_package = first_body.applet_package.clone();
     changed_package

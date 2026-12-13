@@ -103,10 +103,25 @@ pub(crate) async fn verify(
     }
     http_signature::reject_content_encoding(req, || refused("Content-Encoding is not permitted"))?;
     let bytes = req.payload().await.map_err(refused)?.to_vec();
-    if !bytes.is_empty() && operation.descriptor().body_class != Some("binary_stream") {
-        arkret_signatures::http_signature::validate_signed_canonical_json_body(false, &bytes)
-            .map_err(refused)?;
+    let mut conditional = Vec::new();
+    if !bytes.is_empty() {
+        conditional.push("content-digest");
     }
+    if req.headers().contains_key("idempotency-key") {
+        conditional.push("idempotency-key");
+    }
+    let policy = SignatureVerificationPolicy::for_scenario(
+        HttpSignatureScenario::AppletManagedDeviceV1,
+        &conditional,
+    )
+    .map_err(refused)?;
+    let input = http_signature::preflight(
+        req,
+        &bytes,
+        &policy,
+        operation.descriptor().body_class != Some("binary_stream"),
+    )?;
+
     // Accepted native PUT outcomes remain recoverable after business status,
     // epoch or recipient changes. Authenticate the real original credential
     // here; only the storage first-PUT branch may grant a new publication.
@@ -170,24 +185,11 @@ pub(crate) async fn verify(
     }
     let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
     let key_id = format!("did:key:{fingerprint}#{fingerprint}");
-    let input = http_signature::parse_signature_input_header(req).map_err(refused)?;
     if input.label != "sig1" || input.key_id != key_id {
         return Err(refused(
             "keyid is not the exact accepted Device fingerprint URL",
         ));
     }
-    let mut conditional = Vec::new();
-    if !bytes.is_empty() {
-        conditional.push("content-digest");
-    }
-    if req.headers().contains_key("idempotency-key") {
-        conditional.push("idempotency-key");
-    }
-    let policy = SignatureVerificationPolicy::for_scenario(
-        HttpSignatureScenario::AppletManagedDeviceV1,
-        &conditional,
-    )
-    .map_err(refused)?;
     let key = ed25519_dalek::VerifyingKey::from_bytes(&authority.public_key).map_err(refused)?;
     let verified = http_signature::verify_signed_http_request(
         req,
@@ -197,7 +199,7 @@ pub(crate) async fn verify(
         &key,
         &policy,
     )
-    .map_err(refused)?;
+    .map_err(http_signature::transport_error)?;
     let retain_until = chrono::DateTime::from_timestamp(verified.signature_input.expires, 0)
         .ok_or_else(|| refused("signature expiry cannot be represented"))?;
     let authority = if put_outcome {

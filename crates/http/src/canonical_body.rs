@@ -24,19 +24,14 @@ fn operation_canonical_body_limit(method: &str, path: &str) -> Option<usize> {
 }
 
 fn requires_mimi_provider_signature(method: &str, path: &str) -> bool {
-    matches!(
-        ServiceOperationId::from_http_request(method, path),
-        Some(
-            ServiceOperationId::OpenMimiCommandNotifyV1
-                | ServiceOperationId::OpenMimiCommandProxyDownloadV1
-                | ServiceOperationId::OpenMimiCommandRequestConsentV1
-                | ServiceOperationId::OpenMimiCommandSubmitMessageV1
-                | ServiceOperationId::OpenMimiCommandUpdateConsentV1
-                | ServiceOperationId::OpenMimiCommandUpdateRoomV1
-                | ServiceOperationId::OpenMimiExchangeRequestKeyMaterialV1
-                | ServiceOperationId::OpenMimiReadIdentifiersV1
-        )
-    )
+    use arkret_signatures::http_signature::{
+        HttpSignatureScenario, http_signature_scenario_descriptor,
+    };
+    ServiceOperationId::from_http_request(method, path).is_some_and(|op| {
+        http_signature_scenario_descriptor(HttpSignatureScenario::MimiProviderV1)
+            .operations
+            .contains(&op.as_str())
+    })
 }
 
 fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
@@ -75,26 +70,25 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
             ));
         }
     }
-    let values = req
-        .headers()
-        .get_all("content-digest")
-        .iter()
-        .map(|value| value.to_str().map(|value| ("content-digest", value)))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| {
-            crate::app_error!(
-                HttpSignatureInvalid,
-                "MIMI Content-Digest is not a valid header"
-            )
-        })?;
-    arkret_signatures::http_signature::verify_http_content_digest(values, body, true)
-        .map(|_| ())
-        .map_err(|error| {
-            crate::app_error!(
-                HttpSignatureInvalid,
-                format!("MIMI exact content digest: {error}")
-            )
-        })
+    let mut conditional = Vec::new();
+    if req.headers().contains_key("mimi-room-uri") {
+        conditional.push("mimi-room-uri");
+    }
+    if ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+        == Some(ServiceOperationId::OpenMimiExchangeRequestKeyMaterialV1)
+    {
+        conditional.extend([
+            "idempotency-key",
+            "source-trust-domain",
+            "destination-trust-domain",
+        ]);
+    }
+    let policy = arkret_signatures::http_signature::SignatureVerificationPolicy::for_scenario(
+        HttpSignatureScenario::MimiProviderV1,
+        &conditional,
+    )
+    .map_err(|e| crate::app_error!(HttpSignatureInvalid, e.to_string()))?;
+    crate::http_signature::preflight(req, body, &policy, true).map(|_| ())
 }
 
 fn http_path_matches(template: &str, actual: &str) -> bool {
@@ -210,26 +204,55 @@ impl Handler for CanonicalJsonBodyLimitMiddleware {
                     return;
                 }
             };
-            // Representation integrity precedes JSON parsing for the closed MIMI
-            // provider surface. Transport encoding/byte guards already ran.
+            let class = WireBodyClass::NonStreamingJsonOperation {
+                max_canonical_body_bytes: operation_canonical_body_limit(&method, &path),
+            };
+            let operation = ServiceOperationId::from_http_request(&method, &path);
+            let peer = path.starts_with("/_arkret/peer/") && operation.is_some();
+            let signed_self = path.starts_with("/_arkret/self/")
+                && operation.is_some()
+                && (depot
+                    .get_typed::<crate::state::AppState>()
+                    .is_ok_and(|state| state.config().sovereign_enclave_enabled)
+                    || [
+                        "signature",
+                        "signature-input",
+                        "arkret-managed-device",
+                        "arkret-realm-actor-control",
+                        "source-service-id",
+                    ]
+                    .iter()
+                    .any(|name| req.headers().contains_key(*name)));
+            let dedicated = matches!(
+                operation,
+                Some(
+                    ServiceOperationId::SelfAppletBotCommandPrepareV1
+                        | ServiceOperationId::EdgeAppletCommandTransactionV1
+                )
+            );
+            let signed = signed_self || peer || mimi_provider || dedicated;
+            if signed && payload.len() > class.canonical_byte_limit() {
+                write_payload_too_large(req, depot, res).await;
+                ctrl.skip_rest();
+                return;
+            }
             if mimi_provider && let Err(error) = mimi_content_preflight(req, &payload) {
                 error.write(req, depot, res).await;
                 ctrl.skip_rest();
                 return;
             }
-            let class = WireBodyClass::NonStreamingJsonOperation {
-                max_canonical_body_bytes: operation_canonical_body_limit(&method, &path),
-            };
-            // The signature gate owns raw digest, canonical bytes and authentication.
-            // The wire budget still applies before it sees the request.
-            if ServiceOperationId::from_http_request(&method, &path)
-                == Some(ServiceOperationId::SelfAppletBotCommandPrepareV1)
+            if peer
+                && (!req.headers().contains_key("signature")
+                    || !req.headers().contains_key("signature-input"))
             {
-                if payload.len() > class.canonical_byte_limit() {
-                    write_payload_too_large(req, depot, res).await;
-                    ctrl.skip_rest();
-                    return;
-                }
+                let error =
+                    crate::app_error!(HttpSignatureRequired, "peer signature pair required");
+                error.write(req, depot, res).await;
+                ctrl.skip_rest();
+                return;
+            }
+            // Preserve the exact bytes for the authenticated route's verifier.
+            if dedicated || peer || signed_self {
                 ctrl.call_next(req, depot, res).await;
                 return;
             }
@@ -326,6 +349,7 @@ mod tests {
             .hoop(RequestWireSizeLimitMiddleware::new(max_wire_bytes))
             .hoop(CanonicalJsonBodyLimitMiddleware)
             .push(Router::with_path("_arkret/peer/signal").post(echo_raw_body))
+            .push(Router::with_path("_arkret/open/wire-echo").post(echo_raw_body))
             .push(Router::with_path("_arkret/self/events").post(self_events_body_boundary))
             .push(
                 Router::with_path("_arkret/self/applets/{applet_id}/bots/provision/prepare")
@@ -411,9 +435,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn registered_json_cannot_suppress_encoding_refusal_with_a_false_media_type() {
+        let service = canonical_body_test_service(128);
+        let response = TestClient::post("http://server/_arkret/peer/signal")
+            .add_header("content-type", "text/plain", true)
+            .add_header("content-encoding", "identity", true)
+            .body("x".repeat(129))
+            .send(&service)
+            .await;
+        assert_eq!(
+            response.status_code,
+            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+    }
+
+    #[tokio::test]
+    async fn peer_missing_signature_precedes_bad_json_but_follows_size() {
+        let service = canonical_body_test_service(128);
+        for (body, expected) in [
+            ("{ }".to_owned(), StatusCode::UNAUTHORIZED),
+            ("x".repeat(129), StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let mut response = TestClient::post("http://server/_arkret/peer/signal")
+                .add_header("content-type", "application/json", true)
+                .body(body)
+                .send(&service)
+                .await;
+            assert_eq!(response.status_code, Some(expected));
+            if expected == StatusCode::UNAUTHORIZED {
+                assert!(
+                    response
+                        .take_string()
+                        .await
+                        .unwrap()
+                        .contains("http_signature_required")
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn body_without_content_length_is_cached_byte_identically() {
         let body = r#"{"value":"unchanged"}"#.to_owned();
-        let mut response = TestClient::post("http://server/_arkret/peer/signal")
+        let mut response = TestClient::post("http://server/_arkret/open/wire-echo")
             .add_header("content-type", "application/json", true)
             .body(body.clone())
             .send(&canonical_body_test_service(16 * 1024 * 1024))
@@ -425,7 +489,7 @@ mod tests {
     #[tokio::test]
     async fn chunked_body_above_salvo_default_but_within_operation_limit_is_admitted() {
         let body = format!("\"{}\"", "a".repeat(70 * 1024));
-        let mut response = TestClient::post("http://server/_arkret/peer/signal")
+        let mut response = TestClient::post("http://server/_arkret/open/wire-echo")
             .add_header("content-type", "application/json", true)
             .add_header("transfer-encoding", "chunked", true)
             .body(body.clone())
@@ -556,6 +620,11 @@ mod tests {
             );
         }
         // The echo target only tests body admission, not provider authority.
+        let now = chrono::Utc::now().timestamp();
+        let input = format!(
+            r#"sig1=("@method" "@target-uri" "@authority" "content-digest" "source-service-id" "destination-service-id" "provider-id" "mimi-room-uri");created={now};expires={};keyid="did:web:source.example#key";alg="ed25519""#,
+            now + 60
+        );
         let mut response = TestClient::post("http://server/_arkret/open/mimi/strands/room/notify")
             .add_header("content-type", "application/json", true)
             .add_header("source-service-id", "ak:did_core:web:source.example", true)
@@ -567,7 +636,7 @@ mod tests {
             .add_header("provider-id", "mimi://source.example", true)
             .add_header("mimi-room-uri", "mimi://receiver.example/rooms/room", true)
             .add_header("signature", "present", true)
-            .add_header("signature-input", "present", true)
+            .add_header("signature-input", input, true)
             .add_header(
                 "content-digest",
                 crate::http_signature::rfc9530_content_digest(b"{}"),

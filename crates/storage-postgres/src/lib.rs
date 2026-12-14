@@ -164,6 +164,7 @@ mod mls_keypackage_consume;
 mod mls_keypackage_disposal;
 mod mls_keypackage_publication;
 mod mls_keypackage_revocation;
+mod mls_removal_targets_read;
 mod mls_roster_authority_read;
 mod moderation_state_current_states;
 mod notifications;

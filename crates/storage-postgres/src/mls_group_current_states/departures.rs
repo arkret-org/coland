@@ -254,7 +254,7 @@ pub(super) async fn require_current_claim_generation(
 
 /// Exclusions are identified by accepted membership/authorization facts.
 /// A station being offline is never such a fact.
-async fn excluded_members(
+pub(crate) async fn excluded_members(
     conn: &mut AsyncPgConnection,
     key: &str,
     realm: &arkret_wire::RealmId,

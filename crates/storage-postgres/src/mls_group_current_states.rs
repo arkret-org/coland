@@ -28,7 +28,7 @@ use coland_storage::{
     AuthorityCommitTransaction, ConflictCode, MlsGroupCurrentRecord, MlsGroupCurrentStore,
     PersistenceError, PersistenceResult,
 };
-pub(crate) use departures::advance_key_access_revision_in_connection;
+pub(crate) use departures::{advance_key_access_revision_in_connection, excluded_members};
 use diesel::sql_types::{BigInt, Binary, Integer, Jsonb, Nullable, Text, Timestamptz};
 use diesel_async::{AsyncConnection, AsyncPgConnection};
 use horme::RunQueryDsl;

@@ -734,6 +734,18 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
+    pub async fn read_mls_removal_targets(
+        &self,
+        request: &arkret_models_collaboration::mls_roster_authority::MlsRemovalTargetsReadRequestBody,
+        issuer: &DidCoreId,
+        source_peer: Option<&DidCoreId>,
+    ) -> ServiceResult<coland_storage::MlsRemovalTargetsRead> {
+        Ok(self
+            .store()
+            .read_mls_removal_targets(request, issuer, source_peer)
+            .await?)
+    }
+
     fn store(&self) -> &dyn AuthorityCommitStore {
         self.persistence.authority_commit_store()
     }

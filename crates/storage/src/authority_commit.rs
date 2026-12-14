@@ -1280,6 +1280,27 @@ pub enum MlsRosterAuthorityRead {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MlsRemovalTargetsProjection {
+    pub public_tree_ref: arkret_wire::BlobRef,
+    pub epoch: u64,
+    pub current_key_access_revision: u64,
+    pub covered_key_access_revision: u64,
+    pub removal_leaf_indices: Vec<u32>,
+    pub governance_station_id: arkret_wire::DidCoreId,
+    pub governance_generation: u64,
+}
+
+#[derive(Clone, Debug)]
+pub enum MlsRemovalTargetsRead {
+    NotFound,
+    RevisionUnavailable,
+    ForwardRequired {
+        governance_station_id: arkret_wire::DidCoreId,
+    },
+    Authorized(Box<MlsRemovalTargetsProjection>),
+}
+
 /// The durable claim ledger row `keypackage_claim_ref` resolved to, with the
 /// exact request digest the verification read; the accepting transaction
 /// requires the row to still hold that request and a live claim.
@@ -2527,6 +2548,20 @@ pub trait AuthorityCommitStore: Send + Sync {
         let _ = (request, issuer);
         Err(crate::PersistenceError::Conflict(
             "unsupported_feature: atomic MLS member roster selector is unavailable".to_owned(),
+        ))
+    }
+
+    /// Compute authoritative MLS leaf indices requiring removal at the exact
+    /// winning tree baseline for an authorized caller endpoint (0332).
+    async fn read_mls_removal_targets(
+        &self,
+        request: &arkret_models_collaboration::mls_roster_authority::MlsRemovalTargetsReadRequestBody,
+        issuer: &arkret_wire::DidCoreId,
+        source_peer: Option<&arkret_wire::DidCoreId>,
+    ) -> PersistenceResult<MlsRemovalTargetsRead> {
+        let _ = (request, issuer, source_peer);
+        Err(crate::PersistenceError::Conflict(
+            "unsupported_feature: MLS removal targets read is unavailable".to_owned(),
         ))
     }
 

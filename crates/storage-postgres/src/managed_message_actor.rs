@@ -32,7 +32,7 @@ fn delegated_recording_result_actions(
     event: &Event,
 ) -> PersistenceResult<Option<Vec<&'static str>>> {
     use arkret_models_collaboration::events_payloads::call::{
-        CallRecordingState, CallRosterDelta, CallStatePayload,
+        CallRecordingState, CallRosterDelta, CallStatePayload, CallTranscriptState,
     };
     if event.kind != EventKind::CallState {
         return Ok(None);
@@ -40,14 +40,26 @@ fn delegated_recording_result_actions(
     let payload: CallStatePayload = serde_json::from_value(serde_json::json!(event.payload))
         .map_err(PersistenceError::database)?;
     payload.validate().map_err(PersistenceError::database)?;
-    if !payload
+    let recording_result = payload
         .recording_transition
         .as_ref()
-        .is_some_and(|transition| transition.to == CallRecordingState::Ready)
-    {
+        .is_some_and(|t| matches!(t.to, CallRecordingState::Ready | CallRecordingState::Failed));
+    let transcript_result = payload.transcript_transition.as_ref().is_some_and(|t| {
+        matches!(
+            t.to,
+            CallTranscriptState::Ready | CallTranscriptState::Failed
+        )
+    });
+    if !recording_result && !transcript_result {
         return Ok(None);
     }
-    let mut actions = vec![arkret_wire::CapabilityActionId::CALL_RECORD];
+    let mut actions = Vec::new();
+    if payload.recording_transition.is_some() {
+        actions.push(arkret_wire::CapabilityActionId::CALL_RECORD);
+    }
+    if payload.transcript_transition.is_some() {
+        actions.push(arkret_wire::CapabilityActionId::CALL_TRANSCRIBE);
+    }
     if payload.state_transition.is_some()
         || payload.focus.is_some()
         || payload.roster_delta.is_some()
@@ -57,10 +69,18 @@ fn delegated_recording_result_actions(
     if payload.moderation_delta.is_some() {
         actions.push(arkret_wire::CapabilityActionId::CALL_MODERATE);
     }
-    if payload.transcript_transition.is_some() {
-        actions.push(arkret_wire::CapabilityActionId::CALL_TRANSCRIBE);
+    if payload.roster_delta.as_ref().is_some_and(|delta| {
+        matches!(
+            delta,
+            CallRosterDelta::Join { participant }
+                if participant
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.screen == Some(true))
+        )
+    }) {
+        actions.push(arkret_wire::CapabilityActionId::CALL_SCREEN_SHARE);
     }
-    if payload.roster_delta.as_ref().is_some_and(|delta| matches!(delta, CallRosterDelta::Join { participant } if participant.media.as_ref().is_some_and(|media| media.screen == Some(true)))) { actions.push(arkret_wire::CapabilityActionId::CALL_SCREEN_SHARE); }
     Ok(Some(actions))
 }
 fn denied(detail: impl std::fmt::Display) -> PersistenceError {
@@ -193,6 +213,9 @@ pub(crate) fn prepare_applet_producer_in_connection<'a>(
         ) {
             return crate::realm_actor_control::recovery_service_fact(conn, event, guard, at).await;
         }
+        if event.kind == EventKind::CallState && event.applet_id.is_none() {
+            return call_media_service_fact(conn, event, guard, at, None).await;
+        }
         let grants = load_current_grants(conn, &event_realm_id, false).await?;
         let (fact, _) =
             require_applet_producer_inner(conn, event, guard, at, None, &grants).await?;
@@ -235,6 +258,19 @@ pub(crate) fn require_applet_producer_in_connection<'a>(
                 Vec::new(),
             ));
         }
+        if event.kind == EventKind::CallState && event.applet_id.is_none() {
+            return Ok((
+                call_media_service_fact(
+                    conn,
+                    event,
+                    guard,
+                    commit.committed_at,
+                    Some(commit.governance_generation),
+                )
+                .await?,
+                Vec::new(),
+            ));
+        }
         let grants = load_current_grants(conn, &event_realm_id, true).await?;
         let (fact, approvals) = require_applet_producer_inner(
             conn,
@@ -247,6 +283,153 @@ pub(crate) fn require_applet_producer_in_connection<'a>(
         .await?;
         Ok((fact.into(), approvals))
     })
+}
+
+async fn call_media_service_fact(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    guard: &AppletEventProducerGuard,
+    at: chrono::DateTime<chrono::Utc>,
+    expected_generation: Option<u64>,
+) -> PersistenceResult<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>
+{
+    use arkret_models_collaboration::authority_commit::{
+        CallServiceHistoricalSignerFact, CallServiceHistoricalSignerFactKind,
+        HistoricalProducerSignerFact,
+    };
+    use arkret_models_identity::CallServiceHistoricalSigningKey;
+    use arkret_wire::{Base64UrlString, CommittedEventRef, StreamCommit};
+    use diesel::sql_types::BigInt;
+
+    if event.kind != EventKind::CallState
+        || event.applet_id.is_some()
+        || event.executed_by.is_some()
+        || event.actual_signer() != &event.actor_id
+    {
+        return Err(denied(
+            "non-Applet media service fact requires a direct Service ak.call.state Event",
+        ));
+    }
+    let ActorId::Service { service_id } = &event.actor_id else {
+        return Err(denied("media service producer must be a Service actor"));
+    };
+    let proof = event
+        .producer_proof
+        .as_ref()
+        .ok_or_else(|| denied("media service producer proof is absent"))?;
+    let key_material = arkret_identity::public_key_material_from_document(
+        &guard.service_did_document,
+        &proof.verification_method,
+    )
+    .map_err(|error| {
+        denied(format!(
+            "media service verification method unavailable: {error}"
+        ))
+    })?;
+    let key_bytes = key_material.ed25519_bytes().map_err(|error| {
+        denied(format!(
+            "media service signing key must be Ed25519: {error}"
+        ))
+    })?;
+    let public_key_base64url = Base64UrlString::new(arkret_canonical::base64url_encode(key_bytes))
+        .map_err(PersistenceError::database)?;
+
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+
+    #[derive(diesel::QueryableByName)]
+    struct MediaAssignmentRow {
+        #[diesel(sql_type = Jsonb)]
+        value: Value,
+        #[diesel(sql_type = Jsonb)]
+        commit_json: Value,
+    }
+    let query = if expected_generation.is_some() {
+        "SELECT m.value, c.commit_json \
+         FROM realm_media_service_current_states m \
+         JOIN stream_commits c ON c.realm_id = m.realm_id \
+           AND c.commit_id = m.current_commit_id \
+           AND c.stream_position = m.current_stream_position \
+           AND c.stream_ref = m.source_stream_ref \
+         JOIN canonical_events e ON e.pk = c.event_pk AND e.state = 'committed' \
+         WHERE m.realm_id = $1 AND e.kind = 'ak.realm.media_service' \
+         FOR SHARE OF m"
+    } else {
+        "SELECT m.value, c.commit_json \
+         FROM realm_media_service_current_states m \
+         JOIN stream_commits c ON c.realm_id = m.realm_id \
+           AND c.commit_id = m.current_commit_id \
+           AND c.stream_position = m.current_stream_position \
+           AND c.stream_ref = m.source_stream_ref \
+         JOIN canonical_events e ON e.pk = c.event_pk AND e.state = 'committed' \
+         WHERE m.realm_id = $1 AND e.kind = 'ak.realm.media_service'"
+    };
+    let row = sql_query(query)
+        .bind::<Text, _>(event_realm_id.as_str())
+        .get_result::<MediaAssignmentRow>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+        .ok_or_else(|| {
+            PersistenceError::Conflict(
+                "capability_denied: Realm has no active media service assignment".into(),
+            )
+        })?;
+    let assigned_service_id = row
+        .value
+        .get("service_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| denied("media service assignment lacks service_id"))?;
+    if assigned_service_id != service_id.as_str() {
+        return Err(PersistenceError::Conflict(
+            "capability_denied: Service signer is not the assigned Realm media service".into(),
+        ));
+    }
+    let accepted: StreamCommit =
+        serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
+    let governance_generation = match expected_generation {
+        Some(generation) => generation,
+        None => {
+            #[derive(diesel::QueryableByName)]
+            struct GenRow {
+                #[diesel(sql_type = BigInt)]
+                generation: i64,
+            }
+            let gen_row = sql_query("SELECT generation FROM realm_authorities WHERE realm_id = $1")
+                .bind::<Text, _>(event_realm_id.as_str())
+                .get_result::<GenRow>(&mut *conn)
+                .await
+                .optional()
+                .map_err(PersistenceError::database)?
+                .ok_or_else(|| denied("Realm authority generation unavailable"))?;
+            u64::try_from(gen_row.generation).map_err(PersistenceError::database)?
+        }
+    };
+    let fact = CallServiceHistoricalSignerFact {
+        kind: CallServiceHistoricalSignerFactKind::CallService,
+        event_id: event.event_id.clone(),
+        actor: event.actor_id.clone(),
+        verification_method: proof.verification_method.clone(),
+        key: CallServiceHistoricalSigningKey {
+            public_key_base64url,
+            governance_generation,
+            media_assignment_ref: Some(CommittedEventRef {
+                event_id: accepted.event_ref,
+                commit_id: accepted.commit_id,
+                stream_ref: accepted.stream_ref,
+                stream_position: accepted.stream_position,
+            }),
+        },
+        accepted_at: arkret_canonical::normalize_timestamp_canonical(at),
+    };
+    fact.validate_event_binding(event, arkret_canonical::DigestSuite::Sha256)
+        .map_err(|error| {
+            PersistenceError::Conflict(format!(
+                "capability_denied: non-Applet media service Event violates execution contract: {error}"
+            ))
+        })?;
+    Ok(HistoricalProducerSignerFact::CallService(fact))
 }
 
 async fn require_applet_producer_inner(

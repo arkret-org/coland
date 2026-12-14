@@ -625,9 +625,13 @@ async fn prepare_self_event_unit(
                 .and_then(serde_json::Value::as_str),
             Some("ak.content.poll" | "ak.content.poll.response")
         );
+    let non_applet_media_call_state = event.kind == arkret_wire::EventKind::CallState
+        && event.applet_id.is_none()
+        && matches!(event.actual_signer(), arkret_wire::ActorId::Service { .. });
     let decided_at_cut = direct_conversation
         || decided_at_commit_cut(&event.kind)
         || native_call_deadline
+        || non_applet_media_call_state
         || poll_at_cut
         || (event.kind == arkret_wire::EventKind::MessageCreate && producer.is_managed_device());
     if !decided_at_cut {

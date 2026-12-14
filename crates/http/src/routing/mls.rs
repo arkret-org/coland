@@ -77,6 +77,7 @@ pub use claim_finality_worker::spawn_mls_claim_maintenance;
 mod mls_keypackage_native;
 mod mls_keypackage_upload;
 
+mod mls_removal_targets_read;
 mod mls_roster_read;
 mod recovery_scope_cleanup;
 
@@ -246,6 +247,10 @@ pub fn protocol_router() -> Router {
                 .post(mls_roster_read::resolve_self_mls_roster_authority),
         )
         .push(
+            Router::with_path("mls/removal-targets/query")
+                .post(mls_removal_targets_read::resolve_self_mls_removal_targets),
+        )
+        .push(
             Router::with_path("mls/recovery-scope-cleanup").post(recovery_scope_cleanup::reconcile),
         )
         .push(
@@ -356,6 +361,10 @@ pub(crate) fn peer_router() -> Router {
         .push(
             Router::with_path("mls/roster-authority/query")
                 .post(mls_roster_read::resolve_peer_mls_roster_authority),
+        )
+        .push(
+            Router::with_path("mls/removal-targets")
+                .post(mls_removal_targets_read::resolve_peer_mls_removal_targets),
         )
 }
 

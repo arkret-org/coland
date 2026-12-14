@@ -542,6 +542,9 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
         ("POST", "/_arkret/self/mls/roster-authority/query") => {
             Some(ServiceOperationId::SELF_MLS_READ_ROSTER_AUTHORITY_V1)
         }
+        ("POST", "/_arkret/self/mls/removal-targets/query") => {
+            Some(ServiceOperationId::SELF_MLS_READ_REMOVAL_TARGETS_V1)
+        }
         ("POST", "/_arkret/self/device-messages") => {
             Some(ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_SEND_V1)
         }
@@ -1123,6 +1126,11 @@ mod tests {
                 "POST",
                 "/_arkret/self/mls/roster-authority/query",
                 ServiceOperationId::SELF_MLS_READ_ROSTER_AUTHORITY_V1,
+            ),
+            (
+                "POST",
+                "/_arkret/self/mls/removal-targets/query",
+                ServiceOperationId::SELF_MLS_READ_REMOVAL_TARGETS_V1,
             ),
             (
                 "POST",

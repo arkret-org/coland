@@ -3913,6 +3913,15 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         crate::mls_roster_authority_read::member_selector(&self.pool, request, issuer).await
     }
 
+    async fn read_mls_removal_targets(
+        &self,
+        request: &arkret_models_collaboration::mls_roster_authority::MlsRemovalTargetsReadRequestBody,
+        issuer: &arkret_wire::DidCoreId,
+        source_peer: Option<&arkret_wire::DidCoreId>,
+    ) -> PersistenceResult<coland_storage::MlsRemovalTargetsRead> {
+        crate::mls_removal_targets_read::read(&self.pool, request, issuer, source_peer).await
+    }
+
     async fn mls_roster_authority_read(
         &self,
         request: &arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,

@@ -256,17 +256,14 @@ pub(crate) async fn leg_current(
     }
 }
 
-// A pending exclusion is evaluated against the winning *base* tree. Checking
-// only the surviving roster cannot detect an extra removal of a retained leg.
-async fn require_call_repair(
+pub(crate) async fn call_removal_leaf_indices(
     conn: &mut AsyncPgConnection,
     key: &str,
     roster: &Roster,
-    event: &Event,
+    scope: &ScopeRef,
     current: &MlsGroupValue,
     public_state: &[u8],
-    installation: &MlsStateInstallation,
-) -> PersistenceResult<()> {
+) -> PersistenceResult<Vec<u32>> {
     #[derive(QueryableByName)]
     struct Binding {
         #[diesel(sql_type = BigInt)]
@@ -288,11 +285,8 @@ async fn require_call_repair(
     .load::<Binding>(conn)
     .await
     .map_err(PersistenceError::database)?;
-    let gid = event
-        .scope_ref
-        .canonical_mls_group_id()
-        .map_err(binding_mismatch)?;
-    let mut tracker =
+    let gid = scope.canonical_mls_group_id().map_err(binding_mismatch)?;
+    let tracker =
         arkret_mls::MlsPublicGroupTracker::restore(public_state, gid.as_str(), current.epoch)
             .map_err(binding_mismatch)?;
     let mut leaves = tracker.leaves().map_err(binding_mismatch)?;
@@ -316,7 +310,7 @@ async fn require_call_repair(
                 .is_none()
             || !leg_current(
                 conn,
-                &event.scope_ref,
+                scope,
                 &binding.actor_id,
                 &binding.endpoint,
                 &binding.authorization_event_ref,
@@ -326,6 +320,32 @@ async fn require_call_repair(
             required.push(leaf.leaf_index);
         }
     }
+    required.sort_unstable();
+    required.dedup();
+    Ok(required)
+}
+
+// A pending exclusion is evaluated against the winning *base* tree. Checking
+// only the surviving roster cannot detect an extra removal of a retained leg.
+async fn require_call_repair(
+    conn: &mut AsyncPgConnection,
+    key: &str,
+    roster: &Roster,
+    event: &Event,
+    current: &MlsGroupValue,
+    public_state: &[u8],
+    installation: &MlsStateInstallation,
+) -> PersistenceResult<()> {
+    let required =
+        call_removal_leaf_indices(conn, key, roster, &event.scope_ref, current, public_state)
+            .await?;
+    let gid = event
+        .scope_ref
+        .canonical_mls_group_id()
+        .map_err(binding_mismatch)?;
+    let mut tracker =
+        arkret_mls::MlsPublicGroupTracker::restore(public_state, gid.as_str(), current.epoch)
+            .map_err(binding_mismatch)?;
     let payload = event.as_mls_commit().map_err(binding_mismatch)?;
     let bytes =
         arkret_canonical::base64url_decode(payload.commit_base64url()).map_err(binding_mismatch)?;
@@ -440,8 +460,15 @@ async fn install(
                     return Err(stale());
                 }
                 require_call_repair(
-                    conn, &key, &roster, event, &current, &locked.public_state, installation,
-                ).await?;
+                    conn,
+                    &key,
+                    &roster,
+                    event,
+                    &current,
+                    &locked.public_state,
+                    installation,
+                )
+                .await?;
             }
             let known=sql_query("SELECT EXISTS(SELECT 1 FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND actor_id=$2
                  AND current_event_ref=$3 AND binding->'endpoint'=$4 AND binding->>'authorization_event_ref'=$5) AS present")

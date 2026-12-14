@@ -1,19 +1,61 @@
-name: Docker
+name: Docker Images
 
 on:
+  release:
+    types: [published]
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published release tag (empty for a branch snapshot)
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: docker-${{ github.ref }}
-  cancel-in-progress: false
+  group: docker-${{ github.event_name }}-${{ inputs.release_tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag || '' }}
 
 jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      short: ${{ steps.source.outputs.short }}
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - name: Test image policy
+        run: python3 .ci/test_image_policy.py
+      - name: Require Docker Hub credentials for releases
+        if: env.RELEASE_TAG != ''
+        env:
+          USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [[ -z "$USERNAME" || -z "$TOKEN" ]]; then
+            echo "::error::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are required"
+            exit 1
+          fi
+      - name: Validate release and resolve source commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .ci/image_policy.py prepare
+
   image:
-    name: Build and push (${{ matrix.arch }})
+    needs: prepare
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     permissions:
@@ -22,41 +64,60 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        arch: [amd64, arm64]
+        image: [coland]
         include:
           - arch: amd64
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
+    env:
+      IMAGE: ${{ matrix.image }}
     steps:
       - name: Checkout coland
         uses: actions/checkout@v6
         with:
+          ref: ${{ needs.prepare.outputs.sha }}
           path: arkret-org/coland
 
       - name: Checkout workspace dependencies
         uses: ./arkret-org/coland/.github/actions/checkout-workspace
         with:
-          frozen: ${{ github.ref_type == 'tag' }}
+          frozen: ${{ env.RELEASE_TAG != '' }}
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Resolve image name
-        id: image
-        env:
-          REPOSITORY: ${{ github.repository }}
-        run: echo "name=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-
+      - name: Log in to Docker Hub
+        if: env.RELEASE_TAG != ''
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ github.token }}
 
-      - name: Build and push image by digest
-        id: publish
+      - name: Select local or registry exporter
+        id: export
+        env:
+          HUB: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            echo "output=type=docker,name=local/$IMAGE:test" >> "$GITHUB_OUTPUT"
+          else
+            names="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE"
+            if [[ -n $RELEASE_TAG ]]; then names="$names,docker.io/$HUB/$IMAGE"; fi
+            echo "output=type=image,\"name=$names\",push-by-digest=true,name-canonical=true,push=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build native image
+        id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: arkret-org/coland
@@ -68,87 +129,72 @@ jobs:
             garth=arkret-org/garth
             bridges=arkret-org/bridges
           platforms: linux/${{ matrix.arch }}
-          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          outputs: ${{ steps.export.outputs.output }}
+          provenance: ${{ github.event_name != 'pull_request' && 'mode=max' || 'false' }}
+          sbom: ${{ github.event_name != 'pull_request' }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
           cache-to: type=gha,scope=docker-${{ matrix.arch }},mode=max,ignore-error=true
+      - name: Smoke test local image
+        if: github.event_name == 'pull_request'
+        run: docker run --rm --pull=never "local/$IMAGE:test" --version
 
-      - name: Export digest
+      - name: Record digest
+        if: github.event_name != 'pull_request'
         env:
-          DIGEST: ${{ steps.publish.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          mkdir -p "${RUNNER_TEMP}/digests"
-          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
-
-      - name: Upload digest
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          mkdir -p "digests/$IMAGE"
+          echo "$DIGEST" > "digests/$IMAGE/${{ matrix.arch }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name != 'pull_request'
         with:
-          name: digest-${{ matrix.arch }}
-          path: ${{ runner.temp }}/digests/*
+          name: digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: digests/
           retention-days: 1
           if-no-files-found: error
 
   publish:
-    name: Publish multi-platform tags
-    needs: image
+    if: github.event_name != 'pull_request'
+    needs: [prepare, image]
     runs-on: ubuntu-24.04
+    # Re-evaluate floating tags only after acquiring the publication lock.
+    concurrency:
+      group: docker-publish-${{ github.event_name == 'release' || inputs.release_tag != '' }}
+      cancel-in-progress: false
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
-      - name: Download digests
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          path: ${{ runner.temp }}/digests
           pattern: digest-*
+          path: digests
           merge-multiple: true
-
-      - name: Resolve image name
-        id: image
-        env:
-          REPOSITORY: ${{ github.repository }}
-        run: echo "name=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-
-      - name: Extract image metadata
-        id: meta
-        uses: docker/metadata-action@v6
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Log in to Docker Hub
+        if: env.RELEASE_TAG != ''
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
         with:
-          images: ${{ steps.image.outputs.name }}
-          tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,prefix=sha-,format=long
-            type=raw,value=latest,enable={{is_default_branch}}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ github.token }}
 
-      - name: Publish and inspect manifest
-        working-directory: ${{ runner.temp }}/digests
+      - name: Publish, verify and document manifests
         env:
-          IMAGE: ${{ steps.image.outputs.name }}
-          TAGS: ${{ steps.meta.outputs.tags }}
-          METADATA: ${{ steps.meta.outputs.json }}
-        run: |
-          set -euo pipefail
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 2
-          args=()
-          while IFS= read -r tag; do
-            [ -z "$tag" ] || args+=(--tag "$tag")
-          done <<< "$TAGS"
-          sources=()
-          for digest in *; do
-            sources+=("${IMAGE}@sha256:${digest}")
-          done
-          docker buildx imagetools create "${args[@]}" "${sources[@]}"
-          docker buildx imagetools inspect "$(jq -r '.tags[0]' <<< "$METADATA")"
+          IMAGES: coland
+          GH_TOKEN: ${{ github.token }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: bash .ci/publish-images.sh

@@ -171,10 +171,10 @@ DATABASE_URL=postgres://coland:coland@localhost:5432/coland \
 
 ### Run with Docker
 
-Images are published to `ghcr.io/arkret-org/coland` for Linux amd64 and arm64.
-Main branch builds publish `latest`, `main`, and `sha-<commit>`; `v*` tags publish
-version tags (stable versions also update `latest`). Pull requests build and scan
-both architectures without publishing.
+Before the first stable release or to follow `main`, run `docker pull ghcr.io/arkret-org/coland:edge` (or use `:main`).
+Only the highest stable release marked Latest on GitHub can update `:latest`.
+Pin deployments to `ghcr.io/arkret-org/coland@sha256:<digest>` from the release notes.
+[Tag matrix, registries and token rotation](docs/container-images.md)
 
 Provision the master key explicitly before the first container start. The
 release image includes the same cross-platform helper used by `just init-dev`;

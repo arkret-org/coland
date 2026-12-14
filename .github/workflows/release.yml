@@ -99,6 +99,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/download-artifact@v5
         with:
@@ -115,3 +116,9 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
           files: release-assets/*
+
+      # GITHUB_TOKEN-created releases do not trigger release.published workflows.
+      - name: Publish images for the completed GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docker.yml -R "$GITHUB_REPOSITORY" --ref main -f "release_tag=$GITHUB_REF_NAME"

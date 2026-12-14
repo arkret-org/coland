@@ -3,7 +3,6 @@
 //! Wire-form error codes are owned by `arkret_wire::ErrorCode`; this module
 //! only adds coland-specific Salvo rendering and typed endpoint plumbing.
 
-use salvo::async_trait;
 use salvo::http::StatusCode;
 use salvo::prelude::*;
 
@@ -627,7 +626,6 @@ impl From<arkret_server::ProtocolRejection> for AppError {
     }
 }
 
-#[async_trait]
 impl Writer for AppError {
     async fn write(self, _req: &mut Request, depot: &mut Depot, res: &mut Response) {
         if let Some(problem) = self.frozen_problem.as_ref() {

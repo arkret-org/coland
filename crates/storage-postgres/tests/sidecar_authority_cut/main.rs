@@ -2923,8 +2923,10 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
     ));
     let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
     assert_eq!(ordinary_realm::source_realm(&create), project);
-    let stream = StreamRef::Sidecar {
-        sidecar_id: sidecar.clone(),
+    let private_realm =
+        arkret_wire::RealmId::from_event_id(&create.authority_commit.event.event_id);
+    let stream = StreamRef::Realm {
+        realm_id: private_realm.clone(),
     };
     let attach = Box::pin(ordinary_realm::ensure_private(&pool, &create, &source)).await;
     let other = accepted_controller(&pool, did.clone()).await;
@@ -2985,6 +2987,53 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         ),
         station_history: historical_station.history.clone(),
     };
+    assert!(store.is_private_snapshot_stream(&stream).await.unwrap());
+    let public_stream = StreamRef::Realm {
+        realm_id: project.clone(),
+    };
+    assert!(
+        !store
+            .is_private_snapshot_stream(&public_stream)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .owner_sidecar_history_head(&reader, &realm, &public_stream, &station, &sign)
+            .await
+            .is_err()
+    );
+    let (head, mut guard) = store
+        .owner_sidecar_history_head(&reader, &realm, &stream, &station, &sign)
+        .await
+        .unwrap()
+        .expect("signed private head");
+    assert!(guard.prepare_handoff().await);
+    guard.finish().await.unwrap();
+    assert_eq!(head.realm_id.as_ref(), Some(&private_realm));
+    assert_eq!(head.history_basis.as_ref().unwrap().stream_ref, stream);
+    head.validate_purpose().unwrap();
+    let (exact, mut guard) = store
+        .owner_sidecar_history_by_ref(&reader, &realm, &stream, &head.snapshot_id, &station)
+        .await
+        .unwrap()
+        .expect("issued private head by reference");
+    assert!(guard.prepare_handoff().await);
+    guard.finish().await.unwrap();
+    assert_eq!(exact, head);
+    assert!(
+        store
+            .owner_sidecar_history_by_ref(
+                &reader,
+                &realm,
+                &public_stream,
+                &head.snapshot_id,
+                &station
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
     let attach_tx = &attach.authority_commit;
     let fact = attach_tx
         .producer_signer_fact
@@ -3042,7 +3091,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
             .iter()
             .any(|floor| floor.stream_ref == stream && floor.oldest_position == 0)
     );
-    assert!(snapshot.current_state_entries.iter().any(|row| matches!(row, arkret_wire::CurrentState::Value {selector:arkret_wire::CurrentSelector::SidecarContext {sidecar_id,..},source_stream_ref,revision,..} if sidecar_id == &sidecar && source_stream_ref == &stream && revision.stream_position == 1)));
+    assert!(snapshot.current_state_entries.iter().any(|row| matches!(row, arkret_wire::CurrentState::Value {selector:arkret_wire::CurrentSelector::Sidecar {sidecar_id,..},source_stream_ref,revision,..} if sidecar_id == &sidecar && source_stream_ref == &stream && revision.stream_position == 0)));
     assert!(
         !foreign_snapshot
             .visible_stream_heads
@@ -3200,8 +3249,8 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
             &attach,
             &sidecar,
             serde_json::json!({"kind":"strand","strand_id":source}),
-            2,
-            Some(&attach.authority_commit.event.event_id),
+            1,
+            None,
             &create.authority_commit.event.event_id,
         );
         let next = ordinary_realm::source_pcr_request(&pool, next).await;
@@ -3247,22 +3296,30 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         let resumed=arkret_wire::CommitStreamHead{stream_ref:stream.clone(),stream_position:1,commit_id:attach.authority_commit.commit.commit_id.clone()};
         let heads=store.owner_sidecar_visible_heads(&reader,&realm,&station,std::slice::from_ref(&resumed)).await.unwrap();
         assert!(heads.iter().any(|head|head.stream_ref==stream && head.commit_id==next.authority_commit.commit.commit_id));
+        let continuation = coland_storage::AccountRealmWindowRequest {
+            delivered_heads: vec![resumed],
+            window_cursor: format!("ak:cursor:{}", uuid::Uuid::now_v7().as_simple()),
+            ..bounded.clone()
+        };
+        let tail = store.freeze_owner_sidecar_window(&reader, &continuation, &sign).await.unwrap().unwrap();
+        assert_eq!(tail.committed_events.len(), 1);
+        assert_eq!(tail.committed_events[0].commit(), &next.authority_commit.commit);
         let basis = frozen.window.window_start_basis.unwrap();
         let Some((history,mut guard)) = store
-            .owner_sidecar_history_by_ref(&reader, &realm, &basis.snapshot_ref, &station)
+            .owner_sidecar_history_by_ref(&reader, &realm, &stream, &basis.snapshot_ref, &station)
             .await.unwrap() else {panic!("the window must retain its independently signed private history");};
         assert!(guard.prepare_handoff().await);
         guard.finish().await.unwrap();
         assert!(coland_storage::signed_snapshot_matches_material(&history, &snapshot));
         assert_eq!(publication.streams[0].0.window_start_basis.as_ref(),Some(&basis));
         let (same_original, mut original_guard)=store.owner_sidecar_history_by_ref(
-            &reader,&realm,&basis.snapshot_ref,&station,
+            &reader,&realm,&stream,&basis.snapshot_ref,&station,
         ).await.unwrap().expect("the owner's exact reserved original remains readable");
         assert!(original_guard.prepare_handoff().await);
         original_guard.finish().await.unwrap();
         assert_eq!(same_original, history);
         assert_eq!(history.snapshot_id, basis.snapshot_ref);
-        assert!(history.realm_id.is_none());
+        assert_eq!(history.realm_id.as_ref(), Some(&private_realm));
         assert_eq!(history.governance_generation, frozen.governance_generation);
         assert_eq!(history.purpose, arkret_wire::RealmSnapshotPurpose::StreamHistory);
         history.validate_purpose().unwrap();
@@ -3287,16 +3344,16 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         assert_eq!(definition.stream_ref, create.authority_commit.commit.stream_ref);
         assert_eq!(definition.stream_position, create.authority_commit.commit.stream_position);
         let missing=arkret_wire::RealmSnapshotId::from_digest(arkret_canonical::sha256_bytes(b"unissued owner snapshot"));
-        assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&missing,&station).await.unwrap().is_none());
+        assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&stream,&missing,&station).await.unwrap().is_none());
         let coland_storage::SidecarHistoryHolder::Controller(device)=&reader.holder else {unreachable!()};
         let next_status=management_signed_status(
             &historical_station, controller, &realm, device.account_status_observation.as_ref().map(|o|o.record()),
             arkret_models_collaboration::objects::account_status::AccountStatus::Deactivated);
         management_append_status(&PgPersistenceStore::new(pool.clone()),&historical_station,&next_status).await;
         assert!(store.guard_owner_sidecar_frame(publication,&reader,&realm,&station,&detail).await.is_err());
-        assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&basis.snapshot_ref,&station).await.is_err(),
+        assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&stream,&basis.snapshot_ref,&station).await.is_err(),
             "the same issued original becomes unavailable when the owner's active Account status ends");
-        assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&missing,&station).await.is_err(),
+        assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&stream,&missing,&station).await.is_err(),
             "qualification also precedes looking up a missing original");
         eprintln!("[owner-sidecar-history] window=delivered ordered=3 by_ref=verified unissued=unavailable continuation=covered deactivated=denied");
 

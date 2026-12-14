@@ -98,8 +98,12 @@ pub(crate) async fn private_id(
     };
     let id = SidecarId::from_event_id(&realm_id.event_id());
     let row = sql_query(
-        "SELECT EXISTS(SELECT 1 FROM sidecar_current_states
-        WHERE sidecar_id=$1 AND source_stream_ref=$2 AND create_event_id=$3) AS present",
+        "SELECT EXISTS(SELECT 1 FROM sidecar_current_states s
+        JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.stream_position=0
+        JOIN canonical_events e ON e.pk=c.event_pk AND e.envelope->>'event_id'=s.create_event_id
+        WHERE s.sidecar_id=$1 AND s.source_stream_ref=$2 AND s.create_event_id=$3
+        AND e.state='committed' AND e.kind='ak.realm.create'
+        AND e.envelope#>>'{payload,object,purpose}'='sidecar') AS present",
     )
     .bind::<Text, _>(id.as_str())
     .bind::<Jsonb, _>(serde_json::json!(scope))

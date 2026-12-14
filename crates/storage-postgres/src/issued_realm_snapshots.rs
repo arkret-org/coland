@@ -356,8 +356,7 @@ pub(crate) async fn issue_actor_in_connection(
     store_actor_issuance(conn, actor, realm, snapshot).await
 }
 
-// The archive is indexed by the authority cut's host. A personal stream uses
-// its controller's registered PCR here and has no Realm field on the wire.
+// The archive is indexed by the signed Realm, including personal Sidecar Realms.
 async fn store_actor_issuance(
     conn: &mut AsyncPgConnection,
     actor: &arkret_wire::ActorId,
@@ -2204,14 +2203,19 @@ pub(crate) async fn freeze_window(
                 })
                 .cloned()
                 .collect::<Vec<_>>();
-            if !crate::snapshot_disclosure_gate::continuation_heads_covered_in_material(
-                conn,
-                &request.realm_id,
-                &material,
-                &minimum_heads,
-            )
-            .await?
-            {
+            // A private window is authorized through the controller's PCR,
+            // but each delivered position belongs to its own accepted Realm.
+            for required in &minimum_heads {
+                let source = if owner.is_some() {
+                    required.stream_ref.require_realm_id().map_err(PersistenceError::database)?
+                } else {
+                    &request.realm_id
+                };
+                if crate::snapshot_disclosure_gate::continuation_heads_covered_in_material(
+                    conn, source, &material, std::slice::from_ref(required),
+                ).await? {
+                    continue;
+                }
                 return Err(PersistenceError::Internal(
                     "Account continuation minimum head is not covered at the frozen cut".into(),
                 )
@@ -2229,6 +2233,7 @@ pub(crate) async fn freeze_window(
             let mut committed_events = Vec::new();
             for head in &selected_heads {
                 let stream_ref = head.stream_ref.clone();
+                let snapshot_realm = stream_ref.require_realm_id().map_err(PersistenceError::database)?;
                 let stream_key = crate::authority_commit::stream_key(&stream_ref)?;
                 let floor = material
                     .retention_and_history_floor
@@ -2272,7 +2277,7 @@ pub(crate) async fn freeze_window(
                  ORDER BY issued.issued_at DESC, snapshot.snapshot_id \
                  LIMIT $5 FOR KEY SHARE OF issued",
                     )
-                    .bind::<Text, _>(request.realm_id.as_str())
+                    .bind::<Text, _>(snapshot_realm.as_str())
                     .bind::<super::BigInt, _>(tenure.generation)
                     .bind::<Text, _>(&account_key)
                     .bind::<Jsonb, _>(
@@ -2455,7 +2460,7 @@ pub(crate) async fn freeze_window(
                  ORDER BY issued.issued_at DESC, snapshot.snapshot_id \
                  LIMIT $5 FOR KEY SHARE OF issued",
                     )
-                    .bind::<Text, _>(request.realm_id.as_str())
+                    .bind::<Text, _>(snapshot_realm.as_str())
                     .bind::<super::BigInt, _>(tenure.generation)
                     .bind::<Text, _>(&account_key)
                     .bind::<Jsonb, _>(
@@ -2544,7 +2549,7 @@ pub(crate) async fn freeze_window(
             if let Some(reader) = owner {
                 for cut in owner_cuts {
                     match crate::boxed_future(|| owner::issue_head(conn, reader, &cut, sign)).await {
-                        Ok(()) => {}
+                        Ok(_) => {}
                         Err(PersistenceError::SchemaViolation(reason)) => {
                             tracing::warn!(%reason, "private history original could not be issued");
                         }

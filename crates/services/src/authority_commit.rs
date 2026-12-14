@@ -3229,16 +3229,48 @@ impl AuthorityCommitApplication {
             .private_sidecar_originals(reader, realm, events, selectors, issuer)
             .await?)
     }
+    pub async fn is_private_snapshot_stream(
+        &self,
+        stream: &arkret_wire::StreamRef,
+    ) -> ServiceResult<bool> {
+        Ok(self.store().is_private_snapshot_stream(stream).await?)
+    }
+
+    pub async fn owner_sidecar_history_head(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        stream: &arkret_wire::StreamRef,
+        verification_method: &DidUrl,
+        signing_key: &SigningKey,
+        created_at: DateTime<Utc>,
+    ) -> ServiceResult<coland_storage::OwnerSidecarSnapshotDelivery> {
+        let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
+            build_signed_realm_state_snapshot(
+                material,
+                verification_method.clone(),
+                signing_key,
+                created_at,
+            )
+            .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
+        };
+        Ok(self
+            .store()
+            .owner_sidecar_history_head(reader, realm, stream, &reader.account().station_id, &sign)
+            .await?)
+    }
+
     pub async fn owner_sidecar_history_by_ref(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,
         realm: &arkret_wire::RealmId,
+        stream: &arkret_wire::StreamRef,
         id: &arkret_wire::RealmSnapshotId,
         issuer: &DidCoreId,
     ) -> ServiceResult<coland_storage::OwnerSidecarSnapshotDelivery> {
         Ok(self
             .store()
-            .owner_sidecar_history_by_ref(reader, realm, id, issuer)
+            .owner_sidecar_history_by_ref(reader, realm, stream, id, issuer)
             .await?)
     }
 

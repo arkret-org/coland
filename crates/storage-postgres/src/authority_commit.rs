@@ -6832,14 +6832,39 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         )
         .await
     }
+    async fn is_private_snapshot_stream(
+        &self,
+        stream: &arkret_wire::StreamRef,
+    ) -> PersistenceResult<bool> {
+        let mut conn = pg_conn(&self.pool).await?;
+        Ok(
+            crate::sidecar_authority_cut::private_id(&mut conn, &stream.scope_ref())
+                .await?
+                .is_some(),
+        )
+    }
+
+    async fn owner_sidecar_history_head(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        stream: &arkret_wire::StreamRef,
+        issuer: &arkret_wire::DidCoreId,
+        sign: coland_storage::RealmStateSnapshotSigner<'_>,
+    ) -> PersistenceResult<coland_storage::OwnerSidecarSnapshotDelivery> {
+        crate::issued_realm_snapshots::owner::head(&self.pool, reader, realm, stream, issuer, sign)
+            .await
+    }
     async fn owner_sidecar_history_by_ref(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,
         realm: &arkret_wire::RealmId,
+        stream: &arkret_wire::StreamRef,
         id: &arkret_wire::RealmSnapshotId,
         issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<coland_storage::OwnerSidecarSnapshotDelivery> {
-        crate::issued_realm_snapshots::owner::by_ref(&self.pool, reader, realm, id, issuer).await
+        crate::issued_realm_snapshots::owner::by_ref(&self.pool, reader, realm, stream, id, issuer)
+            .await
     }
     async fn freeze_account_realm_window(
         &self,

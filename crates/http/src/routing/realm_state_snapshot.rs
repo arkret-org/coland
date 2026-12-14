@@ -186,7 +186,7 @@ pub(crate) async fn issued_realm_state_snapshot_for_account(
 pub(crate) async fn native_snapshot(
     state: &AppState,
     device: &crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice,
-    realm: &str,
+    stream: &arkret_wire::StreamRef,
     reference: Option<&arkret_wire::RealmSnapshotId>,
 ) -> coland_http::result::GuardedJsonResult<arkret_wire::RealmStateSnapshot> {
     use crate::routing::identity::applet_managed_device;
@@ -202,7 +202,7 @@ pub(crate) async fn native_snapshot(
             coland_http::error::AppError::not_found("not found")
         }
     };
-    let realm_id = arkret_wire::RealmId::new(realm.to_owned()).map_err(|_| hidden())?;
+    let realm_id = stream.require_realm_id().map_err(|_| hidden())?.clone();
     let operation = if reference.is_some() {
         arkret_wire::CapabilityActionId::SELF_REALM_STATE_SNAPSHOT_READ_BY_REF_V1
     } else {
@@ -217,6 +217,11 @@ pub(crate) async fn native_snapshot(
             .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
             != &realm_id
         || crate::routing::spaces::space::is_realm_deleted(state, realm_id.as_str()).await
+        || state
+            .authority_commits()
+            .is_private_snapshot_stream(stream)
+            .await
+            .map_err(|_| hidden())?
     {
         return Err(hidden());
     }
@@ -259,11 +264,86 @@ pub(crate) async fn native_snapshot(
             })?
             .ok_or_else(hidden)?
     };
+    require_visible_stream(&snapshot, stream)?;
     let input = coland_storage::AccountContentDeliveryInput::snapshot(&snapshot);
     let guard = applet_managed_device::content_delivery_guard_for_input(state, device, input)
         .await
         .map_err(|error| native_delivery_error(error, reference.is_some()))?;
     coland_http::result::guarded_json_ok(snapshot, Some(guard))
+}
+
+pub(crate) async fn private_snapshot(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    account: &arkret_wire::AccountId,
+    stream: &arkret_wire::StreamRef,
+    reference: Option<&arkret_wire::RealmSnapshotId>,
+) -> coland_http::result::GuardedJsonResult<arkret_wire::RealmStateSnapshot> {
+    use coland_http::error::AppError;
+    let hidden = || {
+        if reference.is_some() {
+            AppError::capability_denied("the snapshot is not readable by this caller")
+        } else {
+            AppError::not_found("not found")
+        }
+    };
+    let (reader, pcr) =
+        crate::routing::events::pcr_history::private_reader(state, session, account)
+            .await?
+            .ok_or_else(hidden)?;
+    let commits = state.authority_commits();
+    let delivery = if let Some(id) = reference {
+        commits
+            .owner_sidecar_history_by_ref(&reader, &pcr, stream, id, &state.service_core_id())
+            .await
+            .map_err(owner_by_ref_error)?
+    } else {
+        let method = state
+            .service_verification_method("notary-key")
+            .map_err(AppError::internal)?;
+        let key = state.notary_signing_key();
+        commits
+            .owner_sidecar_history_head(
+                &reader,
+                &pcr,
+                stream,
+                &method,
+                key.as_ref(),
+                crate::wire::now(),
+            )
+            .await
+            .map_err(|error| match error {
+                coland_services::ServiceError::SchemaViolation(_) => hidden(),
+                other => map_issue_error(&pcr, other),
+            })?
+    };
+    let (snapshot, guard) =
+        delivery.ok_or_else(|| snapshot_unavailable("the private snapshot is unavailable"))?;
+    require_visible_stream(&snapshot, stream)?;
+    coland_http::result::guarded_json_ok(snapshot, Some(guard))
+}
+
+pub(crate) fn require_visible_stream(
+    snapshot: &arkret_wire::RealmStateSnapshot,
+    stream: &arkret_wire::StreamRef,
+) -> Result<(), crate::error::AppError> {
+    if snapshot.realm_id.as_ref() != stream.realm_id()
+        || snapshot
+            .history_basis
+            .as_ref()
+            .is_some_and(|basis| &basis.stream_ref != stream)
+        || snapshot.validate_purpose().is_err()
+        || !snapshot
+            .visible_stream_heads
+            .iter()
+            .any(|head| &head.stream_ref == stream)
+    {
+        return Err(crate::app_error!(
+            RealmStateSnapshotUnavailable,
+            "requested stream is not covered by the signed snapshot"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

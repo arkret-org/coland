@@ -558,16 +558,5 @@ pub(super) fn protocol_router() -> Router {
         )
 }
 
-pub(crate) fn scope_selector_to_realm_id(
-    value: &str,
-) -> Result<String, coland_http::error::AppError> {
-    if RealmId::new(value.to_owned()).is_ok() {
-        return Ok(value.to_owned());
-    }
-    Err(coland_http::error::AppError::param_invalid(
-        "invalid realm_id",
-    ))
-}
-
 #[cfg(test)]
 mod tests;

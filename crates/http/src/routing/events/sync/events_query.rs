@@ -519,6 +519,56 @@ mod tests {
     }
 }
 
+fn snapshot_stream(query: &str) -> Result<arkret_wire::StreamRef, coland_http::error::AppError> {
+    use coland_http::error::AppError;
+    let invalid = || AppError::param_invalid("expected one canonical stream_ref");
+    let mut pairs = url::form_urlencoded::parse(query.as_bytes());
+    let (key, value) = pairs
+        .next()
+        .ok_or_else(|| AppError::param_missing("stream_ref is required"))?;
+    if key != "stream_ref" || pairs.next().is_some() {
+        return Err(invalid());
+    }
+    let stream: arkret_wire::StreamRef = serde_json::from_str(&value).map_err(|_| invalid())?;
+    if stream.realm_id().is_none()
+        || arkret_canonical::canonical::canonical_json_string(&stream).map_err(|_| invalid())?
+            != value
+    {
+        return Err(invalid());
+    }
+    Ok(stream)
+}
+
+#[test]
+fn snapshot_stream_requires_one_closed_canonical_selector() {
+    let id = "ak:realm:ATdMSXE70ijF1u9M9PvT4WFuWRgKpqVf-tiHDAD-_stf";
+    let encode = |value: &str| {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("stream_ref", value)
+            .finish()
+    };
+    for kind in ["realm", "realm_control"] {
+        let query = encode(&format!(r#"{{"kind":"{kind}","realm_id":"{id}"}}"#));
+        let stream = snapshot_stream(&query).unwrap();
+        assert_eq!(stream.require_realm_id().unwrap().as_str(), id);
+        assert!(snapshot_stream(&format!("{query}&{query}")).is_err());
+        assert!(snapshot_stream(&format!("{query}&realm_id={id}")).is_err());
+    }
+    let private = r#"{"kind":"sidecar","sidecar_id":"ak:sidecar:AdP2S6y0Ms7yp9-GNvXZ3sVfvTEo8mtnV3G_RfApIOn0"}"#;
+    assert!(snapshot_stream(&encode(private)).is_err());
+    assert!(snapshot_stream(&encode(r#"{"kind":"sidecar","sidecar_id":"invalid"}"#)).is_err());
+    assert!(snapshot_stream("").is_err());
+    assert!(snapshot_stream(&format!("realm_id={id}")).is_err());
+    assert!(snapshot_stream(&encode(&format!(r#"{{"realm_id":"{id}","kind":"realm"}}"#))).is_err());
+    assert!(
+        snapshot_stream(&encode(&format!(
+            r#"{{"extra":1,"kind":"realm","realm_id":"{id}"}}"#
+        )))
+        .is_err()
+    );
+    assert!(snapshot_stream(&encode(r#"{"kind":"realm","realm_id":"invalid"}"#)).is_err());
+}
+
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(operation_id = "ak.self.realm_state_snapshot.read.manifest_head")
@@ -533,17 +583,13 @@ pub(super) async fn realm_state_snapshot_head(
     req: &mut Request,
 ) -> coland_http::result::GuardedJsonResult<arkret_wire::RealmStateSnapshot> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let realm_id = query_param(req, "realm_id")
-        .ok_or_else(|| coland_http::error::AppError::param_missing("realm_id is required"))?;
+    let stream = snapshot_stream(req.uri().query().unwrap_or_default())?;
     if let Ok(device) = depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(
     ) {
-        return crate::routing::realm_state_snapshot::native_snapshot(
-            state, device, &realm_id, None,
-        )
-        .await;
+        return crate::routing::realm_state_snapshot::native_snapshot(state, device, &stream, None)
+            .await;
     }
-    let realm_id = scope_selector_to_realm_id(&realm_id)?;
     let session = authenticated_session(state, req)
         .await
         .map_err(|(_status, code, message)| {
@@ -551,11 +597,30 @@ pub(super) async fn realm_state_snapshot_head(
                 .unwrap_or(coland_http::error::ErrorCode::Unauthenticated);
             coland_http::error::AppError::from_rejection(typed, message)
         })?;
+    crate::routing::events::require_agent_session_scope(
+        &session,
+        arkret_wire::ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_MANIFEST_HEAD_V1,
+    )?;
     let actor =
         crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
     let account = actor
         .as_account_id()
         .ok_or_else(|| coland_http::error::AppError::not_found("not found"))?;
+    if state
+        .authority_commits()
+        .is_private_snapshot_stream(&stream)
+        .await
+        .map_err(|error| coland_http::error::AppError::internal(error.to_string()))?
+    {
+        return crate::routing::realm_state_snapshot::private_snapshot(
+            state, &session, account, &stream, None,
+        )
+        .await;
+    }
+    let realm_id = stream
+        .require_realm_id()
+        .map_err(|_| coland_http::error::AppError::param_invalid("invalid stream_ref"))?
+        .to_string();
     if is_realm_deleted(state, &realm_id).await
         || !crate::routing::realm_state_snapshot::account_is_joined_member(
             state, &realm_id, account,
@@ -578,6 +643,7 @@ pub(super) async fn realm_state_snapshot_head(
                 crate::app_error!(RealmStateSnapshotUnavailable, error.message,)
             }
         })?;
+    crate::routing::realm_state_snapshot::require_visible_stream(&manifest, &stream)?;
     let input = coland_storage::AccountContentDeliveryInput::snapshot(&manifest);
     let guard = super::content_delivery_guard(state, &session, &input).await?;
     coland_http::result::guarded_json_ok(manifest, guard)
@@ -598,20 +664,18 @@ pub(super) async fn realm_state_snapshot_by_ref(
         .param::<String>("snapshot_id")
         .and_then(|value| arkret_wire::RealmSnapshotId::new(value).ok())
         .ok_or_else(|| coland_http::error::AppError::param_invalid("invalid snapshot_id"))?;
-    let realm_id = query_param(req, "realm_id")
-        .ok_or_else(|| coland_http::error::AppError::param_missing("realm_id is required"))?;
+    let stream = snapshot_stream(req.uri().query().unwrap_or_default())?;
     if let Ok(device) = depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(
     ) {
         return crate::routing::realm_state_snapshot::native_snapshot(
             state,
             device,
-            &realm_id,
+            &stream,
             Some(&snapshot_id),
         )
         .await;
     }
-    let realm_id = scope_selector_to_realm_id(&realm_id)?;
     let session = authenticated_session(state, req)
         .await
         .map_err(|(_status, code, message)| {
@@ -634,8 +698,23 @@ pub(super) async fn realm_state_snapshot_by_ref(
     let actor =
         crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
     let account = actor.as_account_id().ok_or_else(denied)?;
-    let project_realm = arkret_wire::RealmId::new(realm_id.clone())
-        .map_err(|_| coland_http::error::AppError::param_invalid("invalid realm_id"))?;
+    if state
+        .authority_commits()
+        .is_private_snapshot_stream(&stream)
+        .await
+        .map_err(|error| coland_http::error::AppError::internal(error.to_string()))?
+    {
+        return crate::routing::realm_state_snapshot::private_snapshot(
+            state,
+            &session,
+            account,
+            &stream,
+            Some(&snapshot_id),
+        )
+        .await;
+    }
+    let project_realm = stream.require_realm_id().map_err(|_| denied())?.clone();
+    let realm_id = project_realm.to_string();
     if session.agent_session().is_some()
         && let Some(authority) = state
             .authority_commits()
@@ -649,6 +728,7 @@ pub(super) async fn realm_state_snapshot_by_ref(
             .await
             .map_err(|_| denied())?
     {
+        crate::routing::realm_state_snapshot::require_visible_stream(&snapshot, &stream)?;
         let guard = crate::routing::authority_commit::project_snapshot_guard(
             state,
             &session,
@@ -666,32 +746,6 @@ pub(super) async fn realm_state_snapshot_by_ref(
     if !crate::routing::realm_state_snapshot::account_is_joined_member(state, &realm_id, account)
         .await?
     {
-        if let Some(reader) = crate::routing::events::pcr_history::owner_reader(
-            state,
-            &session,
-            account,
-            &project_realm,
-        )
-        .await?
-        {
-            let (value, guard) = state
-                .authority_commits()
-                .owner_sidecar_history_by_ref(
-                    &reader,
-                    &project_realm,
-                    &snapshot_id,
-                    &state.service_core_id(),
-                )
-                .await
-                .map_err(crate::routing::realm_state_snapshot::owner_by_ref_error)?
-                .ok_or_else(|| {
-                    crate::app_error!(
-                        RealmStateSnapshotUnavailable,
-                        "the exact snapshot is unavailable to this authorized Account",
-                    )
-                })?;
-            return coland_http::result::guarded_json_ok(value, Some(guard));
-        }
         return Err(denied());
     }
     let snapshot = crate::routing::realm_state_snapshot::issued_realm_state_snapshot_for_account(
@@ -701,6 +755,7 @@ pub(super) async fn realm_state_snapshot_by_ref(
         account,
     )
     .await?;
+    crate::routing::realm_state_snapshot::require_visible_stream(&snapshot, &stream)?;
     let input = coland_storage::AccountContentDeliveryInput::snapshot(&snapshot);
     let guard = super::content_delivery_guard(state, &session, &input).await?;
     coland_http::result::guarded_json_ok(snapshot, guard)

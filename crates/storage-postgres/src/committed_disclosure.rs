@@ -183,10 +183,10 @@ async fn full_event_for_member(
     ) {
         return Ok(false);
     }
-    if matches!(
-        row.commit.stream_ref,
-        arkret_wire::StreamRef::Sidecar { .. }
-    ) {
+    if crate::sidecar_authority_cut::private_id(conn, &row.commit.stream_ref.scope_ref())
+        .await?
+        .is_some()
+    {
         return member_event_visible_in_connection(conn, row, caller, at).await;
     }
     let purpose = crate::account_stream_scan::realm_purpose(
@@ -453,7 +453,9 @@ pub(crate) async fn member_event_visible_in_connection(
     {
         return Ok(false);
     }
-    if let arkret_wire::StreamRef::Sidecar { sidecar_id } = &row.commit.stream_ref {
+    if let Some(ref sidecar_id) =
+        crate::sidecar_authority_cut::private_id(conn, &row.commit.stream_ref.scope_ref()).await?
+    {
         if row.commit.stream_ref
             != event
                 .stream_ref()

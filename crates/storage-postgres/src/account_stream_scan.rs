@@ -113,8 +113,10 @@ pub(crate) async fn scan_stream_for_actor_in_connection(
         .validate()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
     let caller_actor = actor.clone();
-    let floor = match &request.stream_ref {
-        StreamRef::Sidecar { sidecar_id } => {
+    let private =
+        crate::sidecar_authority_cut::private_id(conn, &request.stream_ref.scope_ref()).await?;
+    let floor = match (&request.stream_ref, &private) {
+        (_, Some(sidecar_id)) => {
             if actor
                 .as_account_id()
                 .is_none_or(|a| &a.station_id != issuer)
@@ -127,7 +129,7 @@ pub(crate) async fn scan_stream_for_actor_in_connection(
             )
             .await?
         }
-        StreamRef::Realm { realm_id } => {
+        (StreamRef::Realm { realm_id }, None) => {
             let Some(tenure) =
                 sql_query("SELECT service_id FROM realm_authorities WHERE realm_id=$1")
                     .bind::<Text, _>(realm_id.as_str())
@@ -162,7 +164,7 @@ pub(crate) async fn scan_stream_for_actor_in_connection(
         _ => return Ok(AccountStreamScan::NotAuthorized),
     };
     let Some(floor) = floor else {
-        if matches!(request.stream_ref, StreamRef::Sidecar { .. }) {
+        if private.is_some() {
             return Ok(AccountStreamScan::NotAuthorized);
         }
         return Ok(AccountStreamScan::Unproved(
@@ -1205,7 +1207,9 @@ pub(crate) async fn committed_event_for_member_in_connection(
     if matches!(commit.stream_ref, StreamRef::RealmControl { .. }) {
         return Ok(Read::NotVisible);
     }
-    if let StreamRef::Sidecar { sidecar_id } = &commit.stream_ref {
+    if let Some(ref sidecar_id) =
+        crate::sidecar_authority_cut::private_id(conn, &commit.stream_ref.scope_ref()).await?
+    {
         if caller
             .as_account_id()
             .is_none_or(|a| &a.station_id != issuer)
@@ -1398,6 +1402,9 @@ pub(crate) async fn scan_stream_for_peer(
             .execute(&mut *conn)
             .await?;
         let Some(realm)=request.stream_ref.realm_id() else{return Ok(coland_storage::PeerStreamScan::NotAuthorized)};
+        if crate::sidecar_authority_cut::private_id(conn, &request.stream_ref.scope_ref()).await?.is_some() {
+            return Ok(coland_storage::PeerStreamScan::NotAuthorized);
+        }
         let Some(tenure) = sql_query("SELECT service_id FROM realm_authorities WHERE realm_id=$1")
             .bind::<Text, _>(realm.as_str())
             .get_result::<TenureRow>(&mut *conn)

@@ -3811,10 +3811,33 @@ pub trait AuthorityCommitStore: Send + Sync {
     ) -> PersistenceResult<PrivateSidecarOriginalDelivery> {
         Ok(None)
     }
+    async fn is_private_snapshot_stream(
+        &self,
+        _stream: &arkret_wire::StreamRef,
+    ) -> PersistenceResult<bool> {
+        Err(crate::PersistenceError::Internal(
+            "private stream lookup unavailable".into(),
+        ))
+    }
+
+    async fn owner_sidecar_history_head(
+        &self,
+        _reader: &OwnerSidecarHistoryReader,
+        _realm: &arkret_wire::RealmId,
+        _stream: &arkret_wire::StreamRef,
+        _issuer: &arkret_wire::DidCoreId,
+        _sign: RealmStateSnapshotSigner<'_>,
+    ) -> PersistenceResult<OwnerSidecarSnapshotDelivery> {
+        Err(crate::PersistenceError::Internal(
+            "owner Sidecar snapshot is unavailable".into(),
+        ))
+    }
+
     async fn owner_sidecar_history_by_ref(
         &self,
         _reader: &OwnerSidecarHistoryReader,
         _realm: &arkret_wire::RealmId,
+        _stream: &arkret_wire::StreamRef,
         _id: &arkret_wire::RealmSnapshotId,
         _issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<OwnerSidecarSnapshotDelivery> {

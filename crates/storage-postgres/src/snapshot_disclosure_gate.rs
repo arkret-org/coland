@@ -1491,9 +1491,15 @@ pub(crate) async fn owner_history_material(
     original: Option<&arkret_wire::RealmStateSnapshot>,
 ) -> PersistenceResult<coland_storage::RealmStateSnapshotMaterial> {
     use arkret_event_draft::EventPayloadExt as _;
-    let StreamRef::Sidecar { sidecar_id } = stream else {
+    let StreamRef::Realm {
+        realm_id: private_realm,
+    } = stream
+    else {
         return Err(rejected("owner history requires an exact private stream"));
     };
+    let sidecar_id = &crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref())
+        .await?
+        .ok_or_else(|| rejected("private genesis required"))?;
     let realm_id =
         &crate::human_account_identity::human_realm_in_connection(conn, reader.controller())
             .await?;
@@ -1546,7 +1552,7 @@ pub(crate) async fn owner_history_material(
     crate::call_state_current_states::validate_capture_current_pairs(&calls)?;
     rows.extend(calls);
     let mut material = coland_storage::RealmStateSnapshotMaterial {
-        realm_id: realm_id.clone(),
+        realm_id: private_realm.clone(),
         governance_generation: 0,
         purpose: arkret_wire::RealmSnapshotPurpose::StreamHistory,
         history_basis: None,
@@ -1626,7 +1632,7 @@ pub(crate) async fn owner_history_material(
             .history_basis
             .as_ref()
             .ok_or_else(|| rejected("missing owner history basis"))?;
-        if signed.realm_id.is_some()
+        if signed.realm_id.as_ref() != Some(private_realm)
             || &basis.account_id != reader.account()
             || &basis.stream_ref != stream
             || basis.anchor_position > anchor.stream_position
@@ -1745,9 +1751,9 @@ async fn private_call_rows(
             return Ok(Vec::new());
         };
         let actor = ActorId::account(reader.account().clone());
-        let StreamRef::Sidecar { sidecar_id } = stream else {
-            return Err(rejected("private Call requires a Sidecar"));
-        };
+        let sidecar_id = &crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref())
+            .await?
+            .ok_or_else(|| rejected("private Call requires a Sidecar"))?;
         let Some((actions, session)) = credentials.agent_session_scope.as_ref() else {
             return Ok(Vec::new());
         };
@@ -1846,9 +1852,9 @@ pub(crate) async fn private_current_rows(
         #[diesel(sql_type=diesel::sql_types::BigInt)]
         stream_position: i64,
     }
-    let StreamRef::Sidecar { sidecar_id } = stream else {
-        return Err(rejected("private stream required"));
-    };
+    let sidecar_id = &crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref())
+        .await?
+        .ok_or_else(|| rejected("private stream required"))?;
     let rows=sql_query("WITH subjects AS (
         SELECT 'definition' AS kind,'null'::jsonb AS context,value,current_commit_id,current_stream_position FROM sidecar_current_states WHERE sidecar_id=$1
         UNION ALL SELECT 'context',context_ref,value,current_commit_id,current_stream_position FROM sidecar_context_current_states WHERE sidecar_id=$1

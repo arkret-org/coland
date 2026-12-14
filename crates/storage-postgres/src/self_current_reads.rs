@@ -344,7 +344,7 @@ pub(crate) async fn list_private_streams(
         "SELECT h.commit_id,h.stream_position,h.stream_ref
         FROM sidecar_current_states s JOIN LATERAL (
             SELECT c.commit_id,c.stream_position,c.stream_ref FROM stream_commits c
-            WHERE c.realm_id IS NULL AND c.stream_ref=s.source_stream_ref
+            WHERE c.realm_id=s.source_stream_ref->>'realm_id' AND c.stream_ref=s.source_stream_ref
             ORDER BY c.stream_position DESC LIMIT 1) h ON TRUE
         WHERE s.controller_account_id=$1",
     )
@@ -356,24 +356,24 @@ pub(crate) async fn list_private_streams(
     for head in heads {
         let stream: StreamRef =
             serde_json::from_value(head.stream_ref).map_err(PersistenceError::database)?;
-        let floor = match &stream {
-            StreamRef::Realm { .. } => continue,
-            StreamRef::Sidecar { sidecar_id, .. } => {
-                let source_project =
-                    crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
-                if session_project.is_some_and(|project| project != &source_project) {
-                    continue;
+        let floor =
+            match crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref()).await? {
+                Some(ref sidecar_id) => {
+                    let source_project =
+                        crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+                    if session_project.is_some_and(|project| project != &source_project) {
+                        continue;
+                    }
+                    crate::sidecar_authority_cut::caller_floor_in_connection(
+                        conn,
+                        &source_project,
+                        sidecar_id,
+                        caller,
+                    )
+                    .await?
                 }
-                crate::sidecar_authority_cut::caller_floor_in_connection(
-                    conn,
-                    &source_project,
-                    sidecar_id,
-                    caller,
-                )
-                .await?
-            }
-            _ => None,
-        };
+                _ => None,
+            };
         let Some(floor) = floor else {
             continue;
         };

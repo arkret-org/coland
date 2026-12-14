@@ -1114,7 +1114,7 @@ pub trait CapabilityGrantCurrentStateStore: Send + Sync {
         _request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
         _governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
-        arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponse,
+        arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody,
     > {
         Err(crate::PersistenceError::Database(
             "governed Agent content source unavailable".into(),

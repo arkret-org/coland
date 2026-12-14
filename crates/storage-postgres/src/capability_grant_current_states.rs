@@ -2063,7 +2063,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
         request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
         governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
-        arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponse,
+        arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody,
     > {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {

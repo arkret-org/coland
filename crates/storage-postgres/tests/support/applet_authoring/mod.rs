@@ -6071,7 +6071,9 @@ mod realm_native_fixture {
         let input = coland_storage::AccountContentDeliveryInput {
             realm_actor_material: Some(Box::new((
                 arkret_models_integration::AccountRealmMaterialRequest::Actor(request.clone()),
-                arkret_models_integration::AccountRealmMaterialResponse::Actor(material.clone()),
+                arkret_models_integration::AccountRealmMaterialResponseBody::Actor(
+                    material.clone(),
+                ),
                 authority.clone(),
             ))),
             watch_delivery_device: Some(coland_storage::DeviceRevocationGateSelector {
@@ -6095,7 +6097,8 @@ mod realm_native_fixture {
         for fault in ["nonce", "audience", "authority", "device", "expired"] {
             let mut rejected = input.clone();
             let (_, response, authority) = rejected.realm_actor_material.as_deref_mut().unwrap();
-            let arkret_models_integration::AccountRealmMaterialResponse::Actor(response) = response
+            let arkret_models_integration::AccountRealmMaterialResponseBody::Actor(response) =
+                response
             else {
                 unreachable!()
             };

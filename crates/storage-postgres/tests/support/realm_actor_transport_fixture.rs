@@ -110,9 +110,15 @@ async fn realm_device_transport_refusals(
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{fault}: {problem}");
+        let expected_problem = match fault {
+            "wrong_destination" | "changed_body" | "wrong_signature" => "http_signature_invalid",
+            "expired_signature" => "signature_window_invalid",
+            _ => "unauthenticated",
+        };
         assert_eq!(
             problem["type"],
-            "https://arkret.org/problems/unauthenticated"
+            format!("https://arkret.org/problems/{expected_problem}"),
+            "{fault}"
         );
         assert_eq!(
             boxed_step(|| native_business_footprint(fixture)).await,

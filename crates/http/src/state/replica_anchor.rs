@@ -1138,7 +1138,7 @@ pub(crate) async fn foreign_content_ceiling(
     issue: &coland_storage::AgentSessionAuthorityRequest,
     home: &coland_storage::HomeContentQueries,
 ) -> Result<coland_storage::AgentSessionAuthorityView, String> {
-    use arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponse;
+    use arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody;
     // An H-only write has no project intent. It is bounded by the source
     // project verified at H, never sent to G as a project capability query.
     if !home.intents.is_empty() {
@@ -1185,7 +1185,8 @@ pub(crate) async fn foreign_content_ceiling(
             BOOTSTRAP_MAX_BYTES,
         )
         .await?;
-        let reply: OwnedAgentContentResponse = serde_json::from_slice(&bytes).map_err(temporary)?;
+        let reply: OwnedAgentContentResponseBody =
+            serde_json::from_slice(&bytes).map_err(temporary)?;
         reply.validate_binding(&query).map_err(temporary)?;
         let d = reply.scope_details;
         if d.resources.realm_ids != issue.resource_scope.realm_ids

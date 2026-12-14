@@ -1,6 +1,6 @@
 //! Account-originated private audit reads, with a separate final delivery cut.
 use arkret_models_integration::{
-    AccountRealmMaterialRequest, AccountRealmMaterialResponse, PeerAccountRealmMaterialRequest,
+    AccountRealmMaterialRequest, AccountRealmMaterialResponseBody, PeerAccountRealmMaterialRequest,
 };
 use arkret_wire::{ActorId, ServiceOperationId};
 use coland_http::error::AppError;
@@ -56,7 +56,7 @@ pub(crate) async fn peer_read(req: &mut Request, depot: &mut Depot, res: &mut Re
 async fn peer_material(
     state: &AppState,
     req: &mut Request,
-) -> Result<AccountRealmMaterialResponse, AppError> {
+) -> Result<AccountRealmMaterialResponseBody, AppError> {
     crate::routing::events::peer::validate_peer_request(state, req, true).await?;
     let request: PeerAccountRealmMaterialRequest =
         body(req, ServiceOperationId::PeerRealmActorReadMaterialV1).await?;
@@ -169,7 +169,7 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
             if response.status != 200 {
                 return Err(unavailable());
             }
-            let outcome: AccountRealmMaterialResponse =
+            let outcome: AccountRealmMaterialResponseBody =
                 serde_json::from_slice(&response.body).map_err(|_| unavailable())?;
             let resolution = super::agents::evidence::fetch_service_resolution(
                 state,
@@ -254,7 +254,7 @@ async fn supply(
     request: &AccountRealmMaterialRequest,
     account: &arkret_wire::AccountId,
     expires_at: chrono::DateTime<chrono::Utc>,
-) -> Result<AccountRealmMaterialResponse, AppError> {
+) -> Result<AccountRealmMaterialResponseBody, AppError> {
     request.validate().map_err(|_| hidden())?;
     match request {
         AccountRealmMaterialRequest::Actor(request) => {
@@ -264,7 +264,7 @@ async fn supply(
             };
             super::realm_actor_material::supply(state, request, &caller)
                 .await
-                .map(AccountRealmMaterialResponse::Actor)
+                .map(AccountRealmMaterialResponseBody::Actor)
         }
         AccountRealmMaterialRequest::Ghost(request) => {
             let method = arkret_wire::DidUrl::new(
@@ -284,7 +284,7 @@ async fn supply(
                     state.notary_signing_key().as_ref(),
                 )
                 .await
-                .map(AccountRealmMaterialResponse::Ghost)
+                .map(AccountRealmMaterialResponseBody::Ghost)
                 .map_err(|error| match error {
                     coland_services::ServiceError::NotFound(_) => hidden(),
                     _ => {

@@ -98,8 +98,11 @@ pub(crate) async fn verify(
     let metadata =
         AppletManagedDeviceMetadata::from_header_value(one_header(req, "arkret-managed-device")?)
             .map_err(refused)?;
-    if one_header(req, "destination-service-id")? != state.service_id() {
-        return Err(refused("target is not this Station"));
+    if one_header(req, "destination-service-id").ok() != Some(state.service_id().as_str()) {
+        return Err(crate::app_error!(
+            HttpSignatureInvalid,
+            "managed Device request must target this Station"
+        ));
     }
     http_signature::reject_content_encoding(req, || refused("Content-Encoding is not permitted"))?;
     let bytes = req.payload().await.map_err(refused)?.to_vec();

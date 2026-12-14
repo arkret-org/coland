@@ -511,10 +511,10 @@ pub(crate) async fn governed_content_intent(
     request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
     governor: &arkret_wire::DidCoreId,
 ) -> PersistenceResult<
-    arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponse,
+    arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody,
 > {
     use arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation;
-    use arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponse;
+    use arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody;
     use arkret_models_identity::{
         SessionGrantScope, SessionGrantScopeConstraints, SessionGrantScopeResources,
     };
@@ -688,7 +688,7 @@ pub(crate) async fn governed_content_intent(
         policy_refs: policies.iter().map(|p| p.id.to_string()).collect(),
         participations: None,
     };
-    Ok(OwnedAgentContentResponse {
+    Ok(OwnedAgentContentResponseBody {
         request_id: request.request_id.clone(),
         content_intent: intent.clone(),
         membership_commit_id: request.membership_commit_id.clone(),

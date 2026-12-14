@@ -1953,7 +1953,7 @@ pub struct AccountContentDeliveryInput {
     /// Authenticated exact private material, verified before entering delivery.
     pub realm_actor_material: Option<Box<(
         arkret_models_integration::AccountRealmMaterialRequest,
-        arkret_models_integration::AccountRealmMaterialResponse,
+        arkret_models_integration::AccountRealmMaterialResponseBody,
         CurrentRealmAuthority,
     )>>,
     /// Local bearer sessions retain their exact stored Account through handoff.

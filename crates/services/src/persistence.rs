@@ -663,9 +663,8 @@ impl PersistenceHandle {
         &self,
         owner: &arkret_wire::AccountId,
         realm_id: Option<&RealmId>,
-    ) -> PersistenceResult<
-        Vec<arkret_models_collaboration::objects::read_receipts::ReadCursorMarker>,
-    > {
+    ) -> PersistenceResult<Vec<arkret_models_collaboration::objects::read_receipts::ReadCursorMarker>>
+    {
         self.persistence.read_cursors().list(owner, realm_id).await
     }
 
@@ -926,7 +925,7 @@ impl PersistenceHandle {
         request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
         governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
-        arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponse,
+        arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody,
     > {
         self.persistence
             .capability_grant_current_states()

@@ -62,7 +62,7 @@ fn issue_allocation_handle(
         idempotency_key,
         &nonce,
     )?;
-    let signing_key = state.notary_signing_key();
+    let signing_key = state.station_signing_key();
     let signature = signing_key.sign(&binding);
     arkret_wire::ProtocolOpaqueId::new(format!(
         "{nonce}.{}.{}",

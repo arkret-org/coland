@@ -316,7 +316,7 @@ fn seal_fixture_commit(state: &AppState, commit: &mut arkret_wire::StreamCommit)
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
         arkret_wire::DetachedSignatureContext::StreamCommit,
-        arkret_wire::DidUrl::new(format!("{}#notary-key", state.service_did())).unwrap(),
+        arkret_wire::DidUrl::new(format!("{}#station-signing", state.service_did())).unwrap(),
         commit.committed_at,
         &key,
     )

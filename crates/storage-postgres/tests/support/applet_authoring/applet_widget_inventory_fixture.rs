@@ -335,7 +335,7 @@ pub(super) async fn run_widget_inventory() {
                 ))
                 .unwrap(),
                 at,
-                fixture.state.notary_signing_key().as_ref(),
+                fixture.state.station_signing_key().as_ref(),
             )
             .unwrap();
         let mut write_gate = gate.clone();

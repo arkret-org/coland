@@ -325,13 +325,30 @@ pub fn verify_log_subject(did: &str, log: &[WebvhLogEntry]) -> Result<(), WebvhV
         .map_err(|error| sdk_validation_error(error, log.len().saturating_sub(1)))
 }
 
-/// Reject every entry that declares a witness policy.
+/// Verify any declared witness policy on `log` against supplied `did-witness.json` bytes.
 ///
-/// `did-freshness-profile-registry.json` registers no degraded read-only
-/// profile, so there is no window inside which an unwitnessed entry may be
-/// accepted: a declared witness policy with no verified witness signatures is
-/// always a quorum failure.
-pub fn validate_witness_policy_for_log(log: &[WebvhLogEntry]) -> Result<(), WebvhValidationError> {
+/// When `witness_bytes` is `Some`, verifies the complete log and witness proofs via
+/// `arkret_identity::verify_did_webvh_v1_chain_and_witness_bytes`. When absent, any
+/// log entry declaring a positive witness threshold fails closed with `WitnessQuorumNotMet`.
+pub fn validate_witness_policy_for_log_with_bytes(
+    log: &[WebvhLogEntry],
+    witness_bytes: Option<&[u8]>,
+) -> Result<(), WebvhValidationError> {
+    if let Some(bytes) = witness_bytes {
+        let did = did_from_log(log)?;
+        let mut jsonl = Vec::new();
+        for (at_index, entry) in log.iter().enumerate() {
+            let line = serde_json::to_vec(&entry.payload).map_err(|error| {
+                WebvhValidationError::MalformedEntry {
+                    at_index,
+                    reason: error.to_string(),
+                }
+            })?;
+            jsonl.extend_from_slice(&line);
+            jsonl.push(b'\n');
+        }
+        return verify_log_and_witness_bytes(&did, &jsonl, bytes).map(|_| ());
+    }
     for (at_index, entry) in log.iter().enumerate() {
         let parameters = entry.payload.get("parameters").ok_or_else(|| {
             WebvhValidationError::MalformedEntry {
@@ -359,6 +376,10 @@ pub fn validate_witness_policy_for_log(log: &[WebvhLogEntry]) -> Result<(), Webv
     Ok(())
 }
 
+pub fn validate_witness_policy_for_log(log: &[WebvhLogEntry]) -> Result<(), WebvhValidationError> {
+    validate_witness_policy_for_log_with_bytes(log, None)
+}
+
 pub fn validate_rotation_authorization_for_log(
     log: &[WebvhLogEntry],
 ) -> Result<(), WebvhValidationError> {
@@ -375,7 +396,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        WebvhLogEntry, WebvhValidationError, validate_log_chain, verify_log_and_witness_bytes,
+        WebvhLogEntry, WebvhValidationError, validate_log_chain, validate_witness_policy_for_log,
+        validate_witness_policy_for_log_with_bytes, verify_log_and_witness_bytes,
     };
 
     #[test]
@@ -430,6 +452,18 @@ mod tests {
         assert_eq!(verified.log.entries.len(), 1);
         assert_eq!(verified.witness_sets[0].threshold, 1);
         assert_eq!(verified.witness_sets[0].verified_witnesses.len(), 1);
+
+        let entries: Vec<WebvhLogEntry> = did_jsonl
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| WebvhLogEntry::new(serde_json::from_str(line).unwrap()))
+            .collect();
+        validate_witness_policy_for_log_with_bytes(&entries, Some(&did_witness_json))
+            .expect("validate_witness_policy_for_log_with_bytes must accept valid witness bytes");
+        assert!(matches!(
+            validate_witness_policy_for_log(&entries),
+            Err(WebvhValidationError::WitnessQuorumNotMet { .. })
+        ));
     }
 
     #[test]

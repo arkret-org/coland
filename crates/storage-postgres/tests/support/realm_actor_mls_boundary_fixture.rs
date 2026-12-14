@@ -1548,7 +1548,7 @@ async fn boundary_refresh_accepted_human_pcr(human: &mut Fixture) {
         arkret_identity::public_key_material_from_document(&document, &expected_method).unwrap();
     assert_eq!(
         commit_key.ed25519_bytes().unwrap(),
-        human.state.notary_verifying_key().to_bytes()
+        human.state.station_verifying_key().to_bytes()
     );
     let history = &mut human.pcr.history;
     assert_eq!(history.events.len(), history.commits.len());
@@ -2112,9 +2112,9 @@ async fn boundary_terminal_human_revoke(
         &fixture.state.service_core_id(),
         fixture
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
-        fixture.state.notary_signing_key().as_ref(),
+        fixture.state.station_signing_key().as_ref(),
         arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
     )
     .await
@@ -2141,9 +2141,9 @@ async fn boundary_terminal_human_revoke(
         &fixture.state.service_core_id(),
         fixture
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
-        fixture.state.notary_signing_key().as_ref(),
+        fixture.state.station_signing_key().as_ref(),
         arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
     )
     .await

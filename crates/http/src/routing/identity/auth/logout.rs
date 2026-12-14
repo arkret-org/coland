@@ -84,11 +84,13 @@ pub(super) async fn logout(
             ));
         }
         super::super::auth_grant_dpop::verify_grant_dpop_request_at_base(
+            state,
             req,
             &grant_secret,
             Some(&grant.cnf_jkt),
             logout_public_base,
         )
+        .await
         .map_err(auth_error_to_app_error)?;
         let session =
             super::super::auth_grant_dpop::session_record_from_introspected_grant_for_logout(
@@ -124,11 +126,13 @@ pub(super) async fn logout(
                 AppError::unauthenticated("session grant logout has no verifiable holder metadata")
             })?;
         super::super::auth_grant_dpop::verify_grant_dpop_request_at_base(
+            state,
             req,
             &grant_secret,
             Some(&record.cnf_jkt),
             logout_public_base,
         )
+        .await
         .map_err(auth_error_to_app_error)?;
         (record, false)
     };
@@ -425,7 +429,7 @@ mod logout_introspection_tests {
     #[test]
     fn not_found_retry_requires_holder_proof_bound_to_saved_jkt() {
         let request = Request::default();
-        let error = super::super::super::auth_grant_dpop::verify_grant_dpop_request_at_base(
+        let error = super::super::super::auth_grant_dpop::verify_grant_dpop_proof_at_base(
             &request,
             "presented-grant",
             Some("saved-journal-jkt"),

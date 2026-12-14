@@ -16,7 +16,11 @@ pub fn message_operation_is_encrypted(operation: &Operation) -> bool {
     operation.payload.get("encrypted_content").is_some()
 }
 
-pub async fn known_realm_denies_plaintext_service(state: &AppState, realm_id: &str) -> bool {
+pub async fn known_realm_denies_plaintext_service(
+    state: &AppState,
+    realm_id: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> bool {
     state
         .realms()
         .realm_metadata(realm_id)
@@ -24,9 +28,10 @@ pub async fn known_realm_denies_plaintext_service(state: &AppState, realm_id: &s
         .ok()
         .flatten()
         .is_some_and(|record| {
-            !record.allows_plaintext_data_class(
+            !record.allows_plaintext_data_class_at(
                 state.service_id(),
                 arkret_wire::PlaintextDataClassKind::MessageContent,
+                at,
             )
         })
 }

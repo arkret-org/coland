@@ -1,11 +1,29 @@
 use super::{
-    AsyncConnection, BigInt, Integer, Jsonb, Nullable, OptionalExtension, PersistenceError,
+    AsyncConnection, BigInt, Binary, Integer, Jsonb, Nullable, OptionalExtension, PersistenceError,
     PersistenceResult, PgPool, PgTransactionError, QueryableByName, RunQueryDsl,
     ServiceIdentitySuccessor, ServiceRegistrationCommitOutcome, Text, Timestamptz, Value,
     WebvhDocumentRecord, WebvhLogCommitOutcome, WebvhLogRecord, WebvhStore, async_trait,
     decode_registration_outcome, pg_conn, registration_as_existing, registrations_match, sql_query,
     valid_new_service_registration_records, webvh_freshness_on_put,
 };
+
+fn extract_witness_bytes(method_evidence: &Value) -> PersistenceResult<Option<Vec<u8>>> {
+    let candidate = method_evidence
+        .get("witness_records")
+        .or_else(|| method_evidence.get("did_witness_json"))
+        .and_then(Value::as_array)
+        .filter(|records| !records.is_empty());
+    candidate
+        .map(serde_json::to_vec)
+        .transpose()
+        .map_err(PersistenceError::database)
+}
+
+#[derive(QueryableByName)]
+struct WitnessBytesRow {
+    #[diesel(sql_type = Nullable<Binary>)]
+    witness_bytes: Option<Vec<u8>>,
+}
 pub struct PgWebvhStore {
     pub pool: PgPool,
 }
@@ -213,6 +231,21 @@ impl WebvhStore for PgWebvhStore {
             .bind::<Text,_>(service_id.as_str()).load::<Receipt>(&mut conn).await.map_err(PersistenceError::database)?
             .into_iter().map(|row|serde_json::from_value(row.receipt).map_err(PersistenceError::database)).collect()
     }
+    async fn get_witness_bytes(&self, did: &str) -> PersistenceResult<Option<Vec<u8>>> {
+        let mut conn = crate::pg_db(&self.pool);
+        sql_query(
+            "SELECT witness_bytes FROM webvh_documents \
+             WHERE id = $1 OR (id LIKE 'did:webvh:%' AND $1 LIKE 'did:webvh:%' AND split_part(id, ':', 3) = split_part($1, ':', 3)) \
+             ORDER BY (witness_bytes IS NOT NULL) DESC, sequence DESC LIMIT 1",
+        )
+        .bind::<Text, _>(did)
+        .get_result::<WitnessBytesRow>(&mut conn)
+        .await
+        .optional()
+        .map(|row| row.and_then(|row| row.witness_bytes))
+        .map_err(PersistenceError::database)
+    }
+
     async fn get_document(&self, did: &str) -> PersistenceResult<Option<WebvhDocumentRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
@@ -289,11 +322,12 @@ impl WebvhStore for PgWebvhStore {
         // Writes are ingestion: stamp freshness evidence with "now"
         // (`fetched_at = now`, `expires_at = now + high-risk baseline TTL`).
         let (fetched_at, expires_at) = webvh_freshness_on_put();
+        let witness_bytes = extract_witness_bytes(&record.method_evidence)?;
         sql_query(
             "INSERT INTO webvh_documents \
              (id, did_document, key_log_head, sequence, method_evidence, \
-              fetched_at, expires_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+              fetched_at, expires_at, updated_at, witness_bytes) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT (id) DO UPDATE SET \
                 did_document = EXCLUDED.did_document, \
                 key_log_head = EXCLUDED.key_log_head, \
@@ -301,7 +335,8 @@ impl WebvhStore for PgWebvhStore {
                 method_evidence = EXCLUDED.method_evidence, \
                 fetched_at = EXCLUDED.fetched_at, \
                 expires_at = EXCLUDED.expires_at, \
-                updated_at = EXCLUDED.updated_at",
+                updated_at = EXCLUDED.updated_at, \
+                witness_bytes = COALESCE(EXCLUDED.witness_bytes, webvh_documents.witness_bytes)",
         )
         .bind::<Text, _>(&record.did)
         .bind::<Jsonb, _>(&record.did_document)
@@ -311,6 +346,7 @@ impl WebvhStore for PgWebvhStore {
         .bind::<Timestamptz, _>(fetched_at)
         .bind::<Timestamptz, _>(expires_at)
         .bind::<Timestamptz, _>(record.updated_at)
+        .bind::<Nullable<Binary>, _>(witness_bytes)
         .execute(&mut conn)
         .await
         .map(|_| ())
@@ -558,11 +594,12 @@ impl WebvhStore for PgWebvhStore {
                 .execute(&mut *conn)
                 .await.map_err(PersistenceError::database)?;
                 let (fetched_at, expires_at) = webvh_freshness_on_put();
+                let witness_bytes = extract_witness_bytes(&document.method_evidence)?;
                 sql_query(
                     "INSERT INTO webvh_documents \
                      (id, did_document, key_log_head, sequence, method_evidence, \
-                      fetched_at, expires_at, updated_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                      fetched_at, expires_at, updated_at, witness_bytes) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
                      ON CONFLICT (id) DO UPDATE SET \
                         did_document = EXCLUDED.did_document, \
                         key_log_head = EXCLUDED.key_log_head, \
@@ -570,7 +607,8 @@ impl WebvhStore for PgWebvhStore {
                         method_evidence = EXCLUDED.method_evidence, \
                         fetched_at = EXCLUDED.fetched_at, \
                         expires_at = EXCLUDED.expires_at, \
-                        updated_at = EXCLUDED.updated_at",
+                        updated_at = EXCLUDED.updated_at, \
+                        witness_bytes = COALESCE(EXCLUDED.witness_bytes, webvh_documents.witness_bytes)",
                 )
                 .bind::<Text, _>(&document.did)
                 .bind::<Jsonb, _>(&document.did_document)
@@ -580,6 +618,7 @@ impl WebvhStore for PgWebvhStore {
                 .bind::<Timestamptz, _>(fetched_at)
                 .bind::<Timestamptz, _>(expires_at)
                 .bind::<Timestamptz, _>(document.updated_at)
+                .bind::<Nullable<Binary>, _>(witness_bytes)
                 .execute(&mut *conn)
                 .await.map_err(PersistenceError::database)?;
                 if let Some((expected, next)) = identity_values {
@@ -736,11 +775,12 @@ impl WebvhStore for PgWebvhStore {
                 .await.map_err(PersistenceError::database)?;
 
                 let (fetched_at, expires_at) = webvh_freshness_on_put();
+                let witness_bytes = extract_witness_bytes(&document.method_evidence)?;
                 sql_query(
                     "INSERT INTO webvh_documents \
                      (id, did_document, key_log_head, sequence, method_evidence, \
-                      fetched_at, expires_at, updated_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                      fetched_at, expires_at, updated_at, witness_bytes) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                 )
                 .bind::<Text, _>(&document.did)
                 .bind::<Jsonb, _>(&document.did_document)
@@ -750,6 +790,7 @@ impl WebvhStore for PgWebvhStore {
                 .bind::<Timestamptz, _>(fetched_at)
                 .bind::<Timestamptz, _>(expires_at)
                 .bind::<Timestamptz, _>(document.updated_at)
+                .bind::<Nullable<Binary>, _>(witness_bytes)
                 .execute(&mut *conn)
                 .await.map_err(PersistenceError::database)?;
 
@@ -815,10 +856,14 @@ impl PgWebvhStore {
             );
             bytes.push(b'\n');
         }
+        let witness_bytes_vec = (!witness_records.is_empty())
+            .then(|| serde_json::to_vec(&witness_records))
+            .transpose()
+            .map_err(|e| invalid(e.to_string()))?;
         let verified = arkret_identity::verify_did_webvh_v1_chain_and_witness_bytes(
             &did,
             &bytes,
-            Some(&serde_json::to_vec(&witness_records).map_err(|e| invalid(e.to_string()))?),
+            witness_bytes_vec.as_deref(),
         )
         .map_err(|e| invalid(e.to_string()))?;
         let mut events = Vec::new();
@@ -880,8 +925,8 @@ impl PgWebvhStore {
                 if count != 1 { return Err(PersistenceError::Conflict("native history ingestion collided with another original".into()).into()); }
             }
             let (fetched_at,expires_at) = webvh_freshness_on_put();
-            sql_query("INSERT INTO webvh_documents(id,did_document,key_log_head,sequence,method_evidence,fetched_at,expires_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET did_document=EXCLUDED.did_document,key_log_head=EXCLUDED.key_log_head,sequence=EXCLUDED.sequence,method_evidence=EXCLUDED.method_evidence,fetched_at=EXCLUDED.fetched_at,expires_at=EXCLUDED.expires_at,updated_at=EXCLUDED.updated_at")
-                .bind::<Text,_>(&document.did).bind::<Jsonb,_>(&document.did_document).bind::<Nullable<Text>,_>(&document.key_log_head).bind::<BigInt,_>(document.sequence as i64).bind::<Jsonb,_>(&document.method_evidence).bind::<Timestamptz,_>(fetched_at).bind::<Timestamptz,_>(expires_at).bind::<Timestamptz,_>(fetched_at)
+            sql_query("INSERT INTO webvh_documents(id,did_document,key_log_head,sequence,method_evidence,fetched_at,expires_at,updated_at,witness_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO UPDATE SET did_document=EXCLUDED.did_document,key_log_head=EXCLUDED.key_log_head,sequence=EXCLUDED.sequence,method_evidence=EXCLUDED.method_evidence,fetched_at=EXCLUDED.fetched_at,expires_at=EXCLUDED.expires_at,updated_at=EXCLUDED.updated_at,witness_bytes=COALESCE(EXCLUDED.witness_bytes,webvh_documents.witness_bytes)")
+                .bind::<Text,_>(&document.did).bind::<Jsonb,_>(&document.did_document).bind::<Nullable<Text>,_>(&document.key_log_head).bind::<BigInt,_>(document.sequence as i64).bind::<Jsonb,_>(&document.method_evidence).bind::<Timestamptz,_>(fetched_at).bind::<Timestamptz,_>(expires_at).bind::<Timestamptz,_>(fetched_at).bind::<Nullable<Binary>,_>(witness_bytes_vec)
                 .execute(&mut *conn).await.map_err(PersistenceError::database)?;
             Ok(WebvhLogCommitOutcome::Accepted)
         }).await.map_err(PgTransactionError::into_persistence)

@@ -565,41 +565,87 @@ impl OriginFixture {
             },
         )
         .unwrap();
-        let agent_did = Did::new(agent_inception.did.clone()).unwrap();
+        let birth_key = SigningKey::from_bytes(&[101; 32]);
+        let agent_multibase = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+            birth_key.verifying_key().as_bytes(),
+        );
+        let agent_did = Did::new(format!("did:key:{agent_multibase}")).unwrap();
         let agent = arkret_wire::AccountId::new(
             arkret_wire::project_did_to_core_id(&agent_did).unwrap(),
             station.clone(),
         );
         let delegation = format!("{agent_did}#managed-controller");
+        let requested_scope_digest =
+            arkret_wire::Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap();
+        let genesis_salt =
+            arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+        let method_history_head = arkret_canonical::sha256_digest(agent_did.as_str().as_bytes());
+        let mut create_payload = arkret_bootstrap::build_agent_pcr_create_payload(
+            arkret_bootstrap::AgentPcrCreatePayloadInput {
+                agent_id: agent.principal_id.clone(),
+                governance_station_id: station.clone(),
+                initial_resolution: arkret_models_identity::ResolutionCommitment {
+                    did: agent_did.clone(),
+                    method_history_head: method_history_head.clone(),
+                    version_id: format!("synthetic-did-{method_history_head}"),
+                },
+                genesis_salt: genesis_salt.clone(),
+                trust_domain: arkret_wire::TrustDomainId::new("ak:trust_domain:origin.example")
+                    .unwrap(),
+                initial_join_rule: arkret_wire::JoinRule::Closed,
+                initial_history_access: arkret_wire::HistoryAccess::SinceJoin,
+                initial_discoverability: arkret_wire::Discoverability::Secret,
+            },
+        )
+        .unwrap();
+        let birth_transcript = serde_json::json!({
+            "signature_algorithm": "Ed25519",
+            "agent_id": agent.principal_id,
+            "controller_account_id": controller.history.account,
+            "station_id": agent.station_id,
+            "genesis_salt": genesis_salt,
+            "requested_scope_digest": requested_scope_digest,
+        });
+        let birth_jcs = arkret_canonical::canonical_json_bytes(&birth_transcript).unwrap();
+        let birth_domain = arkret_wire::DomainSeparationId::AGENT_BIRTH_ANCHOR_BINDING_V1;
+        let mut birth_signing_bytes =
+            Vec::with_capacity(birth_domain.len() + 1 + birth_jcs.len());
+        birth_signing_bytes.extend_from_slice(birth_domain.as_bytes());
+        birth_signing_bytes.push(b'\n');
+        birth_signing_bytes.extend_from_slice(&birth_jcs);
+        let birth_sig =
+            arkret_canonical::base64url_encode(birth_key.sign(&birth_signing_bytes).to_bytes());
+        create_payload.birth_anchor_assertion = Some(
+            arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+                signature_algorithm: "Ed25519".to_owned(),
+                signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
+            },
+        );
         let genesis = device_history_fixture::sign_event(
-            arkret_bootstrap::build_agent_pcr_create(arkret_bootstrap::AgentPcrCreateEventInput {
-                payload: arkret_bootstrap::AgentPcrCreatePayloadInput {
-                    agent_id: agent.principal_id.clone(),
-                    governance_station_id: station.clone(),
-                    initial_resolution: arkret_models_identity::ResolutionCommitment {
-                        did: agent_did.clone(),
-                        method_history_head: arkret_canonical::canonical_sha256(
-                            &agent_inception.log_entry,
-                        )
-                        .unwrap(),
-                        version_id: agent_inception.version_id.clone(),
-                    },
-                    genesis_salt: arkret_wire::GenesisSalt::new(
-                        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            arkret_wire::test_support::raw_event_at(
+                EventKind::RealmCreate.as_str(),
+                arkret_wire::ScopeRef::RealmGenesis,
+                agent.principal_id.clone(),
+                agent.station_id.clone(),
+                serde_json::to_value(create_payload).unwrap(),
+                at,
+            )
+            .map(|mut ev| {
+                ev.executed_by =
+                    Some(arkret_wire::ActorId::account(controller.history.account.clone()));
+                ev.authorization_ref = Some(
+                    arkret_wire::AuthorizationRef::new(
+                        arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF,
                     )
                     .unwrap(),
-                    trust_domain: arkret_wire::TrustDomainId::new("ak:trust_domain:origin.example")
-                        .unwrap(),
-                    initial_join_rule: arkret_wire::JoinRule::Closed,
-                    initial_history_access: arkret_wire::HistoryAccess::SinceJoin,
-                    initial_discoverability: arkret_wire::Discoverability::Secret,
-                },
-                executed_by: arkret_wire::ActorId::account(controller.history.account.clone()),
-                authorization_ref: arkret_wire::AuthorizationRef::new(&delegation).unwrap(),
-                created_at: at,
+                );
+                ev.refresh_content_bound_identity_with_digest_suite(
+                    arkret_canonical::DigestSuite::Sha256,
+                )
+                .unwrap();
+                ev
             })
-            .unwrap()
-            .into_event(),
+            .unwrap(),
             controller.history.device_verification_method.clone(),
             controller.history.founding_device_signing_seed,
         );
@@ -712,6 +758,9 @@ impl OriginFixture {
     /// Imported accepted fixture history; this is not normal HTTP binding.
     /// Tests requiring complete bootstrap invoke it only after accepted genesis.
     pub async fn publish_agent_binding(&self) {
+        if self.agent_did.method() == "key" {
+            return;
+        }
         use coland_storage::DeliveryPolicyStoreRegistry as _;
         let provision =
             arkret_models_collaboration::events_payloads::agent::AgentProvisionPayload::try_from(

@@ -55,13 +55,13 @@ async fn postgres_agent_participation_cas_mismatch_has_zero_effect_and_serialize
         arkret_canonical::sha256_bytes(uuid::Uuid::now_v7().as_bytes()),
     ));
     let scid = format!("z{}", uuid::Uuid::now_v7().simple());
-    let agent = format!("ak:did_core:webvh:{scid}");
+    let agent = format!("ak:did_core:key:{scid}");
     PgAgentStore { pool: pool.clone() }
         .put(AgentPrincipalRecord::new(
             agent.clone(),
             "ak:did_core:web:controller.example".to_owned(),
             realm.to_string(),
-            arkret_wire::DidUrl::new(format!("did:webvh:{scid}:agent.example#managed-controller"))
+            arkret_wire::DidUrl::new(format!("did:key:{scid}#managed-controller"))
                 .unwrap(),
             arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
             chrono::Utc::now(),
@@ -1419,8 +1419,8 @@ async fn postgres_agent_store_accepts_spec_agent_binding() {
     let store = PgAgentStore { pool: pool.clone() };
     let suffix = uuid::Uuid::now_v7().simple().to_string();
     let scid = format!("zTest{suffix}");
-    let agent_id = format!("ak:did_core:webvh:{scid}");
-    let did = format!("did:webvh:{scid}:agent.example");
+    let agent_id = format!("ak:did_core:key:{scid}");
+    let did = format!("did:key:{scid}");
     let now = chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros())
         .expect("timestamp round-trip");
     let record = AgentPrincipalRecord::new(
@@ -1454,8 +1454,8 @@ async fn postgres_agent_table_rejects_mismatched_did_and_core_agent_ids() {
     let pool = database.pool();
     let _db_guard = DB_GUARD.lock().await;
     let suffix = uuid::Uuid::now_v7().simple().to_string();
-    let agent_id = format!("ak:did_core:webvh:zLeft{suffix}");
-    let authorization_ref = format!("did:webvh:zRight{suffix}:agent.example#managed-controller");
+    let agent_id = format!("ak:did_core:key:zLeft{suffix}");
+    let authorization_ref = format!("did:key:zRight{suffix}#managed-controller");
     let realm_id = event_derived_realm_id(agent_id.as_bytes());
     let now = chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros())
         .expect("timestamp round-trip");

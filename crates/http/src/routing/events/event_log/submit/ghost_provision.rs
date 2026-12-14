@@ -32,7 +32,7 @@ pub(in crate::routing) async fn submit_applet_authoring_unit(
     };
     let station = state.clone();
     let verification_method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(|error| {
             SubmitOneError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -40,7 +40,7 @@ pub(in crate::routing) async fn submit_applet_authoring_unit(
                 error,
             )
         })?;
-    let signing_key = state.notary_signing_key();
+    let signing_key = state.station_signing_key();
     let attester_key = signing_key.clone();
     let attester_method = verification_method.clone();
     let attester: coland_storage::AppletResolutionAttester = std::sync::Arc::new(move |core| {

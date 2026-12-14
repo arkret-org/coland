@@ -46,7 +46,7 @@ pub(crate) fn account_new_session_tuple(
     state: &AppState,
     actor: &str,
 ) -> Option<(StatusCode, &'static str, &'static str, &'static str)> {
-    match state.account_lifecycle_state(actor).as_str() {
+    match state.local_account_lifecycle_state(actor).as_str() {
         "locked" => Some((
             StatusCode::FORBIDDEN,
             ErrorCode::AccountLocked.as_str(),
@@ -84,7 +84,7 @@ pub(crate) fn account_existing_session_error(
     // lifecycle-specific code instead of collapsing to generic
     // unauthenticated. `suspended` deliberately stays valid here: §3 only
     // refuses new grant issuance for it.
-    match state.account_lifecycle_state(actor).as_str() {
+    match state.local_account_lifecycle_state(actor).as_str() {
         "soft_logged_out" => Some((
             StatusCode::UNAUTHORIZED,
             ErrorCode::SoftLoggedOut.as_str(),

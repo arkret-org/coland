@@ -53,6 +53,8 @@ pub(super) fn retain_outgoing_cut<'a>(
             if matches!(head.stream_ref, arkret_wire::StreamRef::RealmControl { .. }) {
                 continue;
             }
+            super::replica::require_stream_not_quarantined_in_connection(conn, &head.stream_ref)
+                .await?;
             crate::replica_authorization::install_verified_head(conn, head, at).await?;
         }
         // The full native handoff cut also retires stale rows retained from any
@@ -68,6 +70,14 @@ pub(super) fn retain_outgoing_cut<'a>(
             let reader = match &head.stream_ref {
                 arkret_wire::StreamRef::RealmControl { .. } => continue,
                 arkret_wire::StreamRef::Realm { .. } => {
+                    if crate::sidecar_authority_cut::private_id(conn, &head.stream_ref.scope_ref())
+                        .await?
+                        .is_some()
+                    {
+                        return Err(
+                            invalid("personal Sidecar is outside project handoff authority").into(),
+                        );
+                    }
                     super::replica::bootstrap_readers_in_connection(
                         conn,
                         &head.stream_ref,
@@ -77,11 +87,6 @@ pub(super) fn retain_outgoing_cut<'a>(
                     .await?
                     .into_iter()
                     .min_by_key(|(_, join)| join.stream_position)
-                }
-                arkret_wire::StreamRef::Sidecar { .. } => {
-                    return Err(
-                        invalid("personal Sidecar is outside project handoff authority").into(),
-                    );
                 }
                 _ => return Err(invalid("handoff replica stream is unsupported").into()),
             };

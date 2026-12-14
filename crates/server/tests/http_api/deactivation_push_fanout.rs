@@ -4,18 +4,11 @@ use coland_http::deactivation_push_fanout::Worker;
 use super::common::*;
 
 async fn admin_deactivate(state: AppState, admin: &str, did: &str) -> Value {
-    let mut response =
-        TestClient::post(format!("http://server/_coland/admin/accounts/{did}/status"))
-            .add_header("authorization", format!("Bearer {admin}"), true)
-            .json(&serde_json::json!({"status": "deactivated"}))
-            .send(&app_from_state(state))
-            .await;
-    assert_eq!(
-        response.status_code.unwrap().as_u16(),
-        200,
-        "deactivation must not fail on gateway trouble"
-    );
-    response.take_json().await.unwrap()
+    let change = state
+        .test_set_account_lifecycle_state(did, "deactivated", admin, None)
+        .await
+        .expect("deactivation must not fail on gateway trouble");
+    serde_json::to_value(change).unwrap()
 }
 
 async fn admin_actor_row(state: AppState, admin: &str, did: &str) -> Value {
@@ -45,15 +38,15 @@ fn deactivation_never_sends_principal_to_legacy_gateway() {
             // Raw deployment input for the retired URL must not re-enable a
             // transport after its config fields and producer have been removed.
             let fixture = test_config();
-            let stable_notary_seed = [86; 32];
+            let stable_station_seed = [86; 32];
             let values = std::collections::BTreeMap::from([
                 (
                     "COLAND_TRUST_DOMAIN".to_owned(),
                     fixture.trust_domain.to_string(),
                 ),
                 (
-                    "COLAND_NOTARY_SIGNING_KEY".to_owned(),
-                    arkret_canonical::base64url_encode(stable_notary_seed),
+                    "COLAND_STATION_SIGNING_KEY".to_owned(),
+                    arkret_canonical::base64url_encode(stable_station_seed),
                 ),
                 (
                     "COLAND_DEACTIVATION_PUSH_GATEWAY_URL".to_owned(),
@@ -71,7 +64,7 @@ fn deactivation_never_sends_principal_to_legacy_gateway() {
                 !parsed.development_mode,
                 "retain the production startup key gate"
             );
-            assert_eq!(parsed.notary_signing_key_seed, Some(stable_notary_seed));
+            assert_eq!(parsed.station_signing_key_seed, Some(stable_station_seed));
             assert_eq!(parsed.trust_domain, fixture.trust_domain);
             let state = coland_test_support::app_state(
                 coland_test_support::with_account_projection_channel(
@@ -97,7 +90,8 @@ fn deactivation_never_sends_principal_to_legacy_gateway() {
             )
             .await;
             let did = fixture_actor_core_id("did:web:push-private.example");
-            let body = admin_deactivate(state.clone(), &admin, did.as_str()).await;
+            let admin_actor = state.service_id().clone();
+            let body = admin_deactivate(state.clone(), &admin_actor, did.as_str()).await;
             assert_eq!(body["state"], "deactivated");
             assert!(!state.deactivation_push_partial(did.as_str()));
             assert_eq!(Worker::new(state.clone()).run_once().await, 0);
@@ -131,7 +125,9 @@ fn no_gateway_configured_completes_locally_without_partial() {
             )
             .await;
             let did = fixture_actor_core_id("did:web:push-local.example");
-            let body = admin_deactivate(state.clone(), &admin, did.as_str()).await;
+            let _ = admin;
+            let admin_actor = state.service_id().clone();
+            let body = admin_deactivate(state.clone(), &admin_actor, did.as_str()).await;
             assert_eq!(body["state"], "deactivated");
             assert!(!state.deactivation_push_partial(did.as_str()));
             assert_eq!(Worker::new(state).run_once().await, 0);
@@ -288,7 +284,7 @@ impl ReceiptGateway {
         let thread_stopped = stopped.clone();
         let thread_exchanges = exchanges.clone();
         let source = station.service_core_id();
-        let source_key = station.notary_signing_key().verifying_key();
+        let source_key = station.station_signing_key().verifying_key();
         let target = format!("{base}_arkret/edge/push/registrations/apply");
         let authority = listener.local_addr().unwrap().to_string();
         let thread = std::thread::spawn(move || {
@@ -571,7 +567,9 @@ async fn opaque_deactivation_recovery_body() {
         1
     );
     gateway.mode.store(1, Ordering::SeqCst);
-    let result = admin_deactivate(state.clone(), &admin, account.principal_id.as_str()).await;
+    let _ = admin;
+    let admin_actor = state.service_id().clone();
+    let result = admin_deactivate(state.clone(), &admin_actor, account.principal_id.as_str()).await;
     assert_eq!(result["state"], "deactivated");
     assert!(state.deactivation_push_partial(account.principal_id.as_str()));
     assert!(
@@ -608,7 +606,7 @@ async fn opaque_deactivation_recovery_body() {
         &gateway_key,
     )));
     assert_eq!(
-        cold.account_lifecycle_state(account.principal_id.as_str()),
+        cold.account_lifecycle_state(&account),
         "deactivated"
     );
     gateway.mode.store(2, Ordering::SeqCst);

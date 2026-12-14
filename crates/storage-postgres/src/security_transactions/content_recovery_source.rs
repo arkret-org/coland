@@ -71,9 +71,6 @@ pub(super) async fn original_in_scope(
     let commit: StreamCommit = serde_json::from_value(row.commit_json).map_err(unavailable)?;
     let suite = match &stream {
         arkret_wire::StreamRef::Realm { realm_id } => realm_id.digest_suite_code().digest_suite(),
-        arkret_wire::StreamRef::Sidecar { sidecar_id } => {
-            sidecar_id.event_id().digest_suite_code().digest_suite()
-        }
         _ => return Err(unavailable("recovery requires the accepted stream")),
     };
     let preimage =

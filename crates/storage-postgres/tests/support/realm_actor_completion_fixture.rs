@@ -53,11 +53,11 @@ async fn post_original_completion(
         "sig1",
         fixture
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap()
             .as_str(),
         created,
-        fixture.state.notary_signing_key().as_ref(),
+        fixture.state.station_signing_key().as_ref(),
     )
     .unwrap();
     let mut request = native_http_client(std::time::Duration::from_secs(30)).post(target);
@@ -126,14 +126,14 @@ async fn actual_completion_receiver<F>(
     assert_eq!(task.destination_id, native.package.service_id);
     let method = fixture
         .state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .unwrap();
     let prepared = super::completion_application(&fixture.state)
         .prepare_applet_authoring_completion(
             &task,
             &fixture.state.service_core_id(),
             &method,
-            fixture.state.notary_signing_key().as_ref(),
+            fixture.state.station_signing_key().as_ref(),
         )
         .await
         .unwrap();
@@ -257,7 +257,7 @@ async fn actual_completion_receiver<F>(
             &prepared,
             &fixture.state.service_core_id(),
             &method,
-            fixture.state.notary_signing_key().as_ref(),
+            fixture.state.station_signing_key().as_ref(),
         )
         .await
         .unwrap();

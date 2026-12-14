@@ -523,6 +523,29 @@ pub(crate) async fn validate_event_proofs(
     ))
 }
 
+fn ensure_supported_jws_alg(jws: &str) -> Result<(), EventValidationError> {
+    let Some((header_b64, _)) = jws.split_once('.') else {
+        return Ok(());
+    };
+    let Ok(header_bytes) = arkret_canonical::base64url_decode(header_b64) else {
+        return Ok(());
+    };
+    let Ok(header) = serde_json::from_slice::<Value>(&header_bytes) else {
+        return Ok(());
+    };
+    if let Some(alg) = header.get("alg").and_then(Value::as_str)
+        && alg != "Ed25519"
+    {
+        return Err(EventValidationError {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "schema_violation",
+            message: format!("unsupported proof signature algorithm `{alg}`"),
+            reason_code: Some(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALG),
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn event_proof_binding_bytes(
     event_digest: &str,
     actor_id: &arkret_wire::ActorId,
@@ -545,6 +568,7 @@ pub(super) fn event_proof_binding_bytes(
                 format!("event proof is not an SDK ProducerEventProof: {error}"),
             )
         })?;
+    ensure_supported_jws_alg(&proof.jws)?;
     if proof.event_digest.as_str() != event_digest
         || proof.verification_method != verification_method
         || arkret_canonical::format_timestamp_canonical(proof.created_at) != created_at

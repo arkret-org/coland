@@ -29,10 +29,10 @@ struct KeyRow {
 async fn accepted_group_in_connection(
     conn: &mut AsyncPgConnection,
     _realm: &arkret_wire::RealmId,
-    sidecar: &arkret_wire::SidecarId,
+    sidecar: &arkret_wire::RealmId,
 ) -> PersistenceResult<Option<GroupRow>> {
     let scope = ScopeRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
+        realm_id: sidecar.clone(),
     };
     let scope_key = crate::mls_group_current_states::scope_key(&scope)?;
     let group = sql_query("SELECT g.value,g.public_state,COALESCE(e.envelope,'null'::jsonb) AS envelope FROM mls_group_current_states g \
@@ -40,7 +40,7 @@ async fn accepted_group_in_connection(
           AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$2) \
         LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind IN ('ak.mls.genesis','ak.mls.commit') \
         WHERE g.scope_key=$1")
-        .bind::<Text,_>(&scope_key).bind::<Text,_>(arkret_wire::RealmId::from_event_id(&sidecar.event_id()).as_str())
+        .bind::<Text,_>(&scope_key).bind::<Text,_>(sidecar.as_str())
         .get_result::<GroupRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if group.as_ref().is_some_and(|group| group.envelope.is_null()) {
         return Err(PersistenceError::Conflict(format!(
@@ -70,7 +70,7 @@ fn group_leaves(
 pub(crate) async fn accepted_tree_contains_actor_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-    sidecar: &arkret_wire::SidecarId,
+    sidecar: &arkret_wire::RealmId,
     actor: &ActorId,
 ) -> PersistenceResult<bool> {
     let Some(group) = accepted_group_in_connection(conn, realm, sidecar).await? else {
@@ -79,7 +79,7 @@ pub(crate) async fn accepted_tree_contains_actor_in_connection(
     let current: MlsGroupValue =
         serde_json::from_value(group.value).map_err(PersistenceError::database)?;
     let scope = ScopeRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
+        realm_id: sidecar.clone(),
     };
     if current.effective_scope != scope {
         return Err(PersistenceError::SchemaViolation(
@@ -128,9 +128,9 @@ pub(crate) async fn effective_endpoints_in_connection(
     )>,
 ) -> PersistenceResult<Vec<SidecarEffectiveEndpoint>> {
     let scope = ScopeRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()),
+        realm_id: cut.realm_id.clone(),
     };
-    let group = accepted_group_in_connection(conn, &cut.source_realm_id, &cut.sidecar_id).await?;
+    let group = accepted_group_in_connection(conn, &cut.source_realm_id, &cut.realm_id).await?;
     let protected = if let Some(group) = group {
         let event: arkret_wire::Event =
             serde_json::from_value(group.envelope).map_err(PersistenceError::database)?;
@@ -289,7 +289,7 @@ pub(crate) async fn effective_endpoints_in_connection(
                         crate::sidecar_membership_provenance::agent_floor_in_connection(
                             conn,
                             &cut.source_realm_id,
-                            &cut.sidecar_id,
+                            &cut.realm_id,
                             &actor,
                         ),
                     )
@@ -331,7 +331,7 @@ pub(crate) async fn plaintext_floor(
         AND a.envelope->'payload'->'participant_authority'->>'controller_join_event_ref'=$6
         AND a.envelope->'payload'->'participant_authority'->'desired_agents' @> $7
         ORDER BY c.stream_position LIMIT 1")
-        .bind::<Jsonb,_>(serde_json::json!(ScopeRef::Realm { realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()) }))
+        .bind::<Jsonb,_>(serde_json::json!(ScopeRef::Realm { realm_id: cut.realm_id.clone() }))
         .bind::<Jsonb,_>(serde_json::json!(ActorId::account(desired.agent_account_id.clone())))
         .bind::<Jsonb,_>(serde_json::json!(endpoint)).bind::<Text,_>(authorization.as_str())
         .bind::<Text,_>(desired.admission_generation.to_string()).bind::<Text,_>(cut.controller_join_event_ref.as_str())

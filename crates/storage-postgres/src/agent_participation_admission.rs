@@ -124,7 +124,9 @@ pub(crate) async fn require_current(
     };
     if event.kind == EventKind::MessageCreate
         && event.executed_by.is_none()
-        && matches!(&event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
+        && crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
+            .await?
+            .is_some()
     {
         if &agent.station_id != target_station || forwarded.is_some() {
             return Err(unresolved());

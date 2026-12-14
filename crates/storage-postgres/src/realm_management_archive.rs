@@ -27,11 +27,11 @@ const TABLES: &[(&str, &str)] = &[
     // Personal Sidecar inventory stays at the account home Station.
     (
         "canonical_events",
-        "t.realm_id=$1 AND (t.scope_ref->>'kind'='realm_control' OR (t.scope_ref->>'kind'<>'sidecar' AND t.kind='ak.mls.commit' AND t.state<>'committed' AND EXISTS(SELECT 1 FROM idempotency_keys k WHERE k.source_event_pk=t.pk)))",
+        "t.realm_id=$1 AND (t.scope_ref->>'kind'='realm_control' OR (NOT EXISTS(SELECT 1 FROM sidecar_current_states sc WHERE sc.sidecar_id=t.realm_id) AND t.kind='ak.mls.commit' AND t.state<>'committed' AND EXISTS(SELECT 1 FROM idempotency_keys k WHERE k.source_event_pk=t.pk)))",
     ),
     (
         "idempotency_keys",
-        "EXISTS(SELECT 1 FROM canonical_events e WHERE e.pk=t.source_event_pk AND e.realm_id=$1 AND e.scope_ref->>'kind'<>'sidecar' AND e.kind='ak.mls.commit')",
+        "EXISTS(SELECT 1 FROM canonical_events e WHERE e.pk=t.source_event_pk AND e.realm_id=$1 AND NOT EXISTS(SELECT 1 FROM sidecar_current_states sc WHERE sc.sidecar_id=e.realm_id) AND e.kind='ak.mls.commit')",
     ),
     (
         "stream_commits",
@@ -39,19 +39,19 @@ const TABLES: &[(&str, &str)] = &[
     ),
     (
         "content_originals",
-        "EXISTS(SELECT 1 FROM canonical_events e WHERE e.pk=t.event_pk AND e.realm_id=$1 AND e.scope_ref->>'kind'<>'sidecar' AND e.state='committed')",
+        "EXISTS(SELECT 1 FROM canonical_events e WHERE e.pk=t.event_pk AND e.realm_id=$1 AND NOT EXISTS(SELECT 1 FROM sidecar_current_states sc WHERE sc.sidecar_id=e.realm_id) AND e.state='committed')",
     ),
     (
         "content_original_roots",
-        "EXISTS(SELECT 1 FROM content_originals o JOIN canonical_events e ON e.pk=o.event_pk WHERE o.event_id=t.event_id AND e.realm_id=$1 AND e.scope_ref->>'kind'<>'sidecar' AND e.state='committed')",
+        "EXISTS(SELECT 1 FROM content_originals o JOIN canonical_events e ON e.pk=o.event_pk WHERE o.event_id=t.event_id AND e.realm_id=$1 AND NOT EXISTS(SELECT 1 FROM sidecar_current_states sc WHERE sc.sidecar_id=e.realm_id) AND e.state='committed')",
     ),
     (
         "content_original_blobs",
-        "EXISTS(SELECT 1 FROM content_originals o JOIN canonical_events e ON e.pk=o.event_pk WHERE o.event_id=t.event_id AND e.realm_id=$1 AND e.scope_ref->>'kind'<>'sidecar' AND e.state='committed')",
+        "EXISTS(SELECT 1 FROM content_originals o JOIN canonical_events e ON e.pk=o.event_pk WHERE o.event_id=t.event_id AND e.realm_id=$1 AND NOT EXISTS(SELECT 1 FROM sidecar_current_states sc WHERE sc.sidecar_id=e.realm_id) AND e.state='committed')",
     ),
     (
         "content_key_domains",
-        "EXISTS(SELECT 1 FROM content_originals o JOIN canonical_events e ON e.pk=o.event_pk WHERE o.event_id=t.event_id AND e.realm_id=$1 AND e.scope_ref->>'kind'<>'sidecar' AND e.state='committed')",
+        "EXISTS(SELECT 1 FROM content_originals o JOIN canonical_events e ON e.pk=o.event_pk WHERE o.event_id=t.event_id AND e.realm_id=$1 AND NOT EXISTS(SELECT 1 FROM sidecar_current_states sc WHERE sc.sidecar_id=e.realm_id) AND e.state='committed')",
     ),
     (
         "agent_producer_signer_keys",

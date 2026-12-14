@@ -971,7 +971,7 @@ mod tests {
             realm_id: realm_id.clone(),
         };
         let issuer = DidCoreId::new("ak:did_core:web:station.example".to_owned()).unwrap();
-        let method = DidUrl::new("did:web:station.example#notary-key".to_owned()).unwrap();
+        let method = DidUrl::new("did:web:station.example#station-signing".to_owned()).unwrap();
         let actor = ActorId::account(AccountId::new(
             DidCoreId::new("ak:did_core:web:alice.example".to_owned()).unwrap(),
             issuer.clone(),

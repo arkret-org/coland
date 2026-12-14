@@ -277,7 +277,7 @@ pub(crate) async fn submit_recovery_policy(
 
     let committed_at = chrono::Utc::now();
     let method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(ServiceError::Internal)?;
     let commit = state
         .authority_commits()
@@ -285,7 +285,7 @@ pub(crate) async fn submit_recovery_policy(
             event,
             &station,
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             committed_at,
         )
         .await?;

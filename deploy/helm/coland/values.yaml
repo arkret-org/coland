@@ -1,8 +1,8 @@
 replicaCount: 1
 
 image:
-  repository: ghcr.io/arkret/coland
-  tag: latest
+  repository: ghcr.io/arkret-org/coland
+  tag: "0.3.0"
   pullPolicy: IfNotPresent
 
 serviceAccount:
@@ -28,6 +28,7 @@ securityContext:
 service:
   type: ClusterIP
   port: 8698
+  metricsPort: 9090
 
 ingress:
   enabled: false
@@ -41,11 +42,14 @@ ingress:
 
 env:
   COLAND_BIND: 0.0.0.0:8698
+  COLAND_METRICS_BIND: 0.0.0.0:9090
   COLAND_PUBLIC_BASE_URL: https://coland.example
+  COLAND_TRUST_DOMAIN: ak:trust_domain:coland.example
   COLAND_FIRST_PROVISIONING: "false"
   COLAND_KEYSTORE_BACKEND: encrypted_file
   COLAND_KEYSTORE_PATH: /var/lib/coland/keystore/coland.v1
   COLAND_SERVICE_IDENTITY_BUNDLE_DIR: /var/lib/coland/identity-bundle
+  COLAND_EMBEDDED_WEBVH_PROVIDER_ENABLED: "true"
   COLAND_ACCOUNT_AUTHORITY_URL: https://coauth.example
   COLAND_ACCOUNT_AUTHORITY_TRUST_DOMAIN: ak:trust_domain:coauth.example
   COLAND_OBJECT_STORAGE_BACKEND: s3-compatible
@@ -57,11 +61,14 @@ env:
   COLAND_READINESS_DRAIN_DELAY_SECS: "5"
   COLAND_SHUTDOWN_GRACE_SECS: "15"
   COLAND_WORKER_DRAIN_SECS: "15"
+  # Leave ARKRET_PQ_TLS_DEPLOYMENT_PROBE unset to run the startup TLS probe.
   RUST_LOG: coland=info,salvo=info,warn
 
 secretEnv:
   DATABASE_URL: ""
   COLAND_KEYSTORE_MASTER_KEY: ""
+  COLAND_STATION_SIGNING_KEY: ""
+  COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER: ""
   COLAND_INTERNAL_AUTHORITY_SHARED_SECRET: ""
   COLAND_OBJECT_STORAGE_S3_ENDPOINT: ""
   COLAND_OBJECT_STORAGE_S3_ACCESS_KEY_ID: ""

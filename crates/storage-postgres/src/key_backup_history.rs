@@ -150,17 +150,22 @@ pub(crate) async fn qualify(
     let actor = ActorId::account(reader.account_id.clone());
     // A producer can sometimes fetch an individual original outside the
     // current membership window. Root recovery requires the history window too.
-    let floor = match &history.source.stream_ref {
-        StreamRef::Realm { realm_id } if realm_id != &control => {
-            crate::account_stream_scan::snapshot_realm_floor_in_connection(conn, realm_id, &actor)
-                .await?
-        }
-        StreamRef::Sidecar { sidecar_id } => {
+    let is_sidecar = crate::sidecar_authority_cut::private_id(
+        conn,
+        &history.source.stream_ref.scope_ref(),
+    )
+    .await?;
+    let floor = match (&history.source.stream_ref, is_sidecar.as_ref()) {
+        (StreamRef::Realm { .. }, Some(sidecar_id)) => {
             let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
             crate::sidecar_authority_cut::controller_floor_in_connection(
                 conn, &project, sidecar_id, &actor,
             )
             .await?
+        }
+        (StreamRef::Realm { realm_id }, None) if realm_id != &control => {
+            crate::account_stream_scan::snapshot_realm_floor_in_connection(conn, realm_id, &actor)
+                .await?
         }
         _ => None,
     };
@@ -446,7 +451,7 @@ pub(crate) async fn require_private_item_access(
     let actor = ActorId::account(owner.clone());
     let private;
     let sidecar = if let Some(segment) = &item.capture_segment {
-        private = arkret_wire::SidecarId::from_event_id(&segment.realm_id.event_id());
+        private = segment.realm_id.clone();
         &private
     } else {
         let context = item

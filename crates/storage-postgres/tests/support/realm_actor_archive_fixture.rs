@@ -1009,9 +1009,9 @@ async fn fixture_native_backup_transactions(
             input,
             fixture
                 .state
-                .service_verification_method("notary-key")
+                .service_verification_method("station-signing")
                 .unwrap(),
-            fixture.state.notary_signing_key().as_ref(),
+            fixture.state.station_signing_key().as_ref(),
         )
         .map_err(PersistenceError::database)
     };

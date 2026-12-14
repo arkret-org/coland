@@ -559,13 +559,21 @@ pub(crate) async fn recheck_pointer_basis(
     };
     let envelope: arkret_models_crypto::KeyBackup = serde_json::from_value(released.clone())
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    if let [item] = envelope.contents.as_slice()
-        && (item.capture_segment.is_some()
-            || item
-                .root_context
-                .as_ref()
-                .is_some_and(|c| c.effective_scope.sidecar_id().is_some()))
-    {
+    let private_item = if let [item] = envelope.contents.as_slice() {
+        if item.capture_segment.is_some() {
+            Some(item)
+        } else if let Some(c) = item.root_context.as_ref() {
+            crate::sidecar_authority_cut::private_id(conn, &c.effective_scope)
+                .await?
+                .is_some()
+                .then_some(item)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(item) = private_item {
         let [device] = devices else {
             return Err(refused(
                 ConflictCode::DeviceUnauthorized,

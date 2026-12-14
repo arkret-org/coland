@@ -968,7 +968,7 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
             &arkret_canonical::canonical::unsigned_value(&transaction.commit, &["signature"])
                 .unwrap(),
             arkret_wire::DetachedSignatureContext::StreamCommit,
-            arkret_wire::DidUrl::new(format!("{}#notary-key", session.state.service_did()))
+            arkret_wire::DidUrl::new(format!("{}#station-signing", session.state.service_did()))
                 .unwrap(),
             transaction.commit.committed_at,
             &station_key,

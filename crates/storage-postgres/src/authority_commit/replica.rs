@@ -26,11 +26,132 @@ use coland_storage::{
 };
 
 use super::{
-    AsyncPgConnection, BigInt, Bool, CommitRow, CurrentRealmAuthority, Jsonb, Nullable,
-    OptionalExtension, PersistenceError, PgTransactionError, QueryableByName, RunQueryDsl, Text,
-    Timestamptz, Value, decode_json, invalid, locked_authority, same_authority, sql_query,
-    stream_key, to_i64,
+    AsyncConnection, AsyncPgConnection, BigInt, Bool, CommitRow, CurrentRealmAuthority, Jsonb,
+    Nullable, OptionalExtension, PersistenceError, PgTransactionError, QueryableByName,
+    RunQueryDsl, Text, Timestamptz, Value, decode_json, invalid, locked_authority, same_authority,
+    sql_query, stream_key, to_i64,
 };
+
+pub(crate) async fn is_stream_quarantined_in_connection(
+    conn: &mut AsyncPgConnection,
+    stream: &arkret_wire::StreamRef,
+) -> Result<bool, PgTransactionError> {
+    let key = stream_key(stream)?;
+    let row = sql_query(
+        "SELECT EXISTS(SELECT 1 FROM stream_equivocation_quarantine WHERE stream_key = $1) AS present",
+    )
+    .bind::<Text, _>(&key)
+    .get_result::<own_terminal::Flag>(&mut *conn)
+    .await?;
+    Ok(row.present)
+}
+
+// Admission holds a shared lock through commit. The quarantine writer takes
+// the exclusive counterpart before publishing the freeze. Read the flag in a
+// separate statement so READ COMMITTED observes a writer we waited for.
+async fn lock_quarantine_boundary(
+    conn: &mut AsyncPgConnection,
+    key: &str,
+    exclusive: bool,
+) -> Result<(), PgTransactionError> {
+    let query = if exclusive {
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 7731))"
+    } else {
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 7731))"
+    };
+    sql_query(query)
+        .bind::<Text, _>(key)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn require_stream_not_quarantined_in_connection(
+    conn: &mut AsyncPgConnection,
+    stream: &arkret_wire::StreamRef,
+) -> Result<(), PgTransactionError> {
+    lock_quarantine_boundary(conn, &stream_key(stream)?, false).await?;
+    if is_stream_quarantined_in_connection(conn, stream).await? {
+        return Err(conflict(
+            ConflictCode::ForkQuarantine,
+            "stream is frozen due to persisted federation equivocation evidence",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn equivocating_commit_at_coordinate_in_connection(
+    conn: &mut AsyncPgConnection,
+    stream: &arkret_wire::StreamRef,
+    governance_generation: u64,
+    stream_position: u64,
+    candidate_commit_id: &arkret_wire::StreamCommitId,
+) -> Result<Option<arkret_wire::StreamCommit>, PgTransactionError> {
+    let key = stream_key(stream)?;
+    let row = sql_query(
+        "SELECT commit_json AS value FROM stream_commits \
+         WHERE stream_key = $1 AND governance_generation = $2 AND stream_position = $3 \
+         AND commit_id <> $4 LIMIT 1",
+    )
+    .bind::<Text, _>(&key)
+    .bind::<BigInt, _>(to_i64(governance_generation, "governance generation")?)
+    .bind::<BigInt, _>(to_i64(stream_position, "stream position")?)
+    .bind::<Text, _>(candidate_commit_id.as_str())
+    .get_result::<ValueRow>(&mut *conn)
+    .await
+    .optional()?;
+    Ok(row
+        .map(|row| decode_json(row.value, "stored StreamCommit"))
+        .transpose()?)
+}
+
+pub(crate) async fn record_equivocation_quarantine_independent(
+    pool: &crate::PgPool,
+    first: &arkret_wire::StreamCommit,
+    conflicting: &arkret_wire::StreamCommit,
+) -> coland_storage::PersistenceResult<()> {
+    if first.commit_id == conflicting.commit_id {
+        return Ok(());
+    }
+    let key = stream_key(&conflicting.stream_ref)?;
+    let realm_id = conflicting
+        .require_realm_id()
+        .ok()
+        .map(|id| id.as_str().to_owned());
+    let stream_ref_json =
+        serde_json::to_value(&conflicting.stream_ref).map_err(PersistenceError::database)?;
+    let first_json = serde_json::to_value(first).map_err(PersistenceError::database)?;
+    let conflicting_json = serde_json::to_value(conflicting).map_err(PersistenceError::database)?;
+    let governance_generation = i64::try_from(conflicting.governance_generation)
+        .map_err(|_| PersistenceError::SchemaViolation("governance generation overflow".into()))?;
+    let stream_position = i64::try_from(conflicting.stream_position)
+        .map_err(|_| PersistenceError::SchemaViolation("stream position overflow".into()))?;
+    let mut conn = super::pg_conn(pool).await?;
+    conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+        lock_quarantine_boundary(conn, &key, true).await?;
+        sql_query(
+            "INSERT INTO stream_equivocation_quarantine \
+         (stream_key, realm_id, stream_ref, governance_generation, stream_position, \
+          first_commit_id, first_commit_json, conflicting_commit_id, conflicting_commit_json) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+         ON CONFLICT (stream_key) DO NOTHING",
+        )
+        .bind::<Text, _>(&key)
+        .bind::<Nullable<Text>, _>(realm_id)
+        .bind::<Jsonb, _>(&stream_ref_json)
+        .bind::<BigInt, _>(governance_generation)
+        .bind::<BigInt, _>(stream_position)
+        .bind::<Text, _>(first.commit_id.as_str())
+        .bind::<Jsonb, _>(&first_json)
+        .bind::<Text, _>(conflicting.commit_id.as_str())
+        .bind::<Jsonb, _>(&conflicting_json)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    })
+    .await
+    .map_err(PgTransactionError::into_persistence)
+}
 
 /// Resolve governance eligibility from accepted originals or verified since-join
 /// genesis. This purpose-only gate also applies to historical receipts; it does
@@ -476,9 +597,16 @@ async fn hosted_member_basis(
 ) -> Result<bool, PgTransactionError> {
     let lock = if lock_rows { " FOR SHARE" } else { "" };
     let rows = match stream {
-        arkret_wire::StreamRef::Realm { realm_id } => sql_query(format!("SELECT member_id FROM member_state_current_states WHERE realm_id=$1 AND membership='join' AND current_stream_position<=$2{lock}"))
-            .bind::<Text, _>(realm_id.as_str()).bind::<BigInt,_>(through).load::<MemberIdRow>(&mut *conn).await?,
-        arkret_wire::StreamRef::Sidecar { .. } => return Ok(false),
+        arkret_wire::StreamRef::Realm { realm_id } => {
+            if crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref())
+                .await?
+                .is_some()
+            {
+                return Ok(false);
+            }
+            sql_query(format!("SELECT member_id FROM member_state_current_states WHERE realm_id=$1 AND membership='join' AND current_stream_position<=$2{lock}"))
+                .bind::<Text, _>(realm_id.as_str()).bind::<BigInt,_>(through).load::<MemberIdRow>(&mut *conn).await?
+        }
         _ => return Ok(false),
     };
     for row in rows {
@@ -836,9 +964,12 @@ async fn require_visible(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     local_service_id: &arkret_wire::DidCoreId,
+    commit_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), PgTransactionError> {
-    if matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
-        || event.is_sidecar_genesis()
+    if event.is_sidecar_genesis()
+        || crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
+            .await?
+            .is_some()
     {
         return Err(conflict(
             ConflictCode::CapabilityDenied,
@@ -859,7 +990,7 @@ async fn require_visible(
         .get_result::<ValueRow>(&mut *conn)
         .await
         .optional()?
-        .map(|row| crate::realm_fanout::plaintext_message_service_ids(&row.value))
+        .map(|row| crate::realm_fanout::plaintext_message_service_ids(&row.value, commit_at))
         .unwrap_or_default();
         if !services
             .iter()
@@ -954,7 +1085,7 @@ fn require_realm_stream(commit: &arkret_wire::StreamCommit) -> Result<(), PgTran
 
 /// Store one verified replica in the caller's transaction.
 /// Store one replica and, in the same transaction, queue the re-verified
-/// Welcomes it carried (encryption-and-audit.md §2.2 "跨站 recipient"): a
+/// Welcomes it carried (encryption-and-audit.md §2.2 cross-station recipient): a
 /// Welcome that fails its own checks is not queued and never blocks the
 /// replica, and a replay of an already held Commit still queues the Welcomes
 /// that are not queued yet.
@@ -1148,7 +1279,13 @@ pub(super) async fn install_committed_peer_replica_in_connection(
             "current peer recipient has no replication interval",
         ));
     }
-    require_visible(conn, &replica.event, &replica.local_service_id).await?;
+    require_visible(
+        conn,
+        &replica.event,
+        &replica.local_service_id,
+        replica.commit.committed_at,
+    )
+    .await?;
     // Serialize one request item without consulting or changing its receipt.
     // The authority/member/visibility checks above cannot be bypassed by a hit.
     let lock = format!(
@@ -1330,7 +1467,13 @@ async fn upgrade_held_full_in_connection(
             "Full upgrade has no hosted exact-scope reader",
         ));
     }
-    require_visible(conn, &replica.event, &replica.local_service_id).await?;
+    require_visible(
+        conn,
+        &replica.event,
+        &replica.local_service_id,
+        replica.commit.committed_at,
+    )
+    .await?;
     super::queue_event_in_connection(conn, &replica.event, replica.received_at).await?;
     let token = super::ids::parse_event_id(replica.event.event_id.as_str())
         .ok_or_else(|| invalid("Full upgrade Event token is invalid"))?;
@@ -1361,7 +1504,9 @@ async fn install_replica_commit_in_connection(
     let event = &replica.event;
     let commit = &replica.commit;
     if event.is_sidecar_genesis()
-        || matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
+        || crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
+            .await?
+            .is_some()
     {
         return Err(conflict(
             ConflictCode::CapabilityDenied,
@@ -1390,6 +1535,7 @@ async fn install_replica_commit_in_connection(
         );
     }
     require_realm_stream(commit)?;
+    require_stream_not_quarantined_in_connection(conn, &commit.stream_ref).await?;
     require_replica_governance_eligibility(conn, event).await?;
     record_remote_authority_in_connection(conn, &replica.authority, &replica.local_service_id)
         .await?;
@@ -1525,7 +1671,7 @@ async fn store_held_successor(
             "no hosted member has the exact replica scope",
         ));
     }
-    require_visible(conn, event, &replica.local_service_id).await?;
+    require_visible(conn, event, &replica.local_service_id, commit.committed_at).await?;
     if commit.stream_position == anchored.stream_position && commit.commit_id != anchored.commit_id
     {
         return Err(conflict(
@@ -1568,9 +1714,25 @@ pub(super) async fn install_committed_chain_node_in_connection(
         return Err(invalid("chain node Commit names another Realm").into());
     }
     require_realm_stream(commit)?;
+    require_stream_not_quarantined_in_connection(conn, &commit.stream_ref).await?;
     record_remote_authority_in_connection(conn, &node.authority, &node.local_service_id).await?;
     if let Some(outcome) = held_duplicate(conn, commit, None).await? {
         return Ok(outcome);
+    }
+    if equivocating_commit_at_coordinate_in_connection(
+        conn,
+        &commit.stream_ref,
+        commit.governance_generation,
+        commit.stream_position,
+        &commit.commit_id,
+    )
+    .await?
+    .is_some()
+    {
+        return Err(conflict(
+            ConflictCode::ForkQuarantine,
+            "an equivocating Commit is already held at this stream coordinate",
+        ));
     }
     require_current_replica_authority(
         conn,
@@ -1755,6 +1917,7 @@ pub(super) async fn install_replica_anchor_in_connection(
         .map_err(invalid)?;
     crate::sync_cursor::retention::lock(conn, false).await?;
     let realm_stream = install.snapshot_head.stream_ref.clone();
+    require_stream_not_quarantined_in_connection(conn, &realm_stream).await?;
     let key = stream_key(&realm_stream)?;
     // Committed replicas take authority before anchor. Bootstrap refresh must
     // use the same order while retaining both locks through installation.
@@ -1929,4 +2092,31 @@ pub(super) async fn install_replica_anchor_in_connection(
     crate::account_summary::publish_realm_account_summary_in_connection(conn, &install.realm_id)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod review_guard_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn freeze_excludes_admission_until_commit() {
+        let db = crate::test_database::TestDatabase::lease().await;
+        let pool = db.pool();
+        let mut admission = super::super::pg_conn(&pool).await.unwrap();
+        let mut freeze = super::super::pg_conn(&pool).await.unwrap();
+        admission.transaction::<_, PgTransactionError, _>(async |conn| {
+            lock_quarantine_boundary(conn, "stream-one", false).await?;
+            let acquired = sql_query("SELECT pg_try_advisory_xact_lock(hashtextextended('stream-one',7731)) AS present")
+                .get_result::<own_terminal::Flag>(&mut *freeze).await?;
+            assert!(!acquired.present);
+            Ok(())
+        }).await.map_err(PgTransactionError::into_persistence).unwrap();
+        freeze.transaction::<_, PgTransactionError, _>(async |conn| {
+            lock_quarantine_boundary(conn, "stream-one", true).await?;
+            let acquired = sql_query("SELECT pg_try_advisory_xact_lock_shared(hashtextextended('stream-one',7731)) AS present")
+                .get_result::<own_terminal::Flag>(&mut *admission).await?;
+            assert!(!acquired.present);
+            Ok(())
+        }).await.map_err(PgTransactionError::into_persistence).unwrap();
+    }
 }

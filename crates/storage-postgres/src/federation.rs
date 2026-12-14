@@ -798,6 +798,34 @@ impl FederationOperationsStore for PgFederationOperationsStore {
             })
             .collect()
     }
+
+    async fn record_signature_nonce(
+        &self,
+        source_service_id: &str,
+        key_id: &str,
+        nonce: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<bool> {
+        let mut conn = crate::pg_db(&self.pool);
+        sql_query("DELETE FROM federation_signature_nonces WHERE expires_at <= NOW()")
+            .execute(&mut conn)
+            .await
+            .map_err(PersistenceError::database)?;
+        let affected = sql_query(
+            "INSERT INTO federation_signature_nonces \
+             (source_service_id, key_id, nonce, expires_at) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (source_service_id, key_id, nonce) DO NOTHING",
+        )
+        .bind::<Text, _>(source_service_id)
+        .bind::<Text, _>(key_id)
+        .bind::<Text, _>(nonce)
+        .bind::<Timestamptz, _>(expires_at)
+        .execute(&mut conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        Ok(affected == 1)
+    }
 }
 // ── Pg-backed wire-facing sub-stores ─────────────────────────────────────
 //

@@ -561,9 +561,9 @@ CREATE TABLE public.agent_principals (
     state_changed_at timestamp with time zone,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL,
-    CONSTRAINT agent_principals_id_check CHECK (((id ~ '^ak:did_core:webvh:[^[:space:]/:#?]+$'::text) AND (char_length(id) <= 512))),
+    CONSTRAINT agent_principals_id_check CHECK (((id ~ '^ak:did_core:key:[^[:space:]/:#?]+$'::text) AND (char_length(id) <= 512))),
     CONSTRAINT agent_principals_pcr_id_check CHECK ((principal_control_realm_id ~ '^ak:realm:[A-Za-z0-9_-]{44}$'::text)),
-    CONSTRAINT agent_principals_controller_authorization_ref_check CHECK (((controller_authorization_ref ~ '^did:webvh:[^[:space:]/:#?]+:[^[:space:]/?#]+#managed-controller$'::text) AND (id = ('ak:did_core:webvh:'::text || split_part(controller_authorization_ref, ':'::text, 3))))),
+    CONSTRAINT agent_principals_controller_authorization_ref_check CHECK (((controller_authorization_ref ~ '^did:key:[^[:space:]/:#?]+#managed-controller$'::text) AND (id = ('ak:did_core:key:'::text || split_part(split_part(controller_authorization_ref, '#'::text, 1), ':'::text, 3))))),
     CONSTRAINT agent_principals_agent_slug_check CHECK ((agent_slug IS NULL) OR ((char_length(agent_slug) BETWEEN 1 AND 64) AND (octet_length(agent_slug) <= 256) AND (agent_slug !~ '[[:space:][:cntrl:]]'::text) AND (strpos(agent_slug, ':'::text) = 0) AND (strpos(agent_slug, '@'::text) = 0) AND (strpos(agent_slug, '/'::text) = 0) AND (strpos(agent_slug, '#'::text) = 0) AND (strpos(agent_slug, '?'::text) = 0) AND (strpos(agent_slug, E'\\') = 0))),
     CONSTRAINT agent_principals_state_check CHECK ((state = ANY (ARRAY['active'::text, 'paused'::text, 'deactivated'::text])))
 );
@@ -1200,7 +1200,6 @@ CREATE TABLE public.stream_commits (
     sidecar_membership_basis jsonb,
     CONSTRAINT stream_commits_coordinate CHECK (
         CASE stream_ref->>'kind'
-          WHEN 'sidecar' THEN realm_id IS NULL AND stream_ref ? 'sidecar_id' AND governance_generation=0
           WHEN 'realm' THEN realm_id IS NOT NULL AND stream_ref->>'realm_id' IS NOT DISTINCT FROM realm_id
           WHEN 'realm_control' THEN realm_id IS NOT NULL AND stream_ref->>'realm_id' IS NOT DISTINCT FROM realm_id
           ELSE FALSE
@@ -1209,7 +1208,7 @@ CREATE TABLE public.stream_commits (
     CONSTRAINT stream_commits_position_key UNIQUE (stream_key, stream_position),
     CONSTRAINT stream_commits_sidecar_membership_shape CHECK (
         sidecar_membership_basis IS NULL OR (
-            stream_ref->>'kind'='sidecar' AND event_pk IS NOT NULL
+            stream_ref->>'kind'='realm' AND governance_generation=0 AND event_pk IS NOT NULL
             AND jsonb_typeof(sidecar_membership_basis)='object'
             AND sidecar_membership_basis ?& ARRAY['controller_join_event_ref','agents']
             AND sidecar_membership_basis - ARRAY['controller_join_event_ref','agents']='{}'::jsonb
@@ -1228,19 +1227,38 @@ CREATE TABLE public.stream_commits (
 CREATE FUNCTION public.preserve_sidecar_membership_basis() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    IF OLD.sidecar_membership_basis IS NOT NULL AND NEW IS DISTINCT FROM OLD THEN
-        RAISE EXCEPTION 'accepted Sidecar membership provenance is immutable';
-    END IF;
-    IF NEW.sidecar_membership_basis IS DISTINCT FROM OLD.sidecar_membership_basis
-       AND (to_jsonb(NEW)-'sidecar_membership_basis') IS DISTINCT FROM
-           (to_jsonb(OLD)-'sidecar_membership_basis') THEN
-        RAISE EXCEPTION 'Sidecar membership attachment changed its original Commit';
+    IF TG_OP = 'UPDATE' THEN
+        IF OLD.sidecar_membership_basis IS NOT NULL AND NEW IS DISTINCT FROM OLD THEN
+            RAISE EXCEPTION 'accepted Sidecar membership provenance is immutable';
+        END IF;
+        IF NEW.sidecar_membership_basis IS DISTINCT FROM OLD.sidecar_membership_basis
+           AND (to_jsonb(NEW)-'sidecar_membership_basis') IS DISTINCT FROM
+               (to_jsonb(OLD)-'sidecar_membership_basis') THEN
+            RAISE EXCEPTION 'Sidecar membership attachment changed its original Commit';
+        END IF;
     END IF;
     IF NEW.sidecar_membership_basis IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM public.canonical_events e WHERE e.pk=NEW.event_pk
-        AND e.state='committed' AND e.realm_id IS NULL AND NEW.realm_id IS NULL
-        AND e.kind IN ('ak.mls.genesis','ak.mls.commit')
-        AND e.envelope->'scope_ref'=NEW.stream_ref
+        SELECT 1 FROM public.canonical_events e
+        WHERE e.pk = NEW.event_pk
+          AND e.state = 'committed'
+          AND e.realm_id = NEW.realm_id
+          AND NEW.governance_generation = 0
+          AND e.kind IN ('ak.mls.genesis', 'ak.mls.commit')
+          AND e.envelope->'scope_ref' = NEW.stream_ref
+          AND EXISTS (
+              SELECT 1 FROM public.sidecar_current_states s
+              JOIN public.stream_commits g
+                ON g.stream_ref = s.source_stream_ref
+               AND g.stream_position = 0
+              JOIN public.canonical_events ge
+                ON ge.pk = g.event_pk
+               AND ge.envelope->>'event_id' = s.create_event_id
+              WHERE s.sidecar_id = NEW.realm_id
+                AND s.source_stream_ref = NEW.stream_ref
+                AND ge.state = 'committed'
+                AND ge.kind = 'ak.realm.create'
+                AND ge.envelope#>>'{payload,object,purpose}' = 'sidecar'
+          )
     ) THEN
         RAISE EXCEPTION 'Sidecar membership provenance lacks its accepted MLS original';
     END IF;
@@ -1249,8 +1267,44 @@ END
 $$;
 
 CREATE TRIGGER stream_commits_preserve_sidecar_membership_basis
-BEFORE UPDATE ON public.stream_commits
+BEFORE INSERT OR UPDATE ON public.stream_commits
 FOR EACH ROW EXECUTE FUNCTION public.preserve_sidecar_membership_basis();
+
+CREATE FUNCTION public.enforce_stream_commit_monotonic_committed_at() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    prev_committed_at timestamptz;
+    next_committed_at timestamptz;
+BEGIN
+    -- Serialize neighbor reads even when concurrent writers fill different gaps.
+    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.stream_key, 7732));
+    IF NEW.stream_position > 0 THEN
+        SELECT committed_at INTO prev_committed_at
+        FROM public.stream_commits
+        WHERE stream_key = NEW.stream_key
+          AND stream_position < NEW.stream_position
+        ORDER BY stream_position DESC
+        LIMIT 1;
+        IF FOUND AND prev_committed_at > NEW.committed_at THEN
+            RAISE EXCEPTION 'stream_commits.committed_at must be monotonic non-decreasing per stream';
+        END IF;
+    END IF;
+    SELECT committed_at INTO next_committed_at
+    FROM public.stream_commits
+    WHERE stream_key = NEW.stream_key
+      AND stream_position > NEW.stream_position
+    ORDER BY stream_position ASC
+    LIMIT 1;
+    IF FOUND AND next_committed_at < NEW.committed_at THEN
+        RAISE EXCEPTION 'stream_commits.committed_at must be monotonic non-decreasing per stream';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER stream_commits_monotonic_committed_at
+BEFORE INSERT OR UPDATE OF stream_key, stream_position, committed_at ON public.stream_commits
+FOR EACH ROW EXECUTE FUNCTION public.enforce_stream_commit_monotonic_committed_at();
 
 CREATE INDEX stream_commits_realm_stream_tail_idx
     ON public.stream_commits (realm_id, stream_key, stream_position DESC);
@@ -3832,6 +3886,7 @@ CREATE TABLE public.webvh_documents (
     key_log_head text,
     sequence bigint DEFAULT 0 NOT NULL,
     method_evidence jsonb DEFAULT '{}'::jsonb NOT NULL,
+    witness_bytes bytea,
     fetched_at timestamp with time zone DEFAULT now() NOT NULL,
     expires_at timestamp with time zone DEFAULT (now() + '00:15:00'::interval) NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
@@ -4086,6 +4141,7 @@ CREATE TABLE public.realm_meta (
     encryption_profile text,
     plaintext_visible_services jsonb NOT NULL DEFAULT '[]'::jsonb,
     plaintext_visible_service_classes jsonb NOT NULL DEFAULT '{}'::jsonb,
+    plaintext_visible_service_grants jsonb NOT NULL DEFAULT '[]'::jsonb,
     minimal_metadata_realm boolean NOT NULL DEFAULT false,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL,
@@ -4724,9 +4780,7 @@ CREATE TABLE call_state_current_states (
  PRIMARY KEY(source_stream_ref,call_id),
  UNIQUE(realm_id,call_id),
  CHECK(jsonb_typeof(value)='object'),
- CHECK((realm_id IS NOT NULL AND source_stream_ref=jsonb_build_object('kind','realm','realm_id',realm_id))
-    OR (realm_id IS NULL AND source_stream_ref->>'kind'='sidecar'
-        AND source_stream_ref ? 'sidecar_id' AND NOT source_stream_ref ? 'realm_id'))
+ CHECK(realm_id IS NOT NULL AND source_stream_ref=jsonb_build_object('kind','realm','realm_id',realm_id))
 );
 
 CREATE TABLE call_component_current_states (
@@ -4742,9 +4796,7 @@ CREATE TABLE call_component_current_states (
  UNIQUE(realm_id,call_id,selector),
  CHECK(selector->>'call_id'=call_id),
  CHECK(selector->>'kind' IN ('call_focus','call_roster','call_moderation','call_recording_state','call_recording_artifact','call_transcript_state','call_transcript_artifact')),
- CHECK((realm_id IS NOT NULL AND source_stream_ref=jsonb_build_object('kind','realm','realm_id',realm_id))
-    OR (realm_id IS NULL AND source_stream_ref->>'kind'='sidecar'
-        AND source_stream_ref ? 'sidecar_id' AND NOT source_stream_ref ? 'realm_id'))
+ CHECK(realm_id IS NOT NULL AND source_stream_ref=jsonb_build_object('kind','realm','realm_id',realm_id))
 );
 
 -- Stop acceptance and its immutable backend target share the same transaction.
@@ -4824,7 +4876,7 @@ CREATE TABLE sidecar_current_states (
  UNIQUE(source_realm_id,controller_account_id),
  CHECK(jsonb_typeof(value)='object'),
  CHECK(source_stream_ref->>'kind'='realm'),
- CHECK(source_stream_ref->>'realm_id'='ak:realm:'||split_part(sidecar_id,':',3)),
+ CHECK(sidecar_id LIKE 'ak:realm:%' AND source_stream_ref->>'realm_id'=sidecar_id),
  CHECK(value->>'id'=source_stream_ref->>'realm_id'),
  CHECK(value->>'source_realm_id'=source_realm_id),
  CHECK(value->'controller_account_id'=controller_account_id)
@@ -4856,7 +4908,7 @@ CREATE TABLE sidecar_context_current_states (
  PRIMARY KEY(sidecar_id,context_ref_digest),
  CHECK(jsonb_typeof(value)='object'),
  CHECK(source_stream_ref->>'kind'='realm'),
- CHECK(source_stream_ref->>'realm_id'='ak:realm:'||split_part(sidecar_id,':',3)),
+ CHECK(sidecar_id LIKE 'ak:realm:%' AND source_stream_ref->>'realm_id'=sidecar_id),
  CHECK(value->'source_context_ref'=context_ref),
  CHECK((version=1 AND predecessor_event_ref IS NULL) OR (version>1 AND predecessor_event_ref IS NOT NULL))
 );
@@ -4874,7 +4926,7 @@ CREATE TABLE sidecar_exchange_controls_current_states (
  PRIMARY KEY(sidecar_id,context_ref_digest),
  CHECK(jsonb_typeof(context_ref)='object'),
  CHECK(source_stream_ref->>'kind'='realm'),
- CHECK(source_stream_ref->>'realm_id'='ak:realm:'||split_part(sidecar_id,':',3)),
+ CHECK(sidecar_id LIKE 'ak:realm:%' AND source_stream_ref->>'realm_id'=sidecar_id),
  CHECK(jsonb_typeof(value)='object'),
  CHECK(jsonb_typeof(value->'assertions')='array')
 );
@@ -6270,4 +6322,78 @@ CREATE TABLE realm_invite_link_current_states (
        OR (state_kind<>'realm_invite_link_lifecycle' AND jsonb_typeof(value)='object'))
 );
 
--- Transactional publication of successful business outcomes to the local issuer.
+ -- Transactional publication of successful business outcomes to the local issuer.
+
+CREATE TABLE public.dpop_jti_replays (
+    replay_key text PRIMARY KEY,
+    expires_at timestamp with time zone NOT NULL
+);
+CREATE INDEX dpop_jti_replays_expires_at_idx ON public.dpop_jti_replays (expires_at);
+
+CREATE TABLE public.stream_equivocation_quarantine (
+    stream_key text PRIMARY KEY,
+    realm_id text,
+    stream_ref jsonb NOT NULL,
+    governance_generation bigint NOT NULL CHECK (governance_generation >= 0),
+    stream_position bigint NOT NULL CHECK (stream_position >= 0),
+    first_commit_id text NOT NULL,
+    first_commit_json jsonb NOT NULL,
+    conflicting_commit_id text NOT NULL,
+    conflicting_commit_json jsonb NOT NULL,
+    detected_at timestamp with time zone DEFAULT now() NOT NULL,
+    CHECK (first_commit_id <> conflicting_commit_id)
+);
+CREATE INDEX stream_equivocation_quarantine_realm_idx
+    ON public.stream_equivocation_quarantine (realm_id)
+    WHERE realm_id IS NOT NULL;
+
+CREATE TABLE public.federation_signature_nonces (
+    source_service_id text NOT NULL,
+    key_id text NOT NULL,
+    nonce text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    PRIMARY KEY (source_service_id, key_id, nonce)
+);
+CREATE INDEX federation_signature_nonces_expires_at_idx
+    ON public.federation_signature_nonces (expires_at);
+
+CREATE TABLE public.call_leases (
+    roster_join_commit_id text PRIMARY KEY,
+    issued_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    call_key_access_revision bigint NOT NULL CHECK (call_key_access_revision >= 0),
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CHECK (expires_at > issued_at)
+);
+CREATE INDEX call_leases_expires_at_idx ON public.call_leases (expires_at);
+
+CREATE TABLE realm_schema_current_states (
+    realm_id TEXT PRIMARY KEY,
+    current_commit_id TEXT NOT NULL,
+    current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
+    value JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    CHECK(jsonb_typeof(value)='object'),
+    CHECK(jsonb_typeof(value->'schema_refs')='array')
+);
+
+CREATE TABLE realm_search_policy_current_states (
+    realm_id TEXT PRIMARY KEY,
+    current_commit_id TEXT NOT NULL,
+    current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
+    value JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    CHECK(jsonb_typeof(value)='object')
+);
+
+CREATE TABLE actor_profile_realm_override_current_states (
+    realm_id TEXT NOT NULL,
+    actor_profile_id TEXT NOT NULL,
+    current_commit_id TEXT NOT NULL,
+    current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
+    value JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY(realm_id, actor_profile_id),
+    CHECK(jsonb_typeof(value)='object'),
+    CHECK(jsonb_typeof(value->'assertions')='array')
+);

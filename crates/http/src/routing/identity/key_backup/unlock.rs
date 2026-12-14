@@ -106,9 +106,7 @@ fn verify_key_backup_auth_data_signature(
             "key backup signature transcript is invalid: {error}"
         ))
     })?;
-    let raw = URL_SAFE_NO_PAD
-        .decode(signature_b64.as_bytes())
-        .or_else(|_| STANDARD.decode(signature_b64.as_bytes()))
+    let raw = arkret_canonical::base64url_decode(signature_b64)
         .map_err(|_| key_backup_untrusted_signature())?;
     let signature = Signature::from_slice(&raw).map_err(|_| key_backup_untrusted_signature())?;
     verifying_key
@@ -571,12 +569,7 @@ pub(super) fn allows_history_subject(
             backup.get("custodian_actor_id").is_none() && backup_actor_matches(backup, caller)
         }
         (Some(subject), Some(provision)) => {
-            history.is_some_and(|h| {
-                matches!(
-                    h.source.stream_ref,
-                    arkret_wire::StreamRef::Realm { .. } | arkret_wire::StreamRef::Sidecar { .. }
-                )
-            }) && backup_actor_matches(backup, subject)
+            history.is_some_and(|h| matches!(h.source.stream_ref, arkret_wire::StreamRef::Realm { .. })) && backup_actor_matches(backup, subject)
                 && backup.get("custodian_actor_id") == Some(&json!(caller))
                 && backup.get("custody_authorization_ref") == Some(&json!(provision))
         }

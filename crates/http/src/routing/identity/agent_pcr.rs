@@ -5,9 +5,7 @@ use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
 use arkret_wire::{AccountId, ActorId, DidCoreId, DidUrl};
 use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
-use coland_services::identity::{
-    AgentPairingState as AgentPrincipalRecord, PinnedDidVersionStatus,
-};
+use coland_services::identity::AgentPairingState as AgentPrincipalRecord;
 use serde_json::Value;
 
 use crate::state::AppState;
@@ -35,40 +33,157 @@ pub(crate) fn controller_authorization_ref(agent_did: &Did) -> Result<DidUrl, Ap
     })
 }
 
-pub(crate) async fn accepted_agent_initial_resolution(
-    state: &AppState,
+pub(crate) fn verify_owned_agent_did_key_resolution(
     agent_did: &Did,
-    controller_principal_id: &arkret_identifiers::DidCoreId,
 ) -> Result<arkret_models_identity::ResolutionCommitment, AppError> {
-    let pinned = state
-        .dids()
-        .resolve_current_webvh_state(agent_did)
-        .await
-        .map_err(|error| {
-            failed_precondition(
-                format!("Agent accepted inception is unavailable: {error}"),
-                "agent_inception_unavailable",
-            )
-        })?;
-    if pinned.status != PinnedDidVersionStatus::Current || !pinned.version_id.starts_with("1-") {
-        return Err(failed_precondition(
-            "Agent prepare requires an unrotated accepted inception",
-            "agent_inception_not_current",
-        ));
+    if agent_did.method() != "key" {
+        return Err(crate::app_error!(
+            UnsupportedDidMethod,
+            format!(
+                "owned Agent birth anchor requires did:key, got did:{}",
+                agent_did.method()
+            ),
+        )
+        .with_internal_reason("unsupported_did_method"));
     }
-    validate_agent_inception_document(
-        &pinned.document,
-        agent_did,
-        controller_principal_id.as_str(),
-        false,
-    )?;
+    let multibase = agent_did
+        .as_str()
+        .strip_prefix("did:key:")
+        .ok_or_else(|| schema_error("owned Agent DID is missing did:key prefix"))?;
+    let _pubkey = arkret_canonical::decode_ed25519_multibase(multibase).map_err(|error| {
+        crate::app_error!(
+            UnsupportedDidMethod,
+            format!("owned Agent did:key Ed25519 multibase is invalid: {error}"),
+        )
+        .with_internal_reason("unsupported_did_method")
+    })?;
+    let _ = arkret_wire::project_did_to_core_id(agent_did)
+        .map_err(|error| schema_error(format!("Agent DID projection failed: {error}")))?;
+    let method_history_head = arkret_canonical::sha256_digest(agent_did.as_str().as_bytes());
+    let version_id = format!("synthetic-did-{method_history_head}");
     Ok(arkret_models_identity::ResolutionCommitment {
         did: agent_did.clone(),
-        method_history_head: pinned.log_head_digest.to_string(),
-        version_id: pinned.version_id,
+        method_history_head,
+        version_id,
     })
 }
 
+pub(crate) fn verify_owned_agent_birth_anchor_assertion(
+    genesis_event: &arkret_wire::Event,
+    requested_scope_digest: &Hash,
+) -> Result<(), AppError> {
+    use arkret_event_draft::EventPayloadExt as _;
+    use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
+
+    if genesis_event.kind != arkret_wire::EventKind::RealmCreate {
+        return Err(schema_error("owned Agent birth anchor requires ak.realm.create"));
+    }
+    if genesis_event.authorization_ref.as_deref()
+        != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+    {
+        return Err(schema_error(
+            "owned Agent PCR genesis authorization_ref must be ak.authority.owned_agent_birth_anchor.v1",
+        ));
+    }
+    let payload = genesis_event
+        .as_realm_create()
+        .map_err(|error| schema_error(format!("Agent PCR genesis payload is invalid: {error}")))?;
+    if payload.object.purpose != arkret_models_collaboration::events_payloads::RealmPurpose::AgentControl {
+        return Err(schema_error(
+            "owned Agent birth anchor requires purpose=agent_control",
+        ));
+    }
+    let initial = payload
+        .object
+        .initial_resolution
+        .as_ref()
+        .ok_or_else(|| schema_error("owned Agent PCR genesis must carry initial_resolution"))?;
+    let expected_resolution = verify_owned_agent_did_key_resolution(&initial.did)?;
+    if *initial != expected_resolution {
+        return Err(schema_error(
+            "owned Agent initial_resolution does not match canonical did:key derivation",
+        ));
+    }
+    let assertion = payload.birth_anchor_assertion.as_ref().ok_or_else(|| {
+        schema_error("owned Agent PCR genesis must carry birth_anchor_assertion")
+    })?;
+    if assertion.signature_algorithm != "Ed25519" {
+        return Err(schema_error(
+            "owned Agent birth_anchor_assertion must use Ed25519",
+        ));
+    }
+    let agent = genesis_event
+        .actor_id
+        .as_account_id()
+        .ok_or_else(|| schema_error("owned Agent genesis actor_id must be an Account"))?;
+    let controller = genesis_event
+        .executed_by
+        .as_ref()
+        .and_then(ActorId::as_account_id)
+        .ok_or_else(|| schema_error("owned Agent genesis executed_by must be an Account"))?;
+    if agent.station_id != controller.station_id
+        || payload.object.governance_station_id != agent.station_id
+    {
+        return Err(failed_precondition(
+            "owned Agent PCR genesis Agent, controller, and governance Station must match",
+            "agent_pcr_genesis_authority_mismatch",
+        ));
+    }
+    let expected_core = arkret_wire::project_did_to_core_id(&initial.did)
+        .map_err(|error| schema_error(format!("Agent DID projection failed: {error}")))?;
+    if agent.principal_id != expected_core {
+        return Err(schema_error(
+            "owned Agent did:key does not project to genesis actor_id.principal_id",
+        ));
+    }
+    let multibase = initial
+        .did
+        .as_str()
+        .strip_prefix("did:key:")
+        .ok_or_else(|| schema_error("owned Agent DID is not did:key"))?;
+    let pubkey_bytes = arkret_canonical::decode_ed25519_multibase(multibase)
+        .map_err(|error| schema_error(format!("invalid did:key birth key: {error}")))?;
+    let verifying_key = VerifyingKey::from_bytes(&pubkey_bytes)
+        .map_err(|error| schema_error(format!("invalid Ed25519 birth key: {error}")))?;
+    let sig_vec = arkret_canonical::base64url_decode(assertion.signature.as_str())
+        .map_err(|error| schema_error(format!("invalid birth_anchor_assertion signature encoding: {error}")))?;
+    let signature = Signature::from_slice(&sig_vec)
+        .map_err(|error| schema_error(format!("invalid birth_anchor_assertion signature length: {error}")))?;
+    let transcript = serde_json::json!({
+        "signature_algorithm": assertion.signature_algorithm,
+        "agent_id": agent.principal_id,
+        "controller_account_id": controller,
+        "station_id": agent.station_id,
+        "genesis_salt": payload.object.genesis_salt,
+        "requested_scope_digest": requested_scope_digest,
+    });
+    let jcs = arkret_canonical::canonical_json_bytes(&transcript)
+        .map_err(|error| schema_error(format!("birth_anchor_assertion transcript encode failed: {error}")))?;
+    let domain = arkret_wire::DomainSeparationId::AGENT_BIRTH_ANCHOR_BINDING_V1;
+    let mut signing_bytes = Vec::with_capacity(domain.len() + 1 + jcs.len());
+    signing_bytes.extend_from_slice(domain.as_bytes());
+    signing_bytes.push(b'\n');
+    signing_bytes.extend_from_slice(&jcs);
+    verifying_key
+        .verify_strict(&signing_bytes, &signature)
+        .map_err(|_| {
+            crate::app_error!(
+                SignatureInvalid,
+                "owned Agent birth_anchor_assertion signature verification failed",
+            )
+            .with_internal_reason("birth_anchor_assertion_invalid")
+        })
+}
+
+pub(crate) async fn accepted_agent_initial_resolution(
+    _state: &AppState,
+    agent_did: &Did,
+    _controller_principal_id: &arkret_identifiers::DidCoreId,
+) -> Result<arkret_models_identity::ResolutionCommitment, AppError> {
+    verify_owned_agent_did_key_resolution(agent_did)
+}
+
+#[cfg(test)]
 fn validate_agent_inception_document(
     document: &Value,
     agent_did: &Did,
@@ -115,60 +230,57 @@ pub(crate) async fn agent_binding_is_accepted(
     authorization_ref: &DidUrl,
     requested_scope_digest: &Hash,
 ) -> Result<bool, AppError> {
-    let controller_core_id = managed_controller_core_id(controller_principal_id)?;
-    let initial_head =
-        arkret_identifiers::Hash::new(initial_resolution.method_history_head.clone())
-            .map_err(|error| schema_error(format!("Agent inception head is invalid: {error}")))?;
-    state
-        .dids()
-        .resolve_pinned_webvh_state(
-            &initial_resolution.did,
-            &initial_resolution.version_id,
-            &initial_head,
-        )
-        .await
-        .map_err(|error| {
-            failed_precondition(
-                format!("Agent committed inception is unavailable: {error}"),
-                "agent_inception_unavailable",
-            )
-        })?;
-    let current = state
-        .dids()
-        .resolve_current_webvh_state(&initial_resolution.did)
-        .await
-        .map_err(|error| {
-            failed_precondition(
-                format!("Agent current DID history is unavailable: {error}"),
-                "agent_did_binding_unavailable",
-            )
-        })?;
-    if current.version_id == initial_resolution.version_id {
-        return Ok(false);
-    }
-    if !current.version_id.starts_with("2-") {
-        return Err(failed_precondition(
-            "Agent PCR binding must be the first continuous update after inception",
-            "agent_did_binding_not_entry_one",
+    let expected_initial = verify_owned_agent_did_key_resolution(&initial_resolution.did)?;
+    if *initial_resolution != expected_initial {
+        return Err(schema_error(
+            "Agent initial_resolution does not match canonical did:key derivation",
         ));
     }
-    validate_agent_inception_document(
-        &current.document,
-        &initial_resolution.did,
-        controller_core_id.as_str(),
-        true,
-    )?;
-    validate_agent_binding_document(
-        &current.document,
-        &initial_resolution.did,
-        &controller_core_id,
-        principal_control_realm_id,
-        authorization_ref,
-        requested_scope_digest,
-    )?;
+    let controller_core_id = managed_controller_core_id(controller_principal_id)?;
+    let agent_core_id = arkret_wire::project_did_to_core_id(&initial_resolution.did)
+        .map_err(|error| schema_error(format!("Agent DID projection failed: {error}")))?;
+    let agent_account = AccountId::new(agent_core_id, state.service_core_id());
+    let Some(resolution) = state
+        .persistence()
+        .principal_resolution_by_account_id(&agent_account)
+        .await
+        .map_err(|error| AppError::internal(format!("Agent PCR resolution lookup failed: {error}")))?
+    else {
+        return Ok(false);
+    };
+    if resolution.pcr_realm_id != *principal_control_realm_id {
+        return Err(failed_precondition(
+            "Agent account resolves to another Principal Control Realm",
+            "agent_pcr_genesis_identity_mismatch",
+        ));
+    }
+    let genesis = state
+        .authority_commits()
+        .committed_event(&resolution.genesis_event.event_id)
+        .await
+        .map_err(|error| AppError::internal(format!("Agent PCR genesis lookup failed: {error}")))?
+        .ok_or_else(|| {
+            failed_precondition(
+                "Agent PCR genesis covering Commit is unavailable",
+                "agent_pcr_genesis_unavailable",
+            )
+        })?;
+    if genesis.event.executed_by.as_ref().and_then(ActorId::as_account_id)
+        != Some(&AccountId::new(controller_core_id, state.service_core_id()))
+        || genesis.event.authorization_ref.as_deref()
+            != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+        || authorization_ref.as_str()
+            != format!("{}#managed-controller", initial_resolution.did.as_str())
+    {
+        return Err(schema_error(
+            "Agent PCR genesis executor or authorization_ref differs from provision",
+        ));
+    }
+    verify_owned_agent_birth_anchor_assertion(&genesis.event, requested_scope_digest)?;
     Ok(true)
 }
 
+#[cfg(test)]
 fn validate_agent_binding_document(
     document: &Value,
     agent_did: &Did,
@@ -218,10 +330,8 @@ fn validate_agent_binding_document(
     Ok(())
 }
 
-/// All state comparisons use one already verified native snapshot. Inception
-/// is the exact commitment in accepted PCR genesis, and every effective
-/// successor must retain entry one's create-locked binding, even if a later
-/// successor restores a previously changed value.
+/// All state comparisons use one already verified native snapshot.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_agent_binding_history_at(
     history: &arkret_identity::VerifiedDidWebvhLog,
@@ -508,9 +618,8 @@ pub(crate) async fn qualified_agent_scope_binding_at(
         || genesis
             .event
             .authorization_ref
-            .as_ref()
-            .map(|reference| reference.as_str())
-            != Some(record.controller_authorization_ref.as_str())
+            .as_deref()
+            != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
         || genesis.event.scope_ref != arkret_wire::ScopeRef::RealmGenesis
         || RealmId::from_event_id(&genesis.event.event_id) != realm
     {
@@ -595,43 +704,16 @@ pub(crate) async fn qualified_agent_scope_binding_at(
             "Agent disclosed scope differs from its exact accepted provisioning source",
         ));
     }
-    let history = state
-        .dids()
-        .verified_webvh_history(&initial.did)
-        .await
-        .map_err(|error| {
-            schema_error(format!(
-                "Agent verified DID history is unavailable: {error}"
-            ))
-        })?;
-    validate_agent_binding_history_at(
-        &history,
-        &initial,
-        &record.controller_principal_id,
-        &realm,
-        &record.controller_authorization_ref,
-        requested_scope_digest,
-        accepted_at,
-    )?;
-    let entry_one = history
-        .entries
-        .get(1)
-        .ok_or_else(|| schema_error("Agent entry one is missing"))?;
-    let raw = history
-        .raw_entries
-        .get(1)
-        .ok_or_else(|| schema_error("Agent entry one bytes are missing"))?;
-    let binding_digest = arkret_canonical::sha256_digest(
-        &arkret_canonical::canonical_json_bytes(raw)
-            .map_err(|error| schema_error(error.to_string()))?,
-    );
+    let expected_initial = verify_owned_agent_did_key_resolution(&initial.did)?;
+    if initial != expected_initial {
+        return Err(schema_error(
+            "owned Agent initial_resolution differs from canonical did:key derivation",
+        ));
+    }
+    verify_owned_agent_birth_anchor_assertion(&genesis.event, requested_scope_digest)?;
     Ok(coland_storage::AgentScopeAcceptedBinding {
         controller_account: controller,
-        binding_resolution: arkret_models_identity::ResolutionCommitment {
-            did: initial.did.clone(),
-            method_history_head: binding_digest,
-            version_id: entry_one.version_id.clone(),
-        },
+        binding_resolution: initial.clone(),
         initial_resolution: initial,
         provision_ref: arkret_wire::CommittedEventRef {
             event_id: provision.event.event_id.clone(),
@@ -797,7 +879,8 @@ fn validate_agent_pcr_genesis_effect(
             "Agent PCR genesis controller executor is missing",
         ));
     };
-    if event.authorization_ref.is_none()
+    if event.authorization_ref.as_deref()
+        != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
         || agent_actor.station_id != controller_actor.station_id
         || genesis.object.governance_station_id != agent_actor.station_id
     {
@@ -1259,7 +1342,10 @@ mod tests {
             super::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         )));
         event.authorization_ref = Some(
-            arkret_wire::AuthorizationRef::new(format!("{AGENT_DID}#managed-controller")).unwrap(),
+            arkret_wire::AuthorizationRef::new(
+                arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF,
+            )
+            .unwrap(),
         );
         event.semantic_refs.clear();
         event
@@ -1295,6 +1381,99 @@ mod tests {
         assert!(!agent_envelope_uses_root_anchor(
             serde_json::json!({}).as_object().unwrap()
         ));
+    }
+
+    #[test]
+    fn owned_agent_did_key_and_birth_anchor_rejects_webvh_and_verifies_ed25519_binding() {
+        use ed25519_dalek::{Signer as _, SigningKey};
+
+        let webvh = Did::new(AGENT_DID).unwrap();
+        let err = verify_owned_agent_did_key_resolution(&webvh).unwrap_err();
+        assert_eq!(err.code, crate::error::ErrorCode::UnsupportedDidMethod);
+
+        let birth_key = SigningKey::from_bytes(&[0x44; 32]);
+        let multibase =
+            arkret_canonical::ed25519_pubkey_to_did_key_multibase(birth_key.verifying_key().as_bytes());
+        let did_key = Did::new(format!("did:key:{multibase}")).unwrap();
+        let resolution = verify_owned_agent_did_key_resolution(&did_key).unwrap();
+        assert_eq!(
+            resolution.method_history_head,
+            arkret_canonical::sha256_digest(did_key.as_str().as_bytes())
+        );
+        assert_eq!(
+            resolution.version_id,
+            format!("synthetic-did-{}", resolution.method_history_head)
+        );
+
+        let agent_core = arkret_wire::project_did_to_core_id(&did_key).unwrap();
+        let station_core = super::DidCoreId::new("ak:did_core:web:station.example").unwrap();
+        let controller_core = super::DidCoreId::new(CONTROLLER).unwrap();
+        let controller_account = super::AccountId::new(controller_core.clone(), station_core.clone());
+        let scope_digest = Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap();
+        let salt = arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+
+        let transcript = serde_json::json!({
+            "signature_algorithm": "Ed25519",
+            "agent_id": agent_core,
+            "controller_account_id": controller_account,
+            "station_id": station_core,
+            "genesis_salt": salt,
+            "requested_scope_digest": scope_digest,
+        });
+        let jcs = arkret_canonical::canonical_json_bytes(&transcript).unwrap();
+        let domain = arkret_wire::DomainSeparationId::AGENT_BIRTH_ANCHOR_BINDING_V1;
+        let mut signing_bytes = Vec::with_capacity(domain.len() + 1 + jcs.len());
+        signing_bytes.extend_from_slice(domain.as_bytes());
+        signing_bytes.push(b'\n');
+        signing_bytes.extend_from_slice(&jcs);
+        let sig = arkret_canonical::base64url_encode(birth_key.sign(&signing_bytes).to_bytes());
+
+        let mut payload = arkret_bootstrap::build_agent_pcr_create_payload(
+            arkret_bootstrap::AgentPcrCreatePayloadInput {
+                agent_id: agent_core.clone(),
+                governance_station_id: station_core.clone(),
+                initial_resolution: resolution.clone(),
+                genesis_salt: salt,
+                trust_domain: arkret_wire::TrustDomainId::new(TRUST_DOMAIN).unwrap(),
+                initial_join_rule: arkret_wire::JoinRule::Closed,
+                initial_history_access: arkret_wire::HistoryAccess::SinceJoin,
+                initial_discoverability: arkret_wire::Discoverability::Secret,
+            },
+        )
+        .unwrap();
+        payload.birth_anchor_assertion = Some(
+            arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+                signature_algorithm: "Ed25519".to_owned(),
+                signature: arkret_wire::Base64UrlString::new(sig).unwrap(),
+            },
+        );
+        let mut event = crate::test_event::raw_event(
+            arkret_wire::EventKind::RealmCreate.as_str(),
+            arkret_wire::ScopeRef::RealmGenesis,
+            crate::test_actor_id(&did_key),
+            0,
+            arkret_identifiers::Hlc::new("01980b44cc00-0000-aabbcce2".to_owned()).unwrap(),
+            serde_json::to_value(payload).unwrap(),
+        )
+        .unwrap();
+        event.actor_id = super::ActorId::account(super::AccountId::new(agent_core, station_core.clone()));
+        event.executed_by = Some(super::ActorId::account(controller_account));
+        event.authorization_ref = Some(
+            arkret_wire::AuthorizationRef::new(
+                arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF,
+            )
+            .unwrap(),
+        );
+        verify_owned_agent_birth_anchor_assertion(&event, &scope_digest).unwrap();
+
+        let mut wrong_auth = event.clone();
+        wrong_auth.authorization_ref = Some(
+            arkret_wire::AuthorizationRef::new(format!("{did_key}#managed-controller")).unwrap(),
+        );
+        assert!(verify_owned_agent_birth_anchor_assertion(&wrong_auth, &scope_digest).is_err());
+
+        let wrong_digest = Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap();
+        assert!(verify_owned_agent_birth_anchor_assertion(&event, &wrong_digest).is_err());
     }
 
     // did-usage-and-verification.md §2.2 — a proof `verification_method` MUST

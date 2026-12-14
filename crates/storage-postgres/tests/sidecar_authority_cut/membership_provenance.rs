@@ -13,7 +13,7 @@ use super::*;
 
 struct ControllerGroup {
     owner: OwnedConsumerFixture,
-    sidecar: SidecarId,
+    sidecar: RealmId,
     create: coland_storage::AuthorityCommitTransaction,
     genesis: coland_storage::EventCommitRequest,
     sidecar_head: coland_storage::AuthorityCommitTransaction,
@@ -53,9 +53,9 @@ async fn controller_group() -> Box<ControllerGroup> {
     let at = create.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1);
     let initial_attach = Box::pin(ordinary_realm::ensure_private(pool, &create, &strand_id)).await;
     let realm = &ordinary_realm::source_realm(&create);
-    let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
-    let scope = ScopeRef::Sidecar {
-        sidecar_id: sidecar.clone(),
+    let sidecar = RealmId::from_event_id(&create.authority_commit.event.event_id);
+    let scope = ScopeRef::Realm {
+        realm_id: sidecar.clone(),
     };
     let cut = read(pool, realm, &sidecar, controller)
         .await
@@ -420,7 +420,7 @@ async fn assert_project_and_home_reads(
     let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
         coland_services::authority_commit::build_signed_realm_state_snapshot(
             material,
-            arkret_wire::DidUrl::new(format!("{}#notary-key", station.did)).unwrap(),
+            arkret_wire::DidUrl::new(format!("{}#station-signing", station.did)).unwrap(),
             &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
             chrono::Utc::now(),
         )
@@ -507,7 +507,7 @@ async fn assert_project_and_home_reads(
         .expect("H has accepted the owner's private Sidecar definition");
     assert_eq!(&cut.controller_account_id, controller);
     assert_eq!(&cut.source_realm_id, project);
-    assert_eq!(cut.sidecar_id, fixture.sidecar);
+    assert_eq!(cut.realm_id, fixture.sidecar);
     assert!(
         cut.visible_stream_heads
             .iter()
@@ -619,15 +619,15 @@ pub(super) async fn assert_accepted_agent_source_after_consume(
     principal: &pcr_genesis::PcrGenesisFixture,
     agent: &AccountId,
     accepted_add: &coland_storage::AuthorityCommitTransaction,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
     group: &arkret_mls::ArkretMlsGroup,
     recipient: &arkret_mls::ArkretMlsGroup,
 ) {
     use coland_storage::MlsGroupCurrentStore as _;
     let controller = &principal.history.account;
     let realm = &accepted_add.expected_authority.realm_id;
-    let scope = ScopeRef::Sidecar {
-        sidecar_id: sidecar.clone(),
+    let scope = ScopeRef::Realm {
+        realm_id: sidecar.clone(),
     };
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let groups = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() };
@@ -658,7 +658,7 @@ pub(super) async fn assert_accepted_agent_source_after_consume(
     assert!(original.event.is_sidecar_genesis());
     assert_eq!(original.event.actor_id.as_account_id(), Some(controller));
     assert_eq!(original.event.payload["source_realm_id"], json!(realm));
-    assert_eq!(original.event.scope_ref, ScopeRef::SidecarGenesis);
+    assert_eq!(original.event.scope_ref, ScopeRef::RealmGenesis);
     let before = groups.current(&scope).await.unwrap().unwrap();
     assert_eq!(
         before.value.current_mls_commit_event_ref,

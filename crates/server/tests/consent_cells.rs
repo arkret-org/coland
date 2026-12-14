@@ -196,7 +196,7 @@ async fn admit_consent_fixture_request(
     let store = state.test_persistence();
     let method =
         arkret_wire::DidUrl::new(format!("{}#federation-fanout-key", state.service_did())).unwrap();
-    let signing_key = state.notary_signing_key();
+    let signing_key = state.station_signing_key();
     store
         .consent_current()
         .admit(coland_storage::ConsentAdmissionWrite {
@@ -271,11 +271,11 @@ fn signed_mimi_consent_wire_request(
         &[],
         "sig1",
         state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap()
             .as_str(),
         chrono::Utc::now().timestamp(),
-        &state.notary_signing_key(),
+        &state.station_signing_key(),
     )
     .unwrap();
     let mut request = TestClient::post(format!("http://server{path}")).add_header(

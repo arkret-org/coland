@@ -450,11 +450,9 @@ async fn management_unrelated_gap_is_isolated_but_required_scope_and_realm_fork_
         .execute(&mut conn)
         .await
         .unwrap();
-    let sidecar = arkret_wire::SidecarId::from_event_id(
-        &event(EventKind::RealmCreate, json!({}), 0).event_id,
-    );
-    sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES('opaque-management-sibling',NULL,'sibling',$1,0,NULL,NULL,0,'{}',now())")
-        .bind::<Jsonb,_>(json!(StreamRef::Sidecar {sidecar_id:sidecar})).execute(&mut conn).await.unwrap();
+    sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES('opaque-management-sibling',$1,'sibling',$2,0,NULL,NULL,0,'{}',now())")
+        .bind::<Text,_>(realm().as_str())
+        .bind::<Jsonb,_>(json!(StreamRef::RealmControl {realm_id:realm()})).execute(&mut conn).await.unwrap();
     assert!(
         read_agent_management_policies_in_connection(&mut conn, &realm())
             .await
@@ -488,8 +486,8 @@ async fn management_non_realm_policy_source_is_unresolved_not_absent() {
     let payload = management_policy(None, "deny");
     let accepted = event(EventKind::PolicySet, json!(payload), 1);
     let mut basis = commit(&accepted, 1);
-    basis.stream_ref = StreamRef::Sidecar {
-        sidecar_id: arkret_wire::SidecarId::from_event_id(&accepted.event_id),
+    basis.stream_ref = StreamRef::RealmControl {
+        realm_id: realm(),
     };
     basis.stream_position = 0;
     basis.previous_commit_ref = None;
@@ -642,7 +640,7 @@ async fn first_write_needs_a_complete_held_prefix_and_rolls_back_without_effects
     seed_genesis(&mut conn).await;
     let payload = policy(None, true);
     check(&mut conn, &payload, 1).await.unwrap();
-    sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES('opaque-sibling',$1,'sibling','{\"kind\":\"sidecar\"}',0,NULL,NULL,0,'{}',now())")
+    sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES('opaque-sibling',$1,'sibling',jsonb_build_object('kind','realm_control','realm_id',$1::text),0,NULL,NULL,0,'{}',now())")
         .bind::<Text,_>(realm().as_str()).execute(&mut conn).await.unwrap();
     assert!(check(&mut conn, &payload, 1).await.is_err());
     sql_query("DELETE FROM stream_commits WHERE commit_id='opaque-sibling'")

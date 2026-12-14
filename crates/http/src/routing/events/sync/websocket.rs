@@ -618,7 +618,7 @@ async fn current_delivery(
                     return Err(ErrorCode::SchemaViolation);
                 };
                 let window = &entry.window;
-                let arkret_wire::StreamRef::Sidecar { sidecar_id } = &window.stream_ref else {
+                let Some(sidecar_id) = window.stream_ref.realm_id() else {
                     return Err(ErrorCode::SchemaViolation);
                 };
                 if !p

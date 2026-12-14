@@ -129,7 +129,7 @@ pub(super) fn admin_actor_row(
     }
     let principal_id = account.principal_id.clone();
     let actor_key = arkret_wire::ActorId::account(account.account_id.clone()).to_string();
-    let status = state.account_lifecycle_status(principal_id.as_str());
+    let status = state.account_lifecycle_status(&account.account_id);
     let deactivation_federation_incomplete = (status == AccountStatus::Deactivated)
         .then(|| {
             propagation_state.map(|state| {
@@ -268,7 +268,7 @@ pub(super) async fn admin_list_actors(
     })?;
     let mut rows: Vec<AdminActor> = Vec::with_capacity(accounts.len());
     for account in &accounts {
-        let status = state.account_lifecycle_status(account.principal_id.as_str());
+        let status = state.account_lifecycle_status(&account.account_id);
         let propagation_state = account_status_propagation_state_for_admin(
             state,
             &account.account_id,

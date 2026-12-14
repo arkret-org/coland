@@ -151,9 +151,6 @@ mod tests {
     fn exact_call_scope_uses_both_ordinary_realm_coordinates() {
         let realm = RealmId::new("ak:realm:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7").unwrap();
         let other = RealmId::new("ak:realm:ASReu6ls3Ao5vTK0TGXBCAvLLQChFejCEmN9KaSceZOt").unwrap();
-        let sidecar =
-            arkret_wire::SidecarId::new("ak:sidecar:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7")
-                .unwrap();
         let ordinary = ScopeRef::realm(realm.clone());
         let stream = StreamRef::Realm {
             realm_id: realm.clone(),
@@ -173,20 +170,6 @@ mod tests {
                 realm_id: realm.clone()
             },
             &stream
-        ));
-        assert!(!exact(
-            &realm,
-            &ScopeRef::Sidecar {
-                sidecar_id: sidecar.clone()
-            },
-            &stream
-        ));
-        assert!(!exact(
-            &realm,
-            &ordinary,
-            &StreamRef::Sidecar {
-                sidecar_id: sidecar
-            }
         ));
     }
 }

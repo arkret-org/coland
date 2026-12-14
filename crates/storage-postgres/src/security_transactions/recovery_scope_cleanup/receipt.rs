@@ -51,10 +51,10 @@ pub(super) async fn accept(
             json!(route_methods(route, keys)?),
         )
     } else {
-        if !matches!(
-            request.effective_scope,
-            arkret_wire::ScopeRef::Sidecar { .. }
-        ) || !crate::sidecar_access::is_owning_station_in_connection(conn, account).await?
+        if crate::sidecar_authority_cut::private_id(conn, &request.effective_scope)
+            .await?
+            .is_none()
+            || !crate::sidecar_access::is_owning_station_in_connection(conn, account).await?
         {
             return Err(unavailable("private retirement requires its local holder"));
         }
@@ -258,7 +258,10 @@ pub(in super::super) async fn verify_retained(
     }
     let original = serde_json::from_value(r.original_resolution).map_err(unavailable)?;
     let delivery = serde_json::from_value(r.delivery_resolution).map_err(unavailable)?;
-    let projected = if matches!(scope, arkret_wire::ScopeRef::Sidecar { .. }) {
+    let projected = if crate::sidecar_authority_cut::private_id(conn, scope)
+        .await?
+        .is_some()
+    {
         let home = &inventory
             .actor_id
             .as_account_id()

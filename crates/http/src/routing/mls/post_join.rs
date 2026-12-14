@@ -108,8 +108,8 @@ pub(crate) async fn device_check(
         )
         .await
         .map_err(|_| hidden())?;
-    let kid = format!("{}#notary-key", state.service_resolution_commitment().did);
-    let signing_key = state.notary_signing_key();
+    let kid = format!("{}#station-signing", state.service_resolution_commitment().did);
+    let signing_key = state.station_signing_key();
     let mut check = arkret_wire::MlsJoinDeviceCheck {
         issuer_station_id: state.service_core_id(),
         request_digest: arkret_wire::Hash::new(
@@ -254,10 +254,10 @@ pub(super) async fn issue_receipt(
                 issued_at: arkret_canonical::normalize_timestamp_canonical(now()),
                 signature: commitment.signature.clone(),
             };
-            let key = state.notary_signing_key();
+            let key = state.station_signing_key();
             receipt.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
                 &key.to_bytes(),
-                &format!("{}#notary-key", state.service_resolution_commitment().did),
+                &format!("{}#station-signing", state.service_resolution_commitment().did),
                 &receipt.signing_bytes().map_err(|_| denied())?,
             )
             .map_err(|err| AppError::internal(err.to_string()))?;

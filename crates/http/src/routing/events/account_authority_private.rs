@@ -165,7 +165,7 @@ pub(super) async fn admit_event(
     }
 
     let verification_method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(AppError::internal)?;
     let outcome = accepted_device_outcome(
         state
@@ -174,7 +174,7 @@ pub(super) async fn admit_event(
                 &submission.event,
                 &state.service_core_id(),
                 verification_method,
-                state.notary_signing_key().as_ref(),
+                state.station_signing_key().as_ref(),
                 chrono::Utc::now(),
             )
             .await,

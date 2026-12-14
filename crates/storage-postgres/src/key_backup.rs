@@ -566,7 +566,7 @@ impl KeyBackupStore for PgKeyBackupStore {
     async fn prepare_sidecar_backup(
         &self,
         input: &coland_storage::AccountContentDeliveryInput,
-        sidecar: &arkret_wire::SidecarId,
+        sidecar: &arkret_wire::RealmId,
     ) -> PersistenceResult<(
         arkret_models_crypto::SidecarBackupSeriesContextResponseBody,
         Box<dyn coland_storage::AccountContentDeliveryGuard>,

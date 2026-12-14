@@ -324,14 +324,28 @@ async fn server_describe(
     depot: &mut Depot,
 ) -> JsonResult<ServiceDescribe> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    if let Some(service_kind) = service_kind.into_inner()
-        && service_kind != arkret_wire::ServiceKind::Station.as_str()
-    {
-        return Err(coland_http::error::AppError::param_invalid(format!(
-            "service_kind {service_kind:?} is not available on this binding"
-        )));
+    let Some(service_kind) = service_kind.into_inner() else {
+        // This binding co-locates Station, DirectoryService, and IdentityRegistry.
+        return Err(coland_http::error::AppError::param_missing(
+            "service_kind is required on a multi-role binding",
+        ));
+    };
+    if service_kind == arkret_wire::ServiceKind::Station.as_str() {
+        return json_ok(build_server_description_resolved(state).await?);
     }
-    json_ok(build_server_description_resolved(state).await?)
+    if service_kind == arkret_wire::ServiceKind::DirectoryService.as_str() {
+        return json_ok(
+            crate::routing::spaces::directory::build_directory_description(state)?,
+        );
+    }
+    if service_kind == arkret_wire::ServiceKind::IdentityRegistry.as_str() {
+        return json_ok(
+            crate::routing::identity::did::build_identity_description(state)?,
+        );
+    }
+    Err(coland_http::error::AppError::param_invalid(format!(
+        "service_kind {service_kind:?} is not available on this binding"
+    )))
 }
 
 crate::extension_operations::extension_endpoint! { ["org.arkret.coland.system.describe"];

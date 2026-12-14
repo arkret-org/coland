@@ -34,7 +34,7 @@ async fn signed_project_heads(
         &response.unsigned_body(),
         arkret_wire::DetachedSignatureContext::ProjectHeadFreshness,
         &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-            bytes: g.state.notary_verifying_key().to_bytes().to_vec(),
+            bytes: g.state.station_verifying_key().to_bytes().to_vec(),
         },
     )
     .unwrap();
@@ -102,8 +102,8 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
             "initial_join_rule":"closed","initial_history_access":"since_join","initial_discoverability":"invite_only",
             "initial_encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1","encryption_mode":"plaintext_allowed"}}),
     );
-    let id = arkret_wire::SidecarId::from_event_id(&create.event_id);
-    let realm_id = arkret_wire::RealmId::from_event_id(&create.event_id);
+    let id = arkret_wire::RealmId::from_event_id(&create.event_id);
+    let realm_id = id.clone();
     let main = h.admin_event(
         EventKind::StrandCreate, ScopeRef::Realm {realm_id:realm_id.clone()},
         json!({"object":arkret_models_collaboration::objects::strand::Strand::new_create(realm_id,"Main",create.actor_id.clone())}),
@@ -149,8 +149,8 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
         arkret_models_collaboration::sidecar::SidecarAccessReadiness::Ready
     );
     assert!(view.mls_context.is_none());
-    let private = ScopeRef::Sidecar {
-        sidecar_id: id.clone(),
+    let private = ScopeRef::Realm {
+        realm_id: id.clone(),
     };
     let message = |body: &str| {
         h.admin_event(
@@ -214,8 +214,8 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
         frozen.access_readiness,
         arkret_models_collaboration::sidecar::SidecarAccessReadiness::Failed
     );
-    let stream = arkret_wire::StreamRef::Sidecar {
-        sidecar_id: id.clone(),
+    let stream = arkret_wire::StreamRef::Realm {
+        realm_id: id.clone(),
     };
     let scan = arkret_wire::StreamScanRequestBody {
         stream_ref: stream.clone(),

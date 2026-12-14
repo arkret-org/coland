@@ -110,14 +110,12 @@ pub(super) fn parse_blob_scope(
 ) -> Result<arkret_wire::ScopeRef, &'static str> {
     let scope: arkret_wire::ScopeRef =
         serde_json::from_str(value).map_err(|_| "invalid Blob scope")?;
-    if !matches!(
-        scope,
-        arkret_wire::ScopeRef::Realm { .. } | arkret_wire::ScopeRef::Sidecar { .. }
-    ) || canonical
-        && arkret_canonical::canonical_json_bytes(&scope).map_err(|_| "invalid Blob scope")?
-            != value.as_bytes()
+    if !matches!(scope, arkret_wire::ScopeRef::Realm { .. })
+        || canonical
+            && arkret_canonical::canonical_json_bytes(&scope).map_err(|_| "invalid Blob scope")?
+                != value.as_bytes()
     {
-        return Err("Blob scope requires a canonical Realm or Sidecar");
+        return Err("Blob scope requires a canonical Realm");
     }
     Ok(scope)
 }
@@ -128,12 +126,20 @@ pub(super) async fn blob_scope_allowed(
     scope: &arkret_wire::ScopeRef,
     encrypted: bool,
 ) -> Result<bool, AppError> {
+    if state
+        .authority_commits()
+        .sidecar_private_realm_id(scope)
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?
+        .is_some()
+    {
+        return Ok(
+            protected_access(state, session, scope, None, Some(encrypted)).await? == Some(true),
+        );
+    }
     match scope {
         arkret_wire::ScopeRef::Realm { realm_id } => {
             blob_session_has_realm_membership(state, realm_id.as_str(), session).await
-        }
-        arkret_wire::ScopeRef::Sidecar { .. } => {
-            Ok(protected_access(state, session, scope, None, Some(encrypted)).await? == Some(true))
         }
         _ => Ok(false),
     }
@@ -193,8 +199,8 @@ pub(super) fn blob_upload_response_body(
     let canonical_bytes = canonical::canonical_json_bytes(&signing_payload).map_err(|error| {
         AppError::internal(format!("upload receipt canonicalization failed: {error}"))
     })?;
-    let signature = state.notary_signing_key().sign(&canonical_bytes);
-    let signature_kid = arkret_wire::DidUrl::new(format!("{}#notary-key", state.service_did()))
+    let signature = state.station_signing_key().sign(&canonical_bytes);
+    let signature_kid = arkret_wire::DidUrl::new(format!("{}#station-signing", state.service_did()))
         .map_err(|error| AppError::internal(format!("notary key DID URL is invalid: {error}")))?;
     let upload_receipt = UploadReceipt {
         blob_ref: blob_ref.clone(),
@@ -259,7 +265,14 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     }
     let scope_ref = upload.scope_ref;
     if let Some(scope) = scope_ref.as_ref() {
-        if matches!(scope, arkret_wire::ScopeRef::Sidecar { .. }) && native.is_some() {
+        let is_sidecar = state
+            .authority_commits()
+            .sidecar_private_realm_id(scope)
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+        if is_sidecar && native.is_some() {
             render_error(
                 res,
                 StatusCode::FORBIDDEN,
@@ -723,8 +736,18 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             } else {
                 None
             };
-            let private = protected.is_some()
-                || matches!(blob.scope_ref, Some(arkret_wire::ScopeRef::Sidecar { .. }));
+            let is_sidecar = if let Some(scope) = blob.scope_ref.as_ref() {
+                state
+                    .authority_commits()
+                    .sidecar_private_realm_id(scope)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some()
+            } else {
+                false
+            };
+            let private = protected.is_some() || is_sidecar;
             if private
                 && (session.is_none()
                     || native.is_some()
@@ -1568,7 +1591,7 @@ async fn blob_presign(
 
 const BLOB_PRESIGN_SCHEME: &str = "ak.blob.presign.v1";
 const BLOB_PRESIGN_PROOF_KIND: &str = "detached_jws";
-const BLOB_PRESIGN_KID_FRAGMENT: &str = "notary-key";
+const BLOB_PRESIGN_KID_FRAGMENT: &str = "station-signing";
 pub(super) const BLOB_PRESIGN_MAX_TTL_SECONDS: i64 = 300;
 const BLOB_PRESIGN_CLOCK_SKEW_SECONDS: i64 = 30;
 
@@ -1614,7 +1637,7 @@ pub(super) fn issue_presign_envelope(
     })?;
     let jws = arkret_signatures::jws::sign_jws_ed25519(
         &canonical_payload,
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
     )
     .map_err(|error| AppError::internal(format!("blob presign signing failed: {error}")))?;
     let envelope = BlobPresignEnvelope {
@@ -1679,7 +1702,7 @@ fn validate_presign_query(
     let canonical_payload = canonical::canonical_json_bytes(&payload).map_err(|_| ())?;
     let expected_jws = arkret_signatures::jws::sign_jws_ed25519(
         &canonical_payload,
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
     )
     .map_err(|_| ())?;
     let expected = expected_jws.as_bytes();
@@ -2639,9 +2662,10 @@ mod tests {
                 changed_by: None,
                 changed_at: now(),
             };
+            let account_id = arkret_wire::AccountId::new(actor.clone(), state.service_core_id());
             state
                 .identities()
-                .save_account_lifecycle(identity.account_pk, actor.as_str(), lifecycle)
+                .save_account_lifecycle(identity.account_pk, &account_id, lifecycle)
                 .await
                 .unwrap();
             let before = state.identities().account_lifecycles_snapshot();

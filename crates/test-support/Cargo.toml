@@ -19,7 +19,7 @@ arkret-bootstrap.workspace = true
 arkret-canonical.workspace = true
 arkret-event-draft = { workspace = true, features = ["test-support"] }
 arkret-identifiers.workspace = true
-arkret-identity.workspace = true
+arkret-identity = { workspace = true, features = ["extension-agent"] }
 arkret-models-collaboration.workspace = true
 arkret-models-crypto.workspace = true
 arkret-models-identity.workspace = true

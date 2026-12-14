@@ -32,7 +32,7 @@ pub(crate) async fn fixture_and_state() -> (OriginFixture, AppState) {
                 registration_key: &registration,
                 also_known_as: &[],
                 version_created_at: "2026-09-01T00:00:00Z".parse().unwrap(),
-                did_key_fragment: Some("notary-key"),
+                did_key_fragment: Some("station-signing"),
             },
             &seed,
         )
@@ -55,7 +55,7 @@ pub(crate) async fn fixture_and_state() -> (OriginFixture, AppState) {
         .unwrap();
     let config = crate::config::AppConfig {
         public_base_url: "https://contact-contract.example/".into(),
-        notary_signing_key_seed: Some(seed),
+        station_signing_key_seed: Some(seed),
         ..crate::config::AppConfig::test_default()
     };
     let key_ref = DidCoreIdentityKeyRef::new("fixture:contact-service-signing-key").unwrap();

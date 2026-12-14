@@ -18,23 +18,24 @@ pub(crate) async fn realm_delivery_floor_in_connection(
     governs: bool,
 ) -> PersistenceResult<Option<u64>> {
     use arkret_wire::StreamRef;
-    let floor = match stream {
-        StreamRef::Realm { realm_id: realm } if governs => {
-            crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm, actor).await?
-        }
-        StreamRef::Realm { realm_id: realm } => {
-            crate::account_stream_scan::replica_realm_floor_in_connection(conn, realm, actor)
-                .await?
-                .ok()
-        }
-        StreamRef::Sidecar { sidecar_id } if governs => {
+    let is_sidecar = crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref()).await?;
+    let floor = match (stream, is_sidecar) {
+        (StreamRef::Realm { .. }, Some(ref sidecar_id)) if governs => {
             let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
             crate::sidecar_authority_cut::caller_floor_in_connection(
                 conn, &project, sidecar_id, actor,
             )
             .await?
         }
-        StreamRef::Sidecar { .. } => None,
+        (StreamRef::Realm { .. }, Some(_)) => None,
+        (StreamRef::Realm { realm_id: realm }, None) if governs => {
+            crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm, actor).await?
+        }
+        (StreamRef::Realm { realm_id: realm }, None) => {
+            crate::account_stream_scan::replica_realm_floor_in_connection(conn, realm, actor)
+                .await?
+                .ok()
+        }
         _ => {
             return Err(unavailable(
                 "Realm export stream has no registered visibility proof",
@@ -1441,13 +1442,13 @@ pub(crate) async fn acquire(
             "Realm actor delivery requires its native Actor endpoint",
         ));
     }
-    if !input.stream_scans.is_empty()
-        && input.agent_endpoint.is_some()
-        && personal_sidecar::requested(input)
-    {
+    if !input.stream_scans.is_empty() && input.agent_endpoint.is_some() {
         let mut guard = DeliveryGuard::begin(pool).await?;
-        lock_scope_evidence_owner(guard.connection(), input).await?;
-        return Box::pin(personal_sidecar::acquire(guard, account, station, input)).await;
+        if personal_sidecar::requested(guard.connection(), input).await? {
+            lock_scope_evidence_owner(guard.connection(), input).await?;
+            return Box::pin(personal_sidecar::acquire(guard, account, station, input)).await;
+        }
+        guard.finish().await?;
     }
     if !input.stream_scans.is_empty()
         || !input.keypackage_claims.is_empty()
@@ -1625,20 +1626,13 @@ async fn revalidate_committed_events_in_connection(
             None
         };
         for recipient in [&actor, &controller] {
-            let floor = match &row.commit().stream_ref {
-                arkret_wire::StreamRef::Realm { .. } if recovery_policies.is_some() => {
-                    crate::account_stream_scan::hosted_project_member_floor(conn, realm, recipient)
-                        .await?
-                }
-                arkret_wire::StreamRef::Realm { .. } => {
-                    Box::pin(
-                        crate::account_stream_scan::caller_realm_floor_in_connection(
-                            &mut *conn, realm, recipient,
-                        ),
-                    )
-                    .await?
-                }
-                arkret_wire::StreamRef::Sidecar { sidecar_id, .. } => {
+            let sidecar_id = Box::pin(crate::sidecar_authority_cut::private_id(
+                &mut *conn,
+                &row.commit().stream_ref.scope_ref(),
+            ))
+            .await?;
+            let floor = match (&row.commit().stream_ref, sidecar_id.as_ref()) {
+                (arkret_wire::StreamRef::Realm { .. }, Some(sidecar_id)) => {
                     if !Box::pin(crate::sidecar_access::participant_in_connection(
                         &mut *conn, realm, sidecar_id, recipient,
                     ))
@@ -1669,19 +1663,32 @@ async fn revalidate_committed_events_in_connection(
                     }
                     None
                 }
+                (arkret_wire::StreamRef::Realm { .. }, None)
+                    if recovery_policies.is_some() =>
+                {
+                    crate::account_stream_scan::hosted_project_member_floor(conn, realm, recipient)
+                        .await?
+                }
+                (arkret_wire::StreamRef::Realm { .. }, None) => {
+                    Box::pin(
+                        crate::account_stream_scan::caller_realm_floor_in_connection(
+                            &mut *conn, realm, recipient,
+                        ),
+                    )
+                    .await?
+                }
                 _ => {
                     return Err(unavailable(
                         "delivery stream has no registered current proof",
                     ));
                 }
             };
-            if !matches!(
-                row.commit().stream_ref,
-                arkret_wire::StreamRef::Sidecar { .. }
-            ) && floor.as_ref().is_none_or(|floor| {
-                row.commit().stream_position < floor.oldest_position
-                    && !crate::committed_disclosure::is_shared_realm_genesis(&accepted)
-            }) {
+            if sidecar_id.is_none()
+                && floor.as_ref().is_none_or(|floor| {
+                    row.commit().stream_position < floor.oldest_position
+                        && !crate::committed_disclosure::is_shared_realm_genesis(&accepted)
+                })
+            {
                 return Err(unavailable(
                     "queued position is no longer readable by the recipient",
                 ));
@@ -2019,7 +2026,10 @@ async fn revalidate_projection_inputs_in_connection(
         }
     }
     for (request, outcome) in &input.exact_reads {
-        if matches!(request.stream_ref, arkret_wire::StreamRef::Sidecar { .. }) {
+        if crate::sidecar_authority_cut::private_id(conn, &request.stream_ref.scope_ref())
+            .await?
+            .is_some()
+        {
             let coland_storage::SelfExactCurrentRead::Answer(fresh) = Box::pin(
                 crate::self_current_reads::exact_current_state_in_connection(
                     conn, request, account, station,
@@ -2758,7 +2768,9 @@ async fn acquire_with_native_reply(
             realms.insert(realm.clone());
         }
     }
-    if input.agent_endpoint.is_some() && personal_sidecar::requested(&input) {
+    if input.agent_endpoint.is_some()
+        && personal_sidecar::requested(guard.connection(), &input).await?
+    {
         if !realms.is_empty() || reply.is_some() {
             return Err(unavailable(
                 "mixed project and private delivery requires independent authority cuts",

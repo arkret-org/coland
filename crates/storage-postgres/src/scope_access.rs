@@ -191,7 +191,7 @@ pub(crate) async fn scope_member_at_cut(
     actor: &arkret_wire::ActorId,
     lock_parent: bool,
 ) -> PersistenceResult<bool> {
-    if let arkret_wire::ScopeRef::Sidecar { sidecar_id } = scope {
+    if let Some(ref sidecar_id) = crate::sidecar_authority_cut::private_id(conn, scope).await? {
         let source = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
         return crate::sidecar_access::participant_in_connection(conn, &source, sidecar_id, actor)
             .await;

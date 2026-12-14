@@ -112,6 +112,11 @@ pub(crate) async fn scan_stream_for_actor_in_connection(
     request
         .validate()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    crate::authority_commit::replica::require_stream_not_quarantined_in_connection(
+        conn,
+        &request.stream_ref,
+    )
+    .await?;
     let caller_actor = actor.clone();
     let private =
         crate::sidecar_authority_cut::private_id(conn, &request.stream_ref.scope_ref()).await?;
@@ -990,7 +995,12 @@ async fn peer_holds_full_event(
         .await
         .optional()
         .map_err(PersistenceError::database)?
-        .map(|row| crate::realm_fanout::plaintext_message_service_ids(&row.value))
+        .map(|value_row| {
+            crate::realm_fanout::plaintext_message_service_ids(
+                &value_row.value,
+                row.commit.committed_at,
+            )
+        })
         .unwrap_or_default();
         if !services.iter().any(|service| service == peer.as_str()) {
             return Ok(false);
@@ -1401,6 +1411,11 @@ pub(crate) async fn scan_stream_for_peer(
         sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *conn)
             .await?;
+        crate::authority_commit::replica::require_stream_not_quarantined_in_connection(
+            conn,
+            &request.stream_ref,
+        )
+        .await?;
         let Some(realm)=request.stream_ref.realm_id() else{return Ok(coland_storage::PeerStreamScan::NotAuthorized)};
         if crate::sidecar_authority_cut::private_id(conn, &request.stream_ref.scope_ref()).await?.is_some() {
             return Ok(coland_storage::PeerStreamScan::NotAuthorized);

@@ -554,9 +554,9 @@ fn snapshot_stream_requires_one_closed_canonical_selector() {
         assert!(snapshot_stream(&format!("{query}&{query}")).is_err());
         assert!(snapshot_stream(&format!("{query}&realm_id={id}")).is_err());
     }
-    let private = r#"{"kind":"sidecar","sidecar_id":"ak:sidecar:AdP2S6y0Ms7yp9-GNvXZ3sVfvTEo8mtnV3G_RfApIOn0"}"#;
-    assert!(snapshot_stream(&encode(private)).is_err());
-    assert!(snapshot_stream(&encode(r#"{"kind":"sidecar","sidecar_id":"invalid"}"#)).is_err());
+    let legacy_private = r#"{"kind":"realm","realm_id":"ak:realm:invalid"}"#;
+    assert!(snapshot_stream(&encode(legacy_private)).is_err());
+    assert!(snapshot_stream(&encode(r#"{"kind":"sidecar","realm_id":"invalid"}"#)).is_err());
     assert!(snapshot_stream("").is_err());
     assert!(snapshot_stream(&format!("realm_id={id}")).is_err());
     assert!(snapshot_stream(&encode(&format!(r#"{{"realm_id":"{id}","kind":"realm"}}"#))).is_err());

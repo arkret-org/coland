@@ -175,7 +175,8 @@ async fn validate_one_operation_policy(
             return Err("sidecar_create_denied");
         }
         validate_agent_grant_ceiling(state, operation).await?;
-        if kinds::operation_is_message_create(operation)
+        if (kinds::operation_is_message_create(operation)
+            || kinds::canonical_kind(operation) == arkret_wire::EventKind::MessageRevise)
             && !message_operation_is_encrypted(operation)
             && !has_plaintext_service_binding
             && known_realm_denies_plaintext_service(
@@ -184,6 +185,7 @@ async fn validate_one_operation_policy(
                     .require_realm_id()
                     .map_err(|_| "realm_required")?
                     .as_str(),
+                crate::wire::now(),
             )
             .await
         {
@@ -244,7 +246,13 @@ async fn validate_agent_operation_membership(
     operation: &Operation,
 ) -> Result<(), &'static str> {
     let operation_realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
-    let actor_id = operation.context.sender.signing_principal_id().as_str();
+    let Some(account_id) = operation.context.sender.as_account_id() else {
+        return Ok(());
+    };
+    if account_id.station_id != state.service_core_id() {
+        return Ok(());
+    }
+    let actor_id = account_id.principal_id.as_str();
     let record = state
         .agent_pairings()
         .agent(actor_id)

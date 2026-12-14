@@ -1,6 +1,6 @@
 //! Native Sidecar membership is derived from its same-cut authority and MLS.
 
-use arkret_wire::{AccountId, ActorId, RealmId, SidecarId};
+use arkret_wire::{AccountId, ActorId, RealmId};
 
 use super::{
     AsyncPgConnection, Jsonb, OptionalExtension, PersistenceError, PersistenceResult,
@@ -16,7 +16,7 @@ struct ControllerRow {
 pub(crate) async fn controller_account_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
 ) -> PersistenceResult<Option<AccountId>> {
     let Some(controller) = sql_query(
         "SELECT s.controller_account_id FROM sidecar_current_states s \
@@ -43,7 +43,7 @@ pub(crate) async fn controller_account_in_connection(
 pub(crate) async fn cut_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
 ) -> PersistenceResult<Option<crate::sidecar_authority_cut::SidecarParticipantAuthorityCut>> {
     let Some(controller) = controller_account_in_connection(conn, realm, sidecar).await? else {
         return Ok(None);
@@ -109,7 +109,7 @@ pub(crate) async fn handshake_event_in_connection(
     Ok(desired_participant(&cut, actor)
         && binding.effective_scope() == &event.scope_ref
         && binding.sidecar_binding().is_some_and(|binding| {
-            binding.sidecar_id == cut.sidecar_id
+            binding.realm_id == cut.realm_id
                 && binding.participant_authority_digest == cut.participant_authority_digest
         }))
 }
@@ -120,7 +120,7 @@ pub(crate) async fn handshake_event_in_connection(
 pub(crate) async fn participant_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
     actor: &ActorId,
 ) -> PersistenceResult<bool> {
     let Some(account) = actor.as_account_id() else {
@@ -152,7 +152,7 @@ pub(crate) async fn participant_in_connection(
 pub(crate) async fn can_reply_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
     agent: &AccountId,
     method: &arkret_wire::DidUrl,
     key: Option<&arkret_wire::EventId>,
@@ -231,7 +231,7 @@ pub(crate) async fn reply_allowed(
        ORDER BY c.stream_position DESC LIMIT 1),FALSE) AS present",
     )
     .bind::<Jsonb, _>(serde_json::json!(arkret_wire::StreamRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id())
+        realm_id: cut.realm_id.clone(),
     }))
     .bind::<Jsonb, _>(serde_json::json!(ActorId::account(
         cut.controller_account_id.clone()
@@ -255,7 +255,7 @@ pub(crate) async fn has_context(
     conn: &mut AsyncPgConnection,
     owner: &AccountId,
     realm: &RealmId,
-    id: &SidecarId,
+    id: &RealmId,
 ) -> PersistenceResult<bool> {
     let row=sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_context_current_states s
         JOIN sidecar_current_states p ON p.sidecar_id=s.sidecar_id AND p.source_stream_ref=s.source_stream_ref
@@ -277,7 +277,7 @@ use arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmissio
 pub(crate) async fn candidates(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
-) -> PersistenceResult<Vec<SidecarId>> {
+) -> PersistenceResult<Vec<RealmId>> {
     let rows=sql_query("SELECT to_jsonb(s.sidecar_id) AS payload FROM sidecar_current_states s
         WHERE s.value->>'state'='active' AND (s.controller_account_id=$1 OR
           (SELECT e.envelope->'payload'->'participant_authority'->'desired_agents'
@@ -297,7 +297,7 @@ pub(crate) async fn candidates(
 pub(crate) async fn admission(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
-    id: &SidecarId,
+    id: &RealmId,
     locked: bool,
 ) -> PersistenceResult<Option<SidecarAdmission>> {
     let project = crate::sidecar_authority_cut::source_project(conn, id).await?;
@@ -323,14 +323,30 @@ pub(crate) async fn admission(
     let stream = arkret_wire::StreamRef::Realm {
         realm_id: arkret_wire::RealmId::from_event_id(&id.event_id()),
     };
-    let row=sql_query("SELECT e.envelope->'payload' AS payload FROM stream_commits c
-        JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_ref=$1
-        AND e.kind='ak.sidecar.audience.confirm' AND e.state='committed' AND e.envelope->'actor_id'=$2
-        ORDER BY c.stream_position DESC LIMIT 1")
-        .bind::<Jsonb,_>(serde_json::json!(stream)).bind::<Jsonb,_>(serde_json::json!(ActorId::account(owner)))
-        .get_result::<crate::JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
+    #[derive(QueryableByName)]
+    struct AudienceConfirmRow {
+        #[diesel(sql_type = Text)]
+        event_id: String,
+        #[diesel(sql_type = Jsonb)]
+        payload: serde_json::Value,
+    }
+    let row = sql_query(
+        "SELECT e.envelope->>'event_id' AS event_id, e.envelope->'payload' AS payload \
+         FROM stream_commits c \
+         JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_ref=$1 \
+         AND e.kind='ak.sidecar.audience.confirm' AND e.state='committed' AND e.envelope->'actor_id'=$2 \
+         ORDER BY c.stream_position DESC LIMIT 1",
+    )
+    .bind::<Jsonb, _>(serde_json::json!(stream))
+    .bind::<Jsonb, _>(serde_json::json!(ActorId::account(owner)))
+    .get_result::<AudienceConfirmRow>(conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
     let Some(row) = row else { return Ok(None) };
-    let confirmed:arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload=
+    let audience_event_ref =
+        arkret_wire::EventId::new(row.event_id).map_err(PersistenceError::database)?;
+    let confirmed: arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload =
         serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
     let installed=sql_query("SELECT value->'genesis_event_ref' AS payload FROM mls_group_current_states WHERE value->'effective_scope'=$1")
         .bind::<Jsonb,_>(serde_json::json!(stream))
@@ -358,8 +374,10 @@ pub(crate) async fn admission(
                 .iter()
                 .all(|a| prior.agents().contains(a)))
         .then(|| SidecarAdmission {
-            sidecar_id: id.clone(),
+            realm_id: id.clone(),
+            source_realm_id: project,
             admission_generation: agent.admission_generation,
+            audience_event_ref,
         }),
     )
 }

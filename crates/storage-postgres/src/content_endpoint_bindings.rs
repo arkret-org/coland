@@ -809,25 +809,27 @@ async fn require_home_device_scope(
     device: &arkret_wire::DeviceId,
     group: Option<&MlsGroupValue>,
 ) -> PersistenceResult<()> {
+    if let Some(ref sidecar_id) =
+        crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?
+    {
+        let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+        let group = group.ok_or_else(|| unavailable("private Sidecar group is unavailable"))?;
+        let cut = crate::sidecar_authority_cut::locked_in_connection(
+            conn, realm_id, sidecar_id, account,
+        )
+        .await?
+        .ok_or_else(|| unavailable("private Sidecar owner is unavailable"))?;
+        if !crate::sidecar_mls_readiness::controller_device_ready_in_connection(
+            conn, &cut, group, device,
+        )
+        .await?
+        {
+            return Err(unavailable("private Sidecar Device has no current leaf"));
+        }
+        return Ok(());
+    }
     match &event.scope_ref {
         arkret_wire::ScopeRef::Realm { .. } => Ok(()),
-        arkret_wire::ScopeRef::Sidecar { sidecar_id } => {
-            let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
-            let group = group.ok_or_else(|| unavailable("private Sidecar group is unavailable"))?;
-            let cut = crate::sidecar_authority_cut::locked_in_connection(
-                conn, realm_id, sidecar_id, account,
-            )
-            .await?
-            .ok_or_else(|| unavailable("private Sidecar owner is unavailable"))?;
-            if !crate::sidecar_mls_readiness::controller_device_ready_in_connection(
-                conn, &cut, group, device,
-            )
-            .await?
-            {
-                return Err(unavailable("private Sidecar Device has no current leaf"));
-            }
-            Ok(())
-        }
         _ => Err(unavailable(
             "private content is outside the owner's PCR or Sidecar",
         )),

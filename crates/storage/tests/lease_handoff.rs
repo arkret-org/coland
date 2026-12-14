@@ -5,16 +5,16 @@ use arkret_wire::{
     StreamCommitId,
 };
 use chrono::{Duration, Utc};
-use coland_storage::call_lease::{covers, handoff};
+use coland_storage::call_lease::validate_lease_handoff;
 
 #[test]
-fn delivered_join_renews_after_covered_revision() {
+fn validated_lease_handoff_extracts_normalized_bounds_and_rejects_expired() {
     let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
     let id = |n| EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [n; 32]);
     let join = StreamCommitId::from_digest([4; 32]);
-    for (revision, age) in [(0, 30), (1, 5)] {
-        let issued_at = now - Duration::seconds(age);
-        let frame = SignalStreamFrame::CallMediaLease {
+    let issued_at = now - Duration::seconds(5);
+    let valid_frame: SignalStreamFrame = serde_json::from_value(
+        serde_json::to_value(SignalStreamFrame::CallMediaLease {
             scope_ref: ScopeRef::Realm {
                 realm_id: RealmId::from_event_id(&id(1)),
             },
@@ -28,17 +28,20 @@ fn delivered_join_renews_after_covered_revision() {
             },
             roster_join_commit_id: join.clone(),
             authorization_event_ref: id(3),
-            call_key_access_revision: revision,
+            call_key_access_revision: 1,
             granted_media: CallInvitationMedia {
                 audio: true,
-                video: revision == 0,
+                video: false,
                 screen: false,
             },
             issued_at,
             authority_valid_until: issued_at + Duration::seconds(60),
-        };
-        let frame = serde_json::from_value(serde_json::to_value(frame).unwrap()).unwrap();
-        assert!(handoff(&frame));
-        assert!(covers(&join, revision, now));
-    }
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let parsed = validate_lease_handoff(&valid_frame, now).expect("valid unexpired lease");
+    assert_eq!(parsed.roster_join_commit_id, join);
+    assert_eq!(parsed.call_key_access_revision, 1);
+    assert!(validate_lease_handoff(&valid_frame, now + Duration::seconds(120)).is_none());
 }

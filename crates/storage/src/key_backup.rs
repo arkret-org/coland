@@ -222,7 +222,7 @@ pub trait KeyBackupStore: Send + Sync {
     async fn prepare_sidecar_backup(
         &self,
         _input: &crate::AccountContentDeliveryInput,
-        _sidecar: &arkret_wire::SidecarId,
+        _sidecar: &arkret_wire::RealmId,
     ) -> PersistenceResult<(
         arkret_models_crypto::SidecarBackupSeriesContextResponseBody,
         Box<dyn crate::AccountContentDeliveryGuard>,

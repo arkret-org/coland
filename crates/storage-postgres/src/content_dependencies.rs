@@ -469,9 +469,12 @@ async fn local_packages(
         {
             return Err(invalid("original Agent root belongs to another custody provision").into());
         }
+        let is_sidecar = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
+            .await?
+            .is_some();
         if pcr_actor
             .as_ref()
-            .is_some_and(|owner| !original.covers_personal_scope(owner, &event.scope_ref))
+            .is_some_and(|owner| !original.covers_personal_scope(owner, &event.scope_ref, is_sidecar))
         {
             return Err(invalid("root package subject does not cover this original").into());
         }
@@ -710,6 +713,9 @@ async fn require_blobs_in_connection(
     blob_refs: &BTreeMap<String, arkret_wire::BlobRef>,
     scope: &arkret_wire::ScopeRef,
 ) -> Result<(), PgTransactionError> {
+    let is_sidecar = crate::sidecar_authority_cut::private_id(conn, scope)
+        .await?
+        .is_some();
     for blob in blob_refs.values() {
         let exists =
             sql_query("SELECT payload FROM blobs WHERE id=$1 AND redacted=false FOR SHARE")
@@ -718,8 +724,7 @@ async fn require_blobs_in_connection(
                 .await
                 .optional()?;
         if exists.is_none_or(|row| {
-            matches!(scope, arkret_wire::ScopeRef::Sidecar { .. })
-                && row.payload.get("scope_ref") != Some(&serde_json::json!(scope))
+            is_sidecar && row.payload.get("scope_ref") != Some(&serde_json::json!(scope))
         }) {
             return Err(missing("original references a missing durable ciphertext blob").into());
         }
@@ -798,9 +803,8 @@ pub(crate) async fn commit_private(
     position: &coland_storage::PrivatePosition,
     controller: &arkret_wire::AccountId,
 ) -> Result<(), PgTransactionError> {
-    let sidecar = event
-        .scope_ref
-        .sidecar_id()
+    let sidecar = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
+        .await?
         .ok_or_else(|| invalid("private scope missing"))?;
     let key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
     let group = crate::mls_group_current_states::locked_group(conn, &key)
@@ -843,7 +847,7 @@ pub(crate) async fn commit_private(
     )
     .await?;
     let owner = ActorId::account(controller.clone());
-    let context = crate::agent_root_backup::sidecar_context(conn, sidecar).await?;
+    let context = crate::agent_root_backup::sidecar_context(conn, &sidecar).await?;
     let dependencies = local_packages(
         conn,
         event,

@@ -132,9 +132,9 @@ pub(crate) async fn realm_state_snapshot_manifest_for_realm(
             });
     }
     let verification_method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(coland_http::error::AppError::internal)?;
-    let signing_key = state.notary_signing_key();
+    let signing_key = state.station_signing_key();
     state
         .authority_commits()
         .issue_realm_state_snapshot_for_account(
@@ -241,9 +241,9 @@ pub(crate) async fn native_snapshot(
             .ok_or_else(hidden)?
     } else {
         let method = state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .map_err(coland_http::error::AppError::internal)?;
-        let key = state.notary_signing_key();
+        let key = state.station_signing_key();
         state
             .authority_commits()
             .issue_realm_state_snapshot_for_applet_device(
@@ -299,9 +299,9 @@ pub(crate) async fn private_snapshot(
             .map_err(owner_by_ref_error)?
     } else {
         let method = state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .map_err(AppError::internal)?;
-        let key = state.notary_signing_key();
+        let key = state.station_signing_key();
         commits
             .owner_sidecar_history_head(
                 &reader,

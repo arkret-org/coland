@@ -32,7 +32,7 @@ use arkret_wire::{
     DidUrl, RequestId, SchemaId, TransactionId,
 };
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coland_http::error::{AppError, ErrorCode};
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::ServiceError as PersistenceError;

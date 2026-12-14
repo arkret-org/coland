@@ -141,7 +141,12 @@ pub(crate) async fn read_in_connection(
     source_peer: Option<&DidCoreId>,
 ) -> PersistenceResult<Read> {
     let caller = &request.caller_actor_id;
-    let private = request.effective_scope.sidecar_id().is_some();
+    let parent_scope = match &request.effective_scope {
+        ScopeRef::Call { parent_scope, .. } => parent_scope.as_ref(),
+        scope => scope,
+    };
+    let sidecar_id = crate::sidecar_authority_cut::private_id(conn, parent_scope).await?;
+    let private = sidecar_id.is_some();
     if private
         && (source_peer.is_some()
             || !caller
@@ -152,10 +157,6 @@ pub(crate) async fn read_in_connection(
     }
     let target_ref = &request.target_commit_event_ref;
     let target_epoch = request.target_epoch;
-    let parent_scope = match &request.effective_scope {
-        ScopeRef::Call { parent_scope, .. } => parent_scope.as_ref(),
-        scope => scope,
-    };
     let expected_stream = StreamRef::from_scope(&request.effective_scope, None)
         .map_err(PersistenceError::wire_validation)?;
     let Some(target_row) = accepted_row(conn, target_ref).await? else {
@@ -165,12 +166,12 @@ pub(crate) async fn read_in_connection(
     if target.stream_ref != expected_stream || target.event_ref != *target_ref {
         return Ok(Read::NotFound);
     }
-    let realm_id = match parent_scope {
-        ScopeRef::Realm { realm_id } => realm_id,
-        ScopeRef::Sidecar { sidecar_id } => {
-            &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?
-        }
-        _ => return Ok(Read::NotFound),
+    let realm_id = if let Some(ref sidecar_id) = sidecar_id {
+        &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?
+    } else if let ScopeRef::Realm { realm_id } = parent_scope {
+        realm_id
+    } else {
+        return Ok(Read::NotFound);
     };
     if matches!(request.effective_scope, ScopeRef::Call { .. })
         && !crate::mls_group_current_states::call::roster(conn, &request.effective_scope)
@@ -215,7 +216,7 @@ pub(crate) async fn read_in_connection(
         }
     }
     {
-        let (joined_at_target, floor) = if let ScopeRef::Sidecar { sidecar_id, .. } = parent_scope {
+        let (joined_at_target, floor) = if let Some(ref sidecar_id) = sidecar_id {
             let floor = crate::sidecar_authority_cut::public_material_floor_in_connection(
                 conn, realm_id, sidecar_id, caller,
             )

@@ -281,10 +281,12 @@ pub(super) async fn reconcile(
     };
     let reserved = bound.native(state, &session, &request, None, None).await?;
     let home = state.service_core_id();
-    let private = matches!(
-        request.effective_scope,
-        arkret_wire::ScopeRef::Sidecar { .. }
-    );
+    let private = state
+        .authority_commits()
+        .sidecar_private_realm_id(&request.effective_scope)
+        .await
+        .map_err(|_| unavailable())?
+        .is_some();
     let located = if private {
         None
     } else {
@@ -298,9 +300,9 @@ pub(super) async fn reconcile(
         Admission::Reserved(_) => {
             let signer = OriginSigner {
                 destination: destination.clone(),
-                method: state.service_verification_method("notary-key").map_err(|_| unavailable())?,
+                method: state.service_verification_method("station-signing").map_err(|_| unavailable())?,
                 history: crate::routing::system::service_resolution::current_authenticated_service_resolution(state).await?,
-                key: state.notary_signing_key(),
+                key: state.station_signing_key(),
                 authority_expires_at: match &located {Some(v)=>v.authority.current_assertion_expires_at().ok_or_else(unavailable)?,None=>chrono::Utc::now()+chrono::Duration::minutes(5)},
             };
             let issue = |reservation: &coland_storage::RecoveryScopeCleanupReservation| {
@@ -330,9 +332,9 @@ pub(super) async fn reconcile(
             )
             .await?;
         let method = state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .map_err(|_| unavailable())?;
-        let key = state.notary_signing_key();
+        let key = state.station_signing_key();
         let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
         let governor = Governor {
             material: Some(state),
@@ -474,9 +476,9 @@ pub(super) async fn reconcile_peer(
         crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
             .await?;
     let method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(|_| unavailable())?;
-    let key = state.notary_signing_key();
+    let key = state.station_signing_key();
     let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
     let governor = Governor {
         material: Some(state),

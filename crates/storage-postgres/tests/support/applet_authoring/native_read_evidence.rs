@@ -80,7 +80,7 @@ pub(super) async fn peer_read(
         ],
         body_digest: Some(digest),
     };
-    let signed = sign_http_message_for_scenario(
+    let mut signed = sign_http_message_for_scenario(
         &parts,
         HttpSignatureScenario::ServiceToServiceV1,
         &[
@@ -91,13 +91,25 @@ pub(super) async fn peer_read(
         "sig1",
         source
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap()
             .as_str(),
         chrono::Utc::now().timestamp(),
-        source.state.notary_signing_key().as_ref(),
+        source.state.station_signing_key().as_ref(),
     )
     .unwrap();
+    let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 16]>());
+    signed.signature_input_header =
+        format!("{};nonce=\"{nonce}\"", signed.signature_input_header);
+    let parsed =
+        arkret_signatures::http_signature::parse_signature_input(&signed.signature_input_header)
+            .unwrap();
+    let base = arkret_signatures::http_signature::canonical_message(&parts, &parsed).unwrap();
+    let sig = arkret_signatures::http_signature::sign_message(
+        &base,
+        source.state.station_signing_key().as_ref(),
+    );
+    signed.signature_header = format!("sig1=:{sig}:");
     let client = realm_native_fixture::native_http_client(std::time::Duration::from_secs(30));
     let mut request = client.post(url);
     for (name, value) in parts.headers {

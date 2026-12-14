@@ -10,7 +10,7 @@ use arkret_models_collaboration::sidecar::{
 };
 use arkret_wire::{
     AccountId, ActorId, CommittedEventFullView, EventId, EventKind, ReadableFloor,
-    ReadableFloorReason, RealmId, ScopeRef, SidecarId, StreamRef,
+    ReadableFloorReason, RealmId, ScopeRef, StreamRef,
 };
 use coland_storage::{
     AuthorityCommitTransaction, ConflictCode, MlsGroupCurrentRecord, MlsStateInstallation,
@@ -79,7 +79,7 @@ fn unavailable(detail: &str) -> PersistenceError {
     ))
 }
 
-fn full(sidecar: &SidecarId, row: &OriginalRow) -> PersistenceResult<CommittedEventFullView> {
+fn full(sidecar: &RealmId, row: &OriginalRow) -> PersistenceResult<CommittedEventFullView> {
     let full = CommittedEventFullView {
         event: serde_json::from_value(row.event.clone()).map_err(invalid)?,
         commit: serde_json::from_value(row.commit.clone()).map_err(invalid)?,
@@ -95,7 +95,7 @@ fn full(sidecar: &SidecarId, row: &OriginalRow) -> PersistenceResult<CommittedEv
         .map_err(invalid)?;
     if full.commit.stream_ref
         != (StreamRef::Realm {
-            realm_id: RealmId::from_event_id(&sidecar.event_id()),
+            realm_id: sidecar.clone(),
         })
         || full.commit.stream_ref != full.event.stream_ref().map_err(invalid)?
     {
@@ -106,7 +106,7 @@ fn full(sidecar: &SidecarId, row: &OriginalRow) -> PersistenceResult<CommittedEv
 
 async fn original(
     conn: &mut AsyncPgConnection,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
     reference: &EventId,
 ) -> PersistenceResult<OriginalRow> {
     sql_query(
@@ -115,7 +115,7 @@ async fn original(
         WHERE c.stream_ref=$1 AND e.envelope->>'event_id'=$2 AND e.state='committed'",
     )
     .bind::<Jsonb, _>(serde_json::json!(StreamRef::Realm {
-        realm_id: RealmId::from_event_id(&sidecar.event_id())
+        realm_id: sidecar.clone(),
     }))
     .bind::<Text, _>(reference.as_str())
     .get_result(conn)
@@ -128,7 +128,7 @@ async fn original(
 pub(crate) async fn controller_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
 ) -> PersistenceResult<Option<AccountId>> {
     #[derive(QueryableByName)]
     struct Owner {
@@ -149,7 +149,7 @@ pub(crate) async fn controller_in_connection(
     let controller: AccountId = serde_json::from_value(owner.controller).map_err(invalid)?;
     let create = EventId::new(owner.create_event_id).map_err(invalid)?;
     let source = full(sidecar, &original(conn, sidecar, &create).await?)?;
-    if SidecarId::from_event_id(&create) != *sidecar
+    if RealmId::from_event_id(&create) != *sidecar
         || !source.event.is_sidecar_genesis()
         || source.event.actor_id.as_account_id() != Some(&controller)
         || source.event.scope_ref != ScopeRef::RealmGenesis
@@ -162,7 +162,7 @@ pub(crate) async fn controller_in_connection(
 async fn current_cut(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
 ) -> PersistenceResult<Option<SidecarParticipantAuthorityCut>> {
     let Some(controller) = controller_in_connection(conn, realm, sidecar).await? else {
         return Ok(None);
@@ -173,7 +173,7 @@ async fn current_cut(
 pub(crate) async fn actor_is_member_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
     actor: &ActorId,
 ) -> PersistenceResult<bool> {
     let Some(cut) = current_cut(conn, realm, sidecar).await? else {
@@ -295,12 +295,12 @@ async fn attach(
 pub(crate) async fn current_state_is_confirmed(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
     current: &MlsGroupCurrentRecord,
 ) -> PersistenceResult<bool> {
     if current.value.effective_scope
         != (ScopeRef::Realm {
-            realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
+            realm_id: sidecar.clone(),
         })
     {
         return Err(invalid("group current belongs to another scope"));
@@ -326,7 +326,7 @@ pub(crate) async fn current_state_is_confirmed(
 pub(crate) async fn agent_floor_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
     actor: &ActorId,
 ) -> PersistenceResult<Option<ReadableFloor>> {
     let Some(cut) = current_cut(conn, realm, sidecar).await? else {
@@ -360,7 +360,7 @@ pub(crate) async fn agent_floor_in_connection(
         .await;
     }
     let scope = ScopeRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
+        realm_id: sidecar.clone(),
     };
     let row = sql_query(
         "SELECT e.envelope AS event,c.commit_json AS commit,c.sidecar_membership_basis AS basis
@@ -372,7 +372,7 @@ pub(crate) async fn agent_floor_in_connection(
         ORDER BY c.stream_position LIMIT 1",
     )
     .bind::<Jsonb, _>(serde_json::json!(StreamRef::Realm {
-        realm_id: RealmId::from_event_id(&sidecar.event_id())
+        realm_id: sidecar.clone(),
     }))
     .bind::<Text, _>(cut.controller_join_event_ref.as_str())
     .bind::<Jsonb, _>(serde_json::json!([agent]))

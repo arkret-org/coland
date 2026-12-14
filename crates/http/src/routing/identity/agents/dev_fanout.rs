@@ -158,7 +158,7 @@ pub(super) async fn submit_provision_event(
             event,
             &state.service_core_id(),
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             committed_at,
         )
         .await
@@ -247,7 +247,7 @@ pub(super) async fn submit_signed_agent_event(
             event,
             &state.service_core_id(),
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             committed_at,
         )
         .await

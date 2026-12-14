@@ -176,7 +176,7 @@ pub(super) async fn security_transaction_create(
     .await?;
     if let SecurityTransactionCreateRequestBody::SecurityRotation(rotation) = &request
         && (rotation.authorizing_device_id.as_str() != session.require_human_device_id()
-            || state.account_lifecycle_state(session.actor.as_str()) != "active"
+            || state.local_account_lifecycle_state(session.actor.as_str()) != "active"
             || !authorizing_device_active(
                 state,
                 &rotation.account_id,
@@ -606,7 +606,7 @@ async fn try_advance_rotation_revoke(
                     event,
                     &state.service_core_id(),
                     method,
-                    state.notary_signing_key().as_ref(),
+                    state.station_signing_key().as_ref(),
                     now,
                 )
                 .await?;
@@ -948,7 +948,7 @@ async fn try_advance_rotation_switch(
             event,
             &state.service_core_id(),
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             now,
         )
         .await?;
@@ -1220,12 +1220,10 @@ async fn execute_rotation_erase(
             .expires_at
             <= now
         || state.account_lifecycle_state(
-            transaction
+            &transaction
                 .rotation()
                 .map_err(|e| AppError::conflict(e.to_string()))?
-                .account_id
-                .principal_id
-                .as_str(),
+                .account_id,
         ) != "active"
     {
         return Err(crate::app_error!(
@@ -1831,12 +1829,17 @@ async fn submit_recovery_unit(
             "PCR authority changed after the Session was frozen",
         ));
     }
-    let predecessor = state
+    let (predecessor, predecessor_at) = state
         .authority_commits()
-        .stream_head(&recovery_session.accepted_stream_head.stream_ref)
+        .stream_head_with_committed_at(&recovery_session.accepted_stream_head.stream_ref)
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
         .ok_or_else(|| AppError::conflict("PCR accepted predecessor missing"))?;
+    let now = coland_storage::clamp_monotonic_committed_at(
+        now,
+        Some(predecessor_at),
+    )
+    .map_err(|e| AppError::conflict(e.to_string()))?;
     if predecessor != recovery_session.accepted_stream_head
         || predecessor.commit_id != receipt.recovery_unit.predecessor_ref
     {
@@ -1857,7 +1860,7 @@ async fn submit_recovery_unit(
             &authority,
             &predecessor,
             method.clone(),
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             now,
         )
         .map_err(|e| AppError::internal(e.to_string()))?;
@@ -1886,7 +1889,7 @@ async fn submit_recovery_unit(
         method,
     )
     .map_err(|e| AppError::internal(e.to_string()))?;
-    let signature = state.notary_signing_key().sign(
+    let signature = state.station_signing_key().sign(
         &unsigned
             .signing_bytes()
             .map_err(|e| AppError::internal(e.to_string()))?,

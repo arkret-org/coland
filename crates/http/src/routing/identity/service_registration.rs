@@ -228,7 +228,7 @@ async fn sign_registration_receipt(
         .map_err(|error| AppError::internal(error.to_string()))?;
     receipt.proof = arkret_signatures::service_identity::sign_registration_receipt_proof(
         &receipt,
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
     )
     .map_err(|error| AppError::internal(error.to_string()))?;
     receipt

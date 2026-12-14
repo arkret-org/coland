@@ -1248,7 +1248,7 @@ impl PersistenceHandle {
     pub async fn prepare_sidecar_backup(
         &self,
         input: &coland_storage::AccountContentDeliveryInput,
-        sidecar: &arkret_wire::SidecarId,
+        sidecar: &arkret_wire::RealmId,
     ) -> PersistenceResult<(
         arkret_models_crypto::SidecarBackupSeriesContextResponseBody,
         Box<dyn coland_storage::AccountContentDeliveryGuard>,
@@ -2018,6 +2018,7 @@ impl PersistenceHandle {
                     encryption_profile: None,
                     plaintext_visible_services: BTreeSet::new(),
                     plaintext_visible_service_classes: BTreeMap::new(),
+                    plaintext_visible_service_grants: Vec::new(),
                     minimal_metadata_realm: false,
                     created_at: now,
                     updated_at: now,
@@ -2047,6 +2048,32 @@ impl PersistenceHandle {
         self.persistence
             .sessions()
             .device_authorization(token)
+            .await
+    }
+
+    /// Atomically claim a DPoP `jti` replay key in PostgreSQL until `expires_at`.
+    pub async fn record_dpop_jti_replay(
+        &self,
+        replay_key: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<bool> {
+        self.persistence
+            .sessions()
+            .record_dpop_jti_replay(replay_key, expires_at)
+            .await
+    }
+
+    /// Atomically claim a federation HTTP signature nonce until `expires_at`.
+    pub async fn record_federation_signature_nonce(
+        &self,
+        source_service_id: &str,
+        key_id: &str,
+        nonce: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<bool> {
+        self.persistence
+            .federation_operations()
+            .record_signature_nonce(source_service_id, key_id, nonce, expires_at)
             .await
     }
 

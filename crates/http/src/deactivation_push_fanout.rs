@@ -45,16 +45,15 @@ impl Worker {
 
     pub async fn run_once(&self) -> usize {
         let mut completed = 0;
-        for (did, lifecycle) in self.state.identities().account_lifecycles_snapshot() {
+        for (account, lifecycle) in self.state.identities().account_lifecycles_snapshot() {
             if self.state.is_draining() {
                 break;
             }
+            if account.station_id != self.state.service_core_id() {
+                continue;
+            }
             if FANOUT_LIFECYCLE_STATES.contains(&lifecycle.state.as_str()) {
-                let was_partial = self.state.deactivation_push_partial(&did);
-                let Ok(principal) = arkret_wire::DidCoreId::new(did.clone()) else {
-                    continue;
-                };
-                let account = arkret_wire::AccountId::new(principal, self.state.service_core_id());
+                let was_partial = self.state.deactivation_push_partial(account.principal_id.as_str());
                 if reconcile_account(&self.state, &account).await && was_partial {
                     completed += 1;
                 }

@@ -449,7 +449,7 @@ fn describe_advertises_tus_binding_and_limits() {
 
 async fn describe_advertises_tus_binding_and_limits_body() {
     let state = coland_test_support::app_state(test_config());
-    let describe: Value = TestClient::get("http://server/_arkret/describe")
+    let describe: Value = TestClient::get("http://server/_arkret/describe?service_kind=station")
         .send(&app_from_state(state))
         .await
         .take_json()

@@ -849,7 +849,7 @@ fn test_config() -> crate::config::AppConfig {
         ),
         development_mode: true,
         did_resolver_allow_methods: vec!["web".to_owned(), "key".to_owned()],
-        notary_signing_key_seed: Some([9u8; 32]),
+        station_signing_key_seed: Some([9u8; 32]),
         seed_demo_data: true,
         ..crate::config::AppConfig::test_default()
     }
@@ -993,6 +993,7 @@ async fn projection_visibility_uses_received_at_for_joined_history_cutoff() {
                 encryption_profile: Some("mls_rfc9420".to_owned()),
                 plaintext_visible_services: BTreeSet::new(),
                 plaintext_visible_service_classes: BTreeMap::new(),
+                plaintext_visible_service_grants: Vec::new(),
                 minimal_metadata_realm: false,
                 created_at,
                 updated_at: created_at,
@@ -1151,8 +1152,8 @@ impl CommittedRealm {
                 &event,
                 authority,
                 head.as_ref(),
-                state.service_verification_method("notary-key").unwrap(),
-                state.notary_signing_key().as_ref(),
+                state.service_verification_method("station-signing").unwrap(),
+                state.station_signing_key().as_ref(),
                 at,
                 fact.as_ref(),
             )
@@ -1760,7 +1761,7 @@ async fn inline_cursor_body_is_rejected_by_core_stateful_cursor_parser() {
         "purpose": "stream",
         "t": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
         "x": now_ms + 60_000,
-        "issuer_kid": "did:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x:coland.local:webvh:service#notary-key",
+        "issuer_kid": "did:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x:coland.local:webvh:service#station-signing",
         "positions": {
             "realms": {},
             "devices": {},

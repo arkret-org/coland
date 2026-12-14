@@ -41,10 +41,10 @@ async fn query_managed_actor(
         .http_message_signer(arkret_http_client::HttpMessageSigner::new(
             fixture
                 .state
-                .service_verification_method("notary-key")
+                .service_verification_method("station-signing")
                 .unwrap()
                 .to_string(),
-            fixture.state.notary_signing_key().as_ref().clone(),
+            fixture.state.station_signing_key().as_ref().clone(),
         ))
         .build()
         .unwrap();
@@ -150,6 +150,71 @@ async fn freeze_manager_revoke_request(
     (request, effect)
 }
 
+async fn provision_companion_bot(
+    fixture: &Fixture,
+    service: &NativeService,
+    applet_id: &arkret_wire::AppletId,
+    scope: &ScopeRef,
+    display_name: &str,
+) -> RealmActorCreatePayload {
+    use arkret_models_integration::{
+        AppletConfigurationAdmissionStatus, AppletConfigurationCommand,
+        AppletConfigurationIntent, AppletConfigurationRequestBody,
+        AppletConfigurationResponseBody, AppletConfigurationSelection,
+    };
+    let request = AppletConfigurationRequestBody {
+        command: AppletConfigurationCommand::Configure,
+        intent: AppletConfigurationIntent {
+            service_id: service.package.service_id.clone(),
+            request_id: format!("ak:request:{}", uuid::Uuid::now_v7())
+                .parse()
+                .unwrap(),
+            effective_scope: scope.clone(),
+            selection: AppletConfigurationSelection::NewBot {
+                display_name: Some(display_name.to_owned()),
+            },
+        },
+        approval_signatures: None,
+    };
+    let endpoint = format!("/_arkret/self/applets/{applet_id}/configuration");
+    let body = json!(request);
+    let (status, value) = boxed_step(|| {
+        fixture.admin_post(
+            &endpoint,
+            arkret_wire::ServiceOperationId::SELF_APPLET_CONFIGURATION_COMMAND_SUBMIT_V1,
+            &body,
+            Some(request.intent.request_id.as_str()),
+        )
+    })
+    .await;
+    assert_eq!(status, StatusCode::OK, "companion Bot creation: {value}");
+    let accepted: AppletConfigurationResponseBody = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        accepted.admission_status,
+        AppletConfigurationAdmissionStatus::Accepted
+    );
+    let original = accepted.source_response_body.unwrap().create_event.unwrap();
+    let candidate: RealmActorCreatePayload =
+        serde_json::from_value(json!(original.payload)).unwrap();
+    let completion = fixture
+        .state
+        .test_persistence()
+        .applets()
+        .pending_authoring_completions(128)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.actor_id == candidate.actor_id)
+        .unwrap();
+    let delivery = boxed_step(|| prepare_configuration_completion(fixture, &completion))
+        .await
+        .unwrap();
+    boxed_step(|| deliver_configuration_completion(fixture, &completion, &delivery))
+        .await
+        .unwrap();
+    candidate
+}
+
 // Same Applet, two Services, complete durable custody retained in a shared backend.
 #[allow(
     clippy::too_many_arguments,
@@ -223,19 +288,19 @@ async fn run_manager_runtime_transfer(
     })
     .await
     .unwrap();
-    let arkret_bridge_runtime::PreparedGhost::Create(other_command) = prepared else {
-        panic!("new companion Ghost required");
-    };
-    let other_candidate: RealmActorCreatePayload =
-        serde_json::from_value(serde_json::to_value(&other_command.create_event.payload).unwrap())
-            .unwrap();
-    let result = boxed_step(|| previous_edge.submit_managed_creation(&other_command))
-        .await
-        .unwrap();
-    assert!(matches!(
-        result,
-        arkret::AuthoritySubmitResponseBody::Accepted { .. }
-    ));
+    assert_eq!(prepared.realm_id, fixture.realm);
+    assert_eq!(
+        prepared.create_event.kind,
+        EventKind::RealmGhostCreate,
+    );
+    let other_candidate = provision_companion_bot(
+        fixture,
+        previous,
+        &candidate.applet_id,
+        &candidate.creation_scope,
+        "Previous Companion Bot",
+    )
+    .await;
     boxed_step(|| {
         realm_actor_mls_fixture::business_parent(
             fixture,
@@ -331,6 +396,17 @@ async fn run_manager_runtime_transfer(
     .await
     .unwrap();
     let mut receiving = NativeService::new(&candidate.applet_id, &fixture.state.service_core_id());
+    receiving
+        .package
+        .endpoint_policy
+        .endpoints
+        .push(AppletEndpointEntry {
+            method: AppletEndpointMethod::Post,
+            path: "/_arkret/edge/applet/configuration".into(),
+            authentication_kind: Some(AppletEndpointAuth::WebhookSignature),
+            description: None,
+            extra: Default::default(),
+        });
 
     realm_actor_mls_fixture::enable(&mut receiving.package);
     let controller_method = receiving
@@ -466,19 +542,19 @@ async fn run_manager_runtime_transfer(
     })
     .await
     .unwrap();
-    let arkret_bridge_runtime::PreparedGhost::Create(receiving_command) = prepared else {
-        panic!("new receiving companion required");
-    };
-    let receiving_candidate: RealmActorCreatePayload = serde_json::from_value(
-        serde_json::to_value(&receiving_command.create_event.payload).unwrap(),
+    assert_eq!(prepared.realm_id, fixture.realm);
+    assert_eq!(
+        prepared.create_event.kind,
+        EventKind::RealmGhostCreate,
+    );
+    let receiving_candidate = provision_companion_bot(
+        fixture,
+        &receiving,
+        &candidate.applet_id,
+        &candidate.creation_scope,
+        "Receiving Companion Bot",
     )
-    .unwrap();
-    assert!(matches!(
-        boxed_step(|| edge.submit_managed_creation(&receiving_command))
-            .await
-            .unwrap(),
-        arkret::AuthoritySubmitResponseBody::Accepted { .. }
-    ));
+    .await;
     boxed_step(|| {
         realm_actor_mls_fixture::business_parent(
             fixture,
@@ -917,18 +993,13 @@ async fn run_manager_runtime_transfer(
     })
     .await;
     if let Some(external) = &candidate.external_ref {
-        let author =
-            arkret_bridge_runtime::managed_actor_authoring::ManagedActorAuthoringService::new(
-                edge.clone(),
-            )
-            .unwrap();
         let external = arkret::GhostExternalTuple {
             protocol: external.protocol.clone(),
             instance_id: external.instance_id.clone(),
             external_id: external.external_id.clone(),
         };
         let manager = fixture_runtime_manager(&receiving, edge.clone());
-        let reused = boxed_step(|| {
+        let prepared = boxed_step(|| {
             manager.prepare_ghost_in_scope(
                 &candidate.applet_id,
                 &candidate.creation_scope,
@@ -938,19 +1009,10 @@ async fn run_manager_runtime_transfer(
         })
         .await
         .unwrap();
-        let arkret_bridge_runtime::PreparedGhost::Reuse {
-            authoring_request,
-            existing,
-        } = reused
-        else {
-            panic!("transferred Ghost must retain the same external identity");
-        };
-        assert_eq!(&existing.ghost_actor_id, actor);
+        assert_eq!(prepared.realm_id, fixture.realm);
         assert_eq!(
-            boxed_step(|| author.reused_ghost_did(&authoring_request, &existing))
-                .await
-                .unwrap(),
-            candidate.initial_resolution.did
+            prepared.create_event.kind,
+            EventKind::RealmGhostCreate,
         );
     }
     let old_reader = boxed_step(|| previous_runtime.open_reader(previous_device))

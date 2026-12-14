@@ -87,10 +87,12 @@ pub(super) async fn ordinary_winner(
     let proof = &claim.claim_attestation;
     let source: arkret_wire::StreamCommit = serde_json::from_value(row.payload["commit"].clone())
         .map_err(PersistenceError::database)?;
-    if let arkret_wire::StreamRef::Sidecar { sidecar_id } = &source.stream_ref {
+    if let Some(ref sidecar_id) =
+        crate::sidecar_authority_cut::private_id(conn, &source.stream_ref.scope_ref()).await?
+    {
         // A private Add has no Realm membership terminal or late-consume
         // exception. Keep the normal live claim deadline on this stream.
-        if proof.intended_scope.sidecar_id() != Some(sidecar_id)
+        if proof.intended_scope.realm_id() != Some(sidecar_id)
             || proof.intended_scope != receipt.effective_scope
             || proof.mls_group_id != receipt.mls_group_id
             || proof.keypackage_ref != receipt.keypackage_ref

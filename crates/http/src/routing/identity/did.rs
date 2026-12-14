@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use super::webvh_validation::{
     WebvhLogEntry, validate_log_chain, validate_rotation_authorization_for_log,
-    validate_witness_policy_for_log, verify_log_subject, verify_scid_against_did,
+    validate_witness_policy_for_log_with_bytes, verify_log_subject, verify_scid_against_did,
     verify_webvh_log_proof,
 };
 use super::{append_audit_log, bearer_token, now, render_error, sha256_hex, validate_did};
@@ -43,7 +43,7 @@ use crate::wire::{
 
 mod document;
 mod endpoints;
-pub(crate) use endpoints::IDENTITY_REGISTRY_OPERATION_BUNDLES;
+pub(crate) use endpoints::{IDENTITY_REGISTRY_OPERATION_BUNDLES, build_identity_description};
 mod webvh;
 
 use document::{render_json_bytes, run_webvh_resolution_checks};

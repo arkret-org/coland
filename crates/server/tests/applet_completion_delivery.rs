@@ -41,14 +41,14 @@ async fn durable_completion_retries_real_signed_delivery_before_ack() {
     );
     let method = fixture
         .state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .unwrap();
     let expected = applet_authoring::completion_application(&fixture.state)
         .prepare_applet_authoring_completion(
             &pending[0],
             &fixture.state.service_core_id(),
             &method,
-            fixture.state.notary_signing_key().as_ref(),
+            fixture.state.station_signing_key().as_ref(),
         )
         .await
         .unwrap();
@@ -87,7 +87,7 @@ async fn durable_completion_retries_real_signed_delivery_before_ack() {
         },
     ));
     let expected_bytes = arkret_canonical::canonical_json_bytes(&body).unwrap();
-    let key = fixture.state.notary_signing_key().verifying_key();
+    let key = fixture.state.station_signing_key().verifying_key();
     let (send, mut receive) = tokio::sync::mpsc::channel(2);
     let attempts = Arc::new(AtomicUsize::new(0));
     let seen = attempts.clone();
@@ -217,14 +217,14 @@ async fn expired_completion_refresh_and_old_key_ack_preserve_one_original() {
         .unwrap();
     let method = fixture
         .state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .unwrap();
     let first = applet_authoring::completion_application(&fixture.state)
         .prepare_applet_authoring_completion(
             &pending[0],
             &fixture.state.service_core_id(),
             &method,
-            fixture.state.notary_signing_key().as_ref(),
+            fixture.state.station_signing_key().as_ref(),
         )
         .await
         .unwrap();
@@ -239,7 +239,7 @@ async fn expired_completion_refresh_and_old_key_ack_preserve_one_original() {
             &first,
             &fixture.state.service_core_id(),
             &method,
-            fixture.state.notary_signing_key().as_ref(),
+            fixture.state.station_signing_key().as_ref(),
         )
         .await
         .unwrap();
@@ -263,7 +263,7 @@ async fn expired_completion_refresh_and_old_key_ack_preserve_one_original() {
                         &refreshed,
                         &fixture.state.service_core_id(),
                         &method,
-                        fixture.state.notary_signing_key().as_ref(),
+                        fixture.state.station_signing_key().as_ref(),
                     )
                     .await
             },
@@ -335,7 +335,7 @@ async fn failing_completion_prefix_does_not_starve_a_later_accepted_creation() {
     let source = fixture.state.service_core_id();
     let destination = fixture.package.service_id.clone();
     let endpoint = fixture.package.base_url.clone();
-    let key = fixture.state.notary_signing_key().verifying_key();
+    let key = fixture.state.station_signing_key().verifying_key();
     let seen = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::<
         String,
         usize,

@@ -217,7 +217,7 @@ async fn install_opening_anchor(
         &material,
         source
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
         &ed25519_dalek::SigningKey::from_bytes(&historical_human::station_authority_seed()),
         Utc::now(),

@@ -113,9 +113,9 @@ pub(super) async fn put(
     let mut context = publication_context(state, device).await?;
     context.idempotency_key = key.to_owned();
     let method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(unavailable)?;
-    let key = state.notary_signing_key();
+    let key = state.station_signing_key();
     let sign = move |input| {
         arkret_signatures::realm_actor_content_backup::sign_realm_actor_content_backup_admission(
             input,

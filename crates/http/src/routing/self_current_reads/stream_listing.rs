@@ -422,8 +422,8 @@ mod tests {
                 bytes[0] = 1;
                 bytes[1..9].copy_from_slice(&index.to_be_bytes());
                 RealmStreamView {
-                    stream_ref: StreamRef::Sidecar {
-                        sidecar_id: arkret_wire::SidecarId::from_event_id(
+                    stream_ref: StreamRef::Realm {
+                        realm_id: arkret_wire::RealmId::from_event_id(
                             &arkret_wire::EventId::from_token_bytes(bytes).unwrap(),
                         ),
                     },

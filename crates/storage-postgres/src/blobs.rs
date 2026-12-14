@@ -12,10 +12,7 @@ pub struct PgBlobStore {
 fn metadata(record: &BlobRecord) -> PersistenceResult<Value> {
     let mut value = serde_json::json!({"encryption":record.encryption});
     if let Some(scope) = &record.scope_ref {
-        if !matches!(
-            scope,
-            arkret_wire::ScopeRef::Realm { .. } | arkret_wire::ScopeRef::Sidecar { .. }
-        ) {
+        if !matches!(scope, arkret_wire::ScopeRef::Realm { .. }) {
             return Err(PersistenceError::SchemaViolation(
                 "Blob scope requires the parent stream".into(),
             ));
@@ -310,32 +307,32 @@ pub(crate) async fn protected_access(
     } else {
         None
     };
+    if let Some(ref sidecar_id) = crate::sidecar_authority_cut::private_id(conn, scope).await? {
+        if capture == Some(false) {
+            return Ok(Some(false));
+        }
+        return Ok(Some(
+            private_access(
+                conn,
+                sidecar_id,
+                actor,
+                endpoint,
+                reference,
+                capture.is_some(),
+                upload_encrypted,
+            )
+            .await?,
+        ));
+    }
     match scope {
         arkret_wire::ScopeRef::Realm { .. } => Ok(capture),
-        arkret_wire::ScopeRef::Sidecar { sidecar_id } => {
-            if capture == Some(false) {
-                return Ok(Some(false));
-            }
-            Ok(Some(
-                private_access(
-                    conn,
-                    sidecar_id,
-                    actor,
-                    endpoint,
-                    reference,
-                    capture.is_some(),
-                    upload_encrypted,
-                )
-                .await?,
-            ))
-        }
         _ => Ok(Some(false)),
     }
 }
 
 async fn private_access(
     conn: &mut diesel_async::AsyncPgConnection,
-    sidecar: &arkret_wire::SidecarId,
+    sidecar: &arkret_wire::RealmId,
     actor: &arkret_wire::ActorId,
     endpoint: &arkret_wire::EndpointId,
     reference: Option<&arkret_wire::BlobRef>,
@@ -353,8 +350,8 @@ async fn private_access(
     else {
         return Ok(false);
     };
-    let stream = StreamRef::Sidecar {
-        sidecar_id: sidecar.clone(),
+    let stream = StreamRef::Realm {
+        realm_id: sidecar.clone(),
     };
     // A locally eligible owner retains accepted history even when the
     // upstream project is closed. Uploads and Agent reads use the live cut.

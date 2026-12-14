@@ -54,14 +54,14 @@ async fn admin_actor_detail_includes_account_lifecycle_linkage_body() {
 }
 
 #[test]
-fn admin_account_status_aliases_keep_protocol_state_closed() {
+fn local_admin_account_lifecycle_write_routes_are_retired_and_locked_preserves_devices() {
     run_on_test_runtime(
-        "admin_account_status_aliases_keep_protocol_state_closed",
-        admin_account_status_aliases_keep_protocol_state_closed_body,
+        "local_admin_account_lifecycle_write_routes_are_retired_and_locked_preserves_devices",
+        local_admin_account_lifecycle_write_routes_are_retired_and_locked_preserves_devices_body,
     );
 }
 
-async fn admin_account_status_aliases_keep_protocol_state_closed_body() {
+async fn local_admin_account_lifecycle_write_routes_are_retired_and_locked_preserves_devices_body() {
     let state =
         coland_test_support::app_state(coland_test_support::with_account_projection_channel(
             test_config(),
@@ -77,61 +77,51 @@ async fn admin_account_status_aliases_keep_protocol_state_closed_body() {
     .await;
     let bob = fixture_actor_core_id("did:web:bob.example");
 
-    let recovery_locked: Value = TestClient::post(format!(
-        "http://server/_coland/admin/accounts/{}/status",
-        bob.as_str()
-    ))
-    .add_header("authorization", format!("Bearer {admin}"), true)
-    .json(&serde_json::json!({"status": "recovery_locked"}))
-    .send(&app_from_state(state.clone()))
-    .await
-    .take_json()
-    .await
-    .unwrap();
+    for action in ["status", "lock", "unlock", "suspend", "unsuspend", "deactivate"] {
+        let response = TestClient::post(format!(
+            "http://server/_coland/admin/accounts/{}/{action}",
+            bob.as_str()
+        ))
+        .add_header("authorization", format!("Bearer {admin}"), true)
+        .json(&serde_json::json!({"status": "locked"}))
+        .send(&app_from_state(state.clone()))
+        .await;
+        assert_eq!(
+            response.status_code.unwrap().as_u16(),
+            404,
+            "retired admin account lifecycle endpoint /{action} must return 404"
+        );
+    }
 
-    assert_eq!(recovery_locked["state"], "locked");
-    assert_eq!(recovery_locked["protocol_state"], "locked");
-    assert_eq!(recovery_locked["status"], "recovery_locked");
-    assert_eq!(recovery_locked["management_status"], "recovery_locked");
-    assert_eq!(recovery_locked["reason"], "recovery_locked");
-    assert_eq!(state.account_lifecycle_state(bob.as_str()), "locked");
-
-    let _carol = register_account(
-        state.clone(),
-        "did:web:carol.example",
-        "@carol",
-        "ak:device:01904100-0000-7000-8000-ca2010000003",
-    )
-    .await;
-    let carol = fixture_actor_core_id("did:web:carol.example");
-    let disabled: Value = TestClient::post(format!(
-        "http://server/_coland/admin/accounts/{}/status",
-        carol.as_str()
-    ))
-    .add_header("authorization", format!("Bearer {admin}"), true)
-    .json(&serde_json::json!({"status": "disabled"}))
-    .send(&app_from_state(state.clone()))
-    .await
-    .take_json()
-    .await
-    .unwrap();
-
-    assert_eq!(disabled["state"], "deactivated");
-    assert_eq!(disabled["protocol_state"], "deactivated");
-    assert_eq!(disabled["status"], "disabled");
-    assert_eq!(disabled["management_status"], "disabled");
-    assert_eq!(disabled["reason"], "disabled");
-    assert_eq!(state.account_lifecycle_state(carol.as_str()), "deactivated");
-
-    let pending = TestClient::post(format!(
-        "http://server/_coland/admin/accounts/{}/status",
-        bob.as_str()
-    ))
-    .add_header("authorization", format!("Bearer {admin}"), true)
-    .json(&serde_json::json!({"status": "pending_deletion"}))
-    .send(&app_from_state(state.clone()))
-    .await;
-    assert_eq!(pending.status_code.unwrap().as_u16(), 400);
+    let change = state
+        .test_set_account_lifecycle_state(
+            bob.as_str(),
+            "locked",
+            state.service_id(),
+            Some("test_lock".to_owned()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(change.state, "locked");
+    assert_eq!(
+        change.devices_revoked, 0,
+        "account-lifecycle.md §5 requires locked accounts to preserve device trust"
+    );
+    assert_eq!(
+        state.account_lifecycle_state(&arkret_wire::AccountId::new(
+            bob.clone(),
+            state.service_core_id(),
+        )),
+        "locked"
+    );
+    let devices = state
+        .test_devices_for_actor(bob.as_str())
+        .await
+        .unwrap();
+    assert!(
+        devices.iter().any(|d| d.revoked_at.is_none()),
+        "device must remain active after account lock"
+    );
 }
 
 #[test]

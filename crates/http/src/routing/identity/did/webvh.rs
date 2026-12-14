@@ -13,10 +13,7 @@ pub(super) fn identity_trust_roots(state: &AppState) -> Vec<Value> {
             "controller_proof": "eddsa-jcs-2022",
             "webvh_log_chain": "required",
             "webvh_scid": "required",
-            // Fail-closed today: coland cannot verify witness evidence, so a
-            // log declaring a witness policy is always rejected with
-            // WitnessQuorumNotMet (`webvh_validation::validate_witness_policy_for_log`).
-            "webvh_witness_quorum": "unsupported"
+            "webvh_witness_quorum": "did-witness.json"
         }
     })];
     if let Some(url) = state.config().external_webvh_provider_url.as_deref() {

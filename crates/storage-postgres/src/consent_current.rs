@@ -157,7 +157,15 @@ async fn admit(
             "Consent PCR authority is not local",
         )
     })?;
-    let committed_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let consent_stream = StreamRef::Realm {
+        realm_id: authority.realm_id.clone(),
+    };
+    let committed_at = crate::authority_commit::clamp_stream_committed_at_in_connection(
+        conn,
+        &consent_stream,
+        chrono::Utc::now(),
+    )
+    .await?;
     let confirmed_head =
         match verify_locked_pcr_self_event(conn, event, Some(auth), "Consent", committed_at).await?
         {

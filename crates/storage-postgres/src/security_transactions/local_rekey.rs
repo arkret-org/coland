@@ -81,10 +81,7 @@ pub(super) async fn replacement_inventory(
         || event.executed_by.is_some()
         || event.authorization_ref.is_some()
         || replacement.actor_id != event.actor_id
-        || !matches!(
-            event.scope_ref,
-            ScopeRef::Realm { .. } | ScopeRef::Sidecar { .. }
-        )
+        || !matches!(event.scope_ref, ScopeRef::Realm { .. })
         || !crate::content_recovery_fence::locked_active(conn, &event.actor_id).await?
     {
         return Err(invalid("missing native episode"));
@@ -257,32 +254,34 @@ pub(crate) async fn accept_signed(
         if !authentic || a.attested_at < authorization.committed_at {
             return Err(invalid("changed authorization time"));
         }
-        match &event.scope_ref {
-            ScopeRef::Realm { realm_id }
-                if realm_id != &pcr
-                    && crate::scope_access::scope_member_in_connection(
-                        conn,
-                        realm_id,
-                        &event.scope_ref,
-                        &event.actor_id,
-                    )
-                    .await? => {}
-            ScopeRef::Sidecar { sidecar_id } => {
-                let project =
-                    crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
-                if crate::sidecar_access::controller_account_in_connection(
-                    conn, &project, sidecar_id,
-                )
-                .await?
-                .as_ref()
-                    != Some(account)
-                {
-                    return Err(invalid(
-                        "only the local controller can replace its private leaf",
-                    ));
-                }
+        if let Some(ref sidecar_id) =
+            crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?
+        {
+            let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+            if crate::sidecar_access::controller_account_in_connection(
+                conn, &project, sidecar_id,
+            )
+            .await?
+            .as_ref()
+                != Some(account)
+            {
+                return Err(invalid(
+                    "only the local controller can replace its private leaf",
+                ));
             }
-            _ => return Err(invalid("replacement requires an eligible chat group")),
+        } else {
+            match &event.scope_ref {
+                ScopeRef::Realm { realm_id }
+                    if realm_id != &pcr
+                        && crate::scope_access::scope_member_in_connection(
+                            conn,
+                            realm_id,
+                            &event.scope_ref,
+                            &event.actor_id,
+                        )
+                        .await? => {}
+                _ => return Err(invalid("replacement requires an eligible chat group")),
+            }
         }
         inv.entries
             .into_iter()

@@ -28,7 +28,7 @@ pub(crate) async fn commit_sidecar_ensure_unit(
             request,
             [create, attach],
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             chrono::Utc::now(),
         )
         .await

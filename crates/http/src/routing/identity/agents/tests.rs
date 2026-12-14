@@ -1875,7 +1875,7 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
             context: arkret_wire::DetachedSignatureContext::StreamCommit,
             signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: arkret_wire::DidUrl::new(
-                "did:web:station.example#notary-key".to_owned(),
+                "did:web:station.example#station-signing".to_owned(),
             )
             .unwrap(),
             signed_digest: sample_hash(8),

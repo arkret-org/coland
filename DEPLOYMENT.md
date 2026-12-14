@@ -97,7 +97,7 @@ COLAND_BIND=0.0.0.0:8698
 COLAND_PUBLIC_BASE_URL=https://coland.example
 COLAND_TLS_CERT_PATH=/etc/coland/tls/fullchain.pem
 COLAND_TLS_KEY_PATH=/etc/coland/tls/privkey.pem
-COLAND_PQ_TLS_DEPLOYMENT_PROBE=verified
+# Leave ARKRET_PQ_TLS_DEPLOYMENT_PROBE unset unless externally verified.
 # One-time only on the first production boot; remove after identity creation.
 COLAND_FIRST_PROVISIONING=true
 COLAND_KEYSTORE_BACKEND=encrypted_file
@@ -221,7 +221,7 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_ICE_REFRESH_LEAD_SECONDS` | `75` | Lead time before TTL at which clients should refresh the ICE config. |
 | `COLAND_INTERNAL_AUTHORITY_SHARED_SECRET_FILE` | unset | Path to a non-empty UTF-8 file containing the per-edge internal authority secret; surrounding whitespace is trimmed. It replaces the direct secret value, not the channel's URL or trust-domain bindings. Setting both forms, even to the same secret, fails startup. |
 | `COLAND_KEY_BACKUP_DAILY_DOWNLOAD_LIMIT` | spec default | Per-principal daily key-backup download limit. |
-| `COLAND_NOTARY_SIGNING_KEY` | unset | Base64 (standard or url-safe-no-pad) 32-byte NotaryWorker signing seed. Required outside development mode unless a durable `COLAND_KEYSTORE_BACKEND` is configured; an ephemeral notary key breaks the Seal signature chain across restarts. |
+| `COLAND_STATION_SIGNING_KEY` | unset | Base64 (standard or url-safe-no-pad) 32-byte Station signing seed. Required outside development mode unless a durable `COLAND_KEYSTORE_BACKEND` is configured; an ephemeral signing key breaks the authority signature chain across restarts. |
 | `COLAND_OBJECT_STORAGE_S3_SESSION_TOKEN` | unset | Optional S3 session token for temporary credentials. |
 | `COLAND_OBJECT_STORAGE_S3_SKIP_SIGNATURE` | `false` | Skip S3 request signing for test-only object stores; do not enable for production S3. |
 | `COLAND_SECURITY_ROTATION_WORKER_INTERVAL_SECONDS` | `5` | Durable SecurityRotation worker sweep interval, an integer in `1..=3600` seconds. An invalid value fails startup. |
@@ -364,7 +364,7 @@ coland speaks plaintext HTTP — terminate TLS in the reverse proxy.
 The Arkret v1 transport baseline requires TLS 1.3 connections to negotiate
 `X25519MLKEM768` and fail closed when the peer cannot offer it. Run that
 handshake probe against the externally reachable client-service and
-service-to-service listener, then set `COLAND_PQ_TLS_DEPLOYMENT_PROBE=verified`
+service-to-service listener, then set `ARKRET_PQ_TLS_DEPLOYMENT_PROBE=verified`
 only for a passing deployment. When that variable is unset, Coland probes its
 configured public HTTPS endpoint at startup, validates the certificate, requires
 TLS 1.3 with X25519MLKEM768, and verifies that classical-only TLS 1.3 and TLS 1.2
@@ -722,7 +722,7 @@ at Event submission.
   with quota enforcement.
 - Reverse proxy enforces TLS 1.2+ and the security headers you require.
 - Reverse proxy / gateway TLS 1.3 probe verifies `X25519MLKEM768` negotiation
-  and sets `COLAND_PQ_TLS_DEPLOYMENT_PROBE=verified`; classical fallback is not
+  and sets `ARKRET_PQ_TLS_DEPLOYMENT_PROBE=verified`; classical fallback is not
   accepted.
 - Reverse proxy, API gateway, or load balancer enforces a shared rate-limit
   budget when more than one coland replica is running. coland's built-in

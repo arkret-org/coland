@@ -349,14 +349,12 @@ async fn retired_schedule_other_invalid_creates_and_wrong_scope_have_no_writes()
     let before = footprint(&pool).await;
     let error = arkret_wire::test_support::raw_event_for_actor_at(
         EventKind::CallCreate.as_str(),
-        arkret_wire::ScopeRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&head.event.event_id),
-        },
+        arkret_wire::ScopeRef::RealmGenesis,
         head.event.actor_id.clone(),
         json!({"initial_state":"ringing"}),
         head.commit.committed_at,
     )
-    .expect_err("the SDK's closed Call envelope rejects Sidecar before submission");
+    .expect_err("the SDK's closed Call envelope rejects non-Realm scope before submission");
     assert_eq!(
         error.error_code(),
         Some(arkret_wire::ErrorCode::SchemaViolation)

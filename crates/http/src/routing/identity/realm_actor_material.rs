@@ -120,7 +120,7 @@ pub(super) async fn supply(
             caller,
             &state.service_core_id(),
             &method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
         )
         .await
         .map_err(|error| match error {

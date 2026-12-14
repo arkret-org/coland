@@ -332,7 +332,7 @@ pub(super) async fn register_package_install(
         AppletInstallEffectiveStatus::PartiallyInstalled => "partially_installed",
     };
     let station_verification_method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(AppError::internal)?;
     let input = coland_storage::AppletAuthoringUnitWrite {
         candidate: coland_storage::AppletAuthoringCandidate {
@@ -342,7 +342,7 @@ pub(super) async fn register_package_install(
             service_did_document: verified.service_document,
             controller_did_document: package_controller_document(state, &package).await?,
             station_verification_method,
-            station_public_key: *state.notary_verifying_key().as_bytes(),
+            station_public_key: *state.station_verifying_key().as_bytes(),
             admin_actor_id: owner_actor.clone(),
             admin_producer_guards,
             request_digest: Hash::new(body_digest.clone())
@@ -1117,7 +1117,7 @@ mod tests {
                 std::env::temp_dir().join("coland-applet-proof-test-blobs"),
             ),
             did_resolver_allow_methods: vec!["web".to_owned(), "key".to_owned()],
-            notary_signing_key_seed: Some([9u8; 32]),
+            station_signing_key_seed: Some([9u8; 32]),
             ..crate::config::AppConfig::test_default()
         };
         AppState::new(config, coland_storage_postgres::Db { pool: None })

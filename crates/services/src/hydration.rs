@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_identifiers::{DidCoreId, RealmId};
 use arkret_models_collaboration::events_payloads::RealmPurpose;
-use arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload;
+use arkret_models_collaboration::governance::plaintext_visibility::{
+    PlaintextServiceVisibility, PlaintextVisibleService, PlaintextVisibleServicesPayload,
+};
 use arkret_wire::{Event, PlaintextDataClassKind, StreamRef};
 use coland_domain::reducer::ProjectionState;
 use coland_storage::{CanonicalEventRecord, RealmMetaRecord};
@@ -22,18 +24,35 @@ fn application_canonical_event(record: &CanonicalEventRecord) -> crate::events::
     record.clone()
 }
 
+fn plaintext_service_grants_from_value(payload: &Value) -> Vec<PlaintextVisibleService> {
+    let mut grants = Vec::new();
+    for key in ["services", "plaintext_visible_services"] {
+        let Some(items) = payload.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        if let Some(typed) = serde_json::to_value(serde_json::json!({ "services": items }))
+            .ok()
+            .and_then(|value| serde_json::from_value::<PlaintextVisibleServicesPayload>(value).ok())
+        {
+            grants.extend(typed.services);
+        }
+    }
+    grants
+}
+
 fn plaintext_service_classes_from_value(
     payload: &Value,
+    at: chrono::DateTime<chrono::Utc>,
 ) -> BTreeMap<String, BTreeSet<PlaintextDataClassKind>> {
     let mut by_service = BTreeMap::new();
     if let Some(items) = payload.get("services").and_then(Value::as_array) {
-        merge_typed_plaintext_services(items, &mut by_service);
+        merge_typed_plaintext_services(items, &mut by_service, at);
     }
     if let Some(items) = payload
         .get("plaintext_visible_services")
         .and_then(Value::as_array)
     {
-        merge_typed_plaintext_services(items, &mut by_service);
+        merge_typed_plaintext_services(items, &mut by_service, at);
     }
     by_service
 }
@@ -41,16 +60,30 @@ fn plaintext_service_classes_from_value(
 fn merge_typed_plaintext_services(
     items: &[Value],
     by_service: &mut BTreeMap<String, BTreeSet<PlaintextDataClassKind>>,
+    at: chrono::DateTime<chrono::Utc>,
 ) {
     let typed = serde_json::to_value(serde_json::json!({ "services": items }))
         .ok()
         .and_then(|value| serde_json::from_value::<PlaintextVisibleServicesPayload>(value).ok());
     if let Some(typed) = typed {
         for service in typed.services {
-            by_service
-                .entry(service.service_id.as_str().to_owned())
-                .or_default()
-                .extend(service.data_classes);
+            if service.expires_at.is_some_and(|expires| expires <= at) {
+                continue;
+            }
+            let allowed_classes: BTreeSet<PlaintextDataClassKind> = service
+                .data_classes
+                .into_iter()
+                .filter(|class| {
+                    *class != PlaintextDataClassKind::MessageContent
+                        || service.visibility == PlaintextServiceVisibility::PrivatePlaintext
+                })
+                .collect();
+            if !allowed_classes.is_empty() {
+                by_service
+                    .entry(service.service_id.as_str().to_owned())
+                    .or_default()
+                    .extend(allowed_classes);
+            }
         }
         return;
     }
@@ -190,7 +223,7 @@ pub async fn hydrate_sidecar_projections(
             let Ok(event_id) = arkret_wire::EventId::new(event.event_id.clone()) else {
                 continue;
             };
-            let sidecar_id = arkret_wire::SidecarId::from_event_id(&event_id).into_string();
+            let sidecar_id = arkret_wire::RealmId::from_event_id(&event_id).into_string();
             if proj.sidecars.contains_key(&sidecar_id) {
                 proj.sidecar_create_refs.insert(sidecar_id, event.event_id);
             }
@@ -1774,15 +1807,21 @@ pub async fn hydrate_realm_create_event(
     let mut plaintext_visible_service_classes = record
         .envelope
         .get("payload")
-        .map(plaintext_service_classes_from_value)
+        .map(|payload| plaintext_service_classes_from_value(payload, record.received_at))
+        .unwrap_or_default();
+    let mut plaintext_visible_service_grants = record
+        .envelope
+        .get("payload")
+        .map(plaintext_service_grants_from_value)
         .unwrap_or_default();
     if let Some(object) = payload_object {
-        for (service, classes) in plaintext_service_classes_from_value(object) {
+        for (service, classes) in plaintext_service_classes_from_value(object, record.received_at) {
             plaintext_visible_service_classes
                 .entry(service)
                 .or_default()
                 .extend(classes);
         }
+        plaintext_visible_service_grants.extend(plaintext_service_grants_from_value(object));
     }
     let minimal_metadata_realm =
         payload_object.is_some_and(coland_domain::kinds::payload_declares_minimal_metadata_realm);
@@ -1821,6 +1860,7 @@ pub async fn hydrate_realm_create_event(
         encryption_profile,
         plaintext_visible_services,
         plaintext_visible_service_classes,
+        plaintext_visible_service_grants,
         minimal_metadata_realm,
         created_at: record.received_at,
         updated_at: record.received_at,
@@ -1879,10 +1919,15 @@ pub async fn hydrate_realm_policy_event(
             else {
                 return;
             };
+            meta.plaintext_visible_service_grants = payload.services.clone();
             let Ok(payload) = serde_json::to_value(payload) else {
                 return;
             };
-            for (service, classes) in plaintext_service_classes_from_value(&payload) {
+            meta.plaintext_visible_services.clear();
+            meta.plaintext_visible_service_classes.clear();
+            for (service, classes) in
+                plaintext_service_classes_from_value(&payload, record.received_at)
+            {
                 meta.plaintext_visible_services.insert(service.clone());
                 meta.plaintext_visible_service_classes
                     .entry(service)

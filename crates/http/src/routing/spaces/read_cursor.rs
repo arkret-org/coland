@@ -24,8 +24,10 @@ pub(super) async fn submit_read_cursor(
 ) -> Result<ActorPrivateEventSubmitResponseBody, AppError> {
     let actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, session)?;
-    let cursor =
-        validate_caller_signed_read_cursor(&actor, session.require_human_device_id(), &event)?;
+    let device_id = session.human_device_id().ok_or_else(|| {
+        AppError::capability_denied("read cursor advance requires a human device session")
+    })?;
+    let cursor = validate_caller_signed_read_cursor(&actor, device_id, &event)?;
     let owner = cursor
         .actor_id
         .as_account_id()

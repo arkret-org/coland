@@ -47,9 +47,9 @@ pub(super) async fn read(req: &mut Request, depot: &mut Depot) -> JsonResult<ser
         };
         (owner,session.expires_at,None)
     };
-    let key = state.notary_signing_key();
+    let key = state.station_signing_key();
     let method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(|error| AppError::internal(error.to_string()))?;
     let result: KeyPackageDisposalResponseBody = state
         .persistence()

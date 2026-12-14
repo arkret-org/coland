@@ -527,10 +527,9 @@ pub(crate) async fn governed_content_intent(
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(governor.as_str())
         .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     if !governed.present
-        || matches!(
-            intent.effective_scope,
-            arkret_wire::ScopeRef::Sidecar { .. }
-        )
+        || crate::sidecar_authority_cut::private_id(conn, &intent.effective_scope)
+            .await?
+            .is_some()
         || crate::account_stream_scan::realm_purpose(conn, realm).await?
             != Some(
                 arkret_models_collaboration::events_payloads::realm::RealmPurpose::Collaboration,

@@ -205,7 +205,14 @@ pub(crate) async fn page(
         .map_err(coland_storage::PersistenceError::wire_validation)?
         .clone();
     request.validate().map_err(unavailable)?;
-    if matches!(&request.stream_ref, StreamRef::Sidecar { .. }) {
+    if matches!(&request.stream_ref, StreamRef::Realm { .. })
+        && crate::sidecar_authority_cut::private_id(
+            &mut *crate::pg_conn(pool).await?,
+            &request.stream_ref.scope_ref(),
+        )
+        .await?
+        .is_some()
+    {
         return Ok(HumanPcrHistoryRead::NotApplicable);
     }
 
@@ -273,7 +280,10 @@ pub(crate) async fn event(
         return Ok(HumanPcrHistoryRead::NotApplicable);
     };
     let stream: StreamRef = serde_json::from_value(location.payload).map_err(unavailable)?;
-    if matches!(stream, StreamRef::Sidecar { .. }) {
+    if crate::sidecar_authority_cut::private_id(held.connection(), &stream.scope_ref())
+        .await?
+        .is_some()
+    {
         held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
     }

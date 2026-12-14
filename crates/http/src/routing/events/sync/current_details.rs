@@ -68,25 +68,42 @@ fn realm_selection(filter: &AccountFilter, realm: &RealmId) -> RealmSelection {
     }
 }
 
-pub(super) fn sidecar_selection(body: &AccountSubscribeParameters) -> bool {
+pub(super) async fn sidecar_selection(
+    state: &AppState,
+    body: &AccountSubscribeParameters,
+) -> coland_services::ServiceResult<bool> {
     let Some(filter) = &body.filter else {
-        return false;
+        return Ok(false);
     };
-    filter
-        .stream_refs
-        .iter()
-        .flatten()
-        .any(|stream| matches!(stream, arkret_wire::StreamRef::Sidecar { .. }))
+    for stream in filter.stream_refs.iter().flatten() {
+        if state
+            .authority_commits()
+            .sidecar_private_realm_id(&stream.scope_ref())
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-fn private_streams(filter: &AccountFilter) -> Vec<arkret_wire::StreamRef> {
-    filter
-        .stream_refs
-        .iter()
-        .flatten()
-        .filter(|stream| matches!(stream, arkret_wire::StreamRef::Sidecar { .. }))
-        .cloned()
-        .collect()
+async fn private_streams(
+    state: &AppState,
+    filter: &AccountFilter,
+) -> coland_services::ServiceResult<Vec<arkret_wire::StreamRef>> {
+    let mut selected = Vec::new();
+    for stream in filter.stream_refs.iter().flatten() {
+        if state
+            .authority_commits()
+            .sidecar_private_realm_id(&stream.scope_ref())
+            .await?
+            .is_some()
+        {
+            selected.push(stream.clone());
+        }
+    }
+    Ok(selected)
 }
 
 async fn private_continuation(
@@ -97,8 +114,8 @@ async fn private_continuation(
     after: &SyncCursor,
 ) -> coland_services::ServiceResult<bool> {
     let mut minimum = Vec::new();
-    for stream in private_streams(filter) {
-        let arkret_wire::StreamRef::Sidecar { sidecar_id } = &stream else {
+    for stream in private_streams(state, filter).await? {
+        let Some(sidecar_id) = stream.realm_id() else {
             continue;
         };
         if let Some(progress) = after.detail_positions.get(sidecar_id.as_str()) {
@@ -230,7 +247,9 @@ pub(super) async fn continuation_recoverable(
             return Err("an Account disclosure changed during continuation verification".into());
         }
     }
-    if sidecar_selection(body)
+    if sidecar_selection(state, body)
+        .await
+        .map_err(|error| error.to_string())?
         && !private_continuation(state, Some(session), account, filter, after)
             .await
             .map_err(|error| error.to_string())?
@@ -416,9 +435,9 @@ async fn freeze(
         None
     };
     let verification_method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(|error| error.to_string())?;
-    let signing_key = state.notary_signing_key();
+    let signing_key = state.station_signing_key();
     let commits = state.authority_commits();
     let freeze_window = || async {
         match owner {
@@ -541,7 +560,10 @@ pub(super) async fn frame(
         return Ok(None);
     };
     let realms = filter.realm_ids.clone().unwrap_or_default();
-    if realms.is_empty() && !sidecar_selection(body) {
+    let has_sidecar = sidecar_selection(state, body)
+        .await
+        .map_err(|_| Box::new(continuation_unavailable()))?;
+    if realms.is_empty() && !has_sidecar {
         return Ok(None);
     }
     let Some(session) = session else {
@@ -560,7 +582,7 @@ pub(super) async fn frame(
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut positions = after.detail_positions.clone();
     if let Some(account) = &account
-        && sidecar_selection(body)
+        && has_sidecar
     {
         use arkret_models_collaboration::sync_frames::account_subscribe::SidecarSyncEntry;
         let Some((reader, pcr)) =
@@ -575,7 +597,9 @@ pub(super) async fn frame(
             .owner_sidecar_visible_heads(&reader, &pcr, &state.service_core_id(), &[])
             .await
             .map_err(|_| Box::new(continuation_unavailable()))?;
-        let mut selected = private_streams(filter);
+        let mut selected = private_streams(state, filter)
+            .await
+            .map_err(|_| Box::new(continuation_unavailable()))?;
         if selected
             .iter()
             .any(|stream| !visible.iter().any(|h| h.stream_ref == *stream))
@@ -587,7 +611,7 @@ pub(super) async fn frame(
         }
         selected.sort();
         for stream in selected {
-            let arkret_wire::StreamRef::Sidecar { sidecar_id } = &stream else {
+            let Some(sidecar_id) = stream.realm_id() else {
                 continue;
             };
             let key = sidecar_id.to_string();
@@ -896,7 +920,7 @@ mod tests {
     #[test]
     fn stream_selection_keeps_explicit_scopes() {
         let (a, b) = (realm(1), realm(2));
-        let sidecar = arkret_wire::SidecarId::from_event_id(&arkret_wire::EventId::from_digest(
+        let sidecar = RealmId::from_event_id(&arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [9; 32],
         ));
@@ -917,16 +941,8 @@ mod tests {
             "realm_ids": [a],
             "stream_refs": [
                 {"kind": "realm", "realm_id": a},
-                {"kind": "sidecar", "sidecar_id": sidecar},
+                {"kind": "realm", "realm_id": sidecar},
             ],
-        }));
-        assert!(sidecar_selection(&AccountSubscribeParameters {
-            filter: Some(with_sidecar.clone()),
-            ..Default::default()
-        }));
-        assert!(!sidecar_selection(&AccountSubscribeParameters {
-            filter: Some(only_a.clone()),
-            ..Default::default()
         }));
         assert_eq!(
             realm_selection(&with_sidecar, &a),
@@ -959,14 +975,12 @@ mod tests {
             false,
             now
         ));
-        let sidecar = arkret_wire::SidecarId::from_event_id(&arkret_wire::EventId::from_digest(
+        let sidecar = RealmId::from_event_id(&arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [9; 32],
         ));
         let sidecar_head = arkret_wire::CommitStreamHead {
-            stream_ref: arkret_wire::StreamRef::Sidecar {
-                sidecar_id: sidecar,
-            },
+            stream_ref: arkret_wire::StreamRef::Realm { realm_id: sidecar },
             stream_position: 0,
             commit_id: arkret_wire::StreamCommitId::from_digest([10; 32]),
         };

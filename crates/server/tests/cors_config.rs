@@ -120,7 +120,7 @@ fn allowlisted_browser_metadata_does_not_bypass_self_authentication() {
     run(|| async {
         let app = app(Some(ALLOWED));
         for origin in [ALLOWED, DENIED] {
-            let mut response = TestClient::get("http://server/_arkret/describe")
+            let mut response = TestClient::get("http://server/_arkret/describe?service_kind=station")
                 .add_header("Origin", origin, true)
                 .send(&app)
                 .await;
@@ -162,7 +162,7 @@ fn allowlisted_browser_metadata_does_not_bypass_self_authentication() {
 fn absent_cors_configuration_does_not_admit_browser_origins() {
     run(|| async {
         let app = app(None);
-        let response = TestClient::get("http://server/_arkret/describe")
+        let response = TestClient::get("http://server/_arkret/describe?service_kind=station")
             .add_header("Origin", ALLOWED, true)
             .send(&app)
             .await;
@@ -191,7 +191,7 @@ fn browser_metadata_advertises_configured_account_authority_and_oidc() {
             oidc_client_id: Some("browser-client".to_owned()),
             ..coland_test_support::app_config()
         }));
-        let mut response = TestClient::get("http://server/_arkret/describe")
+        let mut response = TestClient::get("http://server/_arkret/describe?service_kind=station")
             .add_header("Origin", ALLOWED, true)
             .send(&app)
             .await;

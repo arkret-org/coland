@@ -208,7 +208,7 @@ fn handle_claim_proof(
         .map_err(|error| AppError::internal(format!("handle claim transcript: {error}")))?;
     proof.jws = arkret_signatures::jws::sign_jws_ed25519(
         &signing_bytes,
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
     )
     .map_err(|error| AppError::internal(format!("handle claim sign: {error}")))?;
     Ok(proof)

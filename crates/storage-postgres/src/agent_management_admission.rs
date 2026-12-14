@@ -157,7 +157,6 @@ pub(crate) fn event_content_resources(
         "message_id",
         "strand_id",
         "space_id",
-        "circle_id",
         "relation_id",
         "actor_profile_id",
         "blob_ref",

@@ -52,7 +52,9 @@ pub(crate) async fn producer_revoked(
         {
             return Ok(true);
         }
-        if let ScopeRef::Sidecar { sidecar_id } = &start.scope_ref {
+        if let Some(ref sidecar_id) =
+            crate::sidecar_authority_cut::private_id(conn, &start.scope_ref).await?
+        {
             let realm = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
             let Some(cut) =
                 crate::sidecar_access::cut_in_connection(conn, &realm, sidecar_id).await?

@@ -31,7 +31,7 @@ pub(crate) async fn permission(
          AND e.envelope->'payload'->>'agent_join_event_id'=$5
          AND e.envelope->'payload'->>'admission_generation'=$6
        ORDER BY c.stream_position DESC LIMIT 1")
-    .bind::<Jsonb,_>(json!(StreamRef::Sidecar{sidecar_id:cut.sidecar_id.clone()}))
+    .bind::<Jsonb,_>(json!(StreamRef::Realm{realm_id:cut.realm_id.clone()}))
     .bind::<Jsonb,_>(json!(ActorId::account(cut.controller_account_id.clone())))
     .bind::<Jsonb,_>(json!(actor))
     .bind::<Text,_>(cut.controller_join_event_ref.as_str())

@@ -233,25 +233,45 @@ fn validate_pcr_genesis_producer_proofs(
 /// current time never participate, and a refusal happens before any write,
 /// so no nonce is allocated. Exact retries return their stored Commit before
 /// reaching this point and are never re-judged.
+fn requires_commit_time_expiry_window(descriptor: &arkret_wire::EventKindDescriptor) -> bool {
+    descriptor.admission == Some("agent_controller_self_authored_proof")
+        && descriptor
+            .effect
+            .is_some_and(|effect| effect.state_families.contains(&"agent_action_approval"))
+}
+
 fn ensure_commit_time_admits_event(
     event: &Event,
     committed_at: DateTime<Utc>,
 ) -> ServiceResult<()> {
-    if event.kind != arkret_wire::EventKind::AgentActionApprove {
+    let Some(descriptor) = event.kind.descriptor() else {
+        return Ok(());
+    };
+    if !requires_commit_time_expiry_window(&descriptor) {
         return Ok(());
     }
-    let payload: arkret_models_collaboration::events_payloads::agent::AgentActionApprovePayload =
-        serde_json::to_value(&event.payload)
-            .and_then(serde_json::from_value)
-            .map_err(|error| {
-                ServiceError::SchemaViolation(format!(
-                    "ak.agent.action_approve payload is invalid: {error}"
-                ))
-            })?;
-    if !payload.admits_commit_at(committed_at) {
+    let expires_at_raw = event
+        .payload
+        .get("expires_at")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            ServiceError::SchemaViolation(format!(
+                "{} payload is missing canonical expires_at",
+                event.kind.as_str()
+            ))
+        })?;
+    let expires_at =
+        arkret_canonical::parse_timestamp_canonical(expires_at_raw).map_err(|error| {
+            ServiceError::SchemaViolation(format!(
+                "{} payload has invalid expires_at: {error}",
+                event.kind.as_str()
+            ))
+        })?;
+    if committed_at > expires_at {
         return Err(ServiceError::Conflict(format!(
-            "{}: ak.agent.action_approve covering committed_at is after expires_at",
-            coland_storage::ConflictCode::FailedPrecondition.as_str()
+            "{}: {} covering committed_at is after expires_at",
+            coland_storage::ConflictCode::FailedPrecondition.as_str(),
+            event.kind.as_str()
         )));
     }
     Ok(())
@@ -458,6 +478,12 @@ impl AuthorityCommitApplication {
             .store()
             .live_call_leases(issuer, actor, endpoint, expires, scope)
             .await?)
+    }
+    pub async fn record_call_lease(
+        &self,
+        frame: &arkret_models_collaboration::SignalStreamFrame,
+    ) -> ServiceResult<bool> {
+        Ok(self.store().record_call_lease(frame).await?)
     }
     pub async fn call_current_cut(
         &self,
@@ -1525,7 +1551,15 @@ impl AuthorityCommitApplication {
         let stream_ref = event
             .stream_ref()
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        let head = self.store().stream_head(&stream_ref).await?;
+        let head_with_time = self
+            .store()
+            .stream_head_with_committed_at(&stream_ref)
+            .await?;
+        let committed_at = coland_storage::clamp_monotonic_committed_at(
+            committed_at,
+            head_with_time.as_ref().map(|(_, at)| *at),
+        )?;
+        let head = head_with_time.map(|(head, _)| head);
         let producer_signer_fact = match candidate {
             Some(fact) => Some(fact.clone()),
             None => self
@@ -1593,6 +1627,10 @@ impl AuthorityCommitApplication {
                         "stale_authority: registered unit crossed a governing cut".to_owned(),
                     ));
                 }
+                let committed_at = coland_storage::clamp_monotonic_committed_at(
+                    committed_at,
+                    Some(previous.commit.committed_at),
+                )?;
                 transaction.commit = build_signed_event_commit(
                     event,
                     &transaction.expected_authority,
@@ -1724,9 +1762,16 @@ impl AuthorityCommitApplication {
         let stream_ref = event
             .stream_ref()
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        let head = self.store().stream_head(&stream_ref).await?;
+        let head_with_time = self
+            .store()
+            .stream_head_with_committed_at(&stream_ref)
+            .await?;
         // The minimal runtime fact and its covering Commit use exactly the same wire timestamp.
-        let committed_at = arkret_canonical::normalize_timestamp_canonical(committed_at);
+        let committed_at = coland_storage::clamp_monotonic_committed_at(
+            committed_at,
+            head_with_time.as_ref().map(|(_, at)| *at),
+        )?;
+        let head = head_with_time.map(|(head, _)| head);
         let producer_signer_fact = match candidate {
             Some(fact) => Some(fact.clone()),
             None if let Some(source) = &mls_state.recovery_source
@@ -2316,6 +2361,10 @@ impl AuthorityCommitApplication {
             .held_stream_head_commit(&stream)
             .await?
             .ok_or_else(|| ServiceError::Conflict("private stream unavailable".into()))?;
+        let committed_at = coland_storage::clamp_monotonic_committed_at(
+            committed_at,
+            Some(previous.committed_at),
+        )?;
         let head = CommitStreamHead {
             stream_ref: stream,
             stream_position: previous.stream_position,
@@ -2442,7 +2491,7 @@ impl AuthorityCommitApplication {
     pub async fn sidecar_participant_authority_cut(
         &self,
         realm_id: &arkret_wire::RealmId,
-        sidecar_id: &arkret_wire::SidecarId,
+        sidecar_id: &arkret_wire::RealmId,
         controller: &arkret_wire::AccountId,
     ) -> ServiceResult<Option<arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut>>
     {
@@ -2485,7 +2534,7 @@ impl AuthorityCommitApplication {
     pub async fn sidecar_access_cut(
         &self,
         realm: &arkret_wire::RealmId,
-        sidecar: &arkret_wire::SidecarId,
+        sidecar: &arkret_wire::RealmId,
         controller: &arkret_wire::AccountId,
         device: &arkret_wire::DeviceId,
     ) -> ServiceResult<
@@ -2546,6 +2595,42 @@ impl AuthorityCommitApplication {
         Ok(self
             .store()
             .install_committed_peer_replica(replica, receipt)
+            .await?)
+    }
+
+    pub async fn is_stream_quarantined(
+        &self,
+        stream: &arkret_wire::StreamRef,
+    ) -> ServiceResult<bool> {
+        Ok(self.store().is_stream_quarantined(stream).await?)
+    }
+
+    pub async fn equivocating_commit_at_coordinate(
+        &self,
+        stream: &arkret_wire::StreamRef,
+        governance_generation: u64,
+        stream_position: u64,
+        candidate_commit_id: &arkret_wire::StreamCommitId,
+    ) -> ServiceResult<Option<arkret_wire::StreamCommit>> {
+        Ok(self
+            .store()
+            .equivocating_commit_at_coordinate(
+                stream,
+                governance_generation,
+                stream_position,
+                candidate_commit_id,
+            )
+            .await?)
+    }
+
+    pub async fn record_stream_equivocation_quarantine(
+        &self,
+        first: &arkret_wire::StreamCommit,
+        conflicting: &arkret_wire::StreamCommit,
+    ) -> ServiceResult<()> {
+        Ok(self
+            .store()
+            .record_stream_equivocation_quarantine(first, conflicting)
             .await?)
     }
 
@@ -2712,6 +2797,13 @@ impl AuthorityCommitApplication {
         Ok(self.store().stream_head(stream_ref).await?)
     }
 
+    pub async fn stream_head_with_committed_at(
+        &self,
+        stream_ref: &StreamRef,
+    ) -> ServiceResult<Option<(CommitStreamHead, DateTime<Utc>)>> {
+        Ok(self.store().stream_head_with_committed_at(stream_ref).await?)
+    }
+
     pub async fn realm_stream_heads(
         &self,
         realm_id: &arkret_wire::RealmId,
@@ -2760,8 +2852,15 @@ impl AuthorityCommitApplication {
     pub async fn signal_recipient_sidecars(
         &self,
         actor: &arkret_wire::ActorId,
-    ) -> ServiceResult<Vec<arkret_wire::SidecarId>> {
+    ) -> ServiceResult<Vec<arkret_wire::RealmId>> {
         Ok(self.store().signal_recipient_sidecars(actor).await?)
+    }
+
+    pub async fn sidecar_private_realm_id(
+        &self,
+        scope: &arkret_wire::ScopeRef,
+    ) -> ServiceResult<Option<arkret_wire::RealmId>> {
+        Ok(self.store().sidecar_private_realm_id(scope).await?)
     }
 
     pub async fn signal_recipient_realms(
@@ -3829,11 +3928,15 @@ impl AuthorityCommitApplication {
         let stream = StreamRef::Realm {
             realm_id: event_realm_id.clone(),
         };
-        let head = self
+        let (head, head_committed_at) = self
             .store()
-            .stream_head(&stream)
+            .stream_head_with_committed_at(&stream)
             .await?
             .ok_or_else(|| ServiceError::Conflict("native PCR head is unavailable".into()))?;
+        let committed_at = coland_storage::clamp_monotonic_committed_at(
+            committed_at,
+            Some(head_committed_at),
+        )?;
         let commit = build_signed_event_commit(
             event,
             &authority,
@@ -4487,7 +4590,7 @@ mod tests {
             &event,
             &authority,
             None,
-            DidUrl::new("did:web:station.example#notary-key").unwrap(),
+            DidUrl::new("did:web:station.example#station-signing").unwrap(),
             &signing_key,
             committed_at,
             None,
@@ -4512,7 +4615,7 @@ mod tests {
             &event,
             &authority,
             None,
-            DidUrl::new("did:web:station.example#notary-key").unwrap(),
+            DidUrl::new("did:web:station.example#station-signing").unwrap(),
             &signing_key,
             committed_at,
             None,
@@ -4527,7 +4630,7 @@ mod tests {
             &event,
             &authority,
             None,
-            DidUrl::new("did:web:station.example#notary-key").unwrap(),
+            DidUrl::new("did:web:station.example#station-signing").unwrap(),
             &signing_key,
             whole_second,
             None,
@@ -4582,7 +4685,7 @@ mod tests {
             .with_timezone(&Utc);
         let snapshot = build_signed_realm_state_snapshot(
             &material,
-            DidUrl::new("did:web:station.example#notary-key").unwrap(),
+            DidUrl::new("did:web:station.example#station-signing").unwrap(),
             &signing_key,
             created_at,
         )
@@ -4609,7 +4712,7 @@ mod tests {
             .with_timezone(&Utc);
         let snapshot = build_signed_realm_state_snapshot(
             &material,
-            DidUrl::new("did:web:station.example#notary-key").unwrap(),
+            DidUrl::new("did:web:station.example#station-signing").unwrap(),
             &signing_key,
             whole_second,
         )

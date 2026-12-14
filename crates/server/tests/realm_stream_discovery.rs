@@ -190,7 +190,7 @@ async fn open_personal_stream(
     let mut create = ordinary_realm::source_pcr_request(pool, create).await;
     seal_commit(state, &mut create.authority_commit.commit);
     let genesis = &create.authority_commit.event.event_id;
-    let id = arkret_wire::SidecarId::from_event_id(genesis);
+    let id = arkret_wire::RealmId::from_event_id(genesis);
     let attach = ordinary_realm::attach_request(
         &create,
         &id,
@@ -217,7 +217,7 @@ fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::S
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
         arkret_wire::DetachedSignatureContext::StreamCommit,
-        arkret_wire::DidUrl::new(format!("{}#notary-key", state.service_did())).unwrap(),
+        arkret_wire::DidUrl::new(format!("{}#station-signing", state.service_did())).unwrap(),
         commit.committed_at,
         &key,
     )

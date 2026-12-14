@@ -128,6 +128,42 @@ struct HeadRow {
 }
 
 #[derive(QueryableByName)]
+struct HeadWithTimeRow {
+    #[diesel(sql_type = Jsonb)]
+    stream_ref: Value,
+    #[diesel(sql_type = BigInt)]
+    stream_position: i64,
+    #[diesel(sql_type = Text)]
+    commit_id: String,
+    #[diesel(sql_type = Timestamptz)]
+    committed_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub(crate) async fn clamp_stream_committed_at_in_connection(
+    conn: &mut AsyncPgConnection,
+    stream_ref: &arkret_wire::StreamRef,
+    requested_at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+    #[derive(QueryableByName)]
+    struct CommittedAtRow {
+        #[diesel(sql_type = Timestamptz)]
+        committed_at: chrono::DateTime<chrono::Utc>,
+    }
+    let key = stream_key(stream_ref)?;
+    let previous = sql_query(
+        "SELECT committed_at FROM stream_commits \
+         WHERE stream_key = $1 ORDER BY stream_position DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind::<Text, _>(key)
+    .get_result::<CommittedAtRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    .map(|row| row.committed_at);
+    coland_storage::clamp_monotonic_committed_at(requested_at, previous)
+}
+
+#[derive(QueryableByName)]
 struct SnapshotCurrentRow {
     #[diesel(sql_type = Text)]
     selector_kind: String,
@@ -962,6 +998,45 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
          SELECT 'agent_key'::text AS selector_kind, jsonb_build_object('agent_id',agent_id,'agent_key_id',agent_key_id) AS selector_subject, \
                 current_commit_id, current_stream_position, value \
            FROM agent_key_current_states WHERE realm_id = $1 \
+         UNION ALL \
+         SELECT 'realm_schema'::text AS selector_kind, NULL::jsonb AS selector_subject, \
+                current_commit_id, current_stream_position, value \
+           FROM realm_schema_current_states WHERE realm_id = $1 \
+         UNION ALL \
+         SELECT 'realm_search_policy'::text AS selector_kind, NULL::jsonb AS selector_subject, \
+                current_commit_id, current_stream_position, value \
+           FROM realm_search_policy_current_states WHERE realm_id = $1 \
+         UNION ALL \
+         SELECT 'actor_profile_realm_override'::text AS selector_kind, to_jsonb(actor_profile_id) AS selector_subject, \
+                current_commit_id, current_stream_position, value \
+           FROM actor_profile_realm_override_current_states WHERE realm_id = $1 \
+         UNION ALL \
+         SELECT 'realm_link'::text AS selector_kind, \
+                jsonb_build_object('kind','realm_link','target_realm_id',target_realm_id,'link_kind',link_kind) AS selector_subject, \
+                current_commit_id, current_stream_position, value \
+           FROM realm_link_current_states WHERE realm_id = $1 \
+         UNION ALL \
+         SELECT 'identity_resolution'::text AS selector_kind, NULL::jsonb AS selector_subject, \
+                current_commit_id, current_stream_position, value \
+           FROM principal_resolution_current_states WHERE pcr_realm_id = $1 \
+         UNION ALL \
+         SELECT 'agent_provisioning'::text AS selector_kind, to_jsonb(agent_id) AS selector_subject, \
+                current_commit_id, current_stream_position, value \
+           FROM agent_provisioning_current_states WHERE realm_id = $1 \
+         UNION ALL \
+         SELECT 'agent_pcr_genesis_declaration'::text AS selector_kind, to_jsonb(principal_control_realm_id) AS selector_subject, \
+                current_commit_id, current_stream_position, value \
+           FROM agent_pcr_genesis_declaration_current_states WHERE realm_id = $1 \
+         UNION ALL \
+         SELECT 'agent_selector_claim'::text AS selector_kind, \
+                jsonb_build_object('kind','agent_selector_claim','controller_principal_id',controller_principal_id,'agent_slug',agent_slug) AS selector_subject, \
+                current_commit_id, current_stream_position, value \
+           FROM agent_selector_claim_current_states WHERE realm_id = $1 \
+         UNION ALL \
+         SELECT 'key_backup_active_series'::text AS selector_kind, \
+                jsonb_build_object('kind','key_backup_active_series','actor_id',actor_id,'backup_kind',backup_kind) AS selector_subject, \
+                current_commit_id, current_stream_position, value \
+           FROM key_backup_active_series_current_states WHERE realm_id = $1 \
          ) result LEFT JOIN LATERAL ( \
            SELECT stream_ref FROM stream_commits \
            WHERE commit_id=result.current_commit_id \
@@ -980,6 +1055,14 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
 ) -> PersistenceResult<Option<coland_storage::RealmStateSnapshotMaterial>> {
+    replica::require_stream_not_quarantined_in_connection(
+        conn,
+        &arkret_wire::StreamRef::Realm {
+            realm_id: realm_id.clone(),
+        },
+    )
+    .await
+    .map_err(PgTransactionError::into_persistence)?;
     let authority = sql_query(
         "SELECT realm_id, generation, service_id, authority_ref, last_handoff_ref \
          FROM realm_authorities WHERE realm_id = $1",
@@ -1049,7 +1132,7 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
                     })?,
                 },
                 ("sidecar", Some(sidecar_id)) => arkret_wire::CurrentSelector::Sidecar {
-                    sidecar_id: serde_json::from_value(sidecar_id).map_err(PersistenceError::database)?,
+                    realm_id: serde_json::from_value(sidecar_id).map_err(PersistenceError::database)?,
                 },
                 ("policy_action", Some(subject)) => serde_json::from_value(subject).map_err(PersistenceError::database)?,
                 ("sidecar_context" | "sidecar_exchange_controls", Some(selector)) => serde_json::from_value(selector).map_err(PersistenceError::database)?,
@@ -1256,6 +1339,46 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
                             "stored Agent key selector is invalid: {error}"
                         ))
                     })?
+                }
+                ("realm_schema", None) => arkret_wire::CurrentSelector::RealmSchema,
+                ("realm_search_policy", None) => arkret_wire::CurrentSelector::RealmSearchPolicy,
+                ("identity_resolution", None) => {
+                    arkret_wire::CurrentSelector::IdentityResolution
+                }
+                ("actor_profile_realm_override", Some(actor_profile_id)) => {
+                    arkret_wire::CurrentSelector::ActorProfileRealmOverride {
+                        actor_profile_id: serde_json::from_value(actor_profile_id).map_err(
+                            |error| {
+                                PersistenceError::Internal(format!(
+                                    "stored actor_profile_realm_override selector is invalid: {error}"
+                                ))
+                            },
+                        )?,
+                    }
+                }
+                ("agent_provisioning", Some(agent_id)) => {
+                    arkret_wire::CurrentSelector::AgentProvisioning {
+                        agent_id: serde_json::from_value(agent_id).map_err(|error| {
+                            PersistenceError::Internal(format!(
+                                "stored agent_provisioning selector is invalid: {error}"
+                            ))
+                        })?,
+                    }
+                }
+                ("agent_pcr_genesis_declaration", Some(principal_control_realm_id)) => {
+                    arkret_wire::CurrentSelector::AgentPcrGenesisDeclaration {
+                        principal_control_realm_id: serde_json::from_value(
+                            principal_control_realm_id,
+                        )
+                        .map_err(|error| {
+                            PersistenceError::Internal(format!(
+                                "stored agent_pcr_genesis_declaration selector is invalid: {error}"
+                            ))
+                        })?,
+                    }
+                }
+                ("realm_link" | "agent_selector_claim" | "key_backup_active_series", Some(subject)) => {
+                    serde_json::from_value(subject).map_err(PersistenceError::database)?
                 }
                 _ => {
                     return Err(PersistenceError::Internal(
@@ -2272,13 +2395,13 @@ async fn commit_transaction_with_device_guard_inner(
             #[diesel(sql_type = diesel::sql_types::Bool)]
             present: bool,
         }
-        // A personal Sidecar shares its owner's Human PCR coordinate, but
-        // its MLS group is on a separate stream (sidecar.md sections 1, 6).
         let stream = &transaction.commit.stream_ref;
         let sidecar_handshake = matches!(
             transaction.event.kind,
             arkret_wire::EventKind::MlsGenesis | arkret_wire::EventKind::MlsCommit
-        ) && matches!(stream, arkret_wire::StreamRef::Sidecar { .. })
+        ) && crate::sidecar_authority_cut::private_id(&mut *conn, &transaction.event.scope_ref)
+            .await?
+            .is_some()
             && stream
                 .require_realm_id()
                 .map_err(coland_storage::PersistenceError::wire_validation)?
@@ -2613,9 +2736,6 @@ pub(crate) async fn check_self_producer_guard_in_connection(
         let suite = match &event.scope_ref {
             arkret_wire::ScopeRef::Realm { realm_id } => {
                 realm_id.digest_suite_code().digest_suite()
-            }
-            arkret_wire::ScopeRef::Sidecar { .. } => {
-                event.event_id.digest_suite_code().digest_suite()
             }
             _ => return Err(invalid("Station timer requires the exact call stream")),
         };
@@ -3207,6 +3327,33 @@ pub(crate) async fn accepted_realm_roster_in_connection(
     }))
 }
 
+impl PgAuthorityCommitStore {
+    async fn persist_equivocation_on_quarantine<T>(
+        &self,
+        outcome: &PersistenceResult<T>,
+        commit: &arkret_wire::StreamCommit,
+    ) -> PersistenceResult<()> {
+        if matches!(
+            outcome,
+            Err(PersistenceError::Conflict(msg)) if msg.starts_with("fork_quarantine:")
+        ) {
+            if let Some(existing) = self
+                .equivocating_commit_at_coordinate(
+                    &commit.stream_ref,
+                    commit.governance_generation,
+                    commit.stream_position,
+                    &commit.commit_id,
+                )
+                .await?
+            {
+                replica::record_equivocation_quarantine_independent(&self.pool, &existing, commit)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn due_call_deadlines(
@@ -3284,6 +3431,17 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 conn, issuer, actor, endpoint, expires, scope,
             ))
             .await?)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+    async fn record_call_lease(
+        &self,
+        frame: &arkret_models_collaboration::SignalStreamFrame,
+    ) -> PersistenceResult<bool> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            Ok(crate::call_state_current_states::lease::record_handoff_in_connection(conn, frame).await?)
         })
         .await
         .map_err(PgTransactionError::into_persistence)
@@ -4663,12 +4821,23 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         replica: &coland_storage::CommittedReplica,
     ) -> PersistenceResult<coland_storage::CommittedReplicaOutcome> {
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            replica::install_committed_replica_in_connection(conn, replica).await
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
+        if self.is_stream_quarantined(&replica.commit.stream_ref).await? {
+            return Err(PersistenceError::Conflict(format!(
+                "{}: stream is frozen due to persisted federation equivocation evidence",
+                coland_storage::ConflictCode::ForkQuarantine
+            )));
+        }
+        let outcome = {
+            let mut conn = pg_conn(&self.pool).await?;
+            conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+                replica::install_committed_replica_in_connection(conn, replica).await
+            })
+            .await
+            .map_err(PgTransactionError::into_persistence)
+        };
+        self.persist_equivocation_on_quarantine(&outcome, &replica.commit)
+            .await?;
+        outcome
     }
 
     async fn install_committed_peer_replica(
@@ -4676,12 +4845,60 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         replica: &coland_storage::CommittedReplica,
         receipt: Option<&coland_storage::IdempotencyRecord>,
     ) -> PersistenceResult<(coland_storage::CommittedReplicaOutcome, bool)> {
+        if self.is_stream_quarantined(&replica.commit.stream_ref).await? {
+            return Err(PersistenceError::Conflict(format!(
+                "{}: stream is frozen due to persisted federation equivocation evidence",
+                coland_storage::ConflictCode::ForkQuarantine
+            )));
+        }
+        let outcome = {
+            let mut conn = pg_conn(&self.pool).await?;
+            conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+                replica::install_committed_peer_replica_in_connection(conn, replica, receipt).await
+            })
+            .await
+            .map_err(PgTransactionError::into_persistence)
+        };
+        self.persist_equivocation_on_quarantine(&outcome, &replica.commit)
+            .await?;
+        outcome
+    }
+
+    async fn is_stream_quarantined(
+        &self,
+        stream: &arkret_wire::StreamRef,
+    ) -> PersistenceResult<bool> {
         let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            replica::install_committed_peer_replica_in_connection(conn, replica, receipt).await
-        })
+        replica::is_stream_quarantined_in_connection(&mut conn, stream)
+            .await
+            .map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn equivocating_commit_at_coordinate(
+        &self,
+        stream: &arkret_wire::StreamRef,
+        governance_generation: u64,
+        stream_position: u64,
+        candidate_commit_id: &arkret_wire::StreamCommitId,
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        replica::equivocating_commit_at_coordinate_in_connection(
+            &mut conn,
+            stream,
+            governance_generation,
+            stream_position,
+            candidate_commit_id,
+        )
         .await
         .map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn record_stream_equivocation_quarantine(
+        &self,
+        first: &arkret_wire::StreamCommit,
+        conflicting: &arkret_wire::StreamCommit,
+    ) -> PersistenceResult<()> {
+        replica::record_equivocation_quarantine_independent(&self.pool, first, conflicting).await
     }
 
     async fn queue_replicated_welcomes(
@@ -4712,12 +4929,23 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         node: &coland_storage::CommittedChainNode,
     ) -> PersistenceResult<coland_storage::CommittedReplicaOutcome> {
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            replica::install_committed_chain_node_in_connection(conn, node).await
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
+        if self.is_stream_quarantined(&node.commit.stream_ref).await? {
+            return Err(PersistenceError::Conflict(format!(
+                "{}: stream is frozen due to persisted federation equivocation evidence",
+                coland_storage::ConflictCode::ForkQuarantine
+            )));
+        }
+        let outcome = {
+            let mut conn = pg_conn(&self.pool).await?;
+            conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+                replica::install_committed_chain_node_in_connection(conn, node).await
+            })
+            .await
+            .map_err(PgTransactionError::into_persistence)
+        };
+        self.persist_equivocation_on_quarantine(&outcome, &node.commit)
+            .await?;
+        outcome
     }
 
     async fn replica_stream_anchor(
@@ -6030,23 +6258,36 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         stream_ref: &arkret_wire::StreamRef,
     ) -> PersistenceResult<Option<arkret_wire::CommitStreamHead>> {
+        Ok(self
+            .stream_head_with_committed_at(stream_ref)
+            .await?
+            .map(|(head, _)| head))
+    }
+
+    async fn stream_head_with_committed_at(
+        &self,
+        stream_ref: &arkret_wire::StreamRef,
+    ) -> PersistenceResult<Option<(arkret_wire::CommitStreamHead, chrono::DateTime<chrono::Utc>)>> {
         let key = stream_key(stream_ref)?;
         let mut conn = crate::pg_db(&self.pool);
         let row = sql_query(
-            "SELECT stream_ref, stream_position, commit_id FROM stream_commits \
+            "SELECT stream_ref, stream_position, commit_id, committed_at FROM stream_commits \
              WHERE stream_key = $1 ORDER BY stream_position DESC LIMIT 1",
         )
         .bind::<Text, _>(key)
-        .get_result::<HeadRow>(&mut conn)
+        .get_result::<HeadWithTimeRow>(&mut conn)
         .await
         .optional()
         .map_err(PersistenceError::database)?;
         row.map(|row| {
-            Ok(arkret_wire::CommitStreamHead {
-                stream_ref: decode_json(row.stream_ref, "commit stream ref")?,
-                stream_position: to_u64(row.stream_position, "stream position")?,
-                commit_id: decode_text(row.commit_id, "StreamCommit id")?,
-            })
+            Ok((
+                arkret_wire::CommitStreamHead {
+                    stream_ref: decode_json(row.stream_ref, "commit stream ref")?,
+                    stream_position: to_u64(row.stream_position, "stream position")?,
+                    commit_id: decode_text(row.commit_id, "StreamCommit id")?,
+                },
+                row.committed_at,
+            ))
         })
         .transpose()
     }
@@ -6220,8 +6461,16 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn signal_recipient_sidecars(
         &self,
         actor: &arkret_wire::ActorId,
-    ) -> PersistenceResult<Vec<arkret_wire::SidecarId>> {
+    ) -> PersistenceResult<Vec<arkret_wire::RealmId>> {
         crate::signal_scope_authority::private::streams(&self.pool, actor).await
+    }
+
+    async fn sidecar_private_realm_id(
+        &self,
+        scope: &arkret_wire::ScopeRef,
+    ) -> PersistenceResult<Option<arkret_wire::RealmId>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        crate::sidecar_authority_cut::private_id(&mut conn, scope).await
     }
 
     async fn signal_recipient_realms(
@@ -6358,7 +6607,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn sidecar_participant_authority_cut(
         &self,
         realm_id: &arkret_wire::RealmId,
-        sidecar_id: &arkret_wire::SidecarId,
+        sidecar_id: &arkret_wire::RealmId,
         controller: &arkret_wire::AccountId,
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut>,
@@ -6501,7 +6750,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn sidecar_access_cut(
         &self,
         realm: &arkret_wire::RealmId,
-        sidecar: &arkret_wire::SidecarId,
+        sidecar: &arkret_wire::RealmId,
         controller: &arkret_wire::AccountId,
         device: &arkret_wire::DeviceId,
     ) -> PersistenceResult<

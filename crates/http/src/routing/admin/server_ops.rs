@@ -13,62 +13,17 @@ use arkret_identifiers::DidCoreId;
 use coland_contracts::admin::{
     AdminServerInfo, AdminServerStats, AdminServerStatus, AdminServerStatusCounts,
 };
-use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use salvo::extract::{JsonBody, PathParam};
 use salvo::prelude::*;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
 
-use super::audit::append_audit_log;
 use super::{AdminAuth, require_admin_principal};
-use crate::routing::identity::account::{AccountLifecycleChange, set_account_lifecycle_state};
 use crate::state::AppState;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-struct ColandAdminAccountStatusRequestBody {
-    status: String,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-struct AdminAccountStateActionRequestBody {
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-struct AdminAccountLifecycleOutcome {
-    account_id: arkret_wire::DidCoreId,
-    previous_state: String,
-    protocol_state: String,
-    state: String,
-    status: String,
-    management_status: String,
-    reason: Option<String>,
-    updated_by: DidCoreId,
-    changed_by: DidCoreId,
-    updated_at: String,
-    changed_at: String,
-    sessions_revoked: usize,
-    devices_revoked: usize,
-}
 
 pub(super) fn router() -> Router {
     Router::with_path("admin")
         .push(Router::with_path("server/status").get(get_server_status))
         .push(Router::with_path("server/info").get(get_server_info))
         .push(Router::with_path("server/stats").get(get_server_stats))
-        .push(Router::with_path("accounts/{account_id}/status").post(update_account_status))
-        .push(Router::with_path("accounts/{account_id}/lock").post(lock_account))
-        .push(Router::with_path("accounts/{account_id}/unlock").post(unlock_account))
-        .push(Router::with_path("accounts/{account_id}/suspend").post(suspend_account))
-        .push(Router::with_path("accounts/{account_id}/unsuspend").post(unsuspend_account))
-        .push(Router::with_path("accounts/{account_id}/deactivate").post(deactivate_account))
 }
 
 crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.get_server_status", tags("coland_admin")];
@@ -143,7 +98,7 @@ async fn get_server_stats(admin: AdminAuth, depot: &mut Depot) -> JsonResult<Adm
     let actor_count = accounts.len() as u64;
     let active_actor_count = accounts
         .iter()
-        .filter(|account| state.account_lifecycle_state(account.principal_id.as_str()) == "active")
+        .filter(|account| state.account_lifecycle_state(&account.account_id) == "active")
         .count() as u64;
     let realm_count = state
         .realm_directory()
@@ -177,212 +132,4 @@ async fn get_server_stats(admin: AdminAuth, depot: &mut Depot) -> JsonResult<Adm
         generated_at: arkret_canonical::format_timestamp_canonical(super::now()),
     })
 }
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.update_account_status", tags("coland_admin")];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.update_account_status"))]
-async fn update_account_status(
-    admin: AdminAuth,
-    depot: &mut Depot,
-    account_id: PathParam<String>,
-    body: JsonBody<ColandAdminAccountStatusRequestBody>,
-) -> JsonResult<AdminAccountLifecycleOutcome> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = admin.session()?;
-    let session = require_admin_principal(state, session)?;
-    let account_id = account_id.into_inner();
-    let body = body.into_inner();
-    let status = body.status.trim();
-    if status.is_empty() {
-        return Err(AppError::param_invalid("status is required"));
-    }
-    let status = status.to_owned();
-    admin_set_account_status(state, &session.actor, &account_id, &status, body.reason).await
-}
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.lock_account", tags("coland_admin")];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.lock_account"))]
-async fn lock_account(
-    admin: AdminAuth,
-    depot: &mut Depot,
-    account_id: PathParam<String>,
-    body: JsonBody<AdminAccountStateActionRequestBody>,
-) -> JsonResult<AdminAccountLifecycleOutcome> {
-    admin_account_state_action(admin, depot, account_id, body, "locked").await
-}
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.unlock_account", tags("coland_admin")];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.unlock_account"))]
-async fn unlock_account(
-    admin: AdminAuth,
-    depot: &mut Depot,
-    account_id: PathParam<String>,
-    body: JsonBody<AdminAccountStateActionRequestBody>,
-) -> JsonResult<AdminAccountLifecycleOutcome> {
-    admin_account_state_action(admin, depot, account_id, body, "active").await
-}
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.suspend_account", tags("coland_admin")];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.suspend_account"))]
-async fn suspend_account(
-    admin: AdminAuth,
-    depot: &mut Depot,
-    account_id: PathParam<String>,
-    body: JsonBody<AdminAccountStateActionRequestBody>,
-) -> JsonResult<AdminAccountLifecycleOutcome> {
-    admin_account_state_action(admin, depot, account_id, body, "suspended").await
-}
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.unsuspend_account", tags("coland_admin")];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.unsuspend_account"))]
-async fn unsuspend_account(
-    admin: AdminAuth,
-    depot: &mut Depot,
-    account_id: PathParam<String>,
-    body: JsonBody<AdminAccountStateActionRequestBody>,
-) -> JsonResult<AdminAccountLifecycleOutcome> {
-    admin_account_state_action(admin, depot, account_id, body, "active").await
-}
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.deactivate_account", tags("coland_admin")];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.deactivate_account"))]
-async fn deactivate_account(
-    admin: AdminAuth,
-    depot: &mut Depot,
-    account_id: PathParam<String>,
-    body: JsonBody<AdminAccountStateActionRequestBody>,
-) -> JsonResult<AdminAccountLifecycleOutcome> {
-    admin_account_state_action(admin, depot, account_id, body, "deactivated").await
-}
-}
-
-async fn admin_account_state_action(
-    admin: AdminAuth,
-    depot: &mut Depot,
-    account_id: PathParam<String>,
-    body: JsonBody<AdminAccountStateActionRequestBody>,
-    next_state: &str,
-) -> JsonResult<AdminAccountLifecycleOutcome> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = admin.session()?;
-    let session = require_admin_principal(state, session)?;
-    admin_set_account_status(
-        state,
-        &session.actor,
-        &account_id.into_inner(),
-        next_state,
-        body.into_inner().reason,
-    )
-    .await
-}
-
-async fn admin_set_account_status(
-    state: &AppState,
-    admin_actor: &str,
-    account_id: &str,
-    next_state: &str,
-    reason: Option<String>,
-) -> JsonResult<AdminAccountLifecycleOutcome> {
-    let normalized = normalize_admin_account_status(next_state, reason)?;
-    let reason = normalized.reason.clone();
-    let change = set_account_lifecycle_state(
-        state,
-        account_id,
-        normalized.protocol_state,
-        admin_actor,
-        reason.clone(),
-    )
-    .await?;
-    append_audit_log(
-        state,
-        Some(admin_actor),
-        "admin.account.set_status",
-        json!({
-            "account_id": account_id,
-            "status": normalized.management_status,
-            "protocol_state": normalized.protocol_state,
-            "reason": reason,
-        }),
-        "accepted",
-    )
-    .await;
-    json_ok(account_lifecycle_change_response(
-        change,
-        normalized.management_status,
-    ))
-}
-
-struct AdminAccountStatusProjection {
-    protocol_state: &'static str,
-    management_status: String,
-    reason: Option<String>,
-}
-
-fn normalize_admin_account_status(
-    status: &str,
-    reason: Option<String>,
-) -> Result<AdminAccountStatusProjection, AppError> {
-    let management_status = status.trim();
-    if management_status.is_empty() {
-        return Err(AppError::param_invalid("status is required"));
-    }
-    let reason = reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-    let (protocol_state, default_reason) = match management_status {
-        "active" => ("active", None),
-        "locked" => ("locked", None),
-        "suspended" => ("suspended", None),
-        "deactivated" => ("deactivated", None),
-        "disabled" => ("deactivated", Some("disabled")),
-        "recovery_locked" => ("locked", Some("recovery_locked")),
-        "pending_deletion" | "erasure_pending" => {
-            return Err(AppError::param_invalid(
-                "pending deletion must use the account erasure flow",
-            ));
-        }
-        _ => {
-            return Err(AppError::param_invalid(
-                "status must be active, locked, suspended, deactivated, disabled, or recovery_locked",
-            ));
-        }
-    };
-    let reason = reason.or_else(|| default_reason.map(str::to_owned));
-    Ok(AdminAccountStatusProjection {
-        protocol_state,
-        management_status: management_status.to_owned(),
-        reason,
-    })
-}
-
-fn account_lifecycle_change_response(
-    change: AccountLifecycleChange,
-    management_status: String,
-) -> AdminAccountLifecycleOutcome {
-    let principal_id = change.principal_id;
-    let state = change.state;
-    let changed_by = change.changed_by;
-    let changed_at = arkret_canonical::format_timestamp_canonical(change.changed_at);
-    AdminAccountLifecycleOutcome {
-        account_id: principal_id,
-        previous_state: change.previous_state,
-        protocol_state: state.clone(),
-        state: state.clone(),
-        status: management_status.clone(),
-        management_status,
-        reason: change.reason,
-        updated_by: changed_by.clone(),
-        changed_by,
-        updated_at: changed_at.clone(),
-        changed_at,
-        sessions_revoked: change.sessions_revoked,
-        devices_revoked: change.devices_revoked,
-    }
 }

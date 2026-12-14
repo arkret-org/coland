@@ -91,7 +91,7 @@ pub(super) async fn submit_self_agent_controller_event(
             event,
             &state.service_core_id(),
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             committed_at,
         )
         .await?;

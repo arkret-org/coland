@@ -131,6 +131,7 @@ fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
             | arkret_wire::EventKind::PollClose
             | arkret_wire::EventKind::ProfileCreate
             | arkret_wire::EventKind::ProfileUpdate
+            | arkret_wire::EventKind::ProfileRealmOverride
             | arkret_wire::EventKind::SidecarSoloBegin
             | arkret_wire::EventKind::SidecarAudienceConfirm
             | arkret_wire::EventKind::SidecarPermissionSet
@@ -142,6 +143,10 @@ fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
             | arkret_wire::EventKind::RealmSetDefaultStrand
             | arkret_wire::EventKind::RealmJoinRule
             | arkret_wire::EventKind::RealmHistoryAccess
+            | arkret_wire::EventKind::RealmDiscovery
+            | arkret_wire::EventKind::RealmAlias
+            | arkret_wire::EventKind::RealmSchema
+            | arkret_wire::EventKind::RealmSearchPolicy
             | arkret_wire::EventKind::ModerationDecision
             | arkret_wire::EventKind::ModerationDecisionLift
             | arkret_wire::EventKind::Redaction
@@ -237,7 +242,7 @@ fn validate_exchange_fields(event: &Event) -> ServiceResult<()> {
             _ => false,
         }
     }
-    let private = matches!(event.scope_ref, ScopeRef::Sidecar { .. });
+    let private = matches!(event.scope_ref, ScopeRef::Realm { .. });
     for (name, value) in &event.payload {
         if private
             && matches!(
@@ -729,7 +734,7 @@ async fn prepare_self_event_unit(
                     mls.welcomes,
                     &state.service_core_id(),
                     method,
-                    state.notary_signing_key().as_ref(),
+                    state.station_signing_key().as_ref(),
                     committed_at,
                     candidate.as_ref(),
                 )
@@ -742,7 +747,7 @@ async fn prepare_self_event_unit(
                     event,
                     &state.service_core_id(),
                     method,
-                    state.notary_signing_key().as_ref(),
+                    state.station_signing_key().as_ref(),
                     committed_at,
                     candidate.as_ref(),
                 )
@@ -912,7 +917,7 @@ fn commit_prepared_self_event_unit<'a>(
                     realm_organization_proof,
                     event_approvals,
                     mls_attempt,
-                    state.notary_signing_key(),
+                    state.station_signing_key(),
                 )
                 .await;
             let mut projection = projection;
@@ -1076,7 +1081,7 @@ pub(crate) async fn submit_applet_event(
                 &event,
                 &state.service_core_id(),
                 method,
-                state.notary_signing_key().as_ref(),
+                state.station_signing_key().as_ref(),
                 committed_at,
                 Some(&fact),
             )
@@ -1264,8 +1269,8 @@ mod claim_privacy_tests {
         use serde_json::json;
         let id = |n| EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [n; 32]);
         let strand = arkret_wire::StrandId::from_event_id(&id(3));
-        let scope = ScopeRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&id(1)),
+        let scope = ScopeRef::Realm {
+            realm_id: arkret_wire::RealmId::from_event_id(&id(1)),
         };
         let owner = DidCoreId::new("ak:did_core:web:owner.example").unwrap();
         let agent = DidCoreId::new("ak:did_core:web:runtime.example").unwrap();

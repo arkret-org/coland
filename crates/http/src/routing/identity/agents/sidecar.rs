@@ -1,5 +1,5 @@
 //! Personal Sidecar admission and controller-only discovery.
-use arkret_identifiers::SidecarId;
+use arkret_identifiers::RealmId;
 use arkret_models_collaboration::agent_operations::{SidecarPage, SidecarView};
 use arkret_models_collaboration::sidecar_operations::{
     SidecarEnsureRequestBody, SidecarEnsureResponseBody,
@@ -31,7 +31,7 @@ fn sign_audience(
             .map_err(coland_storage::PersistenceError::wire_validation)?;
         let signature = arkret_signatures::keypackages::keypackage_signature_from_bytes(
             &method,
-            &state.notary_signing_key().sign(&bytes).to_bytes(),
+            &state.station_signing_key().sign(&bytes).to_bytes(),
         )
         .map_err(coland_storage::PersistenceError::database)?;
         Ok(unsigned.signed(signature))
@@ -139,7 +139,7 @@ pub(super) async fn ensure_sidecar(
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn get_sidecar(
     aa: AuthArgs,
-    sidecar_id: PathParam<SidecarId>,
+    sidecar_id: PathParam<RealmId>,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<SidecarView> {

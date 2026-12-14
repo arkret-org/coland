@@ -137,7 +137,7 @@ async fn participation_replays_the_signed_events_own_revision() {
     let store = PgActorPrivateEventStore::new(pool.clone());
     use diesel::sql_types::Text;
     use diesel_async::RunQueryDsl as _;
-    let agent_id = DidCoreId::new("ak:did_core:webvh:z6mkfixtureparticipation".to_owned()).unwrap();
+    let agent_id = DidCoreId::new("ak:did_core:key:z6mkfixtureparticipation".to_owned()).unwrap();
     let pcr = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         [0x5b; 32],
@@ -145,7 +145,7 @@ async fn participation_replays_the_signed_events_own_revision() {
     diesel::sql_query(
         "INSERT INTO agent_principals (id,controller_principal_id,principal_control_realm_id,
         controller_authorization_ref,created_at,updated_at)
-        VALUES ($1,$2,$3,'did:webvh:z6mkfixtureparticipation:agent.example#managed-controller',NOW(),NOW())",
+        VALUES ($1,$2,$3,'did:key:z6mkfixtureparticipation#managed-controller',NOW(),NOW())",
     )
     .bind::<Text,_>(agent_id.as_str())
     .bind::<Text,_>(holder().principal_id.as_str())

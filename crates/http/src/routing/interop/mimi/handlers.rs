@@ -292,7 +292,7 @@ pub(super) async fn mimi_room_message(
             .await
             .map_err(AppError::internal)?;
         let receipt_signer = arkret_signatures::Ed25519PayloadSigner::new(
-            state.notary_signing_key().as_ref().clone(),
+            state.station_signing_key().as_ref().clone(),
             state.service_did(),
             method,
         );
@@ -1497,7 +1497,7 @@ mod consent_proof_tests {
         use coland_test_support::AppStateTestExt as _;
         let mut fixture_config = coland_test_support::app_config();
         fixture_config.embedded_webvh_provider_enabled = true;
-        fixture_config.notary_signing_key_seed =
+        fixture_config.station_signing_key_seed =
             Some(coland_test_support::device_authorization_history::STATION_AUTHORITY_SEED);
         let (external, pool) = coland_test_support::app_state_with_pool(fixture_config);
         let persistence = external.test_persistence();
@@ -1512,7 +1512,7 @@ mod consent_proof_tests {
             persistence.clone(),
             external.service_identity_state().as_ref().clone(),
             external.service_resolution_commitment().as_ref().clone(),
-            external.notary_signing_key().to_bytes(),
+            external.station_signing_key().to_bytes(),
         );
         let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new(state.service_did());
         fixture.admit_into(persistence.as_ref()).await.unwrap();
@@ -1967,7 +1967,7 @@ mod consent_proof_tests {
                 &revoke,
                 &state.service_core_id(),
                 method,
-                state.notary_signing_key().as_ref(),
+                state.station_signing_key().as_ref(),
                 at,
             )
             .await
@@ -2763,7 +2763,7 @@ mod consent_proof_tests {
             persistence.clone(),
             external.service_identity_state().as_ref().clone(),
             external.service_resolution_commitment().as_ref().clone(),
-            external.notary_signing_key().to_bytes(),
+            external.station_signing_key().to_bytes(),
         );
         let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new(state.service_did());
         let selector = fixture

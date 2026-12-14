@@ -126,7 +126,7 @@ async fn sign_package(state: &AppState, package: &mut ErasureReceiptPackage) {
         payload_digest: package.receipt.canonical_payload_digest().unwrap(),
         signature: arkret_signatures::jws::sign_jws_ed25519(
             &package.receipt.canonical_proof_input().unwrap(),
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
         )
         .unwrap(),
         extra: Default::default(),
@@ -232,7 +232,7 @@ async fn publish_audit(
         .await
         .unwrap();
     let signer = arkret_signatures::Ed25519DetachedJwsSigner::new(
-        source.state.notary_signing_key().as_ref().clone(),
+        source.state.station_signing_key().as_ref().clone(),
         method.as_str(),
     );
     arkret_signatures::sign_event(

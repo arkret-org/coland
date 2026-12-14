@@ -87,8 +87,8 @@ async fn deactivate_actor_checkpoint(factory: &AppletAuthoringFactory) {
                 issued_at: at,
                 expires_at: None,
             },
-            state.service_verification_method("notary-key").unwrap(),
-            state.notary_signing_key().as_ref(),
+            state.service_verification_method("station-signing").unwrap(),
+            state.station_signing_key().as_ref(),
         )
         .unwrap();
         let receipt = arkret_signatures::account_status::sign_account_status_receipt(
@@ -105,13 +105,13 @@ async fn deactivate_actor_checkpoint(factory: &AppletAuthoringFactory) {
                 status_sequence: record.status_sequence,
                 receiver_id: state.service_core_id(),
                 accepted_at: at,
-                verification_method: state.service_verification_method("notary-key").unwrap(),
+                verification_method: state.service_verification_method("station-signing").unwrap(),
             },
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
         )
         .unwrap();
         let key = arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-            bytes: state.notary_verifying_key().as_bytes().to_vec(),
+            bytes: state.station_verifying_key().as_bytes().to_vec(),
         };
         arkret_signatures::account_status::verify_account_status_record(&record, &key).unwrap();
         arkret_signatures::account_status::verify_account_status_receipt(&receipt, &key).unwrap();

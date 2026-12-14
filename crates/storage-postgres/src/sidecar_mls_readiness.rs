@@ -48,7 +48,7 @@ pub(crate) async fn tree_authorized_in_connection(
 ) -> coland_storage::PersistenceResult<bool> {
     use coland_storage::PersistenceError;
     let scope = ScopeRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()),
+        realm_id: cut.realm_id.clone(),
     };
     if current.effective_scope != scope {
         return Ok(false);
@@ -366,7 +366,7 @@ pub(crate) async fn controller_device_ready_in_connection(
         .map_err(PersistenceError::database)?;
     let actor = ActorId::account(cut.controller_account_id.clone());
     let scope = ScopeRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&cut.sidecar_id.event_id()),
+        realm_id: cut.realm_id.clone(),
     };
     if current.effective_scope != scope {
         return Ok(false);

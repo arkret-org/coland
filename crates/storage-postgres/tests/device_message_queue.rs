@@ -670,24 +670,11 @@ impl CommittedAgent {
         let store = coland_storage_postgres::PgAuthorityCommitStore { pool: pool.clone() };
         let station = historical_station.core.clone();
         let at = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
-        let endpoint = "https://queue-agent.example/".parse().unwrap();
-        let next_root = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-            ed25519_dalek::SigningKey::from_bytes(&[102; 32])
-                .verifying_key()
-                .as_bytes(),
+        let birth_key = ed25519_dalek::SigningKey::from_bytes(&[101; 32]);
+        let multibase = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+            birth_key.verifying_key().as_bytes(),
         );
-        let inception = arkret_signatures::webvh::prepare_agent_inception(
-            &arkret_signatures::webvh::AgentInceptionInput {
-                principal_endpoint: &endpoint,
-                local_id: "queue-agent",
-                controller_principal_id: &controller.account.principal_id,
-                version_created_at: at,
-                root_seed: &[101; 32],
-                next_root_public_key_multibase: &next_root,
-            },
-        )
-        .unwrap();
-        let agent_did = arkret_wire::Did::new(inception.did.clone()).unwrap();
+        let agent_did = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
         let agent_id = arkret_wire::project_did_to_core_id(&agent_did).unwrap();
         let agent_account = arkret_wire::AccountId::new(agent_id.clone(), station.clone());
         let send = arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_SEND_V1;
@@ -707,20 +694,19 @@ impl CommittedAgent {
         let controller_genesis: arkret_models_collaboration::events_payloads::RealmCreatePayload =
             serde_json::from_value(serde_json::to_value(&controller.events[0].payload).unwrap())
                 .unwrap();
-        let create = arkret_bootstrap::build_agent_pcr_create_payload(
+        let genesis_salt =
+            arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+        let method_history_head = arkret_canonical::sha256_digest(agent_did.as_str().as_bytes());
+        let mut create = arkret_bootstrap::build_agent_pcr_create_payload(
             arkret_bootstrap::AgentPcrCreatePayloadInput {
                 agent_id: agent_id.clone(),
                 governance_station_id: station.clone(),
                 initial_resolution: arkret_models_identity::ResolutionCommitment {
                     did: agent_did.clone(),
-                    method_history_head: arkret_canonical::canonical_sha256(&inception.log_entry)
-                        .unwrap(),
-                    version_id: inception.version_id,
+                    method_history_head: method_history_head.clone(),
+                    version_id: format!("synthetic-did-{method_history_head}"),
                 },
-                genesis_salt: arkret_wire::GenesisSalt::new(
-                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-                )
-                .unwrap(),
+                genesis_salt: genesis_salt.clone(),
                 trust_domain: controller_genesis.object.trust_domain,
                 initial_join_rule: arkret_wire::JoinRule::Closed,
                 initial_history_access: arkret_wire::HistoryAccess::SinceJoin,
@@ -728,14 +714,50 @@ impl CommittedAgent {
             },
         )
         .unwrap();
-        let genesis = controller_signed(
-            &controller,
-            &agent_did,
-            &agent_account,
-            arkret_wire::EventKind::RealmCreate,
+        let birth_transcript = serde_json::json!({
+            "signature_algorithm": "Ed25519",
+            "agent_id": agent_id,
+            "controller_account_id": controller.account,
+            "station_id": agent_account.station_id,
+            "genesis_salt": genesis_salt,
+            "requested_scope_digest": requested_scope_digest,
+        });
+        let birth_jcs = arkret_canonical::canonical_json_bytes(&birth_transcript).unwrap();
+        let birth_domain = arkret_wire::DomainSeparationId::AGENT_BIRTH_ANCHOR_BINDING_V1;
+        let mut birth_signing_bytes =
+            Vec::with_capacity(birth_domain.len() + 1 + birth_jcs.len());
+        birth_signing_bytes.extend_from_slice(birth_domain.as_bytes());
+        birth_signing_bytes.push(b'\n');
+        birth_signing_bytes.extend_from_slice(&birth_jcs);
+        let birth_sig = arkret_canonical::base64url_encode(
+            ed25519_dalek::Signer::sign(&birth_key, &birth_signing_bytes).to_bytes(),
+        );
+        create.birth_anchor_assertion = Some(
+            arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+                signature_algorithm: "Ed25519".to_owned(),
+                signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
+            },
+        );
+        let mut genesis = arkret_wire::test_support::raw_event_for_actor_at(
+            arkret_wire::EventKind::RealmCreate.as_str(),
             arkret_wire::ScopeRef::RealmGenesis,
+            arkret_wire::ActorId::account(agent_account.clone()),
             serde_json::to_value(&create).unwrap(),
             at,
+        )
+        .unwrap();
+        genesis.executed_by = Some(arkret_wire::ActorId::account(controller.account.clone()));
+        genesis.authorization_ref = Some(
+            arkret_wire::AuthorizationRef::new(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+                .unwrap(),
+        );
+        genesis
+            .refresh_content_bound_identity_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
+            .unwrap();
+        let genesis = device_authorization_history::sign_event(
+            genesis,
+            controller.device_verification_method.clone(),
+            controller.founding_device_signing_seed,
         );
         let pcr_realm_id = genesis.require_realm_id().expect("Realm event").clone();
         // The controller provisions the Agent in its own PCR, forward-declaring
@@ -807,77 +829,14 @@ impl CommittedAgent {
         .await
         .unwrap();
 
-        // Publish the complete signed native binding after the real PCR acceptance.
-        // Membership qualification reads this current source, not an Agent cache row.
-        use coland_storage::{AuthorityCommitStore as _, DeliveryPolicyStoreRegistry as _};
+        // Active Account row separates the Agent account barrier from the PCR gate.
+        use coland_storage::AuthorityCommitStore as _;
         let accepted_genesis = store
             .committed_event(&genesis.event_id)
             .await
             .unwrap()
             .unwrap();
         active_account(pool, &agent_account).await;
-        // WebVH versionTime has whole-second precision and must follow acceptance.
-        let binding_at = chrono::DateTime::from_timestamp(
-            accepted_genesis.commit.committed_at.timestamp() + 1,
-            0,
-        )
-        .unwrap();
-        let future_root = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-            ed25519_dalek::SigningKey::from_bytes(&[103; 32])
-                .verifying_key()
-                .as_bytes(),
-        );
-        let binding = arkret_signatures::webvh::prepare_agent_binding_update(
-            &arkret_signatures::webvh::AgentBindingUpdateInput {
-                did: agent_did.as_str(),
-                local_id: &inception.local_id,
-                previous_entries: std::slice::from_ref(&inception.log_entry),
-                version_created_at: binding_at,
-                current_root_seed: &[102; 32],
-                next_root_public_key_multibase: &future_root,
-                controller_principal_id: &controller.account.principal_id,
-                principal_control_realm_id: &pcr_realm_id,
-                requested_scope_digest: &requested_scope_digest,
-            },
-        )
-        .unwrap();
-        let entries = [inception.log_entry, binding.log_entry];
-        arkret_identity::verify_did_webvh_v1_chain(&agent_did, &entries).unwrap();
-        let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
-        for (index, entry) in entries.iter().enumerate() {
-            persistence
-                .webvh()
-                .append_log_event(coland_storage::WebvhLogRecord {
-                    event_digest: arkret_canonical::canonical_sha256(entry).unwrap(),
-                    did: agent_did.to_string(),
-                    sequence: index as u64 + 1,
-                    created_at: entry["versionTime"].as_str().unwrap().parse().unwrap(),
-                    operation: entry.clone(),
-                })
-                .await
-                .unwrap();
-        }
-        let now = Utc::now();
-        let head = entries.last().unwrap();
-        persistence
-            .webvh()
-            .put_document(coland_storage::WebvhDocumentRecord {
-                did: agent_did.to_string(),
-                did_document: head["state"].clone(),
-                key_log_head: Some(arkret_canonical::canonical_sha256(head).unwrap()),
-                sequence: entries.len() as u64,
-                method_evidence: serde_json::Value::Null,
-                fetched_at: now,
-                expires_at: now + chrono::Duration::minutes(15),
-                updated_at: now,
-            })
-            .await
-            .unwrap();
-
-        // Qualify the published binding only once its real effective time arrives.
-        if let Ok(delay) = (binding_at - Utc::now()).to_std() {
-            tokio::time::sleep(delay).await;
-        }
 
         // Install the projection from the accepted provision and PCR before
         // the first authorization binds key material to this principal.

@@ -281,7 +281,7 @@ async fn authority_material_current_service_identity(
         return Err(applet_signature_error_invalid("Service identity differs"));
     }
     // A local Service must prove its published native history as well. The
-    // federation transport's fixed notary-key shortcut is not an assertion
+    // federation transport's fixed station-signing shortcut is not an assertion
     // relationship and must not authorize an Applet material read.
     let document: arkret_identity::DidDocument =
         if source == state.service_id() {

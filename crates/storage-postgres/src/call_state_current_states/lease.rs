@@ -27,7 +27,7 @@ pub(crate) async fn read(
  ON r.source_stream_ref=s.source_stream_ref AND r.call_id=s.call_id AND r.selector->>'kind'='call_roster'
  LEFT JOIN realm_authorities a ON a.realm_id=s.realm_id
  WHERE s.value->>'to' IN ('connecting','active')
- AND (a.service_id=$1 OR s.source_stream_ref->>'kind'='sidecar')
+ AND (a.service_id=$1 OR EXISTS(SELECT 1 FROM sidecar_current_states sc WHERE sc.sidecar_id=s.realm_id AND sc.source_stream_ref=s.source_stream_ref AND sc.controller_account_id->>'station_id'=$1))
  AND r.value->'entries' @> $2 ORDER BY s.call_id FOR SHARE OF s,r")
  .bind::<Text,_>(issuer).bind::<Jsonb,_>(json!([{"value":{"operation":"join","participant":{"actor_id":actor,"endpoint":endpoint}}}]))
  .load::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -140,107 +140,112 @@ impl Leg<'_> {
             .map_err(PersistenceError::database)?;
         let realm = match &parent {
             ScopeRef::Realm { realm_id } => {
-                let Some(cut) = read_in_connection(conn, realm_id, &self.call, self.actor).await?
-                else {
-                    return Ok(None);
-                };
-                if cut.scope_ref != parent
-                    || !cut.participants.iter().any(|(p, j)| {
-                        p.actor_id == *self.actor
-                            && p.endpoint == *self.endpoint
-                            && j.commit_id == self.join.commit_id
-                    })
-                    || cut.moderation.iter().any(|r| {
-                        r.actor_id == *self.actor && r.action == CallParticipantRemovalAction::Ban
-                    })
+                if let Some(ref sidecar_id) =
+                    crate::sidecar_authority_cut::private_id(conn, &parent).await?
                 {
-                    return Ok(None);
-                }
-                let auth = crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
-                    conn, realm_id, self.actor,
-                )
-                .await?;
-                let actor = auth
-                    .bounded_actor_authorization_in_connection(conn, self.issued_at)
-                    .await?;
-                let target = arkret_wire::WireResourceSelector::realm(realm_id.clone());
-                let permits = |action: &'static str| {
-                    let actions = [action];
-                    let facts = coland_storage::OperationFacts::default();
-                    let evaluation = actor.evaluate(&actions, &target, &facts);
-                    let owner = actor.holds_realm_owner()
-                        && arkret_policy::owner_may_author_action(action).unwrap_or(false);
-                    match &evaluation {
-                        coland_storage::GrantEvaluation::Allowed(_) => {
-                            !evaluation.unreserved().is_empty() || owner
-                        }
-                        coland_storage::GrantEvaluation::Unnamed
-                        | coland_storage::GrantEvaluation::Unsatisfied => owner,
-                        _ => false,
+                    let realm =
+                        crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+                    let Some(cut) =
+                        crate::sidecar_access::cut_in_connection(conn, &realm, sidecar_id).await?
+                    else {
+                        return Ok(None);
+                    };
+                    let owner = &cut.controller_account_id;
+                    if owner.station_id.as_str() != self.issuer {
+                        return Ok(None);
                     }
-                };
-                if !permits(Action::CALL_JOIN) || !permits(Action::CALL_SIGNAL_SEND) {
-                    return Ok(None);
-                }
-                media.screen &= permits(Action::CALL_SCREEN_SHARE);
-                realm_id.clone()
-            }
-            ScopeRef::Sidecar { sidecar_id } => {
-                let realm = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
-                let Some(cut) =
-                    crate::sidecar_access::cut_in_connection(conn, &realm, sidecar_id).await?
-                else {
-                    return Ok(None);
-                };
-                let owner = &cut.controller_account_id;
-                if owner.station_id.as_str() != self.issuer {
-                    return Ok(None);
-                }
-                crate::project_head::require_current(conn, &realm, &owner.station_id).await?;
-                let Some(floor) = crate::sidecar_authority_cut::caller_floor_in_connection(
-                    conn, &realm, sidecar_id, self.actor,
-                )
-                .await?
-                else {
-                    return Ok(None);
-                };
-                if floor.oldest_position > self.join.stream_position {
-                    return Ok(None);
-                }
-                if let EndpointId::AgentRuntime {
-                    verification_method,
-                } = self.endpoint
-                {
-                    if !crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(conn,&cut,Some((&account.principal_id,verification_method,Some(&authorization)))).await?.contains(&account.principal_id){return Ok(None);}
-                    if self.participant.answer_invitation.is_none() {
-                        let Some(permission) =
-                            super::private::permission(conn, &cut, account).await?
-                        else {
-                            return Ok(None);
-                        };
-                        if !permission.call_initiate_allowed {
-                            return Ok(None);
-                        }
-                        media.audio &= permission.allowed_call_media.audio;
-                        media.video &= permission.allowed_call_media.video;
-                        media.screen &= permission.allowed_call_media.screen;
+                    crate::project_head::require_current(conn, &realm, &owner.station_id).await?;
+                    let Some(floor) = crate::sidecar_authority_cut::caller_floor_in_connection(
+                        conn, &realm, sidecar_id, self.actor,
+                    )
+                    .await?
+                    else {
+                        return Ok(None);
+                    };
+                    if floor.oldest_position > self.join.stream_position {
+                        return Ok(None);
                     }
-                } else if account != owner {
-                    return Ok(None);
-                }
-                let window=sql_query("SELECT to_jsonb(CASE WHEN a.service_id=$2 THEN $3::timestamptz ELSE LEAST(h.expires_at,h.evaluated_at+interval '60 seconds',$4::timestamptz+(h.deadline_ms-$5)*interval '1 millisecond') END) AS payload
+                    if let EndpointId::AgentRuntime {
+                        verification_method,
+                    } = self.endpoint
+                    {
+                        if !crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(conn,&cut,Some((&account.principal_id,verification_method,Some(&authorization)))).await?.contains(&account.principal_id){return Ok(None);}
+                        if self.participant.answer_invitation.is_none() {
+                            let Some(permission) =
+                                super::private::permission(conn, &cut, account).await?
+                            else {
+                                return Ok(None);
+                            };
+                            if !permission.call_initiate_allowed {
+                                return Ok(None);
+                            }
+                            media.audio &= permission.allowed_call_media.audio;
+                            media.video &= permission.allowed_call_media.video;
+                            media.screen &= permission.allowed_call_media.screen;
+                        }
+                    } else if account != owner {
+                        return Ok(None);
+                    }
+                    let window=sql_query("SELECT to_jsonb(CASE WHEN a.service_id=$2 THEN $3::timestamptz ELSE LEAST(h.expires_at,h.evaluated_at+interval '60 seconds',$4::timestamptz+(h.deadline_ms-$5)*interval '1 millisecond') END) AS payload
         FROM realm_authorities a LEFT JOIN project_head_observations h ON h.realm_id=a.realm_id AND h.generation=a.generation
         WHERE a.realm_id=$1 AND (a.service_id=$2 OR h.evaluated_at<=$4)")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(self.issuer).bind::<Timestamptz,_>(until)
         .bind::<Timestamptz,_>(self.issued_at).bind::<BigInt,_>(crate::project_head::ticks())
         .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-                let Some(window) = window else {
-                    return Ok(None);
-                };
-                until = until.min(
-                    serde_json::from_value(window.payload).map_err(PersistenceError::database)?,
-                );
-                realm
+                    let Some(window) = window else {
+                        return Ok(None);
+                    };
+                    until = until.min(
+                        serde_json::from_value(window.payload).map_err(PersistenceError::database)?,
+                    );
+                    realm
+                } else {
+                    let Some(cut) =
+                        read_in_connection(conn, realm_id, &self.call, self.actor).await?
+                    else {
+                        return Ok(None);
+                    };
+                    if cut.scope_ref != parent
+                        || !cut.participants.iter().any(|(p, j)| {
+                            p.actor_id == *self.actor
+                                && p.endpoint == *self.endpoint
+                                && j.commit_id == self.join.commit_id
+                        })
+                        || cut.moderation.iter().any(|r| {
+                            r.actor_id == *self.actor && r.action == CallParticipantRemovalAction::Ban
+                        })
+                    {
+                        return Ok(None);
+                    }
+                    let auth = crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
+                        conn, realm_id, self.actor,
+                    )
+                    .await?;
+                    let actor = auth
+                        .bounded_actor_authorization_in_connection(conn, self.issued_at)
+                        .await?;
+                    let target = arkret_wire::WireResourceSelector::realm(realm_id.clone());
+                    let permits = |action: &'static str| {
+                        let actions = [action];
+                        let facts = coland_storage::OperationFacts::default();
+                        let evaluation = actor.evaluate(&actions, &target, &facts);
+                        let owner = actor.holds_realm_owner()
+                            && arkret_policy::owner_may_author_action(action).unwrap_or(false);
+                        match &evaluation {
+                            coland_storage::GrantEvaluation::Allowed(_) => {
+                                !evaluation.unreserved().is_empty() || owner
+                            }
+                            coland_storage::GrantEvaluation::Unnamed
+                            | coland_storage::GrantEvaluation::Unsatisfied => owner,
+                            _ => false,
+                        }
+                    };
+                    if !permits(Action::CALL_JOIN) || !permits(Action::CALL_SIGNAL_SEND) {
+                        return Ok(None);
+                    }
+                    media.screen &= permits(Action::CALL_SCREEN_SHARE);
+                    realm_id.clone()
+                }
             }
             _ => return Ok(None),
         };
@@ -307,4 +312,72 @@ impl Leg<'_> {
         frame.validate().map_err(PersistenceError::database)?;
         Ok(Some(frame))
     }
+}
+
+pub(crate) async fn record_handoff_in_connection(
+    conn: &mut AsyncPgConnection,
+    frame: &SignalStreamFrame,
+) -> PersistenceResult<bool> {
+    let now = Utc::now();
+    let Some(lease) = coland_storage::call_lease::validate_lease_handoff(frame, now) else {
+        return Ok(false);
+    };
+    let revision = i64::try_from(lease.call_key_access_revision)
+        .map_err(|_| PersistenceError::SchemaViolation("call_key_access_revision exceeds BIGINT".to_owned()))?;
+    sql_query("DELETE FROM public.call_leases WHERE expires_at <= $1")
+        .bind::<Timestamptz, _>(now)
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+    let changed = sql_query(
+        "INSERT INTO public.call_leases \
+         (roster_join_commit_id, issued_at, expires_at, call_key_access_revision, updated_at) \
+         VALUES ($1, $2, $3, $4, $5) \
+         ON CONFLICT (roster_join_commit_id) DO UPDATE SET \
+         issued_at = EXCLUDED.issued_at, \
+         expires_at = EXCLUDED.expires_at, \
+         call_key_access_revision = EXCLUDED.call_key_access_revision, \
+         updated_at = EXCLUDED.updated_at \
+         WHERE call_leases.issued_at < EXCLUDED.issued_at \
+           AND call_leases.call_key_access_revision <= EXCLUDED.call_key_access_revision",
+    )
+    .bind::<Text, _>(lease.roster_join_commit_id.as_str())
+    .bind::<Timestamptz, _>(lease.issued_at)
+    .bind::<Timestamptz, _>(lease.expires_at)
+    .bind::<BigInt, _>(revision)
+    .bind::<Timestamptz, _>(now)
+    .execute(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    Ok(changed == 1)
+}
+
+pub(crate) async fn lease_covers_in_connection(
+    conn: &mut AsyncPgConnection,
+    join: &arkret_wire::StreamCommitId,
+    revision: u64,
+    at: DateTime<Utc>,
+) -> PersistenceResult<bool> {
+    let Ok(revision) = i64::try_from(revision) else {
+        return Ok(false);
+    };
+    let now = Utc::now();
+    let cutoff = now.max(at);
+    Ok(sql_query(
+        "SELECT EXISTS( \
+             SELECT 1 FROM public.call_leases \
+             WHERE roster_join_commit_id = $1 \
+               AND call_key_access_revision = $2 \
+               AND issued_at <= $3 \
+               AND expires_at > $4 \
+         ) AS present",
+    )
+    .bind::<Text, _>(join.as_str())
+    .bind::<BigInt, _>(revision)
+    .bind::<Timestamptz, _>(at)
+    .bind::<Timestamptz, _>(cutoff)
+    .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?
+    .present)
 }

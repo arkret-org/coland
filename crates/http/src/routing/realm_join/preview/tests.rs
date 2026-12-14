@@ -442,6 +442,7 @@ async fn set_preview_metadata(
                 encryption_profile: None,
                 plaintext_visible_services: BTreeSet::new(),
                 plaintext_visible_service_classes: BTreeMap::new(),
+                plaintext_visible_service_grants: Vec::new(),
                 minimal_metadata_realm: false,
                 created_at: now,
                 updated_at: now,
@@ -488,7 +489,7 @@ fn station() -> (
 ) {
     let config = crate::config::AppConfig {
         seed_demo_data: false,
-        notary_signing_key_seed: Some([9; 32]),
+        station_signing_key_seed: Some([9; 32]),
         ..crate::config::AppConfig::test_default()
     };
     let service_did =
@@ -536,7 +537,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
     let mut realm = GovernedRealm::admit(
         store.as_ref(),
         &local,
-        state.service_verification_method("notary-key").unwrap(),
+        state.service_verification_method("station-signing").unwrap(),
     )
     .await;
     let bob = account("preview-bob", &local);
@@ -705,7 +706,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
     // A Realm governed by another Station is not answered here, even with a
     // permissive policy in this Station's projection.
     let mut foreign_config = coland_test_support::app_config();
-    foreign_config.notary_signing_key_seed = Some([9; 32]);
+    foreign_config.station_signing_key_seed = Some([9; 32]);
     foreign_config.public_base_url = "https://other-governance.example".to_owned();
     foreign_config.seed_demo_data = false;
     let foreign_state = coland_test_support::app_state(foreign_config);
@@ -715,7 +716,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
         foreign_store.as_ref(),
         &elsewhere,
         foreign_state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
     )
     .await;

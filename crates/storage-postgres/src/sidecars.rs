@@ -8,7 +8,7 @@ use super::{
 };
 
 fn sidecar_id_bytes(sidecar_id: &str) -> Vec<u8> {
-    ids::event_token_part_expect_internal(sidecar_id, "sidecar").to_vec()
+    ids::event_token_part_expect_internal(sidecar_id, "realm").to_vec()
 }
 
 fn event_token(bytes: &[u8]) -> String {
@@ -52,7 +52,7 @@ impl TryFrom<SidecarRow> for SidecarRecord {
                 .as_slice()
                 .try_into()
                 .expect("sidecars.id must be 33 bytes");
-            ids::format_event_token("sidecar", &token)
+            ids::format_event_token("realm", &token)
         };
         let state = serde_json::from_value(Value::String(row.state)).map_err(|error| {
             PersistenceError::Internal(format!("Sidecar `{sidecar_id}` has invalid state: {error}"))
@@ -113,7 +113,7 @@ impl From<SidecarContextRow> for SidecarContextRecord {
                     .as_slice()
                     .try_into()
                     .expect("sidecars.id must be 33 bytes");
-                ids::format_event_token("sidecar", &token)
+                ids::format_event_token("realm", &token)
             },
             normalized_context_ref_digest: row.normalized_context_ref_digest,
             normalized_context_ref: row.normalized_context_ref,

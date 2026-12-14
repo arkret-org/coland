@@ -108,7 +108,8 @@ fn current_resources(
         S::MessageReactions { target_ref }
         | S::ModerationState { target_ref }
         | S::ObjectRedaction { target_ref } => vec![target_ref.to_string()],
-        S::ActorProfile { actor_profile_id } => vec![actor_profile_id.to_string()],
+        S::ActorProfile { actor_profile_id }
+        | S::ActorProfileRealmOverride { actor_profile_id } => vec![actor_profile_id.to_string()],
         S::CallState { call_id }
         | S::CallFocus { call_id }
         | S::CallRoster { call_id }

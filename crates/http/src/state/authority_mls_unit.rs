@@ -160,7 +160,7 @@ pub(super) async fn admit_private_commit(
         let selector = guard.human_device_selector().ok_or_else(|| {
             failed_precondition("private replacement requires its authenticated device")
         })?;
-        if !matches!(event.scope_ref, ScopeRef::Sidecar { .. })
+        if !matches!(event.scope_ref, ScopeRef::Realm { .. })
             || !request.welcomes.is_empty()
             || recovery.replacement.actor_id != event.actor_id
             || event.actual_signer() != &event.actor_id
@@ -227,7 +227,7 @@ pub(super) async fn admit_private_commit(
             Some(&record),
             guard,
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             chrono::Utc::now(),
         )
         .await
@@ -518,7 +518,12 @@ pub(super) async fn require_own_sidecar_authoring(
     actors: &std::collections::BTreeSet<arkret_wire::ActorId>,
     welcomes: &[MlsWelcomeDelivery],
 ) -> ServiceResult<()> {
-    if !matches!(event.scope_ref, ScopeRef::Sidecar { .. })
+    if state
+        .authority_commits()
+        .sidecar_private_realm_id(&event.scope_ref)
+        .await?
+        .is_none()
+        || matches!(event.scope_ref, ScopeRef::Call { .. })
         || event
             .actor_id
             .as_account_id()
@@ -597,7 +602,11 @@ pub(super) async fn verify_genesis(
     }
     // H checks duplicates against the original signed Event before
     // rejecting a second private Genesis under the locked stream head.
-    if event.scope_ref.sidecar_id().is_none()
+    if state
+        .authority_commits()
+        .sidecar_private_realm_id(&event.scope_ref)
+        .await?
+        .is_none()
         && state
             .mls_groups()
             .current(&event.scope_ref)
@@ -763,7 +772,7 @@ pub(super) async fn local_recovery_source(
     event: &Event,
     recovery: &arkret_models_crypto::ContentRecoveryBinding,
 ) -> ServiceResult<arkret_models_collaboration::content_history::ContentRecoverySource> {
-    let method = format!("{}#notary-key", state.service_did());
+    let method = format!("{}#station-signing", state.service_did());
     let now = chrono::Utc::now();
     let mut source = arkret_models_collaboration::content_history::ContentRecoverySource {
         attestation: arkret_models_crypto::ContentRecoverySourceAttestation {
@@ -792,7 +801,7 @@ pub(super) async fn local_recovery_source(
             .map_err(|e| failed_precondition(format!("missing Station signer history: {e}")))?,
     };
     source.attestation.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &state.notary_signing_key().to_bytes(),
+        &state.station_signing_key().to_bytes(),
         &method,
         &source.signing_payload_bytes().map_err(schema)?,
     )
@@ -1673,10 +1682,10 @@ mod tests {
     async fn a_sidecar_add_verifies_its_actual_transition_and_exact_signed_binding() {
         let state = test_state();
         let sidecar_id =
-            arkret_wire::SidecarId::new("ak:sidecar:ASZ1iAvlGxgLC_-P6WHoR9vfijpaxbI5hoSwBx8zWTcT")
+            arkret_wire::RealmId::new("ak:realm:ASZ1iAvlGxgLC_-P6WHoR9vfijpaxbI5hoSwBx8zWTcT")
                 .unwrap();
-        let scope = ScopeRef::Sidecar {
-            sidecar_id: sidecar_id.clone(),
+        let scope = ScopeRef::Realm {
+            realm_id: sidecar_id.clone(),
         };
         let binding_for = |base, previous, next| {
             MlsGovernanceBindingPayload::sidecar(

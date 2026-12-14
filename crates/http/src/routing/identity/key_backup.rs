@@ -6,7 +6,7 @@ use arkret_models_crypto::{
     KeysBackupsDeleteRequestBody, KeysBackupsUnlockRequestBody, RecoveryPolicy,
 };
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};

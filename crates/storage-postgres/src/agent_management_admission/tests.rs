@@ -734,8 +734,8 @@ fn serve_restricts_public_action_paths_and_preserves_private_sidecar_execution()
     let shared = execution_event(arkret_wire::ScopeRef::Realm {
         realm_id: realm.clone(),
     });
-    let sidecar = execution_event(arkret_wire::ScopeRef::Sidecar {
-        sidecar_id: arkret_wire::SidecarId::from_event_id(&arkret_wire::EventId::from_digest(
+    let sidecar = execution_event(arkret_wire::ScopeRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [75; 32],
         )),

@@ -81,10 +81,10 @@ pub(super) async fn preview(depot: &mut Depot) -> JsonResult<AppletBotPreviewRes
     };
     let issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let signer = arkret_signatures::Ed25519PayloadSigner::new(
-        state.notary_signing_key().as_ref().clone(),
+        state.station_signing_key().as_ref().clone(),
         state.service_did(),
         state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .map_err(AppError::internal)?,
     );
     let authoring_request = AppletManagedActorAuthoringRequest::sign_bot(

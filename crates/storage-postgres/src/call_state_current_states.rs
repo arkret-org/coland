@@ -414,6 +414,125 @@ fn conflict(message: &str) -> PersistenceError {
     PersistenceError::Conflict(format!("failed_precondition: {message}"))
 }
 
+pub(crate) async fn media_plaintext_service_authorized_in_connection(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    service_id: Option<&arkret_wire::DidCoreId>,
+    at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<bool> {
+    #[derive(QueryableByName)]
+    struct PolicyRow {
+        #[diesel(sql_type = Jsonb)]
+        value: serde_json::Value,
+    }
+    let Some(row) = sql_query(
+        "SELECT value FROM realm_bootstrap_current_states \
+         WHERE realm_id=$1 AND state_family='realm_plaintext_visible_services' FOR SHARE",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .get_result::<PolicyRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    else {
+        return Ok(false);
+    };
+    let payload: arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
+        serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+    Ok(payload.services.iter().any(|svc| {
+        service_id.is_none_or(|expected| &svc.service_id == expected)
+            && svc
+                .data_classes
+                .contains(&arkret_wire::PlaintextDataClassKind::MediaPlaintext)
+            && svc.expires_at.is_none_or(|exp| exp > at)
+    }))
+}
+
+/// Three-layer governance gate for media service decryption (`media-service-binding.md` §8.2):
+/// 1. `realm_policy_bundle.media_service_decryption_allowed == true`
+/// 2. `plaintext_visible_services[]` grants `media_plaintext` to `media_service_id` with `expires_at > committed_at`
+/// 3. Current MLS group `covered_key_access_revision == current_key_access_revision`
+pub(crate) async fn check_media_service_decryption_gate_in_connection(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    call_scope: &ScopeRef,
+    media_service_id: &arkret_wire::DidCoreId,
+    committed_at: chrono::DateTime<chrono::Utc>,
+    require_decryption_allowed: bool,
+) -> PersistenceResult<()> {
+    #[derive(QueryableByName)]
+    struct BundleRow {
+        #[diesel(sql_type = Jsonb)]
+        value: serde_json::Value,
+    }
+    let bundle = sql_query(
+        "SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1 FOR SHARE",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .get_result::<BundleRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    .map(|row| {
+        serde_json::from_value::<
+            arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload,
+        >(row.value)
+    })
+    .transpose()
+    .map_err(PersistenceError::database)?;
+    let decryption_allowed = bundle
+        .as_ref()
+        .and_then(|b| b.media_service_decryption_allowed)
+        == Some(true);
+    if !decryption_allowed {
+        if require_decryption_allowed {
+            return Err(PersistenceError::Conflict(format!(
+                "{}: media service decryption is not permitted by current realm policy bundle",
+                arkret_wire::ReasonCode::MEDIA_PLAINTEXT_SERVICE_NOT_AUTHORISED,
+            )));
+        }
+        return Ok(());
+    }
+    if !media_plaintext_service_authorized_in_connection(
+        conn,
+        realm,
+        Some(media_service_id),
+        committed_at,
+    )
+    .await?
+    {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: media service {} lacks an active media_plaintext entry in plaintext_visible_services",
+            arkret_wire::ReasonCode::MEDIA_PLAINTEXT_SERVICE_NOT_AUTHORISED,
+            media_service_id,
+        )));
+    }
+    let call_scope_key = crate::mls_group_current_states::scope_key(call_scope)?;
+    let group = crate::mls_group_current_states::locked_group(conn, &call_scope_key).await?;
+    let governing_group = match group {
+        Some(found) => Some(found),
+        None => {
+            if let ScopeRef::Call { parent_scope, .. } = call_scope {
+                let parent_key = crate::mls_group_current_states::scope_key(parent_scope)?;
+                crate::mls_group_current_states::locked_group(conn, &parent_key).await?
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(group) = governing_group {
+        if group.value.covered_key_access_revision != group.value.current_key_access_revision {
+            return Err(PersistenceError::Conflict(format!(
+                "{}: MLS group covered_key_access_revision {} lags current_key_access_revision {}",
+                arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE,
+                group.value.covered_key_access_revision,
+                group.value.current_key_access_revision,
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn media_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
@@ -1344,6 +1463,22 @@ pub(crate) async fn release_in_connection(
     let Some(media) = media_in_connection(conn, &request_realm_id).await? else {
         return Ok(false);
     };
+    let cut_time = livekit_join
+        .map(|join| join.committed_at.max(chrono::Utc::now()))
+        .unwrap_or_else(chrono::Utc::now);
+    let call_scope = ScopeRef::Call {
+        parent_scope: Box::new(cut.scope_ref.clone()),
+        call_id: request.call_id.clone(),
+    };
+    check_media_service_decryption_gate_in_connection(
+        conn,
+        &request_realm_id,
+        &call_scope,
+        &media.service_id,
+        cut_time,
+        false,
+    )
+    .await?;
     if &media.service_id != issuer
         || !media.foci.iter().any(|f| {
             f.focus_id.as_str() == request.focus_id

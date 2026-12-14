@@ -1,7 +1,7 @@
 pub const SERVICE_IDENTITY_KEYSTORE_APP: &str = "coland.service-identity";
 /// Explicitly provisioned Service secret; runtime paths only load this key.
 pub const SERVICE_CUSTODY_KEY_REF: &str = "coland:service:scope-custody:v1";
-pub const CONFIGURED_SIGNING_KEY_REF: &str = "secret:COLAND_NOTARY_SIGNING_KEY";
+pub const CONFIGURED_SIGNING_KEY_REF: &str = "secret:COLAND_STATION_SIGNING_KEY";
 
 /// Explicit provisioning only. Runtime requests must never call this helper
 /// or infer a new deployment from the absence of private evidence rows.
@@ -36,7 +36,7 @@ pub const DEFAULT_TO_DEVICE_QUEUE_CAPACITY: usize = 10_000;
 /// as per-event `queue_full` rejections with `retry_after_ms`, not as a
 /// timeout or an unbounded backlog.
 pub const DEFAULT_APPLET_TRANSACTION_INFLIGHT_CAPACITY: usize = 64;
-pub const PQ_HYBRID_TLS_DEPLOYMENT_PROBE_ENV: &str = "COLAND_PQ_TLS_DEPLOYMENT_PROBE";
+pub const PQ_HYBRID_TLS_DEPLOYMENT_PROBE_ENV: &str = "ARKRET_PQ_TLS_DEPLOYMENT_PROBE";
 
 /// STUN URL shipped as the [`IceServersConfig::default`] value. A production
 /// deployment still advertising this Google public STUN server leaks client
@@ -413,24 +413,24 @@ pub struct AppConfig {
     /// `coland.embedded` if the embedded provider is enabled, otherwise the
     /// first configured external provider.
     pub default_webvh_provider_id: Option<String>,
-    /// Base64-encoded 32-byte ed25519 seed for the NotaryWorker
-    /// signing identity (env `COLAND_NOTARY_SIGNING_KEY`). When `Some(_)`
+    /// Base64-encoded 32-byte ed25519 seed for the StationSigningAuthority
+    /// signing identity (env `COLAND_STATION_SIGNING_KEY`). When `Some(_)`
     /// the worker uses a deterministic ed25519-dalek signing key derived
     /// from this seed; when `None` the worker boots with an in-process
     /// random ephemeral key and a sticky-warn log line on every signing
-    /// pass, matching the [`NotarySigningKeyOrigin::Ephemeral`] branch.
+    /// pass, matching the [`StationSigningKeyOrigin::Ephemeral`] branch.
     ///
     /// Loading is identical to coauth's session-grant signing-key pattern
     /// — the env var holds the raw seed, base64-standard-padded; bad shape
     /// fails fast at startup with a clear error.
-    pub notary_signing_key_seed: Option<[u8; 32]>,
+    pub station_signing_key_seed: Option<[u8; 32]>,
     /// Durable key custody shared by service identity, notary, and admin
     /// KeyStore namespaces. Signing and WebVH
     /// control secrets are addressed exclusively by the opaque KeyRefs in
     /// the verified `LocalDidCoreIdentity`; AppState neither derives a key id
     /// from the service DID nor independently mints a runtime signer.
     ///
-    /// When disabled, an explicit `COLAND_NOTARY_SIGNING_KEY` may supply the
+    /// When disabled, an explicit `COLAND_STATION_SIGNING_KEY` may supply the
     /// signing secret, but WebVH control-key custody still requires a durable
     /// KeyStore. Service signing-key rotation fails closed until the WebVH
     /// history, DID document, stored identity, KeyStore, and recovery bundle
@@ -530,7 +530,7 @@ pub struct AppConfig {
     /// floor.
     pub max_request_size_bytes: usize,
     /// Result of the deployment's PQ-hybrid TLS handshake probe.
-    /// Env: `COLAND_PQ_TLS_DEPLOYMENT_PROBE`.
+    /// Env: `ARKRET_PQ_TLS_DEPLOYMENT_PROBE`.
     pub pq_hybrid_tls_probe: Option<String>,
     /// Bounded drain: how long a graceful shutdown waits for in-flight
     /// requests. `None` keeps the "wait indefinitely" behaviour.
@@ -773,9 +773,13 @@ pub struct IceServersConfig {
     /// Optional REST-style (draft-uberti) TURN shared secret. The advertised
     /// TURN credential is `base64(HMAC-SHA256(turn_shared_secret, username))`
     /// over the `<expiry-unix>:<pseudonym>` username, so an external coturn
-    /// configured with the same secret validates it. When unset, a
-    /// deployment-stable fallback derived from the notary signing seed is used.
+    /// configured with the same secret validates it. Required outside
+    /// development mode whenever `COLAND_TURN_URLS` is configured.
     pub turn_shared_secret: Option<String>,
+    /// Optional dedicated HMAC key for pairwise TURN pseudonym derivation
+    /// (`COLAND_TURN_PSEUDONYM_SECRET`). Never falls back to the Station
+    /// signing seed.
+    pub turn_pseudonym_secret: Option<String>,
 }
 
 impl Default for IceServersConfig {
@@ -788,6 +792,7 @@ impl Default for IceServersConfig {
             refresh_lead_seconds: 75,
             turn_secret_rotation_window_seconds: 86_400,
             turn_shared_secret: None,
+            turn_pseudonym_secret: None,
         }
     }
 }
@@ -859,7 +864,7 @@ impl MediaIssuerConfig {
 }
 
 /// Load the media issuer configuration. `issuer_kid` defaults to
-/// `<service DID>#notary-key` at request time when unset, so a single-key
+/// `<service DID>#station-signing` at request time when unset, so a single-key
 /// deployment needs no extra environment variable.
 fn load_media_issuer_config(values: &BTreeMap<String, String>) -> MediaIssuerConfig {
     MediaIssuerConfig {
@@ -915,11 +920,11 @@ impl FederationFanoutTopology {
     }
 }
 
-/// Provenance tag for the NotaryWorker's signing key. Surfaced
+/// Provenance tag for the StationSigningAuthority's signing key. Surfaced
 /// on each signing pass so logs flag the dev-only ephemeral path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotarySigningKeyOrigin {
-    /// Loaded from `COLAND_NOTARY_SIGNING_KEY` (production-grade
+pub enum StationSigningKeyOrigin {
+    /// Loaded from `COLAND_STATION_SIGNING_KEY` (production-grade
     /// persistent identity).
     Configured,
     /// In-process random seed — fine for tests, **never** for production:
@@ -997,7 +1002,7 @@ impl AppConfig {
             external_webvh_registration_bearer: None,
             external_webvh_provider_active: false,
             default_webvh_provider_id: None,
-            notary_signing_key_seed: None,
+            station_signing_key_seed: None,
             key_store: KeyStoreConfig::Disabled,
             federation_fanout_topology: FederationFanoutTopology::Mesh,
             federation_peers: Vec::new(),
@@ -1133,6 +1138,14 @@ impl AppConfig {
         // Local network development must opt
         // in explicitly via `COLAND_DEVELOPMENT_MODE=true`.
         let development_mode = env_bool(values, "COLAND_DEVELOPMENT_MODE")?.unwrap_or(false);
+        if !development_mode
+            && env_non_empty(values, "COLAND_TURN_URLS").is_some()
+            && ice.turn_shared_secret.is_none()
+        {
+            anyhow::bail!(
+                "COLAND_TURN_SHARED_SECRET is required when COLAND_TURN_URLS is configured outside development mode"
+            );
+        }
         // Production first provisioning is authorized later, after the
         // durable identity stores are open, by `first_provisioning`.
         // Development mode may provision automatically. Config never carries
@@ -1238,16 +1251,16 @@ impl AppConfig {
             );
         }
         let default_webvh_provider_id = env_non_empty(values, "COLAND_DEFAULT_WEBVH_PROVIDER_ID");
-        let notary_signing_key_seed = load_notary_signing_key_seed(values)?;
+        let station_signing_key_seed = load_station_signing_key_seed(values)?;
         let key_store = KeyStoreConfig::from_values(values)?;
         validate_persistence_key_store(database_url.as_deref(), &key_store)?;
         // T2 — without a persistent notary seed (env or KeyStore) the worker
         // mints a fresh ephemeral ed25519 identity on every restart, which
         // breaks the authority signature chain. Match the `agent_audit_binding`
         // fail-fast posture; the notary key is at least as critical.
-        if !development_mode && notary_signing_key_seed.is_none() && !key_store.is_durable() {
+        if !development_mode && station_signing_key_seed.is_none() && !key_store.is_durable() {
             anyhow::bail!(
-                "COLAND_NOTARY_SIGNING_KEY (or a durable COLAND_KEYSTORE_BACKEND) is required when COLAND_DEVELOPMENT_MODE is false; an ephemeral notary key breaks the authority signature chain across restarts"
+                "COLAND_STATION_SIGNING_KEY (or a durable COLAND_KEYSTORE_BACKEND) is required when COLAND_DEVELOPMENT_MODE is false; an ephemeral notary key breaks the authority signature chain across restarts"
             );
         }
         let federation_fanout_topology = lookup(values, "COLAND_FEDERATION_FANOUT_TOPOLOGY")
@@ -1559,7 +1572,7 @@ impl AppConfig {
             // `main.rs` flips this to true after a successful boot probe.
             external_webvh_provider_active: false,
             default_webvh_provider_id,
-            notary_signing_key_seed,
+            station_signing_key_seed,
             key_store,
             federation_fanout_topology,
             federation_peers,
@@ -1719,7 +1732,7 @@ impl AppConfig {
         // A configured durable KeyStore or an explicit signing seed is the
         // minimum acceptable production posture.
         let secret_manager_in_use =
-            self.notary_signing_key_seed.is_some() || self.key_store.is_durable();
+            self.station_signing_key_seed.is_some() || self.key_store.is_durable();
         // Log redaction is structurally enforced by the tracing layer
         // (no PII fields are logged at INFO); we report true unless dev
         // mode flips us into the chatty path.
@@ -1734,7 +1747,7 @@ impl AppConfig {
         // path is the closest thing to "scheduled" we ship.
         let provider_credential_rotation = if self.key_store.is_durable() {
             "scheduled".to_owned()
-        } else if self.notary_signing_key_seed.is_some() {
+        } else if self.station_signing_key_seed.is_some() {
             "manual".to_owned()
         } else {
             "none".to_owned()
@@ -1893,6 +1906,7 @@ fn load_ice_servers_config(values: &BTreeMap<String, String>) -> anyhow::Result<
         env_non_empty(values, "COLAND_TURN_SHARED_SECRET"),
     );
     ice.relay_only = env_bool(values, "COLAND_ICE_RELAY_ONLY")?.unwrap_or(false);
+    ice.turn_pseudonym_secret = env_non_empty(values, "COLAND_TURN_PSEUDONYM_SECRET");
     Ok(ice)
 }
 
@@ -1938,6 +1952,7 @@ impl IceServersConfig {
                 .and_then(|value| value.parse::<u64>().ok())
                 .unwrap_or(defaults.turn_secret_rotation_window_seconds),
             turn_shared_secret,
+            turn_pseudonym_secret: None,
         }
     }
 }
@@ -1956,16 +1971,16 @@ fn normalized_storage_prefix(prefix: Option<String>) -> String {
         .unwrap_or_default()
 }
 
-/// Load the NotaryWorker signing seed from
-/// `COLAND_NOTARY_SIGNING_KEY` (base64-standard encoded 32 bytes).
+/// Load the StationSigningAuthority signing seed from
+/// `COLAND_STATION_SIGNING_KEY` (base64-standard encoded 32 bytes).
 /// Returns `Ok(None)` when the env var is absent or empty (the
-/// NotaryWorker then mints an ephemeral key with a sticky-warn).
+/// StationSigningAuthority then mints an ephemeral key with a sticky-warn).
 /// Returns `Err(_)` when the env var is set but malformed — fail-fast at
 /// startup rather than silently downgrading to ephemeral.
-fn load_notary_signing_key_seed(
+fn load_station_signing_key_seed(
     values: &BTreeMap<String, String>,
 ) -> anyhow::Result<Option<[u8; 32]>> {
-    let raw = match lookup(values, "COLAND_NOTARY_SIGNING_KEY") {
+    let raw = match lookup(values, "COLAND_STATION_SIGNING_KEY") {
         Ok(value) => value.trim().to_owned(),
         Err(_) => return Ok(None),
     };
@@ -1978,12 +1993,12 @@ fn load_notary_signing_key_seed(
         .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(raw.as_bytes()))
         .map_err(|e| {
             anyhow::anyhow!(
-                "COLAND_NOTARY_SIGNING_KEY must be base64 (standard or url-safe-no-pad): {e}"
+                "COLAND_STATION_SIGNING_KEY must be base64 (standard or url-safe-no-pad): {e}"
             )
         })?;
     if bytes.len() != 32 {
         anyhow::bail!(
-            "COLAND_NOTARY_SIGNING_KEY must decode to exactly 32 bytes (got {})",
+            "COLAND_STATION_SIGNING_KEY must decode to exactly 32 bytes (got {})",
             bytes.len()
         );
     }

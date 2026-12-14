@@ -8,7 +8,7 @@ use arkret_models_crypto::{
     KeysBackupsReplaceResponseBody, RecoveryMethod, RecoveryPolicy, SecretStorageItemKind,
     SidecarBackupSeriesContextResponseBody,
 };
-use arkret_wire::{ActorId, ScopeRef, ServiceOperationId, SidecarId};
+use arkret_wire::{ActorId, RealmId, ScopeRef, ServiceOperationId};
 use chrono::{DateTime, Utc};
 use coland_storage::{
     AccountContentDeliveryGuard, AccountContentDeliveryInput, IdempotencyRecord, PersistenceError,
@@ -79,7 +79,7 @@ pub(crate) fn active_recipient(
 async fn current(
     conn: &mut AsyncPgConnection,
     input: &AccountContentDeliveryInput,
-    sidecar: Option<&SidecarId>,
+    sidecar: Option<&RealmId>,
     capture: Option<(
         &SidecarCapturePrepareQuery,
         Option<&arkret_models_crypto::SecretStorageContentIndex>,
@@ -366,10 +366,10 @@ async fn current(
 
 pub(crate) async fn sidecar_context(
     conn: &mut AsyncPgConnection,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
 ) -> PersistenceResult<ContentRootContext> {
     let scope = ScopeRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
+        realm_id: sidecar.clone(),
     };
     let group =
         crate::mls_group_current_states::held_current_value_in_connection(conn, &scope, None)
@@ -553,14 +553,14 @@ async fn covered_root(
 async fn current_prepare(
     conn: &mut AsyncPgConnection,
     input: &AccountContentDeliveryInput,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
 ) -> PersistenceResult<(SidecarBackupSeriesContextResponseBody, DateTime<Utc>)> {
     let cut = current(conn, input, Some(sidecar), None).await?;
     let root_context = sidecar_context(conn, sidecar).await?;
     let (series_sequence, supersedes_id, supersedes_digest) = next_sequence(conn, &cut).await?;
     let current_epoch_covered_backup = covered_root(conn, &cut, &root_context).await?;
     let prepare = SidecarBackupSeriesContextResponseBody {
-        realm_id: arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
+        realm_id: sidecar.clone(),
         root_context,
         series_id: cut.series_id,
         series_sequence,
@@ -580,7 +580,7 @@ async fn current_prepare(
 async fn require_current_reply(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
     agent: &arkret_wire::AccountId,
     controller: &arkret_wire::AccountId,
     actions: &[String],
@@ -627,7 +627,7 @@ impl AccountContentDeliveryGuard for PreparedDelivery {
             && current_prepare(
                 self.held.connection(),
                 &self.input,
-                &SidecarId::from_event_id(&self.expected.realm_id.event_id()),
+                &self.expected.realm_id,
             )
             .await
             .is_ok_and(|(prepare, _)| prepare == self.expected)
@@ -642,7 +642,7 @@ impl AccountContentDeliveryGuard for PreparedDelivery {
 pub(crate) async fn prepare(
     pool: &PgPool,
     input: &AccountContentDeliveryInput,
-    id: &SidecarId,
+    id: &RealmId,
 ) -> PersistenceResult<(
     SidecarBackupSeriesContextResponseBody,
     Box<dyn AccountContentDeliveryGuard>,
@@ -680,9 +680,7 @@ pub(crate) async fn put(
         Box::pin(current(
             held.connection(),
             input,
-            Some(&arkret_wire::SidecarId::from_event_id(
-                &coords.realm_id.event_id(),
-            )),
+            Some(&coords.realm_id),
             Some((&query, Some(item))),
         ))
         .await?

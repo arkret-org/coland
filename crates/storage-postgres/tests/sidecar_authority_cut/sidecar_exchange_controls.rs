@@ -4,7 +4,7 @@ use arkret_models_collaboration::sidecar::SidecarExchangeControlsValue;
 use arkret_models_crypto::EncryptedEnvelope;
 use arkret_wire::{
     ActorId, CurrentSelector, CurrentState, EncryptedPayloadScheme, EventKind, ScopeRef,
-    SemanticRef, SidecarId, StreamRef,
+    RealmId, SemanticRef, StreamRef,
 };
 use coland_storage::{AuthorityCommitStore, MlsGroupCurrentStore};
 use coland_storage_postgres::{PgAuthorityCommitStore, PgPool};
@@ -15,7 +15,7 @@ pub(super) async fn assert_current(
     pool: &PgPool,
     historical_station: &super::historical_control_source::HistoricalControlStation,
     principal: &pcr_genesis::PcrGenesisFixture,
-    sidecar: &SidecarId,
+    sidecar: &RealmId,
     head: &coland_storage::AuthorityCommitTransaction,
     source_project: &arkret_wire::RealmId,
     group: &mut arkret_mls::ArkretMlsGroup,
@@ -58,8 +58,8 @@ pub(super) async fn assert_current(
         station_history: historical_station.history.clone(),
     };
 
-    let scope = ScopeRef::Sidecar {
-        sidecar_id: sidecar.clone(),
+    let scope = ScopeRef::Realm {
+        realm_id: sidecar.clone(),
     };
     let stream = StreamRef::from_scope(&scope, None).unwrap();
     let store = PgAuthorityCommitStore { pool: pool.clone() };
@@ -75,11 +75,11 @@ pub(super) async fn assert_current(
             CurrentState::Value {
                 selector:
                     CurrentSelector::SidecarContext {
-                        sidecar_id,
+                        realm_id,
                         source_context_ref,
                     },
                 ..
-            } if sidecar_id == sidecar => Some(source_context_ref.clone()),
+            } if realm_id == sidecar => Some(source_context_ref.clone()),
             _ => None,
         })
         .unwrap();
@@ -322,7 +322,13 @@ pub(super) async fn assert_current(
         .owner_sidecar_history_material(&reader, &stream, &controller.station_id)
         .await
         .unwrap();
-    let row = material.current_state_entries.iter().find(|row| matches!(row, CurrentState::Value {selector:CurrentSelector::SidecarExchangeControls {sidecar_id,source_context_ref},..} if sidecar_id == sidecar && source_context_ref == &context)).unwrap();
+    let arkret_models_collaboration::sidecar_operations::SidecarContextRef::Strand {
+        strand_id: target_strand,
+    } = &context
+    else {
+        panic!("expected strand context");
+    };
+    let row = material.current_state_entries.iter().find(|row| matches!(row, CurrentState::Value {selector:CurrentSelector::SidecarExchangeControls {realm_id,strand_id},..} if realm_id == sidecar && strand_id == target_strand)).unwrap();
     let CurrentState::Value {
         source_stream_ref,
         revision,
@@ -414,7 +420,7 @@ async fn publish_human_root(
         .unwrap();
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let creation = store
-        .committed_event(&group.scope().sidecar_id().unwrap().event_id())
+        .committed_event(&group.scope().require_realm_id().unwrap().event_id())
         .await
         .unwrap()
         .unwrap();

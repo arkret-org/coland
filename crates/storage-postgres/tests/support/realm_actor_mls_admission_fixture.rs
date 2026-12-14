@@ -598,7 +598,7 @@ async fn admission_native_last_resort(
         account_request(
             fixture,
             reqwest::Method::GET,
-            "/_arkret/describe",
+            "/_arkret/describe?service_kind=station",
             ServiceOperationId::ServerReadDescribeV1,
             None,
         )
@@ -1568,7 +1568,7 @@ fn admission_verify_snapshot(fixture: &Fixture, snapshot: &arkret_wire::RealmSta
         value: arkret_canonical::ed25519_pubkey_to_did_key_multibase(
             fixture
                 .state
-                .notary_signing_key()
+                .station_signing_key()
                 .verifying_key()
                 .as_bytes(),
         ),

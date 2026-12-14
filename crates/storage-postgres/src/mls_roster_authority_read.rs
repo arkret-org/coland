@@ -150,7 +150,10 @@ pub(crate) async fn member_selector_in_connection(
     if peer.validate().is_err() {
         return Ok(Selected::RevisionUnavailable);
     }
-    if request.effective_scope.sidecar_id().is_some() {
+    if crate::sidecar_authority_cut::private_id(conn, &request.effective_scope)
+        .await?
+        .is_some()
+    {
         return Ok(Selected::Authorized {
             request: Box::new(peer),
             governance_station_id: issuer.clone(),
@@ -489,14 +492,15 @@ pub(crate) async fn original_facts(
     }
     Ok(MlsRosterAuthorityRead::Authorized {
         facts: Some(MlsRosterAuthorityFacts {
-            sidecar_backup_strategy: if let arkret_wire::ScopeRef::Sidecar { sidecar_id } =
-                &request.effective_scope
+            sidecar_backup_strategy: if let Some(ref sidecar_id) =
+                crate::sidecar_authority_cut::private_id(conn, &request.effective_scope).await?
             {
                 use arkret_event_draft::EventPayloadExt as _;
                 let Some((create, commit)) = accepted(conn, &sidecar_id.event_id()).await? else {
                     return Ok(unavailable());
                 };
-                if create.scope_ref != arkret_wire::ScopeRef::SidecarGenesis
+                if create.scope_ref != arkret_wire::ScopeRef::RealmGenesis
+                    || !create.is_sidecar_genesis()
                     || commit.stream_ref != expected_stream
                     || commit.stream_position != 0
                 {

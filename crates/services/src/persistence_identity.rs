@@ -178,7 +178,7 @@ impl crate::identity::AccountLookupPort for PersistenceAccountLookup {
     async fn save_account_lifecycle(
         &self,
         account_pk: AccountPk,
-        _actor_id: &str,
+        _account_id: &arkret_wire::AccountId,
         lifecycle: crate::identity::AccountLifecycleState,
     ) -> crate::ServiceResult<()> {
         self.0
@@ -191,7 +191,7 @@ impl crate::identity::AccountLookupPort for PersistenceAccountLookup {
     async fn delete_account_lifecycle(
         &self,
         account_pk: AccountPk,
-        _actor_id: &str,
+        _account_id: &arkret_wire::AccountId,
     ) -> crate::ServiceResult<()> {
         self.0.account_lifecycle().delete(account_pk).await?;
         Ok(())
@@ -1719,6 +1719,10 @@ impl crate::identity::DidDocumentPort for PersistenceDidDocuments {
         did: &str,
     ) -> crate::ServiceResult<Option<crate::identity::DidDocumentState>> {
         Ok(self.0.webvh().get_document(did).await?)
+    }
+
+    async fn witness_bytes(&self, did: &str) -> crate::ServiceResult<Option<Vec<u8>>> {
+        Ok(self.0.webvh().get_witness_bytes(did).await?)
     }
 
     async fn embedded_document(

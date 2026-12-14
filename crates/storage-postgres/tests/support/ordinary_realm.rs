@@ -689,10 +689,12 @@ async fn signed_source_request(
         request.realm_fanout_source =
             Some(arkret_wire::EventAdmissionSubmission::new(tx.event.clone()));
     }
-    if let arkret_wire::StreamRef::Sidecar { sidecar_id } = &tx.commit.stream_ref {
+    if tx.commit.authority_ref != tx.expected_authority.authority_ref
+        && let Some(realm_id) = tx.commit.stream_ref.realm_id()
+    {
         tx.commit.governance_generation = 0;
         tx.commit.authority_ref =
-            arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(sidecar_id.event_id());
+            arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(realm_id.event_id());
     }
     tx.producer_signer_fact = PgAuthorityCommitStore { pool: pool.clone() }
         .prepare_account_device_signer_fact(&tx.event, tx.commit.committed_at)
@@ -956,7 +958,7 @@ pub async fn sourced_private_create(
 
 pub fn attach_request(
     prior: &EventCommitRequest,
-    sidecar_id: &arkret_wire::SidecarId,
+    sidecar_id: &arkret_wire::RealmId,
     source_context_ref: serde_json::Value,
     version: u64,
     predecessor: Option<&arkret_wire::EventId>,
@@ -973,7 +975,7 @@ pub fn attach_request(
     let mut event = event_for_actor(
         arkret_wire::EventKind::SidecarContextAttach,
         arkret_wire::ScopeRef::Realm {
-            realm_id: arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
+            realm_id: sidecar_id.clone(),
         },
         prior.authority_commit.event.actor_id.clone(),
         payload,

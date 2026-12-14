@@ -72,12 +72,13 @@ const INTROSPECTION_CACHE_MAX_ENTRIES: usize = 4096;
 const INTROSPECTION_HTTP_CLIENT_TTL: StdDuration = StdDuration::from_secs(300);
 const INTROSPECTION_HTTP_CLIENT_MAX_ENTRIES: usize = 32;
 
-/// DPoP proof freshness window. The proof's `iat` MUST be within
-/// [now - WINDOW, now + skew]; combined with single-use `jti` tracking this
-/// bounds replay to the same scale as the §3.2 / federation PoP windows.
-const DPOP_MAX_AGE_SECONDS: i64 = 300;
+/// DPoP proof freshness window (`ak.dpop.freshness.v1`). The proof's `iat`
+/// MUST be within `[now - 30s, now + 30s]`; combined with PostgreSQL-backed
+/// single-use `jti` retention (`>= 90s`), this prevents cross-request and
+/// multi-worker replay.
+const DPOP_MAX_AGE_SECONDS: i64 = 30;
 const DPOP_MAX_FUTURE_SKEW_SECONDS: i64 = 30;
-const DPOP_REPLAY_MAX_ENTRIES: usize = 50_000;
+const DPOP_REPLAY_RETENTION_SECONDS: i64 = 90;
 
 type AuthError = (StatusCode, &'static str, &'static str);
 
@@ -729,67 +730,13 @@ fn require_successful_introspection(
 
 // ── DPoP replay defense ──────────────────────────────────────────────────────
 
-/// Single-use `jti` ledger for DPoP replay defense. An entry is the jti's
-/// `iat`-bounded expiry; once past it, the jti is swept and re-usable only
-/// because the `iat` freshness check would have already rejected it. Same
-/// process-local trade-off as the introspection cache.
-struct DpopReplayLedger {
-    entries: HashMap<String, DateTime<Utc>>,
-    next_sweep_at: DateTime<Utc>,
-}
-
-static DPOP_REPLAY: LazyLock<Mutex<DpopReplayLedger>> = LazyLock::new(|| {
-    Mutex::new(DpopReplayLedger {
-        entries: HashMap::new(),
-        next_sweep_at: DateTime::<Utc>::MIN_UTC,
-    })
-});
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DpopReplayRegistration {
-    Accepted,
-    Replay,
-    Full,
-}
-
-/// Record `jti` as seen. Sweeps expired entries opportunistically and fails
-/// closed when the bounded replay ledger is full.
-fn register_dpop_jti(jti: &str, expires_at: DateTime<Utc>) -> DpopReplayRegistration {
-    let now = crate::wire::now();
-    let mut ledger = DPOP_REPLAY.lock();
-    let sweep_expired = now >= ledger.next_sweep_at;
-    if sweep_expired {
-        ledger.next_sweep_at = now + Duration::seconds(1);
-    }
-    register_dpop_jti_locked(
-        &mut ledger.entries,
-        jti,
-        expires_at,
-        now,
-        DPOP_REPLAY_MAX_ENTRIES,
-        sweep_expired,
-    )
-}
-
-fn register_dpop_jti_locked(
-    seen: &mut HashMap<String, DateTime<Utc>>,
-    jti: &str,
-    expires_at: DateTime<Utc>,
-    now: DateTime<Utc>,
-    max_entries: usize,
-    sweep_expired: bool,
-) -> DpopReplayRegistration {
-    if sweep_expired || seen.len() >= max_entries {
-        seen.retain(|_, expiry| *expiry > now);
-    }
-    if seen.contains_key(jti) {
-        return DpopReplayRegistration::Replay;
-    }
-    if seen.len() >= max_entries {
-        return DpopReplayRegistration::Full;
-    }
-    seen.insert(jti.to_owned(), expires_at);
-    DpopReplayRegistration::Accepted
+/// Single-use `jti` ledger for DPoP replay defense scoped to `(cnf_jkt, jti)`.
+/// Reusing the same `jti` within the retention window MUST fail closed even
+/// across different HTTP methods or `htu` values.
+fn dpop_replay_key(cnf_jkt: &str, jti: &str) -> Result<String, AuthError> {
+    let bytes = arkret_canonical::canonical_json_bytes(&(cnf_jkt, jti))
+        .map_err(|_| unauthenticated("DPoP proof replay binding cannot be serialized"))?;
+    Ok(arkret_canonical::sha256_digest(&bytes))
 }
 
 // ── DPoP proof verification ──────────────────────────────────────────────────
@@ -914,21 +861,28 @@ pub(crate) fn session_record_from_introspected_grant_for_logout(
     })
 }
 
-pub(crate) fn verify_grant_dpop_request(
+pub(crate) async fn verify_grant_dpop_request(
     state: &AppState,
     req: &Request,
     grant_secret: &str,
     cnf_jkt: Option<&str>,
 ) -> Result<(), AuthError> {
-    verify_grant_dpop_request_at_base(req, grant_secret, cnf_jkt, &state.config().public_base_url)
+    verify_grant_dpop_request_at_base(
+        state,
+        req,
+        grant_secret,
+        cnf_jkt,
+        &state.config().public_base_url,
+    )
+    .await
 }
 
-pub(crate) fn verify_grant_dpop_request_at_base(
+pub(crate) fn verify_grant_dpop_proof_at_base(
     req: &Request,
     grant_secret: &str,
     cnf_jkt: Option<&str>,
     public_base_url: &str,
-) -> Result<(), AuthError> {
+) -> Result<(String, DateTime<Utc>), AuthError> {
     let dpop = dpop_header(req).ok_or_else(|| unauthenticated("missing DPoP proof"))?;
     let cnf_jkt = cnf_jkt.filter(|jkt| !jkt.is_empty()).ok_or_else(|| {
         unauthenticated("session grant introspection omitted cnf_jkt; cannot bind DPoP")
@@ -960,23 +914,35 @@ pub(crate) fn verify_grant_dpop_request_at_base(
 
     let iat = DateTime::<Utc>::from_timestamp(verified.claims.iat, 0)
         .expect("SDK verifier accepts only representable DPoP timestamps");
-    let jti_expiry = iat + Duration::seconds(DPOP_MAX_AGE_SECONDS + DPOP_MAX_FUTURE_SKEW_SECONDS);
-    match register_dpop_jti(&verified.claims.jti, jti_expiry) {
-        DpopReplayRegistration::Accepted => {}
-        DpopReplayRegistration::Replay => {
-            return Err(unauthenticated(
-                "DPoP proof jti has already been used (replay)",
-            ));
-        }
-        DpopReplayRegistration::Full => {
-            return Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                "temporarily_unavailable",
-                "DPoP replay cache is at capacity",
-            ));
-        }
+    let jti_expiry = now.max(iat) + Duration::seconds(DPOP_REPLAY_RETENTION_SECONDS);
+    let replay_key = dpop_replay_key(cnf_jkt, &verified.claims.jti)?;
+    Ok((replay_key, jti_expiry))
+}
+
+pub(crate) async fn verify_grant_dpop_request_at_base(
+    state: &AppState,
+    req: &Request,
+    grant_secret: &str,
+    cnf_jkt: Option<&str>,
+    public_base_url: &str,
+) -> Result<(), AuthError> {
+    let (replay_key, jti_expiry) =
+        verify_grant_dpop_proof_at_base(req, grant_secret, cnf_jkt, public_base_url)?;
+    match state
+        .persistence()
+        .record_dpop_jti_replay(&replay_key, jti_expiry)
+        .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(unauthenticated(
+            "DPoP proof jti has already been used (replay)",
+        )),
+        Err(_) => Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+            "DPoP replay ledger unavailable",
+        )),
     }
-    Ok(())
 }
 
 /// Validate a presented `ak.session.grant` + DPoP and synthesize a
@@ -1018,7 +984,7 @@ pub(crate) async fn grant_dpop_session(
     }
 
     // 2. DPoP signature valid against the grant's cnf.jkt.
-    verify_grant_dpop_request(state, req, grant_secret, Some(&grant.cnf_jkt))?;
+    verify_grant_dpop_request(state, req, grant_secret, Some(&grant.cnf_jkt)).await?;
 
     Ok(session_from_verified_grant(
         state,
@@ -1332,44 +1298,117 @@ pub(crate) mod tests {
         )
     }
 
-    #[test]
-    fn jti_replay_is_rejected_within_window() {
-        let expiry = crate::wire::now() + Duration::seconds(60);
-        let jti = "test-jti-unique-001";
-        assert_eq!(
-            register_dpop_jti(jti, expiry),
-            DpopReplayRegistration::Accepted
-        );
-        assert_eq!(
-            register_dpop_jti(jti, expiry),
-            DpopReplayRegistration::Replay
-        );
-    }
-
-    #[test]
-    fn jti_replay_capacity_fails_closed() {
+    #[tokio::test]
+    async fn jti_replay_is_rejected_within_window_and_expires_after_ttl() {
+        use coland_storage::SessionStore as _;
+        let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+        let sessions = coland_storage_postgres::PgSessionStore {
+            pool: database.pool(),
+        };
         let now = crate::wire::now();
-        let expiry = now + Duration::seconds(60);
-        let mut seen = HashMap::new();
-        for index in 0..3 {
-            assert_eq!(
-                register_dpop_jti_locked(
-                    &mut seen,
-                    &format!("capacity-jti-{index}"),
-                    expiry,
-                    now,
-                    3,
-                    true,
-                ),
-                DpopReplayRegistration::Accepted
-            );
-        }
-
-        assert_eq!(
-            register_dpop_jti_locked(&mut seen, "capacity-overflow", expiry, now, 3, true),
-            DpopReplayRegistration::Full
+        let replay_key = dpop_replay_key("test-jkt", "test-jti-unique-001").unwrap();
+        let expiry = now + Duration::seconds(DPOP_REPLAY_RETENTION_SECONDS);
+        assert!(
+            sessions
+                .record_dpop_jti_replay(&replay_key, expiry)
+                .await
+                .unwrap()
         );
-        assert!(!seen.contains_key("capacity-overflow"));
+        // Reusing the same `(cnf_jkt, jti)` across different methods or URLs
+        // must hit the exact same replay key and fail closed.
+        let cross_route_replay_key = dpop_replay_key("test-jkt", "test-jti-unique-001").unwrap();
+        assert_eq!(replay_key, cross_route_replay_key);
+        assert!(
+            !sessions
+                .record_dpop_jti_replay(&cross_route_replay_key, expiry)
+                .await
+                .unwrap()
+        );
+
+        let expired_key = dpop_replay_key("test-jkt", "test-jti-expired-002").unwrap();
+        assert!(
+            sessions
+                .record_dpop_jti_replay(&expired_key, now - Duration::seconds(1))
+                .await
+                .unwrap()
+        );
+        assert!(
+            sessions
+                .record_dpop_jti_replay(&expired_key, expiry)
+                .await
+                .unwrap()
+        );
+
+        let state = AppState::new(
+            crate::config::AppConfig::test_default(),
+            coland_storage_postgres::Db {
+                pool: Some(database.pool()),
+            },
+        );
+        let key = ed25519_dalek::SigningKey::from_bytes(&[0x72; 32]);
+        let secret = SessionGrantSecret::from_bytes([0xf3; 32]);
+        let jwk = arkret_signatures::JsonWebKey::from_ed25519_verifying_key(&key.verifying_key());
+        let thumbprint = arkret_signatures::dpop::dpop_jwk_thumbprint(&jwk).unwrap();
+        let shared_jti = "cross-method-url-jti-001";
+
+        let get_proof = arkret_signatures::dpop::build_dpop_proof(
+            &arkret_signatures::dpop::DpopProofRequest::new(
+                "GET",
+                "https://station.example/_arkret/self/account/viewer",
+            )
+            .access_token(secret.as_str())
+            .jti(shared_jti),
+            &key,
+        )
+        .unwrap();
+        let mut get_request = Request::default();
+        *get_request.method_mut() = salvo::http::Method::GET;
+        get_request
+            .uri_mut()
+            .clone_from(&"/_arkret/self/account/viewer".parse().unwrap());
+        get_request
+            .headers_mut()
+            .insert("dpop", get_proof.header_value.parse().unwrap());
+        verify_grant_dpop_request_at_base(
+            &state,
+            &get_request,
+            secret.as_str(),
+            Some(&thumbprint),
+            "https://station.example",
+        )
+        .await
+        .unwrap();
+
+        let post_proof = arkret_signatures::dpop::build_dpop_proof(
+            &arkret_signatures::dpop::DpopProofRequest::new(
+                "POST",
+                "https://station.example/_arkret/self/events",
+            )
+            .access_token(secret.as_str())
+            .jti(shared_jti),
+            &key,
+        )
+        .unwrap();
+        let mut post_request = Request::default();
+        *post_request.method_mut() = salvo::http::Method::POST;
+        post_request
+            .uri_mut()
+            .clone_from(&"/_arkret/self/events".parse().unwrap());
+        post_request
+            .headers_mut()
+            .insert("dpop", post_proof.header_value.parse().unwrap());
+        let err = verify_grant_dpop_request_at_base(
+            &state,
+            &post_request,
+            secret.as_str(),
+            Some(&thumbprint),
+            "https://station.example",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(err.1, "unauthenticated");
+        assert_eq!(err.2, "DPoP proof jti has already been used (replay)");
     }
 
     #[test]
@@ -1645,7 +1684,7 @@ pub(crate) mod tests {
         request
             .headers_mut()
             .insert("dpop", proof.header_value.parse().unwrap());
-        verify_grant_dpop_request_at_base(
+        verify_grant_dpop_proof_at_base(
             &request,
             secret.as_str(),
             Some(&thumbprint),
@@ -1653,7 +1692,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(
-            verify_grant_dpop_request_at_base(
+            verify_grant_dpop_proof_at_base(
                 &request,
                 SessionGrantSecret::from_bytes([0xf2; 32]).as_str(),
                 Some(&thumbprint),

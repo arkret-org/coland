@@ -234,7 +234,7 @@ All settings can be supplied via environment variables (preferred) or a
 | `COLAND_TLS_CERT_PATH` | unset | TLS certificate PEM path; when paired with `COLAND_TLS_KEY_PATH`, coland serves HTTPS via rustls |
 | `COLAND_TLS_KEY_PATH` | unset | TLS private-key PEM path paired with `COLAND_TLS_CERT_PATH` |
 | `COLAND_TLS_TERMINATION_PROXY_IPS` | unset | Exact comma-separated TCP proxy peer IPs allowed to attest HTTPS for WebSocket upgrades; empty trusts no forwarded scheme |
-| `COLAND_PQ_TLS_DEPLOYMENT_PROBE` | unset | When unset, startup probes the public HTTPS endpoint and rejects classical fallback. Set to `verified` only after an external TLS 1.3 probe proves `X25519MLKEM768` negotiation and fail-closed classical fallback |
+| `ARKRET_PQ_TLS_DEPLOYMENT_PROBE` | unset | When unset, startup probes the public HTTPS endpoint and rejects classical fallback. Set to `verified` only after an external TLS 1.3 probe proves `X25519MLKEM768` negotiation and fail-closed classical fallback |
 | `COLAND_FIRST_PROVISIONING` | unset | One-time class-B production authorization to create a new service identity when no stored identity, local registration, or bundle exists |
 | `COLAND_SERVICE_IDENTITY_BUNDLE_DIR` | unset | SDK identity-bundle backend used to recover the same service DID after database loss; contains public evidence and KeyRefs, never private keys |
 | `COLAND_KEYSTORE_BACKEND` | unset | Durable key custody: `platform` for the current user's native credential store, or `encrypted_file`; required for runtime startup together with `DATABASE_URL` |
@@ -494,10 +494,10 @@ The same list is computed at runtime and surfaced on
 
 - [ ] `COLAND_DEVELOPMENT_MODE=false` (default — only flip to true on a loopback dev bind)
 - [ ] TLS enabled (`COLAND_TLS_CERT_PATH` / `COLAND_TLS_KEY_PATH`, or terminated at the reverse proxy)
-- [ ] PQ-hybrid TLS deployment probe verified (`COLAND_PQ_TLS_DEPLOYMENT_PROBE=verified` after `X25519MLKEM768` is negotiated)
+- [ ] PQ-hybrid TLS deployment probe verified (`ARKRET_PQ_TLS_DEPLOYMENT_PROBE=verified` after `X25519MLKEM768` is negotiated)
 - [ ] CSP header configured at the reverse proxy
 - [ ] CORS limited to the configured allowed origins (`COLAND_CORS_ALLOW_ORIGIN`)
-- [ ] Secrets in a secret manager (`COLAND_NOTARY_SIGNING_KEY`, internal-authority shared secret)
+- [ ] Secrets in a secret manager (`COLAND_STATION_SIGNING_KEY`, internal-authority shared secret)
 - [ ] Log redaction enabled (default outside dev mode)
 - [ ] Admin auth in production mode (`COLAND_ADMIN_PRINCIPAL_DIDS`, with browser sessions backed by the internal Account Authority channel)
 - [ ] Rate limit enabled (default; do not disable in production)

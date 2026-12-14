@@ -19,12 +19,10 @@
 //! # Schema freshness
 //!
 //! Slot names carry [`schema_fingerprint`], eight hex characters of
-//! `sha256(up.sql)`. This repository rewrites its single migration in place
-//! (`AGENTS.md`: "需要修改数据库结构，直接修改现有 sql 文件"), and Diesel only
-//! applies migrations it has not seen -- so a slot created under an older
 //! revision keeps the schema it was born with while reporting the migration as
-//! applied. Every "relation does not exist" run of this suite has been that,
-//! never a regression.
+//! applied (because this repository rewrites its single migration in place, and
+//! Diesel only applies migrations it has not seen). Every "relation does not exist"
+//! run of this suite has been that, never a regression.
 //!
 //! Editing the migration therefore renames the whole slot family and the next
 //! run creates it fresh. Leaving it alone reuses the slots, which is what keeps

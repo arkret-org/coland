@@ -1,11 +1,8 @@
 //! Account lifecycle state transitions, deactivation fanout and
 //! erasure-execution / erasure-receipt helpers. Split out of `account.rs`
-//! (SOL-07-002) as a cohesive unit; external paths preserved via
-//! `pub(crate) use` re-export in the parent module. There is deliberately no
-//! self-service deactivate route: operation-registry has no
-//! `ak.self.account.*deactivate*` operation, and account-lifecycle.md §10
-//! assigns deactivation initiation to the admin/support surface
-//! (`/_coland/admin/accounts/{principal_id}/deactivate`).
+//! (SOL-07-002) as a cohesive unit. Authoritative account lifecycle mutations
+//! originate at the Account Authority and replicate via
+//! `/_arkret/peer/account-status`.
 
 use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_collaboration::governance::erasure::{
@@ -18,9 +15,10 @@ use ed25519_dalek::Signer as _;
 
 use super::*;
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-pub(crate) struct AccountLifecycleChange {
+pub struct AccountLifecycleChange {
     pub principal_id: arkret_wire::DidCoreId,
     pub previous_state: String,
     pub state: String,
@@ -35,7 +33,8 @@ pub(crate) struct AccountLifecycleChange {
     pub to_device_messages_dropped: usize,
 }
 
-pub(crate) async fn set_account_lifecycle_state(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn set_account_lifecycle_state(
     state: &AppState,
     principal_id: &str,
     next_state: &str,
@@ -64,7 +63,7 @@ pub(crate) async fn set_account_lifecycle_state(
         return Err(AppError::not_found("account not found"));
     };
 
-    let previous_state = state.account_lifecycle_state(principal_id_value);
+    let previous_state = state.account_lifecycle_state(&account.account_id);
     if previous_state == "erasure_pending" {
         return Err(
             AppError::conflict("accounts pending erasure cannot transition state")
@@ -98,7 +97,7 @@ pub(crate) async fn set_account_lifecycle_state(
             ))),
             changed_at,
         };
-        persist_account_lifecycle_record(state, account.pk, principal_id_value, &record).await?;
+        persist_account_lifecycle_record(state, account.pk, &account.account_id, &record).await?;
         if next_state == "deactivated" {
             let fanout = run_account_deactivation_fanout(state, &account.account_id).await?;
             sessions_revoked = fanout.sessions_revoked;
@@ -107,10 +106,9 @@ pub(crate) async fn set_account_lifecycle_state(
             push_routes_revoked = fanout.push_routes_revoked;
             to_device_messages_dropped = fanout.to_device_messages_dropped;
         } else if next_state == "locked" {
+            // account-lifecycle.md §5: locking revokes active sessions while
+            // preserving device trust.
             sessions_revoked = revoke_sessions_for_account(state, &account.account_id)
-                .await
-                .map_err(AppError::internal)?;
-            devices_revoked = revoke_devices_for_account(state, &account.account_id)
                 .await
                 .map_err(AppError::internal)?;
         }
@@ -146,6 +144,7 @@ pub(crate) async fn set_account_lifecycle_state(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn parse_account_lifecycle_target_state(next_state: &str) -> Result<AccountStatus, AppError> {
     let Some(status) = AccountStatus::from_wire(next_state) else {
         return Err(AppError::param_invalid(
@@ -644,7 +643,7 @@ fn build_erasure_receipt_package(
         .canonical_proof_input()
         .map_err(|error| AppError::internal(format!("erasure receipt proof input: {error}")))?;
     let verification_method =
-        arkret_wire::DidUrl::new(format!("{}#notary-key", state.service_did())).map_err(
+        arkret_wire::DidUrl::new(format!("{}#station-signing", state.service_did())).map_err(
             |error| {
                 AppError::internal(format!(
                     "erasure receipt verification method is invalid: {error}"
@@ -702,19 +701,19 @@ fn erasure_retained_stub(
 async fn persist_account_lifecycle_record(
     state: &AppState,
     account_pk: coland_storage::AccountPk,
-    principal_id: &str,
+    account_id: &arkret_wire::AccountId,
     record: &AccountLifecycleState,
 ) -> Result<(), AppError> {
     if record.state == "active" {
         state
             .identities()
-            .delete_account_lifecycle(account_pk, principal_id)
+            .delete_account_lifecycle(account_pk, account_id)
             .await
             .map_err(|error| AppError::internal(error.to_string()))
     } else {
         state
             .identities()
-            .save_account_lifecycle(account_pk, principal_id, record.clone())
+            .save_account_lifecycle(account_pk, account_id, record.clone())
             .await
             .map_err(|error| AppError::internal(error.to_string()))
     }
@@ -734,7 +733,7 @@ fn erasure_receipt_proof_signature(
     let protected_b64 = URL_SAFE_NO_PAD.encode(protected);
     let payload_b64 = URL_SAFE_NO_PAD.encode(payload);
     let signing_input = format!("{protected_b64}.{payload_b64}");
-    let signature = state.notary_signing_key().sign(signing_input.as_bytes());
+    let signature = state.station_signing_key().sign(signing_input.as_bytes());
     let signature_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
     Ok(format!("{protected_b64}..{signature_b64}"))
 }

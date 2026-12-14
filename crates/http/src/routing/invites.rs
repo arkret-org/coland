@@ -783,7 +783,7 @@ async fn resolve_invite_locator(
     let mut proof =
         DetachedPayloadProof {
             kind: "detached_jws".to_owned(),
-            verification_method: state.service_verification_method("notary-key").map_err(
+            verification_method: state.service_verification_method("station-signing").map_err(
                 |error| AppError::internal(format!("principal locator signing method: {error}")),
             )?,
             payload_digest: locator.payload_digest().map_err(|error| {
@@ -799,7 +799,7 @@ async fn resolve_invite_locator(
         .map_err(|error| AppError::internal(format!("principal locator transcript: {error}")))?;
     proof.jws = arkret_signatures::jws::sign_jws_ed25519(
         &signing_bytes,
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
     )
     .map_err(|error| AppError::internal(format!("principal locator sign: {error}")))?;
     locator.proofs = vec![PrincipalLocatorProof {
@@ -1261,7 +1261,7 @@ mod invite_locator_security_tests {
         };
         let mut proof = DetachedPayloadProof {
             kind: "detached_jws".to_owned(),
-            verification_method: state.service_verification_method("notary-key").unwrap(),
+            verification_method: state.service_verification_method("station-signing").unwrap(),
             payload_digest: locator.payload_digest().unwrap(),
             created_at: at,
             domain: None,
@@ -1270,7 +1270,7 @@ mod invite_locator_security_tests {
         };
         proof.jws = arkret_signatures::jws::sign_jws_ed25519(
             &locator.proof_signing_bytes(&proof).unwrap(),
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
         )
         .unwrap();
         locator.proofs.push(PrincipalLocatorProof {
@@ -1301,7 +1301,7 @@ mod invite_locator_security_tests {
         payload.as_object_mut().unwrap().remove("proofs");
         raw_payload_signature.proofs[0].proof.jws = arkret_signatures::jws::sign_jws_ed25519(
             &canonical::canonical_json_bytes(&payload).unwrap(),
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
         )
         .unwrap();
         assert!(!verified_locator_for_recipient(
@@ -1468,7 +1468,7 @@ mod invite_locator_security_tests {
             signature: arkret_wire::DetachedObjectSignature {
                 context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
-                verification_method: state.service_verification_method("notary-key").unwrap(),
+                verification_method: state.service_verification_method("station-signing").unwrap(),
                 signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
                     .unwrap(),
                 created_at: now(),

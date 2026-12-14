@@ -378,7 +378,7 @@ fn sign_contact_mirror_receipt(
         "issuer_id": issuer,
     }))
     .map_err(|error| AppError::internal(format!("Contact mirror receipt canonicalize: {error}")))?;
-    let jws = super::account::contact_detached_jws(&state.notary_signing_key(), &signing_bytes)?;
+    let jws = super::account::contact_detached_jws(&state.station_signing_key(), &signing_bytes)?;
     Ok(PeerContactMirrorReceipt {
         domain: PeerContactMirrorReceiptDomain::V1,
         request_digest,
@@ -444,7 +444,7 @@ fn sign_contact_control_receipt(
     let signing_bytes = canonical::canonical_json_bytes(&signing_value).map_err(|error| {
         AppError::internal(format!("Contact control receipt canonicalize: {error}"))
     })?;
-    let jws = super::account::contact_detached_jws(&state.notary_signing_key(), &signing_bytes)?;
+    let jws = super::account::contact_detached_jws(&state.station_signing_key(), &signing_bytes)?;
     Ok(PeerContactControlReceipt {
         domain: PeerContactControlReceiptDomain::V1,
         request_kind,

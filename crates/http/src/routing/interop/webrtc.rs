@@ -496,7 +496,7 @@ async fn issue_ice_config(
     let turn_username = format!("{}:{}", credential_expires_at.timestamp(), pseudonym);
     // credential = base64( HMAC-SHA256(turn_shared_secret, username) ) — the
     // HMAC is taken over the full REST-style username (SHA256, never SHA1).
-    let turn_credential = turn_rest_credential(state, &turn_username);
+    let turn_credential = turn_rest_credential(state, &turn_username)?;
     let turn_server = MediaIceServer {
         urls: state.config().ice.turn_urls.clone(),
         username: Some(turn_username.clone()),
@@ -526,7 +526,7 @@ async fn issue_ice_config(
         constraints: None,
         next_retry_at: None,
         signature: MediaIceConfigurationSignature {
-            kid: format!("{}#notary-key", state.service_did()),
+            kid: format!("{}#station-signing", state.service_did()),
             signature_algorithm: MediaIceSignatureAlgorithm::Ed25519,
             signature: "A".repeat(86),
         },
@@ -586,10 +586,7 @@ fn pairwise_turn_username(
     endpoint: &arkret_wire::EndpointId,
     ice_bucket: DateTime<Utc>,
 ) -> Result<String, AppError> {
-    let secret = hmac_sha256(
-        &state.notary_signing_key().to_bytes(),
-        b"ak.media.turn_pseudonym.v1",
-    );
+    let secret = state.turn_pseudonym_key();
     let nonce = rand::random::<[u8; 32]>();
     let input = json!({
         "scope_ref": scope_ref,
@@ -602,7 +599,7 @@ fn pairwise_turn_username(
     });
     let canonical = arkret_canonical::canonical_json_bytes(&input)
         .map_err(|error| AppError::internal(format!("TURN pseudonym canonicalization: {error}")))?;
-    let tag = hmac_sha256(&secret, &canonical);
+    let tag = hmac_sha256(secret.as_slice(), &canonical);
     Ok(format!(
         "ak_pseudonym_call_{}",
         URL_SAFE_NO_PAD.encode(&tag[..16])
@@ -616,25 +613,21 @@ fn pairwise_turn_username(
 /// matching what an external coturn expects.
 ///
 /// `turn_shared_secret` comes from `state.config().ice.turn_shared_secret`
-/// (`COLAND_TURN_SHARED_SECRET`, W1). When unset, a deployment-stable fallback
-/// key is derived from the notary signing seed so credentials stay
-/// self-consistent across issue/refresh within this deployment; production
-/// deployments fronting an external coturn MUST set `COLAND_TURN_SHARED_SECRET`
-/// to the same secret coturn is configured with.
-fn turn_rest_credential(state: &AppState, username: &str) -> String {
-    let configured = state.config().ice.turn_shared_secret.as_deref();
-    let fallback;
-    let secret: &[u8] = match configured {
+/// (`COLAND_TURN_SHARED_SECRET`). Outside development mode, a missing shared
+/// secret fails closed; in development mode, a dedicated per-process ephemeral
+/// secret (never the Station signing seed) is used.
+fn turn_rest_credential(state: &AppState, username: &str) -> Result<String, AppError> {
+    let secret: &[u8] = match state.config().ice.turn_shared_secret.as_deref() {
         Some(secret) => secret.as_bytes(),
+        None if state.config().development_mode => state.dev_turn_shared_secret(),
         None => {
-            fallback = hmac_sha256(
-                &state.notary_signing_key().to_bytes(),
-                b"coland-turn-shared-secret-fallback-v1",
-            );
-            &fallback
+            return Err(AppError::new(
+                arkret_wire::ErrorCode::TemporarilyUnavailable,
+                "TURN shared secret is not configured",
+            ));
         }
     };
-    base64::engine::general_purpose::STANDARD.encode(hmac_sha256(secret, username.as_bytes()))
+    Ok(base64::engine::general_purpose::STANDARD.encode(hmac_sha256(secret, username.as_bytes())))
 }
 
 /// Sign the typed SDK response using its single protocol-owned canonical
@@ -646,7 +639,7 @@ fn sign_ice_config_outcome(
     let signing_input = outcome
         .signature_input()
         .map_err(|error| AppError::internal(format!("ICE config transcript: {error}")))?;
-    let signature = state.notary_signing_key().sign(&signing_input);
+    let signature = state.station_signing_key().sign(&signing_input);
     outcome.signature.signature = URL_SAFE_NO_PAD.encode(signature.to_bytes());
     Ok(())
 }
@@ -768,7 +761,7 @@ struct IssuedMediaToken {
 /// LiveKit needs the deployment's API Key/Secret to emit a real LiveKit
 /// JWT (`bindings/livekit.md` §2).
 struct MediaTokenSigningContext<'a> {
-    notary_signing_key: &'a ed25519_dalek::SigningKey,
+    station_signing_key: &'a ed25519_dalek::SigningKey,
     livekit: &'a crate::config::LiveKitConfig,
 }
 
@@ -789,7 +782,7 @@ impl MediaTokenIssuer for ArkretNativeMediaIssuer {
         request: &MediaTokenIssueRequestBody<'_>,
         ctx: &MediaTokenSigningContext<'_>,
     ) -> Result<IssuedMediaToken, AppError> {
-        issue_arkret_native_backend_token(request, ctx.notary_signing_key)
+        issue_arkret_native_backend_token(request, ctx.station_signing_key)
     }
 }
 
@@ -944,7 +937,7 @@ async fn handle_rtc_token_with_original(
     .await?;
     let participant_id =
         refresh.unwrap_or_else(|| arkret_identifiers::new_prefixed_uuid7("ak:rtc_participant:"));
-    let signing_key = state.notary_signing_key();
+    let signing_key = state.station_signing_key();
     // `bindings/livekit.md` §2/§5 — publish grants are derived from the
     // caller's `desired_media`. Absent the field we default to audio+video
     // (no screen): screen capture is an opt-in source gated by
@@ -992,7 +985,7 @@ async fn handle_rtc_token_with_original(
         expires_at,
     };
     let signing_ctx = MediaTokenSigningContext {
-        notary_signing_key: &signing_key,
+        station_signing_key: &signing_key,
         livekit: &state.config().livekit,
     };
     let issued_token =
@@ -1038,12 +1031,26 @@ async fn handle_rtc_token_with_original(
     #[cfg(feature = "conformance-harness")]
     release_probe::pause(state, &body).await?;
     final_invitation_token_cut(state, &body, &call_cells, desired_media).await?;
-    if !state
+    let release_allowed = state
         .authority_commits()
         .check_call_media_release(&body, &state.service_core_id())
         .await
-        .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?
-    {
+        .map_err(|error| {
+            let message = error.to_string();
+            if message.starts_with(arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE) {
+                crate::app_error!(FailedPrecondition, message)
+                    .with_reason_code(arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE)
+            } else if message
+                .starts_with(arkret_wire::ReasonCode::MEDIA_PLAINTEXT_SERVICE_NOT_AUTHORISED)
+            {
+                crate::app_error!(FailedPrecondition, message).with_reason_code(
+                    arkret_wire::ReasonCode::MEDIA_PLAINTEXT_SERVICE_NOT_AUTHORISED,
+                )
+            } else {
+                crate::app_error!(TemporarilyUnavailable, message)
+            }
+        })?;
+    if !release_allowed {
         return Err(crate::app_error!(
             FailedPrecondition,
             "media permission or accepted leg changed before token release"
@@ -1541,7 +1548,7 @@ fn configured_media_issuer_kid(state: &AppState) -> String {
     if !configured.is_empty() {
         return configured.to_owned();
     }
-    format!("{}#notary-key", state.service_did())
+    format!("{}#station-signing", state.service_did())
 }
 
 fn token_endpoint_is_local(token_endpoint: &str, state: &AppState) -> bool {
@@ -2004,7 +2011,7 @@ mod tests {
             let participant = format!("ak:rtc_participant:{}", uuid::Uuid::now_v7());
             let request = MediaTokenIssueRequestBody {
                 focus: &focus,
-                issuer_kid: "did:web:station.example#notary-key",
+                issuer_kid: "did:web:station.example#station-signing",
                 realm_id: "ak:realm:AW2XhEBfjbMHqDBzRGwBXCaBZtSGUQTBe5CkC4pjU8O2",
                 call_id: "ak:call:AbhvODyrIRCskAIoS9IXLjMfD-Zsr8lwDpiCU_zLR4it",
                 participant_id: &participant,

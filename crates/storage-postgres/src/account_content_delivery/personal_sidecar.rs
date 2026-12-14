@@ -1,22 +1,38 @@
 //! Native Agent handoff of exact private originals and endpoint-bound Welcomes.
-use arkret_wire::{EndpointId, ScopeRef, StreamRef};
+use arkret_wire::EndpointId;
 use coland_storage::AccountContentDeliveryInput;
 
 use super::*;
 
-pub(super) fn requested(input: &AccountContentDeliveryInput) -> bool {
-    input
-        .stream_scans
-        .iter()
-        .any(|(r, _)| matches!(r.stream_ref, StreamRef::Sidecar { .. }))
-        || input
-            .committed_events
-            .iter()
-            .any(|r| matches!(r.commit().stream_ref, StreamRef::Sidecar { .. }))
-        || input
-            .future_materials
-            .iter()
-            .any(|w| matches!(w.effective_scope, ScopeRef::Sidecar { .. }))
+pub(super) async fn requested(
+    conn: &mut AsyncPgConnection,
+    input: &AccountContentDeliveryInput,
+) -> PersistenceResult<bool> {
+    for (r, _) in &input.stream_scans {
+        if crate::sidecar_authority_cut::private_id(conn, &r.stream_ref.scope_ref())
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    for r in &input.committed_events {
+        if crate::sidecar_authority_cut::private_id(conn, &r.commit().stream_ref.scope_ref())
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    for w in &input.future_materials {
+        if crate::sidecar_authority_cut::private_id(conn, &w.effective_scope)
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) async fn acquire(
@@ -84,7 +100,9 @@ pub(super) async fn acquire(
                 .map(|w| w.effective_scope.clone()),
         )
     {
-        let ScopeRef::Sidecar { sidecar_id } = scope else {
+        let Some(sidecar_id) =
+            crate::sidecar_authority_cut::private_id(guard.connection(), &scope).await?
+        else {
             return Err(denied());
         };
         scopes.insert(sidecar_id);
@@ -175,8 +193,10 @@ pub(super) async fn acquire(
         verification_method: endpoint.verification_method.clone(),
     };
     for (request, page) in &input.stream_scans {
-        if !matches!(&request.stream_ref, StreamRef::Sidecar { sidecar_id, .. } if ready.contains(sidecar_id))
-        {
+        let sidecar_id =
+            crate::sidecar_authority_cut::private_id(guard.connection(), &request.stream_ref.scope_ref())
+                .await?;
+        if !sidecar_id.as_ref().is_some_and(|id| ready.contains(id)) {
             return Err(denied());
         }
         let live = crate::account_stream_scan::scan_stream_for_account_in_connection(
@@ -198,7 +218,12 @@ pub(super) async fn acquire(
             .iter()
             .flat_map(|(_, page)| page.committed_events.iter()),
     ) {
-        let StreamRef::Sidecar { sidecar_id, .. } = &row.commit().stream_ref else {
+        let Some(sidecar_id) = crate::sidecar_authority_cut::private_id(
+            guard.connection(),
+            &row.commit().stream_ref.scope_ref(),
+        )
+        .await?
+        else {
             return Err(denied());
         };
         let live = crate::account_stream_scan::committed_event_for_member_in_connection(
@@ -213,7 +238,7 @@ pub(super) async fn acquire(
         {
             return Err(denied());
         }
-        if !ready.contains(sidecar_id) {
+        if !ready.contains(&sidecar_id) {
             let Some(event) = row.reducer_input() else {
                 return Err(denied());
             };

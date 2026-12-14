@@ -169,13 +169,13 @@ impl Fixture {
                 issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
                 expires_at: None,
             },
-            state.service_verification_method("notary-key").unwrap(),
-            state.notary_signing_key().as_ref(),
+            state.service_verification_method("station-signing").unwrap(),
+            state.station_signing_key().as_ref(),
         )
         .unwrap();
         *management_authority.lock().unwrap() = Some(ManagementAuthorityFixture {
             record,
-            public_key: *state.notary_verifying_key().as_bytes(),
+            public_key: *state.station_verifying_key().as_bytes(),
         });
         state
             .test_persistence()
@@ -333,10 +333,10 @@ impl Fixture {
                 &arkret_canonical::unsigned_value(&tx.commit, &["signature"]).unwrap(),
                 arkret_wire::DetachedSignatureContext::StreamCommit,
                 self.state
-                    .service_verification_method("notary-key")
+                    .service_verification_method("station-signing")
                     .unwrap(),
                 tx.commit.committed_at,
-                self.state.notary_signing_key().as_ref(),
+                self.state.station_signing_key().as_ref(),
             )
             .unwrap();
             previous_commit = Some(tx.commit.commit_id.clone());
@@ -566,14 +566,14 @@ impl Fixture {
         };
         let transport_method = if peer_forward {
             self.state
-                .service_verification_method("notary-key")
+                .service_verification_method("station-signing")
                 .unwrap()
                 .to_string()
         } else {
             package.webhook_signature_policy.key_ref.to_string()
         };
         let transport_key = if peer_forward {
-            self.state.notary_signing_key().as_ref().clone()
+            self.state.station_signing_key().as_ref().clone()
         } else {
             applet_service_signing_key(&package.webhook_signature_policy.key_ref)
         };
@@ -659,6 +659,24 @@ impl Fixture {
             &transport_key,
         )
         .unwrap();
+        let signature = if peer_forward {
+            let mut updated = signature;
+            let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 16]>());
+            updated.signature_input_header =
+                format!("{};nonce=\"{nonce}\"", updated.signature_input_header);
+            let parsed = arkret_signatures::http_signature::parse_signature_input(
+                &updated.signature_input_header,
+            )
+            .unwrap();
+            let base =
+                arkret_signatures::http_signature::canonical_message(&signed_request, &parsed)
+                    .unwrap();
+            let raw_sig = arkret_signatures::http_signature::sign_message(&base, &transport_key);
+            updated.signature_header = format!("sig1=:{raw_sig}:");
+            updated
+        } else {
+            signature
+        };
         let mut request = TestClient::post(&request_url)
             .add_header("content-type", "application/json", true)
             .add_header("Content-Digest", digest, true)
@@ -1199,10 +1217,10 @@ async fn admin_domain_request(
             arkret_wire::DetachedSignatureContext::StreamCommit,
             fixture
                 .state
-                .service_verification_method("notary-key")
+                .service_verification_method("station-signing")
                 .unwrap(),
             request.authority_commit.commit.committed_at,
-            fixture.state.notary_signing_key().as_ref(),
+            fixture.state.station_signing_key().as_ref(),
         )
         .unwrap();
     if let Some(fact) = request
@@ -1326,11 +1344,11 @@ impl AppletAuthoringFactory {
             };
             evidence.service_resolution.clone()
         });
-        let key = self.fixture.state.notary_signing_key();
+        let key = self.fixture.state.station_signing_key();
         let method = self
             .fixture
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap();
         let application = coland_services::authority_commit::AuthorityCommitApplication::new(
             coland_services::persistence::PersistenceHandle::from_shared(
@@ -1468,12 +1486,12 @@ impl AppletAuthoringFactory {
                 station_verification_method: self
                     .fixture
                     .state
-                    .service_verification_method("notary-key")
+                    .service_verification_method("station-signing")
                     .unwrap(),
                 station_public_key: *self
                     .fixture
                     .state
-                    .notary_signing_key()
+                    .station_signing_key()
                     .verifying_key()
                     .as_bytes(),
                 admin_actor_id: actor,
@@ -2423,7 +2441,7 @@ mod realm_native_fixture {
             ],
             body_digest: Some(digest),
         };
-        let signature = sign_http_message_for_scenario(
+        let mut signature = sign_http_message_for_scenario(
             &parts,
             HttpSignatureScenario::ServiceToServiceV1,
             &[
@@ -2434,13 +2452,26 @@ mod realm_native_fixture {
             "sig1",
             source
                 .state
-                .service_verification_method("notary-key")
+                .service_verification_method("station-signing")
                 .unwrap()
                 .as_str(),
             chrono::Utc::now().timestamp(),
-            source.state.notary_signing_key().as_ref(),
+            source.state.station_signing_key().as_ref(),
         )
         .unwrap();
+        let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 16]>());
+        signature.signature_input_header =
+            format!("{};nonce=\"{nonce}\"", signature.signature_input_header);
+        let parsed = arkret_signatures::http_signature::parse_signature_input(
+            &signature.signature_input_header,
+        )
+        .unwrap();
+        let base = arkret_signatures::http_signature::canonical_message(&parts, &parsed).unwrap();
+        let sig = arkret_signatures::http_signature::sign_message(
+            &base,
+            source.state.station_signing_key().as_ref(),
+        );
+        signature.signature_header = format!("sig1=:{sig}:");
         let mut request = TestClient::post(request_url);
         for (name, value) in parts.headers {
             request = request.add_header(
@@ -2509,7 +2540,7 @@ mod realm_native_fixture {
             ],
             body_digest: Some(digest),
         };
-        let signature = sign_http_message_for_scenario(
+        let mut signature = sign_http_message_for_scenario(
             &parts,
             HttpSignatureScenario::ServiceToServiceV1,
             &[
@@ -2520,13 +2551,26 @@ mod realm_native_fixture {
             "sig1",
             source
                 .state
-                .service_verification_method("notary-key")
+                .service_verification_method("station-signing")
                 .unwrap()
                 .as_str(),
             chrono::Utc::now().timestamp(),
-            source.state.notary_signing_key().as_ref(),
+            source.state.station_signing_key().as_ref(),
         )
         .unwrap();
+        let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 16]>());
+        signature.signature_input_header =
+            format!("{};nonce=\"{nonce}\"", signature.signature_input_header);
+        let parsed = arkret_signatures::http_signature::parse_signature_input(
+            &signature.signature_input_header,
+        )
+        .unwrap();
+        let base = arkret_signatures::http_signature::canonical_message(&parts, &parsed).unwrap();
+        let sig = arkret_signatures::http_signature::sign_message(
+            &base,
+            source.state.station_signing_key().as_ref(),
+        );
+        signature.signature_header = format!("sig1=:{sig}:");
         let mut request = TestClient::post(request_url);
         for (name, value) in parts.headers {
             request = request.add_header(
@@ -2592,7 +2636,7 @@ mod realm_native_fixture {
             value: arkret_canonical::ed25519_pubkey_to_did_key_multibase(
                 fixture
                     .state
-                    .notary_signing_key()
+                    .station_signing_key()
                     .verifying_key()
                     .as_bytes(),
             ),
@@ -3577,7 +3621,7 @@ mod realm_native_fixture {
                 value: arkret_canonical::ed25519_pubkey_to_did_key_multibase(
                     fixture
                         .state
-                        .notary_signing_key()
+                        .station_signing_key()
                         .verifying_key()
                         .as_bytes(),
                 ),
@@ -4664,16 +4708,16 @@ mod realm_native_fixture {
             .into_iter()
             .find(|task| &task.actor_id == actor)
             .expect("original creation keeps its durable completion until real delivery ACK");
-        let notary_method = fixture
+        let station_method = fixture
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap();
         let original_completion = super::completion_application(&fixture.state)
             .prepare_applet_authoring_completion(
                 &completion,
                 &fixture.state.service_core_id(),
-                &notary_method,
-                fixture.state.notary_signing_key().as_ref(),
+                &station_method,
+                fixture.state.station_signing_key().as_ref(),
             )
             .await
             .unwrap();
@@ -5219,8 +5263,8 @@ mod realm_native_fixture {
                 .prepare_applet_authoring_completion(
                     &original_completion,
                     &fixture.state.service_core_id(),
-                    &notary_method,
-                    fixture.state.notary_signing_key().as_ref(),
+                    &station_method,
+                    fixture.state.station_signing_key().as_ref(),
                 )
                 .await
                 .is_err(),
@@ -5566,7 +5610,7 @@ mod realm_native_fixture {
             &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
                 bytes: fixture
                     .state
-                    .notary_signing_key()
+                    .station_signing_key()
                     .verifying_key()
                     .to_bytes()
                     .to_vec(),
@@ -5755,7 +5799,7 @@ mod realm_native_fixture {
         .unwrap();
         arkret_signatures::device_projection::verify_device_projection_attestation(
             &row.device_projection_attestation,
-            &account_station.state.notary_signing_key().verifying_key(),
+            &account_station.state.station_signing_key().verifying_key(),
             chrono::Utc::now(),
         )
         .unwrap();
@@ -5992,7 +6036,7 @@ mod realm_native_fixture {
             &arkret_canonical::unsigned_value(&peer_material, &["signature"]).unwrap(),
             arkret_wire::DetachedSignatureContext::RealmActorMaterial,
             &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-                bytes: fixture.state.notary_verifying_key().to_bytes().to_vec(),
+                bytes: fixture.state.station_verifying_key().to_bytes().to_vec(),
             },
         )
         .unwrap();
@@ -7607,19 +7651,17 @@ mod realm_native_fixture {
         };
         let id = AppletId::new(format!("ak:applet:{}", uuid::Uuid::now_v7())).unwrap();
         let mut native = NativeService::new(&id, &factory.fixture.state.service_core_id());
-        if bot {
-            native
-                .package
-                .endpoint_policy
-                .endpoints
-                .push(AppletEndpointEntry {
-                    method: AppletEndpointMethod::Post,
-                    path: "/_arkret/edge/applet/configuration".into(),
-                    authentication_kind: Some(AppletEndpointAuth::WebhookSignature),
-                    description: None,
-                    extra: Default::default(),
-                });
-        }
+        native
+            .package
+            .endpoint_policy
+            .endpoints
+            .push(AppletEndpointEntry {
+                method: AppletEndpointMethod::Post,
+                path: "/_arkret/edge/applet/configuration".into(),
+                authentication_kind: Some(AppletEndpointAuth::WebhookSignature),
+                description: None,
+                extra: Default::default(),
+            });
         realm_actor_mls_fixture::enable(&mut native.package);
         factory
             .packages
@@ -7728,7 +7770,19 @@ mod realm_native_fixture {
             .unwrap(),
         )));
         let mut creation_commit = None;
-        let candidate = if bot {
+        let candidate = {
+            if !bot {
+                let prepared: PreparedGhost = boxed_step(|| {
+                    manager.prepare_ghost_in_scope(&id, &content_scope, &external, None)
+                })
+                .await
+                .unwrap();
+                assert_eq!(prepared.realm_id, factory.fixture.realm);
+                assert_eq!(
+                    prepared.create_event.kind,
+                    arkret_wire::EventKind::RealmGhostCreate,
+                );
+            }
             use arkret_models_integration::{
                 AppletConfigurationAdmissionStatus, AppletConfigurationCommand,
                 AppletConfigurationIntent, AppletConfigurationRequestBody,
@@ -7797,41 +7851,18 @@ mod realm_native_fixture {
             })
             .await
             .unwrap();
-            candidate
-        } else {
-            let prepared =
-                boxed_step(|| manager.prepare_ghost_in_scope(&id, &content_scope, &external, None))
+            creation_commit = Some(
+                factory
+                    .fixture
+                    .state
+                    .test_persistence()
+                    .authority_commits()
+                    .committed_event(&original.event_id)
                     .await
-                    .unwrap();
-            let PreparedGhost::Create(command) = prepared else {
-                panic!("new Ghost must create");
-            };
-            let candidate: RealmActorCreatePayload = serde_json::from_value(
-                serde_json::to_value(&command.create_event.payload).unwrap(),
-            )
-            .unwrap();
-            *native.actor_log.lock().unwrap() = candidate
-                .method_history_evidence
-                .webvh_material()
-                .1
-                .to_vec();
-            let first = boxed_step(|| edge.submit_managed_creation(&command))
-                .await
-                .unwrap();
-            let arkret_wire::AuthoritySubmitResponseBody::Accepted { commit, .. } = first else {
-                panic!("creation must be accepted");
-            };
-            assert_eq!(commit.stream_position, 0);
-            assert!(matches!(commit.stream_ref, StreamRef::RealmControl { .. }));
-            let second = boxed_step(|| edge.submit_managed_creation(&command))
-                .await
-                .unwrap();
-            let arkret_wire::AuthoritySubmitResponseBody::Accepted { commit: replay, .. } = second
-            else {
-                panic!("creation replay must be accepted");
-            };
-            assert_eq!(commit, replay);
-            creation_commit = Some(commit);
+                    .unwrap()
+                    .unwrap()
+                    .commit,
+            );
             candidate
         };
         let actor = candidate.actor_id.clone();
@@ -7870,12 +7901,16 @@ mod realm_native_fixture {
             .unwrap(),
         )));
         if !bot {
-            assert!(matches!(
-                boxed_step(|| manager.prepare_ghost_in_scope(&id, &content_scope, &external, None))
-                    .await
-                    .unwrap(),
-                PreparedGhost::Reuse { .. }
-            ));
+            let prepared = boxed_step(|| {
+                manager.prepare_ghost_in_scope(&id, &content_scope, &external, None)
+            })
+            .await
+            .unwrap();
+            assert_eq!(prepared.realm_id, factory.fixture.realm);
+            assert_eq!(
+                prepared.create_event.kind,
+                arkret_wire::EventKind::RealmGhostCreate,
+            );
         }
         if recipient_mode == 3 {
             let commit =

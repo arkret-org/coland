@@ -2114,45 +2114,95 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     let store = PgAuthorityCommitStore { pool: pool.clone() };
 
-    let agent_did = historical_control_source::managed_agent_did(
-        &controller.principal_id,
-        "direct-owned-agent",
-        controller_head.committed_at,
-    );
+    let birth_key = ed25519_dalek::SigningKey::from_bytes(&[101; 32]);
+    let multibase =
+        arkret_canonical::ed25519_pubkey_to_did_key_multibase(birth_key.verifying_key().as_bytes());
+    let agent_did = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
     let agent_id = arkret_wire::project_did_to_core_id(&agent_did).unwrap();
     let agent = AccountId::new(agent_id.clone(), station.clone());
     let delegation = format!("{agent_did}#managed-controller");
-    let genesis = device_authorization_history::sign_event(
-        arkret_bootstrap::build_agent_pcr_create(arkret_bootstrap::AgentPcrCreateEventInput {
-            payload: arkret_bootstrap::AgentPcrCreatePayloadInput {
-                agent_id: agent_id.clone(),
-                governance_station_id: station.clone(),
-                initial_resolution: arkret_models_identity::ResolutionCommitment {
-                    did: agent_did.clone(),
-                    method_history_head: format!("sha256:{}", "c".repeat(64)),
-                    version_id: "1-agent".to_owned(),
-                },
-                genesis_salt: arkret_wire::GenesisSalt::new(
-                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
-                )
-                .unwrap(),
-                trust_domain: arkret_wire::TrustDomainId::new(
-                    "ak:trust_domain:pcr-contract.example".to_owned(),
-                )
-                .unwrap(),
-                initial_join_rule: arkret_wire::JoinRule::Closed,
-                initial_history_access: arkret_wire::HistoryAccess::SinceJoin,
-                initial_discoverability: arkret_wire::Discoverability::Secret,
+    let mut content_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
+        serde_json::from_value(serde_json::json!({
+            "actions":[arkret_wire::CapabilityActionId::EventRead, arkret_wire::CapabilityActionId::MessageCreate,
+                arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1],
+            "resources":[{"kind":"realm"},{"kind":"operation","operation":arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1}]
+        })).unwrap();
+    content_scope.actions =
+        arkret_schema::agent_runtime_scope::complete_agent_runtime_scope(&content_scope.actions)
+            .unwrap();
+    let requested_scope_digest =
+        arkret_models_collaboration::agent_scope::agent_requested_scope_digest(
+            &agent_id,
+            &controller.principal_id,
+            &content_scope,
+        )
+        .unwrap();
+    let genesis_salt =
+        arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned())
+            .unwrap();
+    let method_history_head = arkret_canonical::sha256_digest(agent_did.as_str().as_bytes());
+    let mut create_payload = arkret_bootstrap::build_agent_pcr_create_payload(
+        arkret_bootstrap::AgentPcrCreatePayloadInput {
+            agent_id: agent_id.clone(),
+            governance_station_id: station.clone(),
+            initial_resolution: arkret_models_identity::ResolutionCommitment {
+                did: agent_did.clone(),
+                method_history_head: method_history_head.clone(),
+                version_id: format!("synthetic-did-{method_history_head}"),
             },
-            executed_by: ActorId::account(controller.clone()),
-            authorization_ref: arkret_wire::AuthorizationRef::new(delegation.clone()).unwrap(),
-            created_at: controller_head.committed_at,
-        })
-        .unwrap()
-        .into_event(),
-        controller_method.clone(),
-        controller_seed,
+            genesis_salt: genesis_salt.clone(),
+            trust_domain: arkret_wire::TrustDomainId::new(
+                "ak:trust_domain:pcr-contract.example".to_owned(),
+            )
+            .unwrap(),
+            initial_join_rule: arkret_wire::JoinRule::Closed,
+            initial_history_access: arkret_wire::HistoryAccess::SinceJoin,
+            initial_discoverability: arkret_wire::Discoverability::Secret,
+        },
+    )
+    .unwrap();
+    let birth_transcript = serde_json::json!({
+        "signature_algorithm": "Ed25519",
+        "agent_id": agent_id,
+        "controller_account_id": controller,
+        "station_id": agent.station_id,
+        "genesis_salt": genesis_salt,
+        "requested_scope_digest": requested_scope_digest,
+    });
+    let birth_jcs = arkret_canonical::canonical_json_bytes(&birth_transcript).unwrap();
+    let birth_domain = arkret_wire::DomainSeparationId::AGENT_BIRTH_ANCHOR_BINDING_V1;
+    let mut birth_signing_bytes = Vec::with_capacity(birth_domain.len() + 1 + birth_jcs.len());
+    birth_signing_bytes.extend_from_slice(birth_domain.as_bytes());
+    birth_signing_bytes.push(b'\n');
+    birth_signing_bytes.extend_from_slice(&birth_jcs);
+    let birth_sig = arkret_canonical::base64url_encode(
+        ed25519_dalek::Signer::sign(&birth_key, &birth_signing_bytes).to_bytes(),
     );
+    create_payload.birth_anchor_assertion = Some(
+        arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+            signature_algorithm: "Ed25519".to_owned(),
+            signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
+        },
+    );
+    let mut genesis_raw = arkret_wire::test_support::raw_event_at(
+        EventKind::RealmCreate.as_str(),
+        arkret_wire::ScopeRef::RealmGenesis,
+        agent.principal_id.clone(),
+        agent.station_id.clone(),
+        serde_json::to_value(create_payload).unwrap(),
+        controller_head.committed_at,
+    )
+    .unwrap();
+    genesis_raw.executed_by = Some(ActorId::account(controller.clone()));
+    genesis_raw.authorization_ref = Some(
+        arkret_wire::AuthorizationRef::new(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+            .unwrap(),
+    );
+    genesis_raw
+        .refresh_content_bound_identity_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
+        .unwrap();
+    let genesis =
+        device_authorization_history::sign_event(genesis_raw, controller_method.clone(), controller_seed);
     let agent_pcr = RealmId::from_event_id(&genesis.event_id);
     let mut provision = agent_provision_event(
         &controller,
@@ -2164,26 +2214,9 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         &delegation,
         controller_head.committed_at,
     );
-    let mut content_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
-        serde_json::from_value(serde_json::json!({
-            "actions":[arkret_wire::CapabilityActionId::EventRead, arkret_wire::CapabilityActionId::MessageCreate,
-                arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1],
-            "resources":[{"kind":"realm"},{"kind":"operation","operation":arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1}]
-        })).unwrap();
-    content_scope.actions =
-        arkret_schema::agent_runtime_scope::complete_agent_runtime_scope(&content_scope.actions)
-            .unwrap();
     provision.payload.insert(
         "requested_scope_digest".to_owned(),
-        serde_json::to_value(
-            arkret_models_collaboration::agent_scope::agent_requested_scope_digest(
-                &agent_id,
-                &controller.principal_id,
-                &content_scope,
-            )
-            .unwrap(),
-        )
-        .unwrap(),
+        serde_json::to_value(&requested_scope_digest).unwrap(),
     );
     let provision = device_authorization_history::sign_event(
         provision,
@@ -5352,7 +5385,7 @@ async fn exercise_bound_direct_deadline(
         .try_init();
     let station_seed = device_authorization_history::STATION_AUTHORITY_SEED;
     let mut config = coland_test_support::app_config();
-    config.notary_signing_key_seed = Some(station_seed);
+    config.station_signing_key_seed = Some(station_seed);
     let mut identity = coland_test_support::fixture_service_identity(&config);
     let arkret_identity::service_identity::DidCoreIdentityState::Ready { identity: ready } =
         &mut identity

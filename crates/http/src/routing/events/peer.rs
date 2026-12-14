@@ -861,12 +861,12 @@ fn sign_account_status_receipt(
             .map_err(|error| AppError::internal(error.to_string()))?,
         accepted_at,
         verification_method: state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .map_err(AppError::internal)?,
     };
     arkret_signatures::account_status::sign_account_status_receipt(
         unsigned,
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
     )
     .map_err(|error| AppError::internal(format!("account-status receipt signing failed: {error}")))
 }
@@ -1927,7 +1927,7 @@ mod account_authority_identity_tests {
             ..crate::config::AppConfig::test_default()
         };
         let state = AppState::new(config, Db { pool: None });
-        let public_key = state.notary_signing_key().verifying_key();
+        let public_key = state.station_signing_key().verifying_key();
         let authority = state.service_core_id();
         let source_domain = state.config().trust_domain.to_string();
         let destination_domain = state
@@ -2202,7 +2202,7 @@ mod account_status_refresh_http_pg_tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let mut config = coland_test_support::app_config();
-            config.notary_signing_key_seed = Some(SEED);
+            config.station_signing_key_seed = Some(SEED);
             config.seed_demo_data = false;
             let (leased_state, pool) = coland_test_support::app_state_with_pool(config.clone());
             let identity = coland_test_support::fixture_service_identity(&config);
@@ -2212,7 +2212,7 @@ mod account_status_refresh_http_pg_tests {
                 .clone();
             let local_config = crate::config::AppConfig {
                 public_base_url: config.public_base_url.clone(),
-                notary_signing_key_seed: config.notary_signing_key_seed,
+                station_signing_key_seed: config.station_signing_key_seed,
                 seed_demo_data: config.seed_demo_data,
                 development_mode: true,
                 account_authority_url: Some(endpoint),

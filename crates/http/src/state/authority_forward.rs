@@ -224,11 +224,12 @@ fn is_native_device(event: &arkret_wire::Event) -> bool {
         && event.actor_id.as_account_id().is_some()
 }
 
-fn require_native_origin(
+async fn require_native_origin(
+    state: &AppState,
     peer: &AuthenticatedPeerContext,
     event: &arkret_wire::Event,
 ) -> ServiceResult<()> {
-    require_federated_scope(event)?;
+    require_federated_scope(state, event).await?;
     if is_native_device(event)
         && event
             .actor_id
@@ -300,8 +301,15 @@ pub(crate) async fn admit_forwarded_event(
     now: DateTime<Utc>,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     let event = &request.event_submission.event;
-    require_native_origin(peer, event)?;
+    require_native_origin(state, peer, event).await?;
     request.validate().map_err(wire_refusal)?;
+    let stream = event.stream_ref().map_err(wire_refusal)?;
+    if state.authority_commits().is_stream_quarantined(&stream).await? {
+        return Err(ServiceError::Conflict(format!(
+            "{}: stream is frozen due to persisted federation equivocation evidence",
+            coland_storage::ConflictCode::ForkQuarantine
+        )));
+    }
     if request.is_organization_pcr_genesis_candidate() {
         return super::authority_organization_pcr_genesis::admit_forwarded(state, peer, request)
             .await;
@@ -409,7 +417,18 @@ pub(crate) async fn admit_forwarded_mls(
     now: DateTime<Utc>,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     let event = &request.mls_submission.commit_event;
-    require_native_origin(peer, event)?;
+    require_native_origin(state, peer, event).await?;
+    let mls_stream = event.stream_ref().map_err(wire_refusal)?;
+    if state
+        .authority_commits()
+        .is_stream_quarantined(&mls_stream)
+        .await?
+    {
+        return Err(ServiceError::Conflict(format!(
+            "{}: stream is frozen due to persisted federation equivocation evidence",
+            coland_storage::ConflictCode::ForkQuarantine
+        )));
+    }
     if request.is_original_result_probe() {
         request.validate_replay_shape().map_err(wire_refusal)?;
     } else {
@@ -637,9 +656,9 @@ async fn fresh_device_request_inner(
         arkret_signatures::device_projection::sign_forward_device_projection_attestation(
             prepared.device,
             state
-                .service_verification_method("notary-key")
+                .service_verification_method("station-signing")
                 .map_err(ServiceError::internal)?,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
         )
         .map_err(wire_refusal)?;
     let evidence = ForwardAccountDeviceSignerEvidence {
@@ -705,9 +724,9 @@ pub(crate) async fn fresh_non_managed_device_evidence(
         arkret_signatures::device_projection::sign_forward_device_projection_attestation(
             forward_core,
             state
-                .service_verification_method("notary-key")
+                .service_verification_method("station-signing")
                 .map_err(ServiceError::internal)?,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
         )
         .map_err(wire_refusal)?;
     let evidence = ForwardAccountDeviceSignerEvidence {
@@ -853,7 +872,7 @@ pub(crate) async fn fresh_producer_agent_evidence(
     let mut attestation = AgentAuthorityStateAttestation {
         authority_id: state.service_core_id(),
         verification_method: state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .map_err(|_| temporarily_unavailable("Agent state issuer method is unavailable"))?,
         state_digest: state_digest.clone(),
         issued_at,
@@ -866,7 +885,7 @@ pub(crate) async fn fresh_producer_agent_evidence(
     };
     attestation.proof.jws = arkret_wire::NonEmptyString::new(
         arkret_signatures::sign_ed25519_detached_jws(
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             &attestation.signing_bytes().map_err(wire_refusal)?,
         )
         .map_err(|_| temporarily_unavailable("Agent state signing failed"))?,
@@ -1000,9 +1019,13 @@ pub(crate) async fn forward_self_event_with_session(
         .await
 }
 
-fn require_federated_scope(event: &Event) -> ServiceResult<()> {
+async fn require_federated_scope(state: &AppState, event: &Event) -> ServiceResult<()> {
     if event.is_sidecar_genesis()
-        || matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
+        || state
+            .authority_commits()
+            .sidecar_private_realm_id(&event.scope_ref)
+            .await?
+            .is_some()
     {
         return Err(ServiceError::Conflict(
             "capability_denied: private Sidecar material requires the owning Station".into(),
@@ -1019,7 +1042,7 @@ async fn require_live_forward(
     let event_realm_id = event
         .require_realm_id()
         .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
-    require_federated_scope(event)?;
+    require_federated_scope(state, event).await?;
     super::authority_self_event_unit::require_governance_change_eligibility(state, event).await?;
     state
         .authority_commits()
@@ -1033,9 +1056,23 @@ async fn require_live_forward(
         return Ok(());
     }
     let stream = event.stream_ref().map_err(wire_refusal)?;
+    if state.authority_commits().is_stream_quarantined(&stream).await? {
+        return Err(ServiceError::Conflict(format!(
+            "{}: stream is frozen due to persisted federation equivocation evidence",
+            coland_storage::ConflictCode::ForkQuarantine
+        )));
+    }
     let parent = arkret_wire::StreamRef::Realm {
         realm_id: event_realm_id.clone(),
     };
+    if stream != parent
+        && state.authority_commits().is_stream_quarantined(&parent).await?
+    {
+        return Err(ServiceError::Conflict(format!(
+            "{}: stream is frozen due to persisted federation equivocation evidence",
+            coland_storage::ConflictCode::ForkQuarantine
+        )));
+    }
     for checked in std::iter::once(&parent).chain((stream != parent).then_some(&stream)) {
         if state
             .authority_commits()
@@ -1170,7 +1207,7 @@ pub(crate) async fn content_backup_sources(
             continue;
         }
         let method = state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .map_err(ServiceError::internal)?;
         let public_evidence = content_backup_public_evidence(state, destination, event).await?;
         let draft = state
@@ -1191,7 +1228,7 @@ pub(crate) async fn content_backup_sources(
                 arkret_wire::NonEmptyString::new("Ed25519").map_err(temporarily_unavailable)?,
             ),
             signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-                state.notary_signing_key().as_ref().sign(&bytes).to_bytes(),
+                state.station_signing_key().as_ref().sign(&bytes).to_bytes(),
             ))
             .map_err(temporarily_unavailable)?,
         };
@@ -1459,7 +1496,7 @@ pub(crate) async fn recover_forwarded_original(
         }
         return Ok(outcome);
     };
-    require_federated_scope(event)?;
+    require_federated_scope(state, event).await?;
     let Some(original) = attempt.original_submission.as_ref() else {
         return Ok(None);
     };

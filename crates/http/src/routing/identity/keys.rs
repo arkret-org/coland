@@ -215,9 +215,9 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
             owner_transfer_acceptance_intent_digest: None,
         },
         state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .map_err(|error| ServiceError::internal(error.to_string()))?,
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
     )
     .map_err(|error| ServiceError::internal(error.to_string()))?;
     let evidence = AccountDeviceSignerEvidence {

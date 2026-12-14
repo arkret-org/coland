@@ -178,15 +178,8 @@ pub fn local_material(
     kind: &str,
     reference: &EventId,
 ) -> Result<EventContentMaterial> {
-    let backup_strategy_ref = if let Some(sidecar) = group.scope().sidecar_id() {
-        sidecar.event_id()
-    } else {
-        let realm = group.scope().require_realm_id()?;
-        EventId::from_digest(
-            realm.digest_suite_code().digest_suite(),
-            realm.digest_bytes(),
-        )
-    };
+    let realm = group.scope().require_realm_id()?;
+    let backup_strategy_ref = realm.event_id();
     let context = ContentRootContext {
         effective_scope: group.scope().clone(),
         genesis_event_ref: reference.clone(),

@@ -520,7 +520,7 @@ pub(super) async fn receipt_key_at_acceptance(
             )
         })?;
     let methods = receipt_assertion_methods(history.document)?;
-    let current = state.notary_signing_key();
+    let current = state.station_signing_key();
     if let Some((method, _)) = methods
         .iter()
         .find(|(_, public)| public == current.verifying_key().as_bytes())
@@ -573,7 +573,7 @@ fn load_retained_receipt_key(
         .map_err(|error| error.to_string())?;
     for reference in references {
         let seed = if reference.as_str() == crate::config::CONFIGURED_SIGNING_KEY_REF {
-            config.notary_signing_key_seed.map(|seed| seed.to_vec())
+            config.station_signing_key_seed.map(|seed| seed.to_vec())
         } else {
             store
                 .as_ref()

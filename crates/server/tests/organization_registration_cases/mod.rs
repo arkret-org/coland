@@ -225,9 +225,9 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
         issuer: session.state.service_core_id(),
         key: arkret_signatures::Ed25519DetachedJwsSigner::from_seed(
             coland_test_support::fixture_signing_seed(session.state.config(), &identity),
-            format!("{}#notary-key", session.state.service_did()),
+            format!("{}#station-signing", session.state.service_did()),
         ),
-        method: arkret_wire::DidUrl::new(format!("{}#notary-key", session.state.service_did()))
+        method: arkret_wire::DidUrl::new(format!("{}#station-signing", session.state.service_did()))
             .unwrap(),
     };
     assert!(

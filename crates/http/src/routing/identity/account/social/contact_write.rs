@@ -170,7 +170,7 @@ pub(crate) fn verify_contact_service_signature_bytes_at(
     let verifying_key = state
         .historical_contact_assertion_key(signature.verification_method.as_str(), authority_at)
         .or_else(|| {
-            (expected_service_id == state.service_id()).then(|| state.notary_verifying_key())
+            (expected_service_id == state.service_id()).then(|| state.station_verifying_key())
         })
         .ok_or_else(|| {
             crate::app_error!(
@@ -1328,7 +1328,7 @@ fn sign_contact_transcript(state: &AppState, bytes: &[u8]) -> Result<ProtocolSig
         )
         .map_err(|error| AppError::internal(error.to_string()))?,
         created_at: now(),
-        jws: contact_detached_jws(&state.notary_signing_key(), bytes)?,
+        jws: contact_detached_jws(&state.station_signing_key(), bytes)?,
     })
 }
 
@@ -1353,7 +1353,7 @@ fn signed_lineage(
             )
             .map_err(|error| AppError::internal(error.to_string()))?,
             public_key_base64url: Base64UrlString::new(
-                URL_SAFE_NO_PAD.encode(state.notary_signing_key().verifying_key().as_bytes()),
+                URL_SAFE_NO_PAD.encode(state.station_signing_key().verifying_key().as_bytes()),
             )
             .map_err(|error| AppError::internal(error.to_string()))?,
         },
@@ -2845,7 +2845,7 @@ mod device_authorization_account_tests {
             coland_storage_postgres::Db { pool: None },
         );
         let source = "ak:did_core:web:contact-peer.example";
-        let method = DidUrl::new("did:web:contact-peer.example#notary-key".to_owned()).unwrap();
+        let method = DidUrl::new("did:web:contact-peer.example#station-signing".to_owned()).unwrap();
         let old_at = chrono::Utc.with_ymd_and_hms(2026, 9, 10, 0, 0, 0).unwrap();
         let new_at = chrono::Utc.with_ymd_and_hms(2026, 9, 11, 0, 0, 0).unwrap();
         let old_key = ed25519_dalek::SigningKey::from_bytes(&[23; 32]);
@@ -3468,7 +3468,7 @@ mod device_authorization_account_tests {
         arkret_signatures::contact_receipt::verify_contact_request_acceptance_receipt(
             &receipt,
             &receipt.core.request_event_ref,
-            &state.notary_verifying_key(),
+            &state.station_verifying_key(),
         )
         .unwrap();
 

@@ -3695,7 +3695,7 @@ fn account_status_receipt(record: &AccountStatusRecord, suffix: u32) -> AccountS
         status_sequence: record.status_sequence,
         receiver_id: DidCoreId::new("ak:did_core:web:receiver.example").expect("receiver core id"),
         accepted_at,
-        verification_method: DidUrl::new("did:web:receiver.example#notary-key")
+        verification_method: DidUrl::new("did:web:receiver.example#station-signing")
             .expect("receiver verification method"),
     };
     let proof = account_status_fixture_proof(
@@ -4071,6 +4071,7 @@ pub async fn assert_realm_meta_store_contract(store: &dyn RealmMetaStore, namesp
             "ak:service:directory".to_owned(),
             std::collections::BTreeSet::from([arkret_wire::PlaintextDataClassKind::HistoryPreview]),
         )]),
+        plaintext_visible_service_grants: Vec::new(),
         minimal_metadata_realm: true,
         created_at: now,
         updated_at: now,

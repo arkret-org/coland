@@ -90,7 +90,7 @@ async fn every_stream_checks_genesis_successors_and_cross_stream_predecessors() 
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let realm_tail = fixture.unit.transactions.last().unwrap().clone();
     let pcr_tail = fixture.pcr.unit.transactions.last().unwrap().clone();
-    let sidecar = arkret_wire::SidecarId::from_event_id(&arkret_wire::EventId::from_digest(
+    let sidecar = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         [62; 32],
     ));
@@ -104,8 +104,8 @@ async fn every_stream_checks_genesis_successors_and_cross_stream_predecessors() 
             true,
         ),
         (
-            arkret_wire::ScopeRef::Sidecar {
-                sidecar_id: sidecar,
+            arkret_wire::ScopeRef::Realm {
+                realm_id: sidecar,
             },
             realm_tail.clone(),
             false,
@@ -542,7 +542,7 @@ async fn call_deadline_terminals_scenario() {
 
     let station_seed = historical_human::station_authority_seed();
     let mut config = coland_test_support::app_config();
-    config.notary_signing_key_seed = Some(station_seed);
+    config.station_signing_key_seed = Some(station_seed);
     let mut identity = coland_test_support::fixture_service_identity(&config);
     let arkret_identity::service_identity::DidCoreIdentityState::Ready { identity: ready } =
         &mut identity
@@ -1364,7 +1364,7 @@ async fn call_current_handoff_scenario() {
             .is_err()
     );
     let mut config = coland_test_support::app_config();
-    config.notary_signing_key_seed = Some([84; 32]);
+    config.station_signing_key_seed = Some([84; 32]);
     let mut successor_identity = coland_test_support::fixture_service_identity(&config);
     let arkret_identity::service_identity::DidCoreIdentityState::Ready { identity } =
         &mut successor_identity

@@ -177,6 +177,7 @@ async fn seed_demo_data(store: &dyn PersistenceStore) {
                 encryption_profile: None,
                 plaintext_visible_services: BTreeSet::new(),
                 plaintext_visible_service_classes: BTreeMap::new(),
+                plaintext_visible_service_grants: Vec::new(),
                 minimal_metadata_realm: false,
                 created_at: now,
                 updated_at: now,
@@ -320,9 +321,9 @@ pub fn fixture_signing_seed(config: &AppConfig, identity: &DidCoreIdentityState)
 }
 
 fn fixture_service_signing_seed(config: &AppConfig) -> [u8; 32] {
-    config.notary_signing_key_seed.unwrap_or_else(|| {
+    config.station_signing_key_seed.unwrap_or_else(|| {
         let mut hasher = Sha256::new();
-        hasher.update(b"coland:test-fixture-notary:");
+        hasher.update(b"coland:test-fixture-station:");
         hasher.update(config.public_base_url.as_bytes());
         hasher.finalize().into()
     })
@@ -348,7 +349,7 @@ fn fixture_prepared_service_inception(
             local_id: "service",
             also_known_as: &[],
             version_created_at,
-            did_key_fragment: Some("notary-key"),
+            did_key_fragment: Some("station-signing"),
         },
         &signing_seed,
     )
@@ -576,7 +577,7 @@ fn fixture_stored_service_identity(
         .identity()
         .expect("fixture has a serving identity")
         .clone();
-    let verification_method = format!("{}#notary-key", identity.did);
+    let verification_method = format!("{}#station-signing", identity.did);
     let prepared = fixture_prepared_service_inception(config, signing_seed);
     let prepared_matches_identity = prepared.did == identity.did.as_str();
     let did_document = if prepared_matches_identity {

@@ -382,11 +382,11 @@ async fn govern(
         ));
     }
     let method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(unavailable)?;
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let signer = arkret_signatures::Ed25519PayloadSigner::new(
-        state.notary_signing_key().as_ref().clone(),
+        state.station_signing_key().as_ref().clone(),
         state.service_did(),
         method.clone(),
     );
@@ -415,7 +415,7 @@ async fn govern(
         .retry(arkret_http_client::RetryConfig::disabled())
         .http_message_signer(arkret_http_client::HttpMessageSigner::new(
             method.to_string(),
-            state.notary_signing_key().as_ref().clone(),
+            state.station_signing_key().as_ref().clone(),
         ));
     if state.config().development_mode {
         builder = builder.allow_insecure_localhost();
@@ -615,7 +615,7 @@ async fn govern(
             },
             &governor,
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             at,
             prepared.as_ref(),
             &digest,

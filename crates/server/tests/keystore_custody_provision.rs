@@ -10,7 +10,7 @@ use base64::Engine as _;
 use coland_http::config::{SERVICE_CUSTODY_KEY_REF, SERVICE_IDENTITY_KEYSTORE_APP};
 
 const MASTER: [u8; 32] = [147; 32];
-const SIGNER_REF: &str = "arkret:signer:fixture-notary";
+const SIGNER_REF: &str = "arkret:signer:fixture-station";
 
 struct Deployment {
     directory: tempfile::TempDir,

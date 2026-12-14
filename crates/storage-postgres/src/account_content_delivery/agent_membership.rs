@@ -93,7 +93,7 @@ pub(super) async fn acquire(
         ));
     }
     for hint in &input.sidecar_admissions {
-        if crate::sidecar_access::admission(held.connection(), account, &hint.sidecar_id, true)
+        if crate::sidecar_access::admission(held.connection(), account, &hint.realm_id, true)
             .await?
             .as_ref()
             != Some(hint)

@@ -301,22 +301,28 @@ pub(crate) fn plaintext_message(event: &arkret_wire::Event) -> bool {
 }
 
 /// The Stations a `realm_plaintext_visible_services` current value names as
-/// private plaintext services for message content.
-pub(crate) fn plaintext_message_service_ids(value: &Value) -> Vec<String> {
-    value
-        .get("services")
-        .and_then(Value::as_array)
+/// private plaintext services for message content at `commit_at`.
+pub(crate) fn plaintext_message_service_ids(
+    value: &Value,
+    commit_at: chrono::DateTime<chrono::Utc>,
+) -> Vec<String> {
+    let Ok(payload) = serde_json::from_value::<
+        arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
+    >(value.clone()) else {
+        return Vec::new();
+    };
+    payload
+        .services
         .into_iter()
-        .flatten()
         .filter(|service| {
-            service.get("visibility").and_then(Value::as_str) == Some("private_plaintext")
+            service.visibility
+                == arkret_models_collaboration::governance::plaintext_visibility::PlaintextServiceVisibility::PrivatePlaintext
                 && service
-                    .get("data_classes")
-                    .and_then(Value::as_array)
-                    .is_some_and(|classes| classes.iter().any(|class| class == "message_content"))
+                    .data_classes
+                    .contains(&arkret_wire::PlaintextDataClassKind::MessageContent)
+                && service.expires_at.is_none_or(|expires| expires > commit_at)
         })
-        .filter_map(|service| service.get("service_id").and_then(Value::as_str))
-        .map(ToOwned::to_owned)
+        .map(|service| service.service_id.as_str().to_owned())
         .collect()
 }
 
@@ -325,6 +331,7 @@ pub(crate) fn plaintext_message_service_ids(value: &Value) -> Vec<String> {
 async fn plaintext_message_services(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
+    commit_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<Vec<String>> {
     let Some(row) = sql_query(
         "SELECT b.value FROM realm_bootstrap_current_states b \
@@ -341,7 +348,7 @@ async fn plaintext_message_services(
     else {
         return Ok(Vec::new());
     };
-    Ok(plaintext_message_service_ids(&row.value))
+    Ok(plaintext_message_service_ids(&row.value, commit_at))
 }
 
 /// The departing member's Station owed a membership Event that ended the
@@ -557,7 +564,7 @@ async fn membership_targets(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     authority_station: &arkret_wire::DidCoreId,
-    _commit_at: chrono::DateTime<chrono::Utc>,
+    commit_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<BTreeMap<arkret_wire::DidCoreId, Vec<RealmFanoutAuthorityWitness>>> {
     let event_realm_id = event
         .require_realm_id()
@@ -568,7 +575,9 @@ async fn membership_targets(
     if crate::committed_disclosure::author_private_source(event) {
         return Ok(BTreeMap::new());
     }
-    if matches!(&event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
+    if crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
+        .await?
+        .is_some()
         || event.is_sidecar_genesis()
     {
         return Ok(BTreeMap::new());
@@ -589,7 +598,7 @@ async fn membership_targets(
     .await
     .map_err(PersistenceError::database)?;
     let plaintext_services = if plaintext_message(event) {
-        Some(plaintext_message_services(conn, &event_realm_id).await?)
+        Some(plaintext_message_services(conn, &event_realm_id, commit_at).await?)
     } else {
         None
     };
@@ -729,7 +738,7 @@ pub(crate) async fn fanout_still_owed_in_connection(
 /// joined set is the one the Event itself produced. `welcomes` are the
 /// verified Welcomes of an `ak.mls.commit` whose recipients other Stations
 /// host, in submission order: each rides the intent to its recipient's
-/// routing service (encryption-and-audit.md §2.2 "跨站 recipient"), and a
+/// routing service (encryption-and-audit.md §2.2 cross-station recipient), and a
 /// service outside the target set refuses the whole Commit with a bare
 /// `failed_precondition`. Returns the number of intents this call inserted.
 pub(crate) async fn plan_realm_fanout_in_connection(
@@ -745,7 +754,9 @@ pub(crate) async fn plan_realm_fanout_in_connection(
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.is_sidecar_genesis()
-        || matches!(&event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
+        || crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
+            .await?
+            .is_some()
     {
         if welcomes.iter().any(|w| {
             w.recipient_actor_id

@@ -93,7 +93,7 @@ async fn ensure_keypackage_owner_account_active(
         .await
         .map_err(|error| AppError::internal(format!("owner account lookup failed: {error}")))?
         .ok_or_else(|| AppError::capability_denied("owner account is unavailable"))?;
-    if state.account_lifecycle_status(account.principal_id.as_str())
+    if state.account_lifecycle_status(&account.account_id)
         != arkret_models_collaboration::objects::account_status::AccountStatus::Active
     {
         return Err(AppError::capability_denied("owner account is not active"));
@@ -148,7 +148,7 @@ async fn local_keypackage_owner_account_id(
             "owner account principal binding is invalid",
         ));
     }
-    if state.account_lifecycle_status(account.principal_id.as_str())
+    if state.account_lifecycle_status(&account.account_id)
         != arkret_models_collaboration::objects::account_status::AccountStatus::Active
     {
         return Err(AppError::capability_denied("owner account is not active"));
@@ -419,9 +419,9 @@ async fn peer_claim_finality(
     {
         return json_ok(pending);
     }
-    let key = state.notary_signing_key();
+    let key = state.station_signing_key();
     let method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(|e| AppError::internal(e.to_string()))?;
     let outcome = state
         .persistence()
@@ -520,10 +520,14 @@ pub(crate) async fn read_member_group_state_material(
         Read::RevisionUnavailable => return Err(mls_group_state_material_revision_unavailable()),
         Read::Authorized { group_state_event } => group_state_event,
     };
-    if matches!(
-        request.effective_scope,
-        arkret_wire::ScopeRef::Sidecar { .. }
-    ) {
+    if state
+        .authority_commits()
+        .sidecar_private_realm_id(&request.effective_scope)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
         let event = published.ok_or_else(mls_group_state_material_revision_unavailable)?;
         return serve_group_state_material(state, &peer_request, &event.event).await;
     }
@@ -1516,7 +1520,7 @@ async fn claim_keypackage_at_destination_with_room(
                 admission: Some(&coland_storage::MlsKeyPackageClaimAdmission {
                     post_join: post_join.clone(),
                     sign_claim: {
-                        let key = state.notary_signing_key();
+                        let key = state.station_signing_key();
                         std::sync::Arc::new(move |bytes| key.sign(bytes).to_bytes())
                     },
                     mimi_room_uri: mimi_room.cloned(),
@@ -2395,7 +2399,7 @@ async fn prepare_peer_claim_outcome(
     claimed: &MlsKeyPackageRow,
 ) -> Result<KeyPackagesClaimResponseBody, AppError> {
     let service_did = state.service_resolution_commitment().did.clone();
-    let verification_method = format!("{service_did}#notary-key");
+    let verification_method = format!("{service_did}#station-signing");
     let claim_authority_ref = if body.target_actor_id.is_some() {
         let authority = state
             .authority_commits()
@@ -2522,7 +2526,7 @@ fn build_peer_claim_terminal_receipt(
     destination_id: arkret_wire::DidCoreId,
     terminal_at: DateTime<Utc>,
 ) -> Result<KeyPackageClaimTerminalReceipt, AppError> {
-    let verification_method = format!("{}#notary-key", state.service_resolution_commitment().did);
+    let verification_method = format!("{}#station-signing", state.service_resolution_commitment().did);
     let mut receipt = KeyPackageClaimTerminalReceipt {
         domain: arkret_wire::NonEmptyString::new(
             arkret_wire::DomainSeparationId::KEYPACKAGE_CLAIM_TERMINAL_RECEIPT_V1,
@@ -2551,7 +2555,7 @@ fn build_peer_claim_terminal_receipt(
         ))
     })?;
     receipt.signature.signature = arkret_wire::Base64UrlString::new(
-        URL_SAFE_NO_PAD.encode(state.notary_signing_key().sign(&signing_input).to_bytes()),
+        URL_SAFE_NO_PAD.encode(state.station_signing_key().sign(&signing_input).to_bytes()),
     )
     .map_err(|error| AppError::internal(format!("terminal receipt signature invalid: {error}")))?;
     Ok(receipt)
@@ -4160,7 +4164,7 @@ fn build_keypackage_consume_receipt(
     body: &KeyPackagesConsumeRequestBody,
     consumed_at: DateTime<Utc>,
 ) -> Result<KeyPackageConsumeReceipt, AppError> {
-    let verification_method = format!("{}#notary-key", state.service_resolution_commitment().did);
+    let verification_method = format!("{}#station-signing", state.service_resolution_commitment().did);
     let mut receipt = KeyPackageConsumeReceipt {
         domain: arkret_wire::NonEmptyString::new(
             arkret_wire::DomainSeparationId::KEYPACKAGE_CONSUME_RECEIPT_V1,
@@ -4186,7 +4190,7 @@ fn build_keypackage_consume_receipt(
         ))
     })?;
     receipt.signature.signature = arkret_wire::Base64UrlString::new(
-        URL_SAFE_NO_PAD.encode(state.notary_signing_key().sign(&signing_input).to_bytes()),
+        URL_SAFE_NO_PAD.encode(state.station_signing_key().sign(&signing_input).to_bytes()),
     )
     .map_err(|error| AppError::internal(format!("consume receipt signature invalid: {error}")))?;
     Ok(receipt)
@@ -4222,7 +4226,7 @@ fn validate_consume_receipt_replay(
             "consume replay differs from the durably accepted request",
         ));
     }
-    let expected_method = format!("{}#notary-key", state.service_resolution_commitment().did);
+    let expected_method = format!("{}#station-signing", state.service_resolution_commitment().did);
     if receipt.signature.kid.as_str() != expected_method
         || receipt
             .signature
@@ -4240,7 +4244,7 @@ fn validate_consume_receipt_replay(
         ))
     })?;
     if !crate::routing::identity::device_signing::ed25519_verify(
-        &state.notary_verifying_key(),
+        &state.station_verifying_key(),
         &signing_input,
         receipt.signature.signature.as_str(),
     ) {
@@ -4497,8 +4501,7 @@ fn validate_capabilities(capabilities: &[String]) -> Result<Vec<String>, String>
 }
 
 fn decode_key_package(encoded: &str) -> Result<Vec<u8>, String> {
-    URL_SAFE_NO_PAD
-        .decode(encoded.trim_end_matches('='))
+    arkret_canonical::base64url_decode(encoded)
         .map_err(|_| "key_package_invalid_b64".to_owned())
         .and_then(|bytes| {
             if bytes.is_empty() {

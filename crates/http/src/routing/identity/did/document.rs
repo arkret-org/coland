@@ -42,7 +42,11 @@ pub(super) async fn run_webvh_resolution_checks(
     let genesis = &log[0];
     verify_scid_against_did(did, genesis)?;
     verify_log_subject(&document.did, &log)?;
-    validate_witness_policy_for_log(&log)?;
+    let witness_bytes = state.dids().witness_bytes(did).await.map_err(|error| {
+        tracing::error!(%error, %did, "failed to read webvh witness bytes during resolution checks");
+        AppError::internal("failed to read did:webvh witness evidence")
+    })?;
+    validate_witness_policy_for_log_with_bytes(&log, witness_bytes.as_deref())?;
     // Rotation control authorisation (identity-did.md §7 controller proof,
     // §8.1–§8.2 governance quorum, key-management.md §3.3 recovery key). Kept
     // distinct from witness quorum above: witnesses prove history visibility,
@@ -144,7 +148,7 @@ pub(super) async fn run_webvh_resolution_checks(
 }
 
 pub(super) fn federation_peer_id_document(state: &AppState, did: &str) -> Option<Value> {
-    let verification_method = format!("{did}#notary-key");
+    let verification_method = format!("{did}#station-signing");
     let key = state.federation_peer_verification_method_key(&verification_method)?;
     let public_key = arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.as_bytes());
     Some(json!({

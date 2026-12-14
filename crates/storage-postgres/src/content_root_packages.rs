@@ -115,9 +115,10 @@ impl OriginalRootIndex {
         &self,
         owner: &ActorId,
         scope: &arkret_wire::ScopeRef,
+        is_sidecar: bool,
     ) -> bool {
         &self.actor == owner
-            && (!matches!(scope, arkret_wire::ScopeRef::Sidecar { .. })
+            && (!is_sidecar
                 || (self.profile_custody.is_none()
                     && matches!(self.roots.as_slice(), [(_, context)] if &context.effective_scope == scope)))
     }

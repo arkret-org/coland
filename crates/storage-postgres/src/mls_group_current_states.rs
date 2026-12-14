@@ -513,23 +513,26 @@ async fn qualify_mls_group<'a>(
     if installation.recovery_source.is_some() {
         return Err(failed_precondition("unexpected recovery source"));
     }
-    if !matches!(
+    if matches!(
+        event.scope_ref,
+        ScopeRef::Call { .. }
+    ) || !matches!(
         &event.scope_ref,
-        ScopeRef::Realm { .. } | ScopeRef::Sidecar { .. }
+        ScopeRef::Realm { .. }
     ) {
         return Err(PersistenceError::Internal(
             "the MLS effective scope has no supported authority cut".to_owned(),
         ));
     }
+    let sidecar_id = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?;
     let own_pcr_genesis = qualified_pcr_genesis(conn, transaction).await?;
     let scope_member = if own_pcr_genesis {
         true
-    } else if let ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref {
+    } else if let Some(ref sidecar_id) = sidecar_id {
+        let source_realm = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
         crate::sidecar_membership_provenance::actor_is_member_in_connection(
             conn,
-            &event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            &source_realm,
             sidecar_id,
             &event.actor_id,
         )
@@ -551,12 +554,11 @@ async fn qualify_mls_group<'a>(
             "MLS author is not joined to the exact scope",
         ));
     }
-    let controller_reconciliation = if let ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref {
+    let controller_reconciliation = if let Some(ref sidecar_id) = sidecar_id {
+        let source_realm = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
         crate::sidecar_membership_provenance::controller_in_connection(
             conn,
-            &event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            &source_realm,
             sidecar_id,
         )
         .await?
@@ -706,12 +708,11 @@ async fn install_authorized_mls_group(
             "the installed public state is not at the Commit's epoch",
         ));
     }
-    if let ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref {
+    if let Some(ref sidecar_id) = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await? {
+        let source_realm = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
         let controller = crate::sidecar_membership_provenance::controller_in_connection(
             conn,
-            &event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            &source_realm,
             sidecar_id,
         )
         .await?
@@ -1198,7 +1199,7 @@ async fn freeze_consumed_proposals(
     Ok(())
 }
 
-/// encryption-and-audit.md §2.2 "跨站 recipient" and decision 0121: in the
+/// encryption-and-audit.md §2.2 (cross-station recipient) and decision 0121: in the
 /// replica transaction of an `ak.mls.commit`, queue each Welcome whose claim
 /// the serving layer re-verified against this Station's own ledger, and bind
 /// the claim to it. Each Welcome stands alone: one whose recipient is no
@@ -1571,7 +1572,10 @@ async fn require_registered_history_access(
 ) -> PersistenceResult<()> {
     // Sidecar has no editable history_access facet. Its independent MLS and
     // consumed endpoint admission establish its private security boundary.
-    if matches!(scope, ScopeRef::Sidecar { .. }) {
+    if crate::sidecar_authority_cut::private_id(conn, scope)
+        .await?
+        .is_some()
+    {
         return Ok(());
     }
     let history = match scope {
@@ -1597,9 +1601,13 @@ async fn require_joined_recipient(
     scope: &ScopeRef,
     recipient: &arkret_wire::ActorId,
 ) -> PersistenceResult<()> {
-    if let ScopeRef::Sidecar { sidecar_id, .. } = scope {
+    if let Some(ref sidecar_id) = crate::sidecar_authority_cut::private_id(conn, scope).await? {
+        let source_realm = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
         if crate::sidecar_membership_provenance::actor_is_member_in_connection(
-            conn, realm_id, sidecar_id, recipient,
+            conn,
+            &source_realm,
+            sidecar_id,
+            recipient,
         )
         .await?
         {
@@ -2101,15 +2109,16 @@ pub(crate) async fn require_mls_send_gate_in_connection(
         departures::require_eligible_leaves(conn, &installed.value, &installed.public_state)
             .await?;
     }
-    if let ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref {
+    if let Some(ref sidecar_id) =
+        crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?
+    {
         let Some(current) = &current else {
             return Err(coland_storage::MlsSendGateRefusal::EpochUpdateRequired.into_conflict());
         };
+        let source_realm = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
         if !crate::sidecar_membership_provenance::current_state_is_confirmed(
             conn,
-            &event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?,
+            &source_realm,
             sidecar_id,
             current,
         )

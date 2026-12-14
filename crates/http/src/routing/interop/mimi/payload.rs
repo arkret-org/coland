@@ -153,7 +153,7 @@ pub(super) fn mimi_provider_directory_value(
     let service_did = state.service_resolution_commitment().did.clone();
     let service_id = arkret_wire::DidCoreId::new(state.service_id().clone())
         .map_err(|error| AppError::internal(format!("service core id invalid: {error}")))?;
-    let verification_method = arkret_wire::DidUrl::new(format!("{}#notary-key", service_did))
+    let verification_method = arkret_wire::DidUrl::new(format!("{}#station-signing", service_did))
         .map_err(|error| AppError::internal(format!("service notary key id invalid: {error}")))?;
     let placeholder = arkret_wire::PayloadProof {
         kind: "detached_jws".to_owned(),
@@ -223,7 +223,7 @@ pub(super) fn mimi_provider_directory_value(
         .proof_binding_bytes()
         .map_err(|error| AppError::internal(format!("directory proof binding: {error}")))?;
     directory.proof.0.jws =
-        arkret_signatures::sign_ed25519_detached_jws(state.notary_signing_key().as_ref(), &binding)
+        arkret_signatures::sign_ed25519_detached_jws(state.station_signing_key().as_ref(), &binding)
             .map_err(|error| AppError::internal(format!("directory signing: {error}")))?;
     directory.validate().map_err(|error| {
         AppError::internal(format!("directory capability declaration: {error}"))

@@ -38,10 +38,18 @@ impl PgReadCursorStore {
 
 #[derive(QueryableByName)]
 struct LedgerRow {
+    #[diesel(sql_type = Text)]
+    kind: String,
     #[diesel(sql_type = Binary)]
     canonical_event_digest: Vec<u8>,
     #[diesel(sql_type = diesel::sql_types::Nullable<Jsonb>)]
     outcome: Option<serde_json::Value>,
+}
+
+#[derive(QueryableByName)]
+struct AnchorCommitRow {
+    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+    anchor_commit_id: Option<String>,
 }
 
 #[derive(QueryableByName)]
@@ -130,11 +138,12 @@ async fn prove_position(
         .get_result::<TenureRow>(&mut *conn)
         .await
         .optional()?;
-    if tenure.is_none_or(|row| row.service_id != advance.station_id.as_str()) {
+    let Some(tenure) = tenure else {
         return Ok(Err(ReadCursorAdvanceRefusal::Unproved(
-            "this Station does not govern the Realm's committed history",
+            "this Station neither governs nor holds the Realm's committed history",
         )));
-    }
+    };
+    let is_governing_station = tenure.service_id == advance.station_id.as_str();
     let owner = ActorId::account(advance.owner.clone()).to_string();
     let Some(_membership) = sql_query(
         "SELECT current_stream_position FROM member_state_current_states \
@@ -183,8 +192,39 @@ async fn prove_position(
         StreamRef::Realm { realm_id } => {
             sql_query("SELECT 1 FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_history_access' FOR SHARE")
                 .bind::<Text, _>(realm_id.as_str()).execute(&mut *conn).await?;
-            crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm_id, &caller)
+            if is_governing_station {
+                crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm_id, &caller)
+                    .await?
+            } else {
+                let anchor_state = sql_query(
+                    "SELECT anchor_commit_id FROM replica_stream_anchors \
+                     WHERE realm_id=$1 AND stream_key=$2 FOR SHARE",
+                )
+                .bind::<Text, _>(realm_id.as_str())
+                .bind::<Text, _>(&position.stream_key)
+                .get_result::<AnchorCommitRow>(&mut *conn)
+                .await
+                .optional()?;
+                match anchor_state {
+                    None => {
+                        return Ok(Err(ReadCursorAdvanceRefusal::Unproved(
+                            "this Station neither governs nor holds an anchored replica of the Realm stream",
+                        )));
+                    }
+                    Some(row) if row.anchor_commit_id.is_none() => {
+                        return Ok(Err(ReadCursorAdvanceRefusal::Unproved(
+                            "the held Realm stream is pending its bootstrap anchor",
+                        )));
+                    }
+                    Some(_) => {}
+                }
+                crate::account_stream_scan::snapshot_realm_floor_in_connection(
+                    conn,
+                    realm_id,
+                    &caller,
+                )
                 .await?
+            }
         }
         _ => {
             return Ok(Err(ReadCursorAdvanceRefusal::Unproved(
@@ -216,20 +256,29 @@ async fn advance_in_connection(
     let read_scope_key = scope_key(&advance.cursor)?;
     sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind::<Text, _>(format!(
+            "actor-private-event:{}",
+            advance.event.event_id.as_str()
+        ))
+        .execute(&mut *conn)
+        .await?;
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind::<Text, _>(format!(
             "read-cursor:{account_key}:{realm_id}:{read_scope_key}"
         ))
         .execute(&mut *conn)
         .await?;
     if let Some(row) = sql_query(
-        "SELECT canonical_event_digest, outcome FROM actor_private_events \
-         WHERE event_id=$1 AND kind='ak.read_cursor.advance'",
+        "SELECT kind, canonical_event_digest, outcome FROM actor_private_events \
+         WHERE event_id=$1",
     )
     .bind::<Text, _>(advance.event.event_id.as_str())
     .get_result::<LedgerRow>(&mut *conn)
     .await
     .optional()?
     {
-        if row.canonical_event_digest != advance.canonical_event_digest {
+        if row.kind != "ak.read_cursor.advance"
+            || row.canonical_event_digest != advance.canonical_event_digest
+        {
             return Ok(ReadCursorAdvanceOutcome::Refused(
                 ReadCursorAdvanceRefusal::DuplicateConflict,
             ));

@@ -462,7 +462,12 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         request
             .validate()
             .map_err(PersistenceError::wire_validation)?;
-        let StreamRef::Sidecar { sidecar_id } = &request.stream_ref else {
+        let Some(ref sidecar_id) = crate::sidecar_authority_cut::private_id(
+            conn,
+            &request.stream_ref.scope_ref(),
+        )
+        .await?
+        else {
             return Ok(SelfExactCurrentRead::NotFound);
         };
         let Some(account) = actor.as_account_id().filter(|id| &id.station_id == issuer) else {
@@ -515,8 +520,8 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 value,
             } = row;
             let (key, value) = match (selector, key) {
-                (Selected::Sidecar {}, CurrentSelector::Sidecar { sidecar_id }) => (
-                    SidecarRowSelector::Sidecar { sidecar_id },
+                (Selected::Sidecar {}, CurrentSelector::Sidecar { realm_id }) => (
+                    SidecarRowSelector::Sidecar { realm_id },
                     SidecarExactValue::Sidecar(
                         serde_json::from_value(value).map_err(PersistenceError::database)?,
                     ),
@@ -524,12 +529,12 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 (
                     Selected::SidecarContext { source_context_ref },
                     CurrentSelector::SidecarContext {
-                        sidecar_id,
+                        realm_id,
                         source_context_ref: context,
                     },
                 ) if source_context_ref == &context => (
                     SidecarRowSelector::SidecarContext {
-                        sidecar_id,
+                        realm_id,
                         source_context_ref: context,
                     },
                     SidecarExactValue::Context(
@@ -537,15 +542,15 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     ),
                 ),
                 (
-                    Selected::SidecarExchangeControls { source_context_ref },
+                    Selected::SidecarExchangeControls { strand_id },
                     CurrentSelector::SidecarExchangeControls {
-                        sidecar_id,
-                        source_context_ref: context,
+                        realm_id,
+                        strand_id: expected_strand_id,
                     },
-                ) if source_context_ref == &context => (
+                ) if strand_id == &expected_strand_id => (
                     SidecarRowSelector::SidecarExchangeControls {
-                        sidecar_id,
-                        source_context_ref: context,
+                        realm_id,
+                        strand_id: expected_strand_id,
                     },
                     SidecarExactValue::ExchangeControls(
                         serde_json::from_value(value).map_err(PersistenceError::database)?,

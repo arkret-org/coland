@@ -786,9 +786,11 @@ pub(crate) fn require_observed_cut(
                 actor_id: arkret_wire::ActorId::account(basis.account_id.clone()),
             };
             let parent = match &basis.stream_ref {
-                arkret_wire::StreamRef::Sidecar { sidecar_id, .. } => {
+                arkret_wire::StreamRef::Realm { realm_id }
+                    if Some(realm_id) != snapshot.realm_id.as_ref() =>
+                {
                     Some(arkret_wire::CurrentSelector::Sidecar {
-                        sidecar_id: sidecar_id.clone(),
+                        realm_id: realm_id.clone(),
                     })
                 }
                 _ => None,
@@ -949,10 +951,13 @@ fn require_fresh_sidecar_join(
     account: &arkret_wire::AccountId,
 ) -> PersistenceResult<()> {
     if snapshot.purpose != arkret_wire::RealmSnapshotPurpose::StreamHistory
-        || !snapshot
-            .history_basis
-            .as_ref()
-            .is_some_and(|basis| matches!(basis.stream_ref, arkret_wire::StreamRef::Sidecar { .. }))
+        || !snapshot.history_basis.as_ref().is_some_and(|basis| {
+            matches!(
+                &basis.stream_ref,
+                arkret_wire::StreamRef::Realm { realm_id }
+                    if Some(realm_id) != snapshot.realm_id.as_ref()
+            )
+        })
     {
         return Ok(());
     }
@@ -1686,7 +1691,13 @@ pub(crate) async fn disclosed_basis_from_snapshot(
         return Ok(None);
     };
     let caller = arkret_wire::ActorId::account(account.clone());
+    let is_sidecar = crate::sidecar_authority_cut::private_id(conn, &stream_ref.scope_ref())
+        .await?
+        .is_some();
     let mut selectors = match stream_ref {
+        StreamRef::Realm { realm_id } if is_sidecar => vec![CurrentSelector::Sidecar {
+            realm_id: realm_id.clone(),
+        }],
         StreamRef::Realm { .. } => {
             if snapshot.history_basis.as_ref().is_some_and(|signed| {
                 signed.account_id != *account
@@ -1699,9 +1710,6 @@ pub(crate) async fn disclosed_basis_from_snapshot(
             }
             return Ok(Some(basis));
         }
-        StreamRef::Sidecar { sidecar_id, .. } => vec![CurrentSelector::Sidecar {
-            sidecar_id: sidecar_id.clone(),
-        }],
         _ => return Ok(None),
     };
     selectors.push(CurrentSelector::MemberState {
@@ -1859,8 +1867,11 @@ pub(crate) async fn issue_stream_history_snapshot(
                 .execute(&mut *conn)
                 .await?;
             crate::sync_cursor::retention::lock(conn, false).await?;
-            if matches!(stream, arkret_wire::StreamRef::Sidecar { .. })
-                && account.station_id != *issuer {
+            let is_sidecar =
+                crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref())
+                    .await?
+                    .is_some();
+            if is_sidecar && account.station_id != *issuer {
                 return Ok(None);
             }
             let Some(tenure) = sql_query(
@@ -1975,9 +1986,13 @@ async fn stream_history_original(
         actor_id: arkret_wire::ActorId::account(account.clone()),
     };
     let parent = match stream {
-        arkret_wire::StreamRef::Sidecar { sidecar_id, .. } => Some(CurrentSelector::Sidecar {
-            sidecar_id: sidecar_id.clone(),
-        }),
+        arkret_wire::StreamRef::Realm { realm_id }
+            if Some(realm_id) != snapshot.realm_id.as_ref() =>
+        {
+            Some(CurrentSelector::Sidecar {
+                realm_id: realm_id.clone(),
+            })
+        }
         _ => None,
     };
     let entries: Vec<_> = snapshot
@@ -2790,7 +2805,7 @@ mod tests {
         };
         coland_services::authority_commit::build_signed_realm_state_snapshot(
             &material,
-            DidUrl::new("did:web:station.example#notary-key").unwrap(),
+            DidUrl::new("did:web:station.example#station-signing").unwrap(),
             &ed25519_dalek::SigningKey::from_bytes(&[0x73; 32]),
             chrono::Utc::now(),
         )
@@ -2884,7 +2899,7 @@ mod tests {
             };
             coland_services::authority_commit::build_signed_realm_state_snapshot(
                 &material,
-                DidUrl::new("did:web:station.example#notary-key").unwrap(),
+                DidUrl::new("did:web:station.example#station-signing").unwrap(),
                 &ed25519_dalek::SigningKey::from_bytes(&[0x73; 32]),
                 base.created_at,
             )
@@ -2943,8 +2958,8 @@ mod tests {
         }];
         for i in 0..65u8 {
             heads.push(CommitStreamHead {
-                stream_ref: StreamRef::Sidecar {
-                    sidecar_id: arkret_wire::SidecarId::from_event_id(&EventId::from_digest(
+                stream_ref: StreamRef::Realm {
+                    realm_id: arkret_wire::RealmId::from_event_id(&EventId::from_digest(
                         arkret_canonical::DigestSuite::Sha256,
                         [i; 32],
                     )),
@@ -3008,7 +3023,7 @@ mod tests {
             };
             coland_services::authority_commit::build_signed_realm_state_snapshot(
                 &material,
-                DidUrl::new("did:web:station.example#notary-key").unwrap(),
+                DidUrl::new("did:web:station.example#station-signing").unwrap(),
                 &ed25519_dalek::SigningKey::from_bytes(&[0x73; 32]),
                 base.created_at,
             )
@@ -3403,7 +3418,7 @@ mod tests {
             };
             coland_services::authority_commit::build_signed_realm_state_snapshot(
                 &material,
-                DidUrl::new("did:web:station.example#notary-key").unwrap(),
+                DidUrl::new("did:web:station.example#station-signing").unwrap(),
                 &ed25519_dalek::SigningKey::from_bytes(&[0x73; 32]),
                 other.created_at,
             )

@@ -372,18 +372,16 @@ pub fn spawn_public_push_revoke_retry_worker(
                 }
             }
             let reconcile = async {
-                for (principal_id, lifecycle) in state.identities().account_lifecycles_snapshot() {
+                for (account_id, lifecycle) in state.identities().account_lifecycles_snapshot() {
+                    if account_id.station_id != state.service_core_id() {
+                        continue;
+                    }
                     if !matches!(lifecycle.state.as_str(), "deactivated" | "erasure_pending")
-                        || reconciled_deactivations.get(&principal_id)
+                        || reconciled_deactivations.get(account_id.principal_id.as_str())
                             == Some(&lifecycle.changed_at)
                     {
                         continue;
                     }
-                    let principal_id = match arkret_wire::DidCoreId::new(principal_id.clone()) {
-                        Ok(principal_id) => principal_id,
-                        Err(_) => continue,
-                    };
-                    let account_id = AccountId::new(principal_id, state.service_core_id().clone());
                     match state
                         .persistence()
                         .begin_public_push_account_deactivation(&account_id, Utc::now())
@@ -588,7 +586,7 @@ async fn send_and_verify_handoff_intent(
         .http_client(http)
         .http_message_signer(HttpMessageSigner::new(
             assertion_method.as_str(),
-            state.notary_signing_key().as_ref().clone(),
+            state.station_signing_key().as_ref().clone(),
         ))
         .build()
         .map_err(|error| handoff_unavailable("Gateway client setup failed", error))?;

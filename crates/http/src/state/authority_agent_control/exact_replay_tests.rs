@@ -60,7 +60,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let mut config = coland_test_support::app_config();
-        config.notary_signing_key_seed = Some([83; 32]);
+        config.station_signing_key_seed = Some([83; 32]);
         config.seed_demo_data = false;
         let (leased_state, pool) = coland_test_support::app_state_with_pool(config.clone());
         let identity = coland_test_support::fixture_service_identity(&config);
@@ -73,7 +73,7 @@ impl Fixture {
         // the accepted service identity/commitment and PG pool are unchanged.
         let local_config = crate::config::AppConfig {
             public_base_url: config.public_base_url.clone(),
-            notary_signing_key_seed: config.notary_signing_key_seed,
+            station_signing_key_seed: config.station_signing_key_seed,
             seed_demo_data: config.seed_demo_data,
             ..crate::config::AppConfig::test_default()
         };
@@ -150,56 +150,81 @@ impl Fixture {
             created_at: at,
             revoked_at: None,
         };
-        let next = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-            SigningKey::from_bytes(&[102; 32])
-                .verifying_key()
-                .as_bytes(),
+        let birth_key = SigningKey::from_bytes(&[101; 32]);
+        let multibase = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+            birth_key.verifying_key().as_bytes(),
         );
-        let prepared = arkret_signatures::webvh::prepare_agent_inception(
-            &arkret_signatures::webvh::AgentInceptionInput {
-                principal_endpoint: &"https://native-replay-agent.example/".parse().unwrap(),
-                local_id: "native-replay-agent",
-                controller_principal_id: &controller.principal_id,
-                version_created_at: at,
-                root_seed: &[101; 32],
-                next_root_public_key_multibase: &next,
-            },
-        )
-        .unwrap();
-        let agent_did = Did::new(prepared.did.clone()).unwrap();
+        let agent_did = Did::new(format!("did:key:{multibase}")).unwrap();
         let agent = arkret_wire::AccountId::new(
             arkret_wire::project_did_to_core_id(&agent_did).unwrap(),
             state.service_core_id(),
         );
         let delegation = format!("{agent_did}#managed-controller");
-        let genesis = sign_event(
-            arkret_bootstrap::build_agent_pcr_create(arkret_bootstrap::AgentPcrCreateEventInput {
-                payload: arkret_bootstrap::AgentPcrCreatePayloadInput {
-                    agent_id: agent.principal_id.clone(),
-                    governance_station_id: state.service_core_id(),
-                    initial_resolution: arkret_models_identity::ResolutionCommitment {
-                        did: agent_did.clone(),
-                        method_history_head: arkret_canonical::canonical_sha256(
-                            &prepared.log_entry,
-                        )
-                        .unwrap(),
-                        version_id: prepared.log_entry["versionId"].as_str().unwrap().to_owned(),
-                    },
-                    genesis_salt: arkret_wire::GenesisSalt::new(
-                        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-                    )
-                    .unwrap(),
-                    trust_domain: state.config().trust_domain.clone(),
-                    initial_join_rule: arkret_wire::JoinRule::Closed,
-                    initial_history_access: arkret_wire::HistoryAccess::SinceJoin,
-                    initial_discoverability: arkret_wire::Discoverability::Secret,
+        let requested_scope_digest =
+            arkret_wire::Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap();
+        let genesis_salt =
+            arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+        let method_history_head = arkret_canonical::sha256_digest(agent_did.as_str().as_bytes());
+        let mut create_payload = arkret_bootstrap::build_agent_pcr_create_payload(
+            arkret_bootstrap::AgentPcrCreatePayloadInput {
+                agent_id: agent.principal_id.clone(),
+                governance_station_id: state.service_core_id(),
+                initial_resolution: arkret_models_identity::ResolutionCommitment {
+                    did: agent_did.clone(),
+                    method_history_head: method_history_head.clone(),
+                    version_id: format!("synthetic-did-{method_history_head}"),
                 },
-                executed_by: ActorId::account(controller.clone()),
-                authorization_ref: arkret_wire::AuthorizationRef::new(delegation.clone()).unwrap(),
-                created_at: at,
-            })
-            .unwrap()
-            .into_event(),
+                genesis_salt: genesis_salt.clone(),
+                trust_domain: state.config().trust_domain.clone(),
+                initial_join_rule: arkret_wire::JoinRule::Closed,
+                initial_history_access: arkret_wire::HistoryAccess::SinceJoin,
+                initial_discoverability: arkret_wire::Discoverability::Secret,
+            },
+        )
+        .unwrap();
+        let birth_transcript = serde_json::json!({
+            "signature_algorithm": "Ed25519",
+            "agent_id": agent.principal_id,
+            "controller_account_id": controller,
+            "station_id": agent.station_id,
+            "genesis_salt": genesis_salt,
+            "requested_scope_digest": requested_scope_digest,
+        });
+        let birth_jcs = arkret_canonical::canonical_json_bytes(&birth_transcript).unwrap();
+        let birth_domain = arkret_wire::DomainSeparationId::AGENT_BIRTH_ANCHOR_BINDING_V1;
+        let mut birth_signing_bytes =
+            Vec::with_capacity(birth_domain.len() + 1 + birth_jcs.len());
+        birth_signing_bytes.extend_from_slice(birth_domain.as_bytes());
+        birth_signing_bytes.push(b'\n');
+        birth_signing_bytes.extend_from_slice(&birth_jcs);
+        let birth_sig = arkret_canonical::base64url_encode(
+            ed25519_dalek::Signer::sign(&birth_key, &birth_signing_bytes).to_bytes(),
+        );
+        create_payload.birth_anchor_assertion = Some(
+            arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+                signature_algorithm: "Ed25519".to_owned(),
+                signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
+            },
+        );
+        let mut genesis = arkret_wire::test_support::raw_event_at(
+            EventKind::RealmCreate.as_str(),
+            ScopeRef::RealmGenesis,
+            agent.principal_id.clone(),
+            agent.station_id.clone(),
+            serde_json::to_value(create_payload).unwrap(),
+            at,
+        )
+        .unwrap();
+        genesis.executed_by = Some(ActorId::account(controller.clone()));
+        genesis.authorization_ref = Some(
+            arkret_wire::AuthorizationRef::new(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+                .unwrap(),
+        );
+        genesis
+            .refresh_content_bound_identity_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
+            .unwrap();
+        let genesis = sign_event(
+            genesis,
             pcr.history.device_verification_method.clone(),
             pcr.history.founding_device_signing_seed,
         );
@@ -216,7 +241,7 @@ impl Fixture {
                 &provision,
                 &state.service_core_id(),
                 method.clone(),
-                state.notary_signing_key().as_ref(),
+                state.station_signing_key().as_ref(),
                 at,
             )
             .await
@@ -234,7 +259,7 @@ impl Fixture {
                 &genesis,
                 &state.service_core_id(),
                 method.clone(),
-                state.notary_signing_key().as_ref(),
+                state.station_signing_key().as_ref(),
                 at,
             )
             .unwrap();
@@ -296,7 +321,7 @@ impl Fixture {
                         owner_transfer_acceptance_intent_digest: None,
                     },
                     self.method.clone(),
-                    self.state.notary_signing_key().as_ref(),
+                    self.state.station_signing_key().as_ref(),
                 )
                 .unwrap(),
             service_resolution: self.history.clone(),
@@ -350,7 +375,7 @@ impl Fixture {
                 &event,
                 &self.state.service_core_id(),
                 self.method.clone(),
-                self.state.notary_signing_key().as_ref(),
+                self.state.station_signing_key().as_ref(),
                 at,
             )
             .await
@@ -545,7 +570,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
             &change,
             &f.state.service_core_id(),
             f.method.clone(),
-            f.state.notary_signing_key().as_ref(),
+            f.state.station_signing_key().as_ref(),
             Utc::now(),
         )
         .await
@@ -669,7 +694,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     let snapshot = coland_services::authority_commit::build_signed_realm_state_snapshot(
         &material,
         f.method.clone(),
-        f.state.notary_signing_key().as_ref(),
+        f.state.station_signing_key().as_ref(),
         now,
     )
     .unwrap();
@@ -713,7 +738,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         DetachedSignatureContext::RealmAuthorityHandoffOld,
         f.method.clone(),
         now,
-        f.state.notary_signing_key().as_ref(),
+        f.state.station_signing_key().as_ref(),
     )
     .unwrap();
     handoff.new_authority_acceptance_signature =
@@ -760,7 +785,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
             &pause,
             &f.state.service_core_id(),
             f.method.clone(),
-            f.state.notary_signing_key().as_ref(),
+            f.state.station_signing_key().as_ref(),
             Utc::now(),
         )
         .await

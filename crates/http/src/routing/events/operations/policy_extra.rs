@@ -129,7 +129,7 @@ async fn validate_sidecar_mention_subjects(
     let controller_account = controller
         .as_account_id()
         .ok_or("addressed_agent_not_eligible")?;
-    let id = arkret_wire::SidecarId::new(sidecar_id.ok_or("addressed_agent_not_eligible")?)
+    let id = arkret_wire::RealmId::new(sidecar_id.ok_or("addressed_agent_not_eligible")?)
         .map_err(|_| "addressed_agent_not_eligible")?;
     let realm = arkret_wire::RealmId::new(realm_id).map_err(|_| "addressed_agent_not_eligible")?;
     let cut = state

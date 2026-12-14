@@ -352,7 +352,13 @@ async fn mention_passes_agent_gate(
     source: &CommittedSource<'_>,
     planned: &PlannedNotification,
 ) -> bool {
-    let agent = planned.recipient.signing_principal_id().as_str();
+    let Some(agent_account) = planned.recipient.as_account_id() else {
+        return true;
+    };
+    if agent_account.station_id != state.service_core_id() {
+        return true;
+    }
+    let agent = agent_account.principal_id.as_str();
     let agent_record = match state.agent_pairings().agent(agent).await {
         Ok(Some(record)) => record,
         Ok(None) => return true,
@@ -364,9 +370,6 @@ async fn mention_passes_agent_gate(
     let Ok(controller) =
         crate::routing::identity::agent_pcr::agent_controller_account(state, &agent_record).await
     else {
-        return false;
-    };
-    let Some(agent_account) = planned.recipient.as_account_id() else {
         return false;
     };
     if state
@@ -499,7 +502,7 @@ mod tests {
             ),
             development_mode: true,
             did_resolver_allow_methods: vec!["web".to_owned(), "key".to_owned()],
-            notary_signing_key_seed: Some([9u8; 32]),
+            station_signing_key_seed: Some([9u8; 32]),
             seed_demo_data: true,
             ..crate::config::AppConfig::test_default()
         }

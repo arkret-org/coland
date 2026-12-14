@@ -98,7 +98,7 @@ pub(super) async fn governor_signer(
             .await
             .map_err(unavailable)?;
     let document = &resolution.normalized_did_document;
-    let signing_key = state.notary_signing_key();
+    let signing_key = state.station_signing_key();
     let expected = signing_key.verifying_key().to_bytes();
     document
         .verification_methods

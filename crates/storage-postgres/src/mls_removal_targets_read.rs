@@ -85,11 +85,11 @@ pub(crate) async fn read_in_connection(
     }
 
     // Resolve governing station and generation.
-    let (governance_station_id, governance_generation) = match request
-        .effective_scope
-        .authority_scope()
-    {
-        ScopeRef::Sidecar { sidecar_id } => {
+    let authority_scope = request.effective_scope.authority_scope();
+    let private_sidecar = crate::sidecar_authority_cut::private_id(conn, authority_scope).await?;
+    let (governance_station_id, governance_generation) = match authority_scope {
+        ScopeRef::Realm { .. } if private_sidecar.is_some() => {
+            let sidecar_id = private_sidecar.as_ref().expect("checked");
             if source_peer.is_some() {
                 return Ok(MlsRemovalTargetsRead::NotFound);
             }
@@ -178,6 +178,21 @@ pub(crate) async fn read_in_connection(
             )
             .await?
         }
+        ScopeRef::Realm { .. } if private_sidecar.is_some() => {
+            let sidecar_id = private_sidecar.as_ref().expect("checked");
+            let Some(source_realm) = crate::sidecar_authority_cut::source_project(conn, sidecar_id)
+                .await
+                .ok()
+            else {
+                return Ok(MlsRemovalTargetsRead::NotFound);
+            };
+            let Some(cut) =
+                crate::sidecar_access::cut_in_connection(conn, &source_realm, sidecar_id).await?
+            else {
+                return Ok(MlsRemovalTargetsRead::NotFound);
+            };
+            request.caller_actor_id.as_account_id() == Some(&cut.controller_account_id)
+        }
         ScopeRef::Realm { realm_id } => {
             let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
                 conn,
@@ -192,20 +207,6 @@ pub(crate) async fn read_in_connection(
                 return Ok(MlsRemovalTargetsRead::NotFound);
             }
             true
-        }
-        ScopeRef::Sidecar { sidecar_id } => {
-            let Some(source_realm) = crate::sidecar_authority_cut::source_project(conn, sidecar_id)
-                .await
-                .ok()
-            else {
-                return Ok(MlsRemovalTargetsRead::NotFound);
-            };
-            let Some(cut) =
-                crate::sidecar_access::cut_in_connection(conn, &source_realm, sidecar_id).await?
-            else {
-                return Ok(MlsRemovalTargetsRead::NotFound);
-            };
-            request.caller_actor_id.as_account_id() == Some(&cut.controller_account_id)
         }
         _ => return Ok(MlsRemovalTargetsRead::NotFound),
     };
@@ -288,7 +289,7 @@ pub(crate) async fn read_in_connection(
                 Err(_) => return Ok(MlsRemovalTargetsRead::RevisionUnavailable),
             }
         }
-        ScopeRef::Realm { .. } | ScopeRef::Sidecar { .. } => {
+        ScopeRef::Realm { .. } => {
             let pending = match crate::security_transactions::rekey_exclusions::pending_leaves(
                 conn,
                 &key,

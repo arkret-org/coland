@@ -195,7 +195,7 @@ async fn station_excludes_applet_queries(fixture: &Fixture) {
     let client = native_http_client(std::time::Duration::from_secs(30));
     let base = fixture.state.config().public_base_url.trim_end_matches('/');
     let response = client
-        .get(format!("{base}/_arkret/describe"))
+        .get(format!("{base}/_arkret/describe?service_kind=station"))
         .send()
         .await
         .unwrap();

@@ -784,7 +784,7 @@ mod tests {
             let mut forged = encoded.clone();
             forged[member] = serde_json::json!({
                 "kind": "detached_jws",
-                "verification_method": "did:web:coland.example#notary-key",
+                "verification_method": "did:web:coland.example#station-signing",
             });
             assert!(
                 serde_json::from_value::<CurrentDeviceCheckOutcome>(forged).is_err(),

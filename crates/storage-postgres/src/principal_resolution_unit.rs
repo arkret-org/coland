@@ -210,6 +210,13 @@ pub(crate) async fn admit_in_connection(
     }
     if payload.next.did.method() != "webvh"
         || current.projection.did.method() != "webvh"
+        || current
+            .genesis_event
+            .payload
+            .get("object")
+            .and_then(|object| object.get("purpose"))
+            .and_then(serde_json::Value::as_str)
+            == Some("agent_control")
         || arkret_wire::project_did_to_core_id(&payload.next.did).map_err(corrupt)?
             != current.account_id.principal_id
     {

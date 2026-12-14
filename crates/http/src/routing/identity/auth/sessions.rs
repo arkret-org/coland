@@ -290,7 +290,7 @@ async fn enforce_recovery_session_grant_operation(
     req: &Request,
     session: &SessionRecord,
 ) -> Result<(), (StatusCode, &'static str, &'static str)> {
-    if state.account_lifecycle_state(&session.actor) == "erasure_pending" {
+    if state.local_account_lifecycle_state(&session.actor) == "erasure_pending" {
         return Err((
             StatusCode::UNAUTHORIZED,
             arkret_wire::ErrorCode::AccountErased.as_str(),

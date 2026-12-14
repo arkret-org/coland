@@ -221,7 +221,10 @@ async fn commit_message_create_current_state_in_connection_inner(
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     require_message_source_stream(event, commit)?;
-    if matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. }) {
+    if crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
+        .await?
+        .is_some()
+    {
         admit_sidecar_message(conn, event, commit).await?;
         let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
         return insert_message_create_current(conn, event, commit, &payload).await;
@@ -432,16 +435,16 @@ async fn admit_sidecar_message(
         MESSAGE_CONTENT_BLOCK_MLS_CONTENT_TYPE, MESSAGE_METADATA_MLS_CONTENT_TYPE,
         MessageCreatePayload,
     };
-    let arkret_wire::ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref else {
-        return Err(conflict("private Message requires a native Sidecar scope"));
-    };
-    let event_realm_id = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+    let sidecar_id = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
+        .await?
+        .ok_or_else(|| conflict("private Message requires a native Sidecar scope"))?;
+    let event_realm_id = crate::sidecar_authority_cut::source_project(conn, &sidecar_id).await?;
     crate::message_interactions::require_message_actor(conn, event, commit.committed_at).await?;
     if event.applet_id.is_some()
         || !crate::sidecar_access::participant_in_connection(
             conn,
             &event_realm_id,
-            sidecar_id,
+            &sidecar_id,
             &event.actor_id,
         )
         .await?
@@ -614,9 +617,6 @@ fn message_scope_stream(
                 realm_id: realm_id.clone(),
             })
         }
-        arkret_wire::ScopeRef::Sidecar { sidecar_id } => Ok(arkret_wire::StreamRef::Sidecar {
-            sidecar_id: sidecar_id.clone(),
-        }),
         _ => Err(conflict("Message has no admitted effective scope")),
     }
 }

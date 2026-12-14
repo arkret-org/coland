@@ -153,7 +153,7 @@ mod snapshot_capacity_tests {
                 context: arkret_wire::DetachedSignatureContext::RealmSnapshot,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
-                    "did:web:station.example#notary-key".to_owned(),
+                    "did:web:station.example#station-signing".to_owned(),
                 )
                 .unwrap(),
                 signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "00".repeat(32)))
@@ -1382,6 +1382,41 @@ pub(crate) async fn commit_parent_membership_current_states(
             let genesis = sql_query("SELECT value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_genesis' FOR SHARE")
                 .bind::<Text,_>(event_realm_id.as_str()).get_result::<ParentMembershipPolicyRow>(&mut *conn)
                 .await.optional().map_err(PersistenceError::database)?;
+            if bundle.media_service_decryption_allowed == Some(true) {
+                if genesis
+                    .as_ref()
+                    .and_then(|row| row.value.get("purpose"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("sidecar")
+                    || crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
+                        .await?
+                        .is_some()
+                {
+                    return Err(PersistenceError::Conflict(
+                        "failed_precondition: Sidecar Realms cannot enable media_service_decryption_allowed"
+                            .to_owned(),
+                    ));
+                }
+                let bound_media = crate::call_state_current_states::media_in_connection(
+                    conn,
+                    &event_realm_id,
+                )
+                .await?;
+                let authorized =
+                    crate::call_state_current_states::media_plaintext_service_authorized_in_connection(
+                        conn,
+                        &event_realm_id,
+                        bound_media.as_ref().map(|media| &media.service_id),
+                        commit.committed_at,
+                    )
+                    .await?;
+                if !authorized {
+                    return Err(PersistenceError::Conflict(format!(
+                        "{}: media_service_decryption_allowed=true requires an active media_plaintext entry in plaintext_visible_services",
+                        arkret_wire::ReasonCode::MEDIA_PLAINTEXT_SERVICE_NOT_AUTHORISED,
+                    )));
+                }
+            }
             if genesis
                 .as_ref()
                 .and_then(|row| row.value.get("security_class"))
@@ -3387,11 +3422,12 @@ async fn commit_content_current_states_inner(
     )
     .await?;
     Box::pin(
-        crate::object_redaction_current_states::apply_blob_redaction(
+        crate::object_redaction_current_states::apply_cross_object_redaction(
             conn,
             event,
             commit,
             event_approvals,
+            true,
         ),
     )
     .await?;
@@ -3659,6 +3695,12 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
                 let time =
                     crate::mls_claim_finality::admission_time(conn, &candidate.expected_authority)
                         .await?;
+                let time = crate::authority_commit::clamp_stream_committed_at_in_connection(
+                    conn,
+                    &candidate.commit.stream_ref,
+                    time,
+                )
+                .await?;
                 let mut signer_digest = original.producer_signer_fact_digest.clone();
                 if let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(prepared)) =
                     &mut candidate.producer_signer_fact
@@ -3924,9 +3966,7 @@ async fn commit_one_inner(
 
     if matches!(
         event.scope_ref,
-        arkret_wire::ScopeRef::Realm { .. }
-            | arkret_wire::ScopeRef::RealmControl { .. }
-            | arkret_wire::ScopeRef::Sidecar { .. }
+        arkret_wire::ScopeRef::Realm { .. } | arkret_wire::ScopeRef::RealmControl { .. }
     ) {
         // Shared writes acquire the Realm cut before controller or Agent producer current.
         crate::realm_authorization_cut::lock_realm_authorization_cut(
@@ -4381,6 +4421,21 @@ async fn commit_scope_current_states_inner(
     Box::pin(crate::realm_bootstrap_current_states::commit_realm_profile_authority_current_state_in_connection(
         conn, event, commit,
      prepared)).await?;
+    Box::pin(crate::realm_bootstrap_current_states::commit_realm_discovery_authority_current_state_in_connection(
+        conn, event, commit, prepared,
+    )).await?;
+    Box::pin(crate::realm_bootstrap_current_states::commit_realm_alias_authority_current_state_in_connection(
+        conn, event, commit, prepared,
+    )).await?;
+    Box::pin(crate::realm_metadata_current_states::commit_realm_schema_authority_current_state_in_connection(
+        conn, event, commit, prepared,
+    )).await?;
+    Box::pin(crate::realm_metadata_current_states::commit_realm_search_policy_authority_current_state_in_connection(
+        conn, event, commit, prepared,
+    )).await?;
+    Box::pin(crate::realm_metadata_current_states::commit_profile_realm_override_authority_current_state_in_connection(
+        conn, event, commit,
+    )).await?;
 
     Box::pin(crate::scope_read_receipt_policy_current_states::commit_read_receipt_policy_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
     Box::pin(crate::realm_bootstrap_current_states::commit_preview_policy_authority_current_state_in_connection(conn, event, commit, prepared)).await?;

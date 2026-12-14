@@ -1085,7 +1085,7 @@ async fn read_in_connection(
     conn: &mut AsyncPgConnection,
     query: SignalScopeAuthorityQuery<'_>,
 ) -> PersistenceResult<Option<SignalScopeAuthority>> {
-    if let ScopeRef::Sidecar { sidecar_id } = query.scope {
+    if let Some(ref sidecar_id) = crate::sidecar_authority_cut::private_id(conn, query.scope).await? {
         return Box::pin(private::read(conn, query, sidecar_id)).await;
     }
     let SignalScopeAuthorityQuery {

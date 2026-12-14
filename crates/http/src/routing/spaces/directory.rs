@@ -54,14 +54,7 @@ pub(crate) fn protocol_router() -> Router {
         .push(Router::with_path("directory/resolve-realm").post(resolve_realm))
 }
 
-#[cfg_attr(
-    feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.find.directory.read.describe", tags("spaces"))
-)]
-#[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.find.directory.read.describe.v1"))]
-async fn directory_describe(depot: &mut Depot) -> JsonResult<ServiceDescribe> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
+pub(crate) fn build_directory_description(state: &AppState) -> Result<ServiceDescribe, AppError> {
     let service_resolution = state.service_resolution_commitment();
     let service_id =
         arkret_wire::project_did_to_core_id(&service_resolution.did).map_err(|error| {
@@ -101,7 +94,18 @@ async fn directory_describe(depot: &mut Depot) -> JsonResult<ServiceDescribe> {
     description
         .validate()
         .map_err(|error| AppError::internal(format!("invalid directory describe: {error}")))?;
-    json_ok(description)
+    Ok(description)
+}
+
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.find.directory.read.describe", tags("spaces"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
+#[tracing::instrument(skip_all, fields(op = "ak.find.directory.read.describe.v1"))]
+async fn directory_describe(depot: &mut Depot) -> JsonResult<ServiceDescribe> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    json_ok(build_directory_description(state)?)
 }
 
 #[cfg(test)]

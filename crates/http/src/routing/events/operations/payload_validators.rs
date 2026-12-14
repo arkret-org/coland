@@ -43,10 +43,11 @@ fn payload_string(payload: &serde_json::Map<String, Value>, field: &str) -> Opti
 }
 
 pub fn validate_message_operation_payload(operation: &Operation) -> Result<(), &'static str> {
-    let private = matches!(
-        operation.context.accepted_scope_ref,
-        arkret_wire::ScopeRef::Sidecar { .. }
-    );
+    let private = operation
+        .payload
+        .get("metadata")
+        .and_then(|metadata| metadata.get("sidecar_exchange_binding"))
+        .is_some();
     if private {
         if operation.payload.get("strand_id").is_some()
             || operation.payload.get("track_name").is_some()

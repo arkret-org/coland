@@ -26,7 +26,7 @@ fn test_config() -> crate::config::AppConfig {
         ),
         development_mode: true,
         did_resolver_allow_methods: vec!["web".to_owned(), "key".to_owned()],
-        notary_signing_key_seed: Some([9u8; 32]),
+        station_signing_key_seed: Some([9u8; 32]),
         seed_demo_data: true,
         ..crate::config::AppConfig::test_default()
     }
@@ -903,7 +903,7 @@ async fn commit_accountability_grant(
             event,
             &state.service_core_id(),
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             committed_at,
         )
         .await
@@ -1204,8 +1204,8 @@ async fn admit_agent_action_approval(
         .admit_event_for_test(
             event,
             &state.service_core_id(),
-            state.service_verification_method("notary-key").unwrap(),
-            state.notary_signing_key().as_ref(),
+            state.service_verification_method("station-signing").unwrap(),
+            state.station_signing_key().as_ref(),
             committed_at,
         )
         .await

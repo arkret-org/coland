@@ -49,15 +49,6 @@ enum SelfEventRoute {
 }
 
 fn route_submitted_event(event: &arkret_wire::Event) -> ServiceResult<SelfEventRoute> {
-    if event.kind == arkret_wire::EventKind::Redaction
-        && event
-            .payload
-            .get("target_ref")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|target| arkret_wire::BlobRef::new(target).is_ok())
-    {
-        return Ok(SelfEventRoute::GuardedUnit);
-    }
     self_event_route(&event.kind)
 }
 
@@ -96,6 +87,12 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::RealmLink
         | EventKind::RealmJoinRule
         | EventKind::RealmHistoryAccess
+        | EventKind::RealmDiscovery
+        | EventKind::RealmAlias
+        | EventKind::RealmSchema
+        | EventKind::RealmSearchPolicy
+        | EventKind::ProfileRealmOverride
+        | EventKind::Redaction
         | EventKind::StrandCreate
         | EventKind::RealmProfile
         | EventKind::RealmTombstone
@@ -258,21 +255,6 @@ pub(super) fn require_guarded_unit_event(request: &EventAdmissionSubmission) -> 
                 arkret_wire::EventKind::RealmActorStatusSet
                     | arkret_wire::EventKind::RealmActorRecoverySet
             ))
-        && !(matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
-            && matches!(
-                event.kind,
-                arkret_wire::EventKind::SidecarContextAttach
-                    | arkret_wire::EventKind::SidecarAudienceConfirm
-                    | arkret_wire::EventKind::SidecarPermissionSet
-                    | arkret_wire::EventKind::SidecarEndpointConfirm
-                    | arkret_wire::EventKind::MlsHistoryRequest
-                    | arkret_wire::EventKind::MlsHistoryGrant
-                    | arkret_wire::EventKind::MessageCreate
-                    | arkret_wire::EventKind::CallCreate
-                    | arkret_wire::EventKind::CallState
-                    | arkret_wire::EventKind::CallRecordingStart
-                    | arkret_wire::EventKind::SidecarExchangeControl
-            ))
     {
         return Err(ServiceError::Conflict(
             "this Event kind has no source target cut in its signed scope".to_owned(),
@@ -426,7 +408,7 @@ impl AuthorityProtocolPort for AppState {
                 exact_request_body.to_vec(),
                 &expected_authority,
                 method,
-                self.notary_signing_key().as_ref(),
+                self.station_signing_key().as_ref(),
                 committed_at,
             )
             .await?;
@@ -563,20 +545,28 @@ impl AuthorityProtocolPort for AppState {
         if event.kind == arkret_wire::EventKind::RealmGhostCreate {
             return Box::pin(super::submit_applet_ghost_creation(self, session, &request)).await;
         }
-        if matches!(
-            event.scope_ref,
-            arkret_wire::ScopeRef::Sidecar { .. } | arkret_wire::ScopeRef::SidecarGenesis
-        ) || event.scope_ref.sidecar_id().is_some()
-            && event.kind == arkret_wire::EventKind::MlsGenesis
+        let sidecar_id = self
+            .authority_commits()
+            .sidecar_private_realm_id(&event.scope_ref)
+            .await?;
+        if event.is_sidecar_genesis()
+            || sidecar_id.is_some()
+                && (!matches!(event.scope_ref, arkret_wire::ScopeRef::Call { .. })
+                    || event.kind == arkret_wire::EventKind::MlsGenesis)
         {
             let guard = super::verify_self_event_producer(self, session, event).await?;
             if let (
                 arkret_wire::EventKind::MessageCreate
                 | arkret_wire::EventKind::SidecarEndpointConfirm,
-                arkret_wire::ScopeRef::Sidecar { sidecar_id },
+                arkret_wire::ScopeRef::Realm { .. },
+                Some(sidecar_id),
                 Some(agent),
-            ) = (&event.kind, &event.scope_ref, session.agent_session())
-            {
+            ) = (
+                &event.kind,
+                &event.scope_ref,
+                sidecar_id.as_ref(),
+                session.agent_session(),
+            ) {
                 let denied = || {
                     ServiceError::protocol(
                         arkret_wire::ErrorCode::CapabilityDenied,
@@ -600,7 +590,7 @@ impl AuthorityProtocolPort for AppState {
                     .await?
                     .ok_or_else(denied)?;
                 if cut.controller_account_id != owner
-                    || cut.sidecar_id != *sidecar_id
+                    || cut.realm_id != *sidecar_id
                     || cut.source_realm_id != *project
                     || !cut
                         .desired_agents
@@ -662,10 +652,26 @@ impl AuthorityProtocolPort for AppState {
                     None,
                     guard,
                     method,
-                    self.notary_signing_key().as_ref(),
+                    self.station_signing_key().as_ref(),
                     chrono::Utc::now(),
                 )
                 .await;
+        }
+
+        if sidecar_id.is_none()
+            && ((matches!(
+                event.kind,
+                arkret_wire::EventKind::MessageCreate | arkret_wire::EventKind::MessageRevise
+            ) && event
+                .payload
+                .get("metadata")
+                .and_then(|v| v.as_object())
+                .is_some_and(|m| m.contains_key("sidecar_exchange_binding")))
+                || event.kind == arkret_wire::EventKind::SidecarExchangeControl)
+        {
+            return Err(ServiceError::SchemaViolation(
+                "private exchange material requires its registered Sidecar carrier".into(),
+            ));
         }
 
         if arkret_wire::recovery_policy_approval::is_recovery_policy_event(event) {
@@ -933,7 +939,12 @@ impl AuthorityProtocolPort for AppState {
         }
         let result = crate::boxed_future(|| async {
             let event = &request.commit_event;
-            if event.scope_ref.sidecar_id().is_some() {
+            if self
+                .authority_commits()
+                .sidecar_private_realm_id(&event.scope_ref)
+                .await?
+                .is_some()
+            {
                 return Box::pin(super::authority_mls_unit::admit_private_commit(
                     self, session, &request, &retry,
                 ))
@@ -1367,8 +1378,8 @@ mod tests {
         let event_id =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [119; 32]);
         let realm_id = arkret_wire::RealmId::from_event_id(&event_id);
-        let scope = arkret_wire::ScopeRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id),
+        let scope = arkret_wire::ScopeRef::Realm {
+            realm_id: realm_id.clone(),
         };
         let mut event = arkret_wire::Event {
             event_id,

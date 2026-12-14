@@ -90,7 +90,6 @@ fn trace_stream_read_refusal(
 fn diagnostic_stream_class(request: &StreamScanRequestBody) -> &'static str {
     match request.stream_ref {
         arkret_wire::StreamRef::Realm { .. } => "realm",
-        arkret_wire::StreamRef::Sidecar { .. } => "sidecar",
         _ => "other",
     }
 }
@@ -267,7 +266,9 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 Some((StatusCode::FORBIDDEN, ErrorCode::CAPABILITY_DENIED, token))
             }
             arkret_wire::ReasonCode::POLL_ALREADY_CLOSED
-            | arkret_wire::ReasonCode::POLL_CLOSE_REDACTION_FORBIDDEN => {
+            | arkret_wire::ReasonCode::POLL_CLOSE_REDACTION_FORBIDDEN
+            | arkret_wire::ReasonCode::MEDIA_PLAINTEXT_SERVICE_NOT_AUTHORISED
+            | arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE => {
                 Some((StatusCode::CONFLICT, ErrorCode::FAILED_PRECONDITION, token))
             }
             arkret_wire::ReasonCode::RECOVERY_PRINCIPAL_ISOLATION => Some((
@@ -971,7 +972,7 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                         publication.as_ref(),
                         &state.service_core_id(),
                         method,
-                        state.notary_signing_key().as_ref(),
+                        state.station_signing_key().as_ref(),
                         at,
                         &digest,
                     )
@@ -984,7 +985,7 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                         &producer,
                         &state.service_core_id(),
                         method,
-                        state.notary_signing_key().as_ref(),
+                        state.station_signing_key().as_ref(),
                         at,
                         approvals.as_ref(),
                         &digest,
@@ -1082,7 +1083,7 @@ async fn submit_applet_control(
                     source,
                     &app_state.service_core_id(),
                     method,
-                    app_state.notary_signing_key().as_ref(),
+                    app_state.station_signing_key().as_ref(),
                     at,
                     prepared.as_ref(),
                     &request_digest,
@@ -1171,7 +1172,7 @@ async fn submit_applet_control(
                     prepared.as_ref(),
                     &app_state.service_core_id(),
                     method,
-                    app_state.notary_signing_key().as_ref(),
+                    app_state.station_signing_key().as_ref(),
                     at,
                     &request_digest,
                 )
@@ -1184,7 +1185,7 @@ async fn submit_applet_control(
                     source,
                     &app_state.service_core_id(),
                     method,
-                    app_state.notary_signing_key().as_ref(),
+                    app_state.station_signing_key().as_ref(),
                     &request_digest,
                 )
                 .await?;
@@ -1383,10 +1384,21 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
         .await;
     tracing::debug!(target: "sync_network",
         after_position = match request.direction { arkret_wire::StreamScanDirection::After(position) => position, _ => None },
-        stream_kind = match request.stream_ref { arkret_wire::StreamRef::Realm {..} => "realm", arkret_wire::StreamRef::Sidecar {..} => "sidecar", _ => "unknown" },
+        stream_kind = match request.stream_ref { arkret_wire::StreamRef::Realm {..} => "realm", _ => "unknown" },
         "authorized stream scan direction");
+    let is_sidecar = match app_state
+        .authority_commits()
+        .sidecar_private_realm_id(&request.stream_ref.scope_ref())
+        .await
+    {
+        Ok(value) => value.is_some(),
+        Err(error) => {
+            render_service_error(res, error);
+            return;
+        }
+    };
     if session.agent_session().is_some()
-        && matches!(&request.stream_ref, arkret_wire::StreamRef::Sidecar { .. })
+        && is_sidecar
         && let Ok(coland_storage::AccountStreamScan::Page(page)) = &result
     {
         let input = coland_storage::AccountContentDeliveryInput {
@@ -1883,16 +1895,22 @@ async fn peer_scan_stream(req: &mut Request, depot: &mut Depot, res: &mut Respon
         return;
     };
     let request = match body {
-        PeerStreamScanRequestBody::Replication(scan)
-            if matches!(scan.stream_ref, arkret_wire::StreamRef::Sidecar { .. }) =>
-        {
-            return crate::error::render_error_code(
-                ErrorCode::CapabilityDenied,
-                res,
-                "private stream unavailable",
-            );
+        PeerStreamScanRequestBody::Replication(scan) => {
+            if app_state
+                .authority_commits()
+                .sidecar_private_realm_id(&scan.stream_ref.scope_ref())
+                .await
+                .unwrap_or(None)
+                .is_some()
+            {
+                return crate::error::render_error_code(
+                    ErrorCode::CapabilityDenied,
+                    res,
+                    "private stream unavailable",
+                );
+            }
+            scan
         }
-        PeerStreamScanRequestBody::Replication(scan) => scan,
         PeerStreamScanRequestBody::HeadFreshness(query) => {
             use arkret_models_collaboration::authority_commit::{
                 ProjectHead, ProjectHeadFreshnessUnsigned, ProjectHeadStatus,
@@ -1955,7 +1973,7 @@ async fn peer_scan_stream(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 arkret_wire::DetachedSignatureContext::ProjectHeadFreshness,
                 method,
                 evaluated_at,
-                app_state.notary_signing_key().as_ref(),
+                app_state.station_signing_key().as_ref(),
             ) {
                 Ok(signature) => signature,
                 Err(error) => return render_service_error(res, invalid_application_output(error)),

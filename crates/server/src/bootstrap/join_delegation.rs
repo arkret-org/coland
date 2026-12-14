@@ -48,8 +48,8 @@ pub async fn certify(config: &AppConfig, db: Db, path: &str) -> anyhow::Result<s
     let input: TerminalRequest =
         serde_json::from_reader(std::fs::File::open(path).context("open terminal request")?)?;
     let (state, store) = super::operator::load_existing_state(config, db).await?;
-    let key = state.notary_signing_key();
-    let method = arkret_wire::DidUrl::new(format!("{}#notary-key", state.service_did()))
+    let key = state.station_signing_key();
+    let method = arkret_wire::DidUrl::new(format!("{}#station-signing", state.service_did()))
         .map_err(anyhow::Error::msg)?;
     let cert = store
         .certify_join_compensation(

@@ -884,7 +884,7 @@ async fn real_binary_rolling_upgrade_preserves_inflight_federation_outbox_withou
     )
     .await;
     let peer_describe: Value = client
-        .get(format!("{proxy_url}/_arkret/describe"))
+        .get(format!("{proxy_url}/_arkret/describe?service_kind=station"))
         .send()
         .await
         .expect("peer describe")

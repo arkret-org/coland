@@ -28,6 +28,9 @@ spec:
             - name: http
               containerPort: {{ .Values.service.port }}
               protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.service.metricsPort }}
+              protocol: TCP
           env:
             {{- range $name, $value := .Values.env }}
             - name: {{ $name }}

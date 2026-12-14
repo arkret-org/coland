@@ -33,6 +33,9 @@ const MEMBER_STATION_FAMILIES: &[&str] = &[
     "space_parent_current_states",
     "space_current_states",
     "realm_bootstrap_current_states",
+    "realm_schema_current_states",
+    "realm_search_policy_current_states",
+    "actor_profile_realm_override_current_states",
     "scope_read_receipt_policy_current_states",
     "realm_policy_bundle_current_states",
     "realm_link_current_states",
@@ -1040,6 +1043,131 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                 )
                 .await?;
             }
+            S::RealmSchema => {
+                if *source_stream_ref
+                    != (arkret_wire::StreamRef::Realm {
+                        realm_id: realm_id.clone(),
+                    })
+                {
+                    return Err(malformed(
+                        "realm_schema requires the exact Realm source stream",
+                    ));
+                }
+                let schema_val: arkret_models_collaboration::governance::realm_lifecycle::RealmSchemaValue =
+                    serde_json::from_value(value.clone()).map_err(malformed)?;
+                if !schema_val
+                    .schema_refs
+                    .iter()
+                    .any(|id| id.as_str() == "ak.schema.realm.v1")
+                {
+                    return Err(malformed(
+                        "realm_schema value.schema_refs must include ak.schema.realm.v1",
+                    ));
+                }
+                crate::realm_metadata_current_states::upsert_realm_schema_in_connection(
+                    conn,
+                    realm_id,
+                    row.commit_id,
+                    row.stream_position,
+                    value,
+                    installed_at,
+                )
+                .await?;
+            }
+            S::RealmSearchPolicy => {
+                if *source_stream_ref
+                    != (arkret_wire::StreamRef::Realm {
+                        realm_id: realm_id.clone(),
+                    })
+                {
+                    return Err(malformed(
+                        "realm_search_policy requires the exact Realm source stream",
+                    ));
+                }
+                let search_policy: arkret_models_collaboration::objects::productivity::SearchPolicy =
+                    serde_json::from_value(value.clone()).map_err(malformed)?;
+                search_policy.validate().map_err(malformed)?;
+                crate::realm_metadata_current_states::upsert_realm_search_policy_in_connection(
+                    conn,
+                    realm_id,
+                    row.commit_id,
+                    row.stream_position,
+                    value,
+                    installed_at,
+                )
+                .await?;
+            }
+            S::RealmLink {
+                target_realm_id,
+                link_kind,
+            } => {
+                if *source_stream_ref
+                    != (arkret_wire::StreamRef::Realm {
+                        realm_id: realm_id.clone(),
+                    })
+                {
+                    return Err(malformed(
+                        "realm_link requires the exact Realm source stream",
+                    ));
+                }
+                let link: arkret_models_collaboration::governance::realm_governance::RealmLinkPayload =
+                    serde_json::from_value(value.clone()).map_err(malformed)?;
+                if &link.target_realm_id != target_realm_id || &link.link_kind != link_kind {
+                    return Err(malformed("realm_link selector differs from value"));
+                }
+                let changed = diesel::sql_query(
+                    "INSERT INTO realm_link_current_states \
+                     (realm_id,target_realm_id,link_kind,status,current_commit_id,current_stream_position,value,updated_at) \
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
+                     ON CONFLICT(realm_id,target_realm_id,link_kind) DO UPDATE SET \
+                     status=EXCLUDED.status,current_commit_id=EXCLUDED.current_commit_id, \
+                     current_stream_position=EXCLUDED.current_stream_position, \
+                     value=EXCLUDED.value,updated_at=EXCLUDED.updated_at \
+                     WHERE realm_link_current_states.current_stream_position < EXCLUDED.current_stream_position \
+                        OR (realm_link_current_states.current_stream_position = EXCLUDED.current_stream_position \
+                            AND realm_link_current_states.current_commit_id = EXCLUDED.current_commit_id \
+                            AND realm_link_current_states.value = EXCLUDED.value)",
+                )
+                .bind::<Text, _>(realm_id.as_str())
+                .bind::<Text, _>(target_realm_id.as_str())
+                .bind::<Text, _>(link_kind.as_str())
+                .bind::<Text, _>(link.status.as_str())
+                .bind::<Text, _>(row.commit_id)
+                .bind::<BigInt, _>(row.stream_position)
+                .bind::<Jsonb, _>(value)
+                .bind::<Timestamptz, _>(installed_at)
+                .execute(&mut *conn)
+                .await
+                .map_err(PersistenceError::database)?;
+                require_one_current_write(changed)?;
+            }
+            S::ActorProfileRealmOverride { actor_profile_id } => {
+                if *source_stream_ref
+                    != (arkret_wire::StreamRef::Realm {
+                        realm_id: realm_id.clone(),
+                    })
+                {
+                    return Err(malformed(
+                        "actor_profile_realm_override requires the exact Realm source stream",
+                    ));
+                }
+                crate::realm_metadata_current_states::validate_profile_realm_override_value(
+                    value,
+                    realm_id,
+                    actor_profile_id,
+                )
+                .map_err(malformed)?;
+                crate::realm_metadata_current_states::upsert_actor_profile_realm_override_in_connection(
+                    conn,
+                    realm_id,
+                    actor_profile_id,
+                    row.commit_id,
+                    row.stream_position,
+                    value,
+                    installed_at,
+                )
+                .await?;
+            }
             S::SidecarExchangeControls { .. } |             S::Sidecar { .. } | S::SidecarContext { .. } => return Err(malformed("personal Sidecar current cannot be installed from a peer")),
             S::CallState { call_id } => {
                 upsert_call_genesis(conn, realm_id, call_id, source_stream_ref, &row, value)
@@ -1705,6 +1833,36 @@ pub(crate) async fn advance_in_connection(
             )
             .await?;
         }
+        arkret_wire::EventKind::RealmDiscovery => {
+            crate::realm_bootstrap_current_states::commit_realm_discovery_current_state_in_connection(
+                conn, event, commit,
+            )
+            .await?;
+        }
+        arkret_wire::EventKind::RealmAlias => {
+            crate::realm_bootstrap_current_states::commit_realm_alias_current_state_in_connection(
+                conn, event, commit,
+            )
+            .await?;
+        }
+        arkret_wire::EventKind::RealmSchema => {
+            crate::realm_metadata_current_states::commit_realm_schema_current_state_in_connection(
+                conn, event, commit,
+            )
+            .await?;
+        }
+        arkret_wire::EventKind::RealmSearchPolicy => {
+            crate::realm_metadata_current_states::commit_realm_search_policy_current_state_in_connection(
+                conn, event, commit,
+            )
+            .await?;
+        }
+        arkret_wire::EventKind::ProfileRealmOverride => {
+            crate::realm_metadata_current_states::commit_profile_realm_override_replica_in_connection(
+                conn, event, commit,
+            )
+            .await?;
+        }
         arkret_wire::EventKind::SchemaDefine => {
             crate::unit_of_work::commit_schema_definition_in_connection(
                 conn, event, commit, false, None,
@@ -1921,6 +2079,12 @@ pub(crate) async fn advance_in_connection(
                 Some(("target_ref", message_id.as_str())),
                 &row,
                 &serde_json::to_value(&value).map_err(PersistenceError::database)?,
+            )
+            .await?;
+        }
+        arkret_wire::EventKind::Redaction => {
+            crate::object_redaction_current_states::apply_cross_object_redaction(
+                conn, event, commit, None, false,
             )
             .await?;
         }
@@ -2250,8 +2414,8 @@ mod tests {
         let arkret_wire::CurrentState::Value {
             source_stream_ref, ..
         } = &mut foreign;
-        *source_stream_ref = arkret_wire::StreamRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&arkret_wire::EventId::from_digest(
+        *source_stream_ref = arkret_wire::StreamRef::Realm {
+            realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
                 [0x62; 32],
             )),
@@ -2981,9 +3145,9 @@ mod tests {
             stored["create"],
             call.as_str().replacen("ak:call:", "ak:event:", 1)
         );
-        let other = arkret_wire::StreamRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::new(
-                "ak:sidecar:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7",
+        let other = arkret_wire::StreamRef::Realm {
+            realm_id: arkret_wire::RealmId::new(
+                "ak:realm:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7",
             )
             .unwrap(),
         };
@@ -4166,8 +4330,8 @@ mod tests {
         let arkret_wire::CurrentState::Value {
             source_stream_ref, ..
         } = &mut foreign;
-        *source_stream_ref = arkret_wire::StreamRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&arkret_wire::EventId::from_digest(
+        *source_stream_ref = arkret_wire::StreamRef::Realm {
+            realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
                 [0x79; 32],
             )),

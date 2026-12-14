@@ -109,9 +109,6 @@ fn sign(
     };
     let suite = match stream {
         arkret_wire::StreamRef::Realm { realm_id } => realm_id.digest_suite_code().digest_suite(),
-        arkret_wire::StreamRef::Sidecar { sidecar_id } => {
-            sidecar_id.digest_suite_code().digest_suite()
-        }
         _ => return Err(schema("unsupported Call parent")),
     };
     let issuer_id = state.service_core_id();
@@ -121,7 +118,7 @@ fn sign(
         ),
     )
     .map_err(schema)?;
-    let signing_key = state.notary_signing_key();
+    let signing_key = state.station_signing_key();
     let event = Event {
         event_id: EventId::from_digest(suite, [0; 32]),
         kind: EventKind::CallState,
@@ -194,7 +191,12 @@ async fn submit_signed(
     guard: SelfProducerCommitGuard,
     method: DidUrl,
 ) -> ServiceResult<()> {
-    if event.scope_ref.sidecar_id().is_some() {
+    if state
+        .authority_commits()
+        .sidecar_private_realm_id(&event.scope_ref)
+        .await?
+        .is_some()
+    {
         state
             .authority_commits()
             .commit_sidecar_control(
@@ -205,7 +207,7 @@ async fn submit_signed(
                 None,
                 guard,
                 method,
-                state.notary_signing_key().as_ref(),
+                state.station_signing_key().as_ref(),
                 chrono::Utc::now(),
             )
             .await?;

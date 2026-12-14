@@ -99,7 +99,7 @@ pub(crate) async fn commit(
             event,
             &state.service_core_id(),
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             chrono::Utc::now(),
         )
         .await?;
@@ -170,6 +170,17 @@ pub(crate) async fn submit_self(
             .map_err(|error| {
                 ServiceError::protocol(arkret_wire::ErrorCode::FailedPrecondition, error)
             })?;
+    }
+    if event.kind == EventKind::IdentityResolutionUpdate
+        && matches!(
+            arkret_wire::GenesisGovernance::from_genesis(&origin.genesis_event),
+            Ok(arkret_wire::GenesisGovernance::Agent(_))
+        )
+    {
+        return Err(ServiceError::protocol(
+            arkret_wire::ErrorCode::FailedPrecondition,
+            "owned Agent PCR uses did:key birth anchor and forbids ak.identity.resolution.update",
+        ));
     }
     let actor = crate::routing::identity::session_actor::validated_session_actor(state, session)
         .await
@@ -314,7 +325,7 @@ async fn submit_account_profile(
             event,
             &state.service_core_id(),
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             now,
         )
         .await?;

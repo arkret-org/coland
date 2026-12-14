@@ -1,7 +1,7 @@
 use coland_storage::AuthorityCommitStore;
 
 use super::{
-    PendingHandshakeChecks, PgAuthorityCommitStore, SidecarId, TestDatabase, accepted_controller,
+    PendingHandshakeChecks, PgAuthorityCommitStore, RealmId, TestDatabase, accepted_controller,
     assert_no_general_pcr_snapshot, historical_control_source, ordinary_realm,
     pending_agent_handshake_reads, project_agent_change, provision_owned_agent, read,
     sidecar_agent,
@@ -50,7 +50,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     ))
     .await;
     let realm_id = &ordinary_realm::source_realm(&create);
-    let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
+    let sidecar = RealmId::from_event_id(&create.authority_commit.event.event_id);
     let no_key = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
@@ -139,7 +139,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         .unwrap()
         .unwrap();
     assert_eq!(&owner_cut.controller_account_id, controller);
-    assert_eq!(owner_cut.sidecar_id, sidecar);
+    assert_eq!(owner_cut.realm_id, sidecar);
     assert_eq!(
         owner_cut
             .desired_agents
@@ -222,8 +222,8 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         vec![&agent]
     );
     let stale = arkret_wire::StreamScanRequestBody {
-        stream_ref: arkret_wire::StreamRef::Sidecar {
-            sidecar_id: sidecar,
+        stream_ref: arkret_wire::StreamRef::Realm {
+            realm_id: sidecar,
         },
         direction: arkret_wire::StreamScanDirection::After(None),
         limit: 10,

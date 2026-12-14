@@ -197,10 +197,11 @@ async fn publish_admitted_signal(
         .map_err(|error| signal_invalid(format!("signal envelope digest: {error}")))?
         .as_str()
         .to_owned();
-    let relay_key = match &envelope.scope_ref {
-        arkret_wire::ScopeRef::Sidecar { sidecar_id } => sidecar_id.as_str(),
-        scope => scope.require_realm_id().map_err(structural_error)?.as_str(),
-    };
+    let relay_key = envelope
+        .scope_ref
+        .require_realm_id()
+        .map_err(structural_error)?
+        .as_str();
 
     // §2 — the server does short-term replay suppression on the complete
     // envelope digest only. A repeat inside the retention window is answered
@@ -1178,7 +1179,12 @@ pub(super) async fn handoff_control(
     }) else {
         return false;
     };
-    if !coland_storage::call_lease::handoff(&fresh) {
+    if !state
+        .authority_commits()
+        .record_call_lease(&fresh)
+        .await
+        .unwrap_or(false)
+    {
         return false;
     }
     *frame = fresh;
@@ -1539,7 +1545,13 @@ async fn signal_product_agent(
         .as_agent_key_authorize()
         .map_err(|_| signal_proof_invalid("Agent product key ceiling is invalid"))?
         .agent_key_scope;
-    if matches!(envelope.scope_ref, arkret_wire::ScopeRef::Sidecar { .. }) {
+    if state
+        .authority_commits()
+        .sidecar_private_realm_id(&envelope.scope_ref)
+        .await
+        .map_err(|_| signal_rail_unavailable("resolve Signal scope type"))?
+        .is_some()
+    {
         return Ok(Some((controller, scope)));
     }
     scope.actions.retain(|action| {

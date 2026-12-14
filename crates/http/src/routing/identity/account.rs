@@ -152,8 +152,8 @@ pub(crate) use social::{
     verify_contact_service_signature_bytes, verify_contact_service_signature_bytes_at,
 };
 pub(crate) mod lifecycle;
-// Re-export the lifecycle surface used by sibling routing modules.
-pub(crate) use lifecycle::{AccountLifecycleChange, set_account_lifecycle_state};
+#[cfg(any(test, feature = "test-support"))]
+pub use lifecycle::{AccountLifecycleChange, set_account_lifecycle_state};
 
 /// Deployment-private Account Authority projection edge. The canonical
 /// `ak.gate.account.command.register.v1` operation is owned by the Account
@@ -911,7 +911,7 @@ async fn account_viewer_impl(
     let is_server_admin = state.is_admin_principal(&session.actor);
     json_ok(AccountView {
         principal_id: account.principal_id.clone(),
-        state: state.account_lifecycle_status(account.principal_id.as_str()),
+        state: state.account_lifecycle_status(&account.account_id),
         devices,
         primary_handle_claim,
         primary_handle_claim_ref: None,
@@ -1678,9 +1678,11 @@ async fn resolve_direct_peer(
                 group_state_ref,
             });
         }
-        if state.account_lifecycle_state(&session.actor) != "active"
+        if state.local_account_lifecycle_state(&session.actor) != "active"
             || (agent_basis.is_none()
-                && state.account_lifecycle_state(peer.signing_principal_id().as_str()) != "active")
+                && peer
+                    .as_account_id()
+                    .is_some_and(|peer_account| state.account_lifecycle_state(peer_account) != "active"))
         {
             return json_ok(DirectConversationResolveResponseBody::Suspended {
                 coordinates,
@@ -1753,9 +1755,11 @@ async fn resolve_direct_peer(
                 group_state_ref,
             });
         }
-        if state.account_lifecycle_state(&session.actor) != "active"
+        if state.local_account_lifecycle_state(&session.actor) != "active"
             || (agent_basis.is_none()
-                && state.account_lifecycle_state(peer.signing_principal_id().as_str()) != "active")
+                && peer
+                    .as_account_id()
+                    .is_some_and(|peer_account| state.account_lifecycle_state(peer_account) != "active"))
         {
             return json_ok(DirectConversationResolveResponseBody::Suspended {
                 coordinates,
@@ -2049,7 +2053,7 @@ fn direct_slot_coordinates(
 }
 
 fn account_response(account: AccountRecord, state: &AppState) -> LocalAccountView {
-    let lifecycle_state = state.account_lifecycle_state(account.principal_id.as_str());
+    let lifecycle_state = state.account_lifecycle_state(&account.account_id);
     LocalAccountView {
         handle: account.handle(),
         principal_id: account.principal_id,

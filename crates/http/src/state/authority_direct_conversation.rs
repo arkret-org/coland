@@ -224,7 +224,7 @@ pub(super) async fn submit_self_direct_conversation_founding(
             request.clone(),
             &authority,
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             committed_at,
         )
         .await?;

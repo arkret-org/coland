@@ -92,8 +92,8 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
             ..
         } = &mut candidates[1];
         if source_conflict {
-            *source_stream_ref = StreamRef::Sidecar {
-                sidecar_id: arkret_wire::SidecarId::from_event_id(
+            *source_stream_ref = StreamRef::Realm {
+                realm_id: arkret_wire::RealmId::from_event_id(
                     &arkret_wire::EventId::from_digest(
                         arkret_canonical::DigestSuite::Sha256,
                         [33; 32],
@@ -188,8 +188,8 @@ async fn concurrent_same_revision_values_have_one_winner_and_exact_replay() {
     let CurrentState::Value {
         source_stream_ref, ..
     } = &mut source_conflict;
-    *source_stream_ref = StreamRef::Sidecar {
-        sidecar_id: arkret_wire::SidecarId::from_event_id(&arkret_wire::EventId::from_digest(
+    *source_stream_ref = StreamRef::Realm {
+        realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [35; 32],
         )),

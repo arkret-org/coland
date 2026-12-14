@@ -182,19 +182,24 @@ async fn read_source(
     }
     Ok(match &target.scope {
         ScopeRef::Realm { realm_id } => {
-            crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm_id, &actor)
+            if let Some(ref sidecar_id) =
+                crate::sidecar_authority_cut::private_id(conn, &target.scope).await?
+            {
+                let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+                let Some(cut) =
+                    crate::sidecar_access::cut_in_connection(conn, realm_id, sidecar_id).await?
+                else {
+                    return Ok(false);
+                };
+                cut.controller_account_id == request.controller_account_id
+                    && crate::sidecar_access::desired_participant(&cut, &actor)
+            } else {
+                crate::account_stream_scan::caller_realm_floor_in_connection(
+                    conn, realm_id, &actor,
+                )
                 .await?
                 .is_some()
-        }
-        ScopeRef::Sidecar { sidecar_id } => {
-            let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
-            let Some(cut) =
-                crate::sidecar_access::cut_in_connection(conn, realm_id, sidecar_id).await?
-            else {
-                return Ok(false);
-            };
-            cut.controller_account_id == request.controller_account_id
-                && crate::sidecar_access::desired_participant(&cut, &actor)
+            }
         }
         _ => false,
     })
@@ -869,7 +874,11 @@ async fn read_at_cut(
                 continue;
             }
             // A profile read does not manufacture any write authority.
-            if direct || matches!(target.scope, ScopeRef::Sidecar { .. }) {
+            if direct
+                || crate::sidecar_authority_cut::private_id(conn, &target.scope)
+                    .await?
+                    .is_some()
+            {
                 continue 'action;
             }
             let satisfied = match authorization.evaluate_with_approvals_checked(

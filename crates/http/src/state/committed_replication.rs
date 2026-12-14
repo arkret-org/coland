@@ -125,7 +125,7 @@ pub(super) fn hosted_member_join_event(
     }
 }
 
-/// encryption-and-audit.md §2.2 "跨站 recipient": the Welcomes of a
+/// encryption-and-audit.md §2.2 (cross-station recipient): the Welcomes of a
 /// replicated `ak.mls.commit` whose recipients this Station hosts and whose
 /// claims, as this Station's own claim destination, it re-verifies against
 /// its ledger exactly as the governance Station verifies a local recipient's
@@ -257,8 +257,22 @@ async fn prepare_or_replicate_one(
     }
     super::authority_port::refuse_actor_private_event(&event.kind)?;
     let commit = &item.source_commit;
+    if state
+        .authority_commits()
+        .is_stream_quarantined(&commit.stream_ref)
+        .await?
+    {
+        return Err(ServiceError::Conflict(format!(
+            "{}: stream is frozen due to persisted federation equivocation evidence",
+            ConflictCode::ForkQuarantine
+        )));
+    }
     if event.is_sidecar_genesis()
-        || matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
+        || state
+            .authority_commits()
+            .sidecar_private_realm_id(&event.scope_ref)
+            .await?
+            .is_some()
         || !matches!(commit.stream_ref, StreamRef::Realm { .. })
     {
         return Err(ServiceError::UnsupportedEventKind(
@@ -411,6 +425,26 @@ async fn prepare_or_replicate_one(
         item.producer_signer_fact.as_ref(),
     )
     .await?;
+    if let Some(existing) = state
+        .authority_commits()
+        .equivocating_commit_at_coordinate(
+            &commit.stream_ref,
+            commit.governance_generation,
+            commit.stream_position,
+            &commit.commit_id,
+        )
+        .await?
+    {
+        state
+            .authority_commits()
+            .record_stream_equivocation_quarantine(&existing, commit)
+            .await?;
+        return Err(ServiceError::Conflict(format!(
+            "{}: verified equivocation at stream position {} triggered persistent quarantine",
+            ConflictCode::ForkQuarantine,
+            commit.stream_position
+        )));
+    }
     let role = if let Some(member_account_id) = hosted_member_join(state, event, commit) {
         CommittedReplicaRole::OpeningJoin { member_account_id }
     } else if deferred.is_none()
@@ -560,6 +594,7 @@ pub(super) async fn receive(
     peer: &AuthenticatedPeerContext,
     request: PeerCommittedReplicationRequestBody,
 ) -> ServiceResult<PeerCommittedReplicationResponseBody> {
+    validate_replication_batch_coordinates(&request.replications)?;
     let mut authorities = BTreeMap::new();
     let mut replication_outcomes = Vec::with_capacity(request.replications.len());
     let mut converge = std::collections::BTreeSet::new();
@@ -613,4 +648,34 @@ pub(super) async fn receive(
         branch: CommittedReplicationBranch::CommittedReplication,
         replication_outcomes,
     })
+}
+
+fn validate_replication_batch_coordinates(
+    replications: &[CommittedEventSubmission],
+) -> ServiceResult<()> {
+    let mut seen_commit_ids = std::collections::HashSet::with_capacity(replications.len());
+    let mut last_by_stream: BTreeMap<(Vec<u8>, u64), u64> = BTreeMap::new();
+    for item in replications {
+        item.validate()
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+        let commit = &item.source_commit;
+        if !seen_commit_ids.insert(&commit.commit_id) {
+            return Err(ServiceError::SchemaViolation(
+                "replication batch contains duplicate commit_id".to_owned(),
+            ));
+        }
+        let stream_key_bytes = arkret_canonical::canonical_json_bytes(&commit.stream_ref)
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+        let key = (stream_key_bytes, commit.governance_generation);
+        if let Some(&prev_pos) = last_by_stream.get(&key)
+            && commit.stream_position <= prev_pos
+        {
+            return Err(ServiceError::SchemaViolation(format!(
+                "replication batch coordinates for stream must be strictly ascending without duplicates (got {} after {})",
+                commit.stream_position, prev_pos
+            )));
+        }
+        last_by_stream.insert(key, commit.stream_position);
+    }
+    Ok(())
 }

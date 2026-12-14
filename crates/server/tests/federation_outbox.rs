@@ -546,7 +546,7 @@ async fn outbound_signature_rejects_body_digest_tamper() {
     );
     headers.insert("content-digest".to_owned(), tampered_digest);
 
-    let verifying_key = captured.state.notary_signing_key().verifying_key();
+    let verifying_key = captured.state.station_signing_key().verifying_key();
     assert!(
         !http_signature_verifies_with_headers(&headers, &captured.target_uri, &verifying_key),
         "changing the body digest after signing must invalidate the RFC 9421 transcript"
@@ -1337,7 +1337,7 @@ async fn outbound_signature_rejects_missing_trust_domain_component() {
     let mut headers = parse_headers(&captured.captured);
     headers.remove("destination-trust-domain");
 
-    let verifying_key = captured.state.notary_signing_key().verifying_key();
+    let verifying_key = captured.state.station_signing_key().verifying_key();
     assert!(
         !http_signature_verifies_with_headers(&headers, &captured.target_uri, &verifying_key),
         "missing destination trust-domain must fail verification"
@@ -1353,7 +1353,7 @@ async fn outbound_signature_rejects_trust_domain_mismatch() {
         "ak:trust_domain:evil.example".to_owned(),
     );
 
-    let verifying_key = captured.state.notary_signing_key().verifying_key();
+    let verifying_key = captured.state.station_signing_key().verifying_key();
     assert!(
         !http_signature_verifies_with_headers(&headers, &captured.target_uri, &verifying_key),
         "trust-domain mismatch must fail verification"
@@ -1406,7 +1406,7 @@ async fn outbound_enqueue_is_idempotent_for_same_peer_and_key() {
 async fn outbound_signature_fails_after_service_key_rotation() {
     let captured = capture_signed_request().await;
     let headers = parse_headers(&captured.captured);
-    let original_key = captured.state.notary_signing_key().verifying_key();
+    let original_key = captured.state.station_signing_key().verifying_key();
     assert!(
         http_signature_verifies_with_headers(&headers, &captured.target_uri, &original_key),
         "sanity: original service key should verify the signed request"
@@ -1470,7 +1470,7 @@ async fn capture_signed_request() -> CapturedSignedRequestBody {
 
 fn assert_http_signature_verifies(captured: &str, target_uri: &str, state: &AppState) {
     let headers = parse_headers(captured);
-    let verifying_key = state.notary_signing_key().verifying_key();
+    let verifying_key = state.station_signing_key().verifying_key();
     assert!(
         http_signature_verifies_with_headers(&headers, target_uri, &verifying_key),
         "RFC 9421 signature should verify against service key"

@@ -129,9 +129,12 @@ async fn roots(
     winner: Option<&EventId>,
 ) -> PersistenceResult<()> {
     let mut found = BTreeSet::new();
+    let is_sidecar = crate::sidecar_authority_cut::private_id(conn, scope)
+        .await?
+        .is_some();
     for id in ids {
         let index = crate::content_root_packages::original_index_in_connection(conn, id).await?;
-        if !index.covers_personal_scope(actor, scope) {
+        if !index.covers_personal_scope(actor, scope, is_sidecar) {
             return Err(invalid("backup belongs to another subject"));
         }
         for (root, context) in &index.roots {

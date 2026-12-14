@@ -138,9 +138,9 @@ async fn governance_page(
     ).await?;
     backend_request.cursor = marker;
     let verification_method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(|_| unavailable())?;
-    let key = state.notary_signing_key();
+    let key = state.station_signing_key();
     let outcome = state
         .authority_commits()
         .mls_roster_authority_read(
@@ -441,7 +441,13 @@ async fn member_page(
         Preflight::RevisionUnavailable => return Err(unavailable()),
         Preflight::Authorized { .. } | Preflight::ForwardRequired => {}
     }
-    if request.effective_scope.sidecar_id().is_some() {
+    if state
+        .authority_commits()
+        .sidecar_private_realm_id(&request.effective_scope)
+        .await
+        .map_err(internal_read_error)?
+        .is_some()
+    {
         if selected_governance != local || !matches!(authorized, Preflight::Authorized { .. }) {
             return Err(not_found());
         }

@@ -35,7 +35,7 @@ async fn health_and_describe_work_body() {
     assert_eq!(readyz["checks"]["database"]["ok"], true);
     assert_eq!(readyz["checks"]["pq_hybrid_tls"]["ok"], true);
 
-    let mut describe_response = TestClient::get("http://server/_arkret/describe")
+    let mut describe_response = TestClient::get("http://server/_arkret/describe?service_kind=station")
         .send(&app())
         .await;
     assert_eq!(describe_response.status_code, Some(StatusCode::OK));
@@ -243,21 +243,35 @@ fn server_describe_accepts_only_its_selected_role() {
 async fn server_describe_accepts_only_its_selected_role_body() {
     let service = app_from_state(coland_test_support::app_state(test_config()));
 
-    let selected: Value = TestClient::get("http://server/_arkret/describe?service_kind=station")
+    let mut missing = TestClient::get("http://server/_arkret/describe")
+        .send(&service)
+        .await;
+    assert_eq!(missing.status_code.unwrap().as_u16(), 400);
+    let missing_body: Value = missing.take_json().await.unwrap();
+    assert_eq!(problem_code(&missing_body), "param_missing");
+
+    for expected_kind in ["station", "directory_service", "identity_registry"] {
+        let selected: Value = TestClient::get(format!(
+            "http://server/_arkret/describe?service_kind={expected_kind}"
+        ))
         .send(&service)
         .await
         .take_json()
         .await
         .unwrap();
-    assert_eq!(selected["service_kind"], "station");
+        assert_eq!(selected["service_kind"], expected_kind);
+    }
 
-    let mut rejected =
-        TestClient::get("http://server/_arkret/describe?service_kind=identity_registry")
-            .send(&service)
-            .await;
-    assert_eq!(rejected.status_code.unwrap().as_u16(), 400);
-    let rejected: Value = rejected.take_json().await.unwrap();
-    assert_eq!(problem_code(&rejected), "param_invalid");
+    for rejected_kind in ["push_gateway", "media_service", "invalid_role"] {
+        let mut rejected = TestClient::get(format!(
+            "http://server/_arkret/describe?service_kind={rejected_kind}"
+        ))
+        .send(&service)
+        .await;
+        assert_eq!(rejected.status_code.unwrap().as_u16(), 400);
+        let rejected: Value = rejected.take_json().await.unwrap();
+        assert_eq!(problem_code(&rejected), "param_invalid");
+    }
 }
 
 #[test]
@@ -365,7 +379,7 @@ fn describe_separates_claim_levels() {
 }
 
 async fn describe_separates_claim_levels_body() {
-    let describe: Value = TestClient::get("http://server/_arkret/describe")
+    let describe: Value = TestClient::get("http://server/_arkret/describe?service_kind=station")
         .send(&app())
         .await
         .take_json()
@@ -433,7 +447,7 @@ async fn describe_returns_development_mode_field_body() {
     assert_eq!(health["proof_verifier_mode"], "production");
     assert_eq!(health["admin_auth_mode"], "development");
 
-    let describe: Value = TestClient::get("http://server/_arkret/describe")
+    let describe: Value = TestClient::get("http://server/_arkret/describe?service_kind=station")
         .send(&dev_app)
         .await
         .take_json()
@@ -477,7 +491,7 @@ async fn describe_returns_development_mode_field_body() {
     assert_eq!(prod_health["proof_verifier_mode"], "production");
     assert_eq!(prod_health["admin_auth_mode"], "principal_id_allowlist");
 
-    let prod_describe: Value = TestClient::get("http://server/_arkret/describe")
+    let prod_describe: Value = TestClient::get("http://server/_arkret/describe?service_kind=station")
         .send(&prod_app)
         .await
         .take_json()
@@ -559,7 +573,7 @@ async fn healthz_exposes_hardening_status_body() {
         tls_cert_path: Some(std::path::PathBuf::from("/etc/coland/tls.crt")),
         tls_key_path: Some(std::path::PathBuf::from("/etc/coland/tls.key")),
         cors_allow_origin: Some("https://app.example.com".to_owned()),
-        notary_signing_key_seed: Some([7u8; 32]),
+        station_signing_key_seed: Some([7u8; 32]),
         seed_demo_data: false,
         ..test_config()
     };

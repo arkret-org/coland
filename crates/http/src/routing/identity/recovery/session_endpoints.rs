@@ -1399,10 +1399,16 @@ async fn verify_device_quorum_recovery_proof(
     let account = AccountId::new(record.principal_id.clone(), record.station_id.clone());
     let mut seen = BTreeSet::new();
     for signature in &proof.signatures {
+        if signature.signature_algorithm
+            != arkret_models_crypto::RecoverySignatureAlgorithm::Ed25519
+        {
+            return Err(
+                AppError::param_invalid("proof.signature_algorithm is not supported")
+                    .with_reason_code(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALG),
+            );
+        }
         if !seen.insert(signature.device_id.clone())
             || !member_ids.contains(&signature.device_id)
-            || signature.signature_algorithm
-                != arkret_models_crypto::RecoverySignatureAlgorithm::Ed25519
             || !rule
                 .issuers
                 .iter()
@@ -1464,10 +1470,8 @@ async fn verify_did_root_proof(
             AppError::internal(format!("recovery proof transcript failed: {error}"))
         })?;
     let signature_b64 = proof.signature.as_str();
-    let raw = URL_SAFE_NO_PAD
-        .decode(signature_b64.as_bytes())
-        .or_else(|_| STANDARD.decode(signature_b64.as_bytes()))
-        .map_err(|_| recovery_signature_error("proof.signature is not base64/base64url"))?;
+    let raw = arkret_canonical::base64url_decode(signature_b64)
+        .map_err(|_| recovery_signature_error("proof.signature is not canonical base64url"))?;
     let signature = Signature::from_slice(&raw)
         .map_err(|_| recovery_signature_error("proof.signature must be 64 Ed25519 bytes"))?;
     key.verify(&transcript_bytes, &signature).map_err(|_| {
@@ -1486,8 +1490,9 @@ async fn verify_trusted_recovery_service_proof(
         RecoverySignatureAlgorithm::Ed25519 => {}
         RecoverySignatureAlgorithm::MlDsa65 => {
             return Err(AppError::param_invalid(
-                "proof.signature_algorithm `ML-DSA-65` must be `Ed25519`",
-            ));
+                "proof.signature_algorithm `ML-DSA-65` is not active; expected `Ed25519`",
+            )
+            .with_reason_code(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALG));
         }
     }
     let service_id = proof.service_id.as_str();
@@ -1536,10 +1541,8 @@ async fn verify_trusted_recovery_service_proof(
             AppError::internal(format!("recovery proof transcript failed: {error}"))
         })?;
     let signature_b64 = proof.signature.as_str();
-    let raw = URL_SAFE_NO_PAD
-        .decode(signature_b64.as_bytes())
-        .or_else(|_| STANDARD.decode(signature_b64.as_bytes()))
-        .map_err(|_| recovery_signature_error("proof.signature is not base64/base64url"))?;
+    let raw = arkret_canonical::base64url_decode(signature_b64)
+        .map_err(|_| recovery_signature_error("proof.signature is not canonical base64url"))?;
     let signature = Signature::from_slice(&raw)
         .map_err(|_| recovery_signature_error("proof.signature must be 64 Ed25519 bytes"))?;
     service_key
@@ -1570,8 +1573,9 @@ fn verify_recovery_unlock_proof(
         RecoverySignatureAlgorithm::Ed25519 => {}
         RecoverySignatureAlgorithm::MlDsa65 => {
             return Err(AppError::param_invalid(
-                "proof.signature_algorithm `ML-DSA-65` must be `Ed25519` for recovery_unlock",
-            ));
+                "proof.signature_algorithm `ML-DSA-65` is not active; expected `Ed25519` for recovery_unlock",
+            )
+            .with_reason_code(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALG));
         }
     }
     let verification_method = proof.verification_method.as_str();
@@ -1617,10 +1621,8 @@ fn verify_recovery_unlock_proof(
 
     // Signature possession proof.
     let signature_b64 = proof.signature.as_str();
-    let raw = URL_SAFE_NO_PAD
-        .decode(signature_b64.as_bytes())
-        .or_else(|_| STANDARD.decode(signature_b64.as_bytes()))
-        .map_err(|_| recovery_signature_error("proof.signature is not base64/base64url"))?;
+    let raw = arkret_canonical::base64url_decode(signature_b64)
+        .map_err(|_| recovery_signature_error("proof.signature is not canonical base64url"))?;
     let signature = Signature::from_slice(&raw)
         .map_err(|_| recovery_signature_error("proof.signature must be 64 Ed25519 bytes"))?;
     recovery_key

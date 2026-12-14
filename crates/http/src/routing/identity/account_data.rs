@@ -723,7 +723,7 @@ mod tests {
         async fn save_account_lifecycle(
             &self,
             _account_pk: AccountPk,
-            _actor_id: &str,
+            _account_id: &arkret_wire::AccountId,
             _lifecycle: AccountLifecycleState,
         ) -> ServiceResult<()> {
             Ok(())
@@ -732,7 +732,7 @@ mod tests {
         async fn delete_account_lifecycle(
             &self,
             _account_pk: AccountPk,
-            _actor_id: &str,
+            _account_id: &arkret_wire::AccountId,
         ) -> ServiceResult<()> {
             Ok(())
         }

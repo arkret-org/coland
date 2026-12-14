@@ -175,7 +175,7 @@ pub(super) async fn commit(
         ),
     )
     .map_err(|e| ServiceError::Internal(e.to_string()))?;
-    let signing_key = state.notary_signing_key();
+    let signing_key = state.station_signing_key();
     let outcome = state
         .persistence()
         .admit_consent(ConsentAdmissionWrite {

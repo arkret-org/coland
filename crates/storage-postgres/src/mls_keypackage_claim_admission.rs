@@ -80,7 +80,9 @@ pub(crate) async fn personal_claim(
     {
         return Ok(Some(Box::pin(call_claim(conn, request)).await?));
     }
-    let ScopeRef::Sidecar { sidecar_id } = &request.intended_scope else {
+    let Some(ref sidecar_id) =
+        crate::sidecar_authority_cut::private_id(conn, &request.intended_scope).await?
+    else {
         return Ok(None);
     };
     let realm = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
@@ -106,9 +108,9 @@ pub(crate) async fn personal_claim(
         return Ok(Some(false));
     }
     let row = sql_query("SELECT g.value->'effective_scope' AS payload FROM mls_group_current_states g
-        JOIN sidecar_current_states s ON s.sidecar_id=g.value#>>'{effective_scope,sidecar_id}'
+        JOIN sidecar_current_states s ON s.sidecar_id=g.value#>>'{effective_scope,realm_id}'
         JOIN pcr_genesis_units p ON p.principal_id=s.controller_account_id->>'principal_id' AND p.station_id=s.controller_account_id->>'station_id'
-        WHERE s.source_realm_id=$1 AND g.realm_id IS NULL AND g.mls_group_id=$2 AND g.value#>>'{effective_scope,kind}'='sidecar'
+        WHERE s.source_realm_id=$1 AND g.realm_id=s.sidecar_id AND g.mls_group_id=$2 AND g.value#>>'{effective_scope,kind}'='realm'
         AND p.principal_id=$3 AND p.station_id=$4 AND p.station_id=current_device_inventory_station()")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(request.mls_group_id.as_str())
         .bind::<Text,_>(owner.principal_id.as_str()).bind::<Text,_>(owner.station_id.as_str())

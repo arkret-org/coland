@@ -21,6 +21,9 @@ pub trait WebvhStore: Send + Sync {
         Ok(Vec::new())
     }
     async fn get_document(&self, did: &str) -> PersistenceResult<Option<WebvhDocumentRecord>>;
+    async fn get_witness_bytes(&self, _did: &str) -> PersistenceResult<Option<Vec<u8>>> {
+        Ok(None)
+    }
     async fn get_embedded_webvh_document_by_local_id(
         &self,
         local_id: &str,

@@ -10,8 +10,7 @@
 //!   authenticated `api` quota: a hot authenticated surface (e.g. a sync long-poll loop) must not
 //!   be able to starve the one probe a client needs just to begin signing in.
 //! - `auth`   — the credential/bearer-issuing surface (strict, low ceiling): the spec-canonical
-//!   `/_arkret/gate/account/register`, `/_arkret/gate/account/session-grants`, and
-//!   `/_arkret/gate/account/agent-key-pair`, plus the `/_coland/gate/auth/*` auth routes. Must be
+//!   `/_arkret/gate/account/register` and `/_arkret/gate/account/session-grants` routes. Must be
 //!   hardened against credential-stuffing.
 //! - `api`    — every other `/_arkret/*` request (moderate ceiling).
 //! - `other`  — anything outside `/_arkret/*` (default ceiling).
@@ -48,7 +47,6 @@ use salvo::prelude::*;
 const DESCRIBE_PROBE_PATH: &str = "/_arkret/describe";
 const AUTH_REGISTER_PATH: &str = "/_arkret/gate/account/register";
 const AUTH_SESSION_GRANTS_PATH: &str = "/_arkret/gate/account/session-grants";
-const AUTH_AGENT_KEY_PAIR_PATH: &str = "/_arkret/gate/account/agent-key-pair";
 const COLAND_AUTH_PREFIX: &str = "/_coland/gate/auth/";
 const ARKRET_PREFIX: &str = "/_arkret/";
 
@@ -192,8 +190,6 @@ impl RateLimiterConfig {
                 entry(DESCRIBE_PROBE_PATH.to_owned(), self.probe_max_requests),
                 entry(AUTH_REGISTER_PATH.to_owned(), self.auth_max_requests),
                 entry(AUTH_SESSION_GRANTS_PATH.to_owned(), self.auth_max_requests),
-                entry(AUTH_AGENT_KEY_PAIR_PATH.to_owned(), self.auth_max_requests),
-                entry(format!("{COLAND_AUTH_PREFIX}*"), self.auth_max_requests),
                 entry(format!("{ARKRET_PREFIX}*"), self.api_max_requests),
                 entry("/".to_owned(), self.max_request_count),
             ],
@@ -223,14 +219,9 @@ impl EndpointClass {
             Self::Probe
         }
         // Credential/bearer-issuing endpoints get the strict `Auth` bucket so the
-        // anti-credential-stuffing quota actually covers them. These do NOT live
-        // under a single `/_arkret/gate/auth/` prefix: the spec-canonical
-        // account registration, session-grant exchange, and agent-key-pair authorization sit under
-        // `/_arkret/gate/account/*`, and the private auth surface lives under
-        // `/_coland/gate/auth/*`. Match the real routes, not a dead prefix.
+        // anti-credential-stuffing quota actually covers them.
         else if path == AUTH_REGISTER_PATH
             || path == AUTH_SESSION_GRANTS_PATH
-            || path == AUTH_AGENT_KEY_PAIR_PATH
             || path.starts_with(COLAND_AUTH_PREFIX)
         {
             Self::Auth
@@ -501,9 +492,8 @@ mod tests {
             // Resolve a representative concrete path for the glob/catch-all
             // entries so we can run them through the real classifier.
             let concrete = match endpoint {
-                "*" => "/some/non-arkret/path",
+                "*" | "/" => "/some/non-arkret/path",
                 "/_arkret/*" => "/_arkret/self/account/subscribe",
-                "/_coland/gate/auth/*" => "/_coland/gate/auth/dev-login",
                 literal => literal,
             };
             let enforced = config.ceiling_for(EndpointClass::classify(concrete));

@@ -40,7 +40,9 @@ pub(crate) async fn build_publishable_sync_snapshot(
                 "Agent account subscription is unavailable",
             ))
         })?;
-        if current_details::sidecar_selection(body)
+        if current_details::sidecar_selection(state, body)
+            .await
+            .map_err(|_| Box::new(arkret_wire::Problem::from_code("temporarily_unavailable", "failed to inspect selected streams")))?
             && let Some(frame) =
                 current_details::frame(state, Some(session), body, after_cursor, owner_publication)
                     .await?
@@ -76,7 +78,7 @@ pub(crate) async fn build_publishable_sync_snapshot(
             .await
             .map_err(|_| account_unavailable())?;
         for row in &hints {
-            known.insert(row.sidecar_id.to_string(), row.admission_generation);
+            known.insert(row.realm_id.to_string(), row.admission_generation);
         }
         let filter = sync_filter_value(body.filter.as_ref());
         let token = cursor::sync_token_for_account_positions(
@@ -392,19 +394,16 @@ pub(crate) async fn projection_record_visible_to_session(
             event
                 .event_id
                 .strip_prefix("ak:event:")
-                .map(|event_token| format!("ak:sidecar:{event_token}"))
+                .map(|event_token| format!("ak:realm:{event_token}"))
         }
         arkret_wire::EventKind::SidecarContextAttach
-        | arkret_wire::EventKind::SidecarExchangeControl => event
-            .payload
-            .get("sidecar_id")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        | arkret_wire::EventKind::SidecarExchangeControl => Some(event.realm_id.clone()),
         // Remaining sidecar-bearing kinds are the MLS events, whose payloads
         // name the binding `governance_binding` (`mls_governance_binding` is a
         // profile / reason-code prefix, never a payload field).
         _ => crate::routing::mls::payload_fields::governance_binding(&event.payload)
-            .and_then(|binding| binding.get("sidecar_id"))
+            .filter(|binding| binding.get("participant_authority_digest").is_some())
+            .and_then(|binding| binding.pointer("/effective_scope/realm_id"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
     };

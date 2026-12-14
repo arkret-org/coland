@@ -584,13 +584,13 @@ mod tests {
         // Complete native Service history is part of issuing the ordinary
         // Account Device root; a bare test AppState has no durable identity.
         let mut fixture_config = coland_test_support::app_config();
-        fixture_config.notary_signing_key_seed = Some([83; 32]);
+        fixture_config.station_signing_key_seed = Some([83; 32]);
         fixture_config.seed_demo_data = false;
         let (leased_state, pool) = coland_test_support::app_state_with_pool(fixture_config.clone());
         let state = AppState::new_with_service_identity(
             crate::config::AppConfig {
                 public_base_url: fixture_config.public_base_url.clone(),
-                notary_signing_key_seed: fixture_config.notary_signing_key_seed,
+                station_signing_key_seed: fixture_config.station_signing_key_seed,
                 seed_demo_data: false,
                 ..crate::config::AppConfig::test_default()
             },

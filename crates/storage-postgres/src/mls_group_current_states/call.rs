@@ -202,28 +202,9 @@ pub(crate) async fn leg_current(
     let ScopeRef::Call { parent_scope, .. } = scope else {
         return Ok(false);
     };
-    match parent_scope.as_ref() {
-        ScopeRef::Realm { realm_id } => {
-            let cut =
-                crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, realm_id, actor)
-                    .await?;
-            if !cut.actor_is_joined() || cut.require_open_business_mutation().is_err() {
-                return Ok(false);
-            }
-            if cut.is_direct_conversation() {
-                return Ok(actor.as_account_id().is_some());
-            }
-            let target = arkret_wire::WireResourceSelector::realm(realm_id.clone());
-            Ok(cut.permits_unreserved_current_actions(
-                &[
-                    arkret_wire::CapabilityActionId::CALL_JOIN,
-                    arkret_wire::CapabilityActionId::CALL_SIGNAL_SEND,
-                ],
-                &target,
-                chrono::Utc::now(),
-            ))
-        }
-        ScopeRef::Sidecar { sidecar_id } => {
+    let is_sidecar = crate::sidecar_authority_cut::private_id(conn, parent_scope.as_ref()).await?;
+    match (parent_scope.as_ref(), is_sidecar.as_ref()) {
+        (ScopeRef::Realm { .. }, Some(sidecar_id)) => {
             let Some(account) = actor.as_account_id() else {
                 return Ok(false);
             };
@@ -251,6 +232,26 @@ pub(crate) async fn leg_current(
                 AND g.value->>'current_key_access_revision'=g.value->>'covered_key_access_revision') AS present")
                 .bind::<Text,_>(key).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(endpoint)).bind::<Text,_>(authorization.as_str())
                 .get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?.present)
+        }
+        (ScopeRef::Realm { realm_id }, None) => {
+            let cut =
+                crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, realm_id, actor)
+                    .await?;
+            if !cut.actor_is_joined() || cut.require_open_business_mutation().is_err() {
+                return Ok(false);
+            }
+            if cut.is_direct_conversation() {
+                return Ok(actor.as_account_id().is_some());
+            }
+            let target = arkret_wire::WireResourceSelector::realm(realm_id.clone());
+            Ok(cut.permits_unreserved_current_actions(
+                &[
+                    arkret_wire::CapabilityActionId::CALL_JOIN,
+                    arkret_wire::CapabilityActionId::CALL_SIGNAL_SEND,
+                ],
+                &target,
+                chrono::Utc::now(),
+            ))
         }
         _ => Ok(false),
     }
@@ -562,7 +563,10 @@ async fn install(
             crate::realm_fanout::freeze_welcomes_in_connection(conn, event, commit, &[delivery])
                 .await
                 .map_err(crate::PgTransactionError::into_persistence)?;
-        } else if scope.sidecar_id().is_some() {
+        } else if crate::sidecar_authority_cut::private_id(conn, scope)
+            .await?
+            .is_some()
+        {
             return Err(stale());
         }
     }

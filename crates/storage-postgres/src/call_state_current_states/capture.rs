@@ -298,6 +298,19 @@ pub(super) async fn start(
     }
     match &payload.capture_producer {
         CaptureProducer::MediaService { service_id } => {
+            let call_scope = ScopeRef::Call {
+                parent_scope: Box::new(event.scope_ref.clone()),
+                call_id: payload.call_id.clone(),
+            };
+            crate::call_state_current_states::check_media_service_decryption_gate_in_connection(
+                conn,
+                &event_realm_id,
+                &call_scope,
+                service_id,
+                commit.committed_at,
+                true,
+            )
+            .await?;
             let media = media_in_connection(conn, &event_realm_id)
                 .await?
                 .ok_or_else(|| conflict("Capture media service is unavailable"))?;
@@ -1083,10 +1096,21 @@ async fn require_capture_initiator(
     start: &Event,
     grant: Option<&GrantId>,
 ) -> PersistenceResult<()> {
-    let native=match &commit.stream_ref {
-        StreamRef::Sidecar{..}=>true,
-        StreamRef::Realm{realm_id}=>scope::eligible_realm(conn,realm_id,commit.governance_generation).await?.ok_or_else(|| conflict("ineligible call scope"))? == arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation,
-        _ => return Err(conflict("unsupported call parent")),
+    let native = if crate::sidecar_authority_cut::private_id(conn, &commit.stream_ref.scope_ref())
+        .await?
+        .is_some()
+    {
+        true
+    } else {
+        match &commit.stream_ref {
+            StreamRef::Realm { realm_id } => {
+                scope::eligible_realm(conn, realm_id, commit.governance_generation)
+                    .await?
+                    .ok_or_else(|| conflict("ineligible call scope"))?
+                    == arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation
+            }
+            _ => return Err(conflict("unsupported call parent")),
+        }
     };
     if native {
         return if grant.is_none() && start.actor_id == event.actor_id {
@@ -1260,56 +1284,56 @@ pub(crate) async fn capture_blob_access(
         {
             return Ok(Some(false));
         }
-        match scope {
-            ScopeRef::Realm { realm_id } => {
-                if Box::pin(read_in_connection(conn, realm_id, &payload.call_id, actor))
-                    .await?
-                    .is_none()
-                {
-                    return Ok(Some(false));
-                }
+        if let Some(ref sidecar_id) =
+            crate::sidecar_authority_cut::private_id(conn, scope).await?
+        {
+            let project =
+                crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+            let Some(owner) = crate::sidecar_access::controller_account_in_connection(
+                conn, &project, sidecar_id,
+            )
+            .await?
+            else {
+                return Ok(Some(false));
+            };
+            if actor.as_account_id() == Some(&owner) {
+                continue;
             }
-            ScopeRef::Sidecar { sidecar_id } => {
-                let project =
-                    crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
-                let Some(owner) = crate::sidecar_access::controller_account_in_connection(
-                    conn, &project, sidecar_id,
-                )
-                .await?
-                else {
-                    return Ok(Some(false));
-                };
-                if actor.as_account_id() == Some(&owner) {
-                    continue;
-                }
-                let Some(floor) = crate::sidecar_authority_cut::caller_floor_in_connection(
-                    conn, &project, sidecar_id, actor,
-                )
-                .await?
-                else {
-                    return Ok(Some(false));
-                };
-                // Replaying a matching Join after re-admission cannot grant an
-                // earlier segment. Select the last accepted leg change before Start.
-                let joined=sql_query("WITH opening AS (
-                    SELECT c.stream_position FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk
-                    WHERE c.stream_ref=$1 AND e.envelope->>'event_id'=$2 AND e.state='committed')
-                    SELECT COALESCE((SELECT e.envelope#>>'{payload,roster_delta,operation}'='join'
-                    FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk, opening s
-                    WHERE c.stream_ref=$1 AND c.stream_position >= $3 AND c.stream_position<s.stream_position
-                      AND e.state='committed' AND e.kind='ak.call.state' AND e.envelope#>>'{payload,call_id}'=$4
-                      AND COALESCE(e.envelope#>'{payload,roster_delta,participant,actor_id}',e.envelope#>'{payload,roster_delta,actor_id}')=$5
-                      AND COALESCE(e.envelope#>'{payload,roster_delta,participant,endpoint}',e.envelope#>'{payload,roster_delta,endpoint}')=$6
-                    ORDER BY c.stream_position DESC LIMIT 1),false) AS present")
-                    .bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(start_id.as_str())
-                    .bind::<BigInt,_>(i64::try_from(floor.oldest_position).map_err(PersistenceError::database)?)
-                    .bind::<Text,_>(payload.call_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(endpoint))
-                    .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
-                if !joined {
-                    return Ok(Some(false));
-                }
+            let Some(floor) = crate::sidecar_authority_cut::caller_floor_in_connection(
+                conn, &project, sidecar_id, actor,
+            )
+            .await?
+            else {
+                return Ok(Some(false));
+            };
+            // Replaying a matching Join after re-admission cannot grant an
+            // earlier segment. Select the last accepted leg change before Start.
+            let joined=sql_query("WITH opening AS (
+                SELECT c.stream_position FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk
+                WHERE c.stream_ref=$1 AND e.envelope->>'event_id'=$2 AND e.state='committed')
+                SELECT COALESCE((SELECT e.envelope#>>'{payload,roster_delta,operation}'='join'
+                FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk, opening s
+                WHERE c.stream_ref=$1 AND c.stream_position >= $3 AND c.stream_position<s.stream_position
+                  AND e.state='committed' AND e.kind='ak.call.state' AND e.envelope#>>'{payload,call_id}'=$4
+                  AND COALESCE(e.envelope#>'{payload,roster_delta,participant,actor_id}',e.envelope#>'{payload,roster_delta,actor_id}')=$5
+                  AND COALESCE(e.envelope#>'{payload,roster_delta,participant,endpoint}',e.envelope#>'{payload,roster_delta,endpoint}')=$6
+                ORDER BY c.stream_position DESC LIMIT 1),false) AS present")
+                .bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(start_id.as_str())
+                .bind::<BigInt,_>(i64::try_from(floor.oldest_position).map_err(PersistenceError::database)?)
+                .bind::<Text,_>(payload.call_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(endpoint))
+                .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+            if !joined {
+                return Ok(Some(false));
             }
-            _ => return Ok(Some(false)),
+        } else if let ScopeRef::Realm { realm_id } = scope {
+            if Box::pin(read_in_connection(conn, realm_id, &payload.call_id, actor))
+                .await?
+                .is_none()
+            {
+                return Ok(Some(false));
+            }
+        } else {
+            return Ok(Some(false));
         }
     }
     Ok(Some(true))

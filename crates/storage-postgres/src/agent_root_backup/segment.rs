@@ -18,7 +18,7 @@ async fn prepare_view(
     let cut = Box::pin(current(
         conn,
         input,
-        Some(&SidecarId::from_event_id(&query.realm_id.event_id())),
+        Some(&query.realm_id),
         Some((query, None)),
     ))
     .await?;
@@ -99,7 +99,7 @@ pub(super) async fn require_source(
     let floor = crate::sidecar_authority_cut::caller_floor_in_connection(
         conn,
         project,
-        &SidecarId::from_event_id(&query.realm_id.event_id()),
+        &query.realm_id,
         &actor,
     )
     .await?
@@ -110,7 +110,7 @@ pub(super) async fn require_source(
     let cut = crate::sidecar_authority_cut::locked_in_connection(
         conn,
         project,
-        &SidecarId::from_event_id(&query.realm_id.event_id()),
+        &query.realm_id,
         owner,
     )
     .await?

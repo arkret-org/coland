@@ -697,13 +697,13 @@ pub trait AccountLookupPort: Send + Sync {
     async fn save_account_lifecycle(
         &self,
         account_pk: AccountPk,
-        actor_id: &str,
+        account_id: &AccountId,
         lifecycle: AccountLifecycleState,
     ) -> ServiceResult<()>;
     async fn delete_account_lifecycle(
         &self,
         account_pk: AccountPk,
-        actor_id: &str,
+        account_id: &AccountId,
     ) -> ServiceResult<()>;
     async fn account_lifecycles(&self) -> ServiceResult<Vec<(AccountId, AccountLifecycleState)>> {
         Ok(Vec::new())
@@ -736,7 +736,7 @@ pub struct IdentityService {
     devices: Arc<dyn DeviceDirectoryPort>,
     agents: Arc<dyn AgentDirectoryPort>,
     account_registration_attempts: AccountRegistrationAttempts,
-    account_lifecycles: Arc<Mutex<BTreeMap<String, AccountLifecycleState>>>,
+    account_lifecycles: Arc<Mutex<BTreeMap<AccountId, AccountLifecycleState>>>,
 }
 
 type AccountRegistrationAttempts = Arc<Mutex<BTreeMap<String, (DateTime<Utc>, u32)>>>;
@@ -2242,18 +2242,18 @@ impl IdentityService {
     pub async fn save_account_lifecycle(
         &self,
         account_pk: AccountPk,
-        actor_id: &str,
+        account_id: &AccountId,
         lifecycle: AccountLifecycleState,
     ) -> ServiceResult<()> {
         self.accounts
-            .save_account_lifecycle(account_pk, actor_id, lifecycle.clone())
+            .save_account_lifecycle(account_pk, account_id, lifecycle.clone())
             .await?;
         if lifecycle.state == "active" {
-            self.account_lifecycles.lock().remove(actor_id);
+            self.account_lifecycles.lock().remove(account_id);
         } else {
             self.account_lifecycles
                 .lock()
-                .insert(actor_id.to_owned(), lifecycle);
+                .insert(account_id.clone(), lifecycle);
         }
         Ok(())
     }
@@ -2261,12 +2261,12 @@ impl IdentityService {
     pub async fn delete_account_lifecycle(
         &self,
         account_pk: AccountPk,
-        actor_id: &str,
+        account_id: &AccountId,
     ) -> ServiceResult<()> {
         self.accounts
-            .delete_account_lifecycle(account_pk, actor_id)
+            .delete_account_lifecycle(account_pk, account_id)
             .await?;
-        self.account_lifecycles.lock().remove(actor_id);
+        self.account_lifecycles.lock().remove(account_id);
         Ok(())
     }
 
@@ -2275,21 +2275,22 @@ impl IdentityService {
         *self.account_lifecycles.lock() = lifecycles
             .into_iter()
             .filter(|(_, lifecycle)| lifecycle.state != "active")
-            .map(|(account_id, lifecycle)| (account_id.principal_id.to_string(), lifecycle))
             .collect();
         Ok(())
     }
 
-    pub fn account_lifecycle_status(&self, actor_id: &str) -> AccountStatus {
+    pub fn account_lifecycle_status(&self, account_id: &AccountId) -> AccountStatus {
         self.account_lifecycles
             .lock()
-            .get(actor_id)
+            .get(account_id)
             .map(|lifecycle| lifecycle_status_from_wire(&lifecycle.state))
             .unwrap_or(AccountStatus::Active)
     }
 
-    pub fn account_lifecycle_state(&self, actor_id: &str) -> String {
-        self.account_lifecycle_status(actor_id).as_str().to_owned()
+    pub fn account_lifecycle_state(&self, account_id: &AccountId) -> String {
+        self.account_lifecycle_status(account_id)
+            .as_str()
+            .to_owned()
     }
 
     /// Snapshot of every non-`active` account lifecycle record.
@@ -2298,11 +2299,11 @@ impl IdentityService {
     /// ([`Self::hydrate_account_lifecycles`]) and kept current by the save /
     /// delete paths, so reconciliation workers (e.g. the deactivation push
     /// fanout) can enumerate deactivated accounts without a storage scan.
-    pub fn account_lifecycles_snapshot(&self) -> Vec<(String, AccountLifecycleState)> {
+    pub fn account_lifecycles_snapshot(&self) -> Vec<(AccountId, AccountLifecycleState)> {
         self.account_lifecycles
             .lock()
             .iter()
-            .map(|(actor_id, lifecycle)| (actor_id.clone(), lifecycle.clone()))
+            .map(|(account_id, lifecycle)| (account_id.clone(), lifecycle.clone()))
             .collect()
     }
 
@@ -2570,6 +2571,9 @@ pub enum ServiceRegistrationCommitResult {
 #[async_trait]
 pub trait DidDocumentPort: Send + Sync {
     async fn document(&self, did: &str) -> ServiceResult<Option<DidDocumentState>>;
+    async fn witness_bytes(&self, _did: &str) -> ServiceResult<Option<Vec<u8>>> {
+        Ok(None)
+    }
     async fn embedded_document(
         &self,
         local_id: &str,
@@ -2686,21 +2690,27 @@ pub trait DidResolverPort: arkret_identity::DidResolver + Send + Sync {
 fn verify_local_service_history(
     did: &Did,
     entries: &[Value],
-) -> arkret_identity::Result<arkret_identity::VerifiedDidWebvhLog> {
+    witness_bytes: Option<&[u8]>,
+) -> std::result::Result<arkret_identity::VerifiedDidWebvhLog, String> {
     let current = entries
         .last()
         .and_then(|e| e.pointer("/state/id"))
         .and_then(Value::as_str)
-        .ok_or_else(|| {
-            arkret_identity::IdentityError::Protocol("native history omits head DID".into())
-        })?;
-    let current = Did::new(current)?;
-    if arkret_wire::project_did_to_core_id(&current)? != arkret_wire::project_did_to_core_id(did)? {
-        return Err(arkret_identity::IdentityError::Protocol(
-            "native history changed identity core".into(),
-        ));
+        .ok_or_else(|| "native history omits head DID".to_owned())?;
+    let current = Did::new(current).map_err(|e| e.to_string())?;
+    if arkret_wire::project_did_to_core_id(&current).map_err(|e| e.to_string())?
+        != arkret_wire::project_did_to_core_id(did).map_err(|e| e.to_string())?
+    {
+        return Err("native history changed identity core".to_owned());
     }
-    arkret_identity::verify_did_webvh_v1_chain(&current, entries)
+    let mut bytes = Vec::new();
+    for entry in entries {
+        bytes.extend(serde_json::to_vec(entry).map_err(|e| e.to_string())?);
+        bytes.push(b'\n');
+    }
+    arkret_identity::verify_did_webvh_v1_chain_and_witness_bytes(&current, &bytes, witness_bytes)
+        .map(|verified| verified.log)
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Clone)]
@@ -2847,8 +2857,17 @@ impl DidService {
                 .resolve_verified_external_webvh_history(did)
                 .await;
         }
-        verify_local_service_history(did, &local_events)
-            .map_err(|error| PinnedDidResolutionError::HistoryUnverifiable(error.to_string()))
+        let witness_bytes = self
+            .documents
+            .witness_bytes(did.as_str())
+            .await
+            .map_err(|error| {
+                PinnedDidResolutionError::HistoryUnverifiable(format!(
+                    "local did:webvh witness lookup failed: {error}"
+                ))
+            })?;
+        verify_local_service_history(did, &local_events, witness_bytes.as_deref())
+            .map_err(PinnedDidResolutionError::HistoryUnverifiable)
     }
 
     pub async fn resolve_did(&self, did: &Did) -> Result<arkret_identity::DidDocument, String> {
@@ -2882,8 +2901,17 @@ impl DidService {
                 .resolve_external_pinned_webvh_state(did, version_id, log_head_digest)
                 .await;
         }
-        let history = verify_local_service_history(did, &local_events)
-            .map_err(|error| PinnedDidResolutionError::HistoryUnverifiable(error.to_string()))?;
+        let witness_bytes = self
+            .documents
+            .witness_bytes(did.as_str())
+            .await
+            .map_err(|error| {
+                PinnedDidResolutionError::HistoryUnverifiable(format!(
+                    "local did:webvh witness lookup failed: {error}"
+                ))
+            })?;
+        let history = verify_local_service_history(did, &local_events, witness_bytes.as_deref())
+            .map_err(PinnedDidResolutionError::HistoryUnverifiable)?;
         select_pinned_did_webvh_state(did, &history, version_id, log_head_digest)
     }
 
@@ -2902,8 +2930,17 @@ impl DidService {
         if local_events.is_empty() {
             return self.resolver.resolve_external_webvh_state_at(did, at).await;
         }
-        let history = verify_local_service_history(did, &local_events)
-            .map_err(|error| PinnedDidResolutionError::HistoryUnverifiable(error.to_string()))?;
+        let witness_bytes = self
+            .documents
+            .witness_bytes(did.as_str())
+            .await
+            .map_err(|error| {
+                PinnedDidResolutionError::HistoryUnverifiable(format!(
+                    "local did:webvh witness lookup failed: {error}"
+                ))
+            })?;
+        let history = verify_local_service_history(did, &local_events, witness_bytes.as_deref())
+            .map_err(PinnedDidResolutionError::HistoryUnverifiable)?;
         select_did_webvh_state_at(did, &history, at)
     }
 
@@ -2943,8 +2980,17 @@ impl DidService {
                 .resolve_current_external_webvh_state(did)
                 .await;
         }
-        let history = verify_local_service_history(did, &local_events)
-            .map_err(|error| PinnedDidResolutionError::HistoryUnverifiable(error.to_string()))?;
+        let witness_bytes = self
+            .documents
+            .witness_bytes(did.as_str())
+            .await
+            .map_err(|error| {
+                PinnedDidResolutionError::HistoryUnverifiable(format!(
+                    "local did:webvh witness lookup failed: {error}"
+                ))
+            })?;
+        let history = verify_local_service_history(did, &local_events, witness_bytes.as_deref())
+            .map_err(PinnedDidResolutionError::HistoryUnverifiable)?;
         let head = history.raw_entries.last().ok_or_else(|| {
             PinnedDidResolutionError::HistoryUnverifiable(
                 "verified did:webvh history has no head".to_owned(),
@@ -2999,15 +3045,13 @@ impl DidService {
                     "local did:webvh event digest does not match stored operation".to_owned(),
                 ));
             }
-            if event.operation.pointer("/parameters/witness").is_some() {
-                return Err(PinnedDidResolutionError::HistoryUnverifiable(
-                    "local did:webvh witness evidence is unavailable at the resolver boundary"
-                        .to_owned(),
-                ));
-            }
             raw_entries.push(event.operation.clone());
         }
         Ok(raw_entries)
+    }
+
+    pub async fn witness_bytes(&self, did: &str) -> ServiceResult<Option<Vec<u8>>> {
+        self.documents.witness_bytes(did).await
     }
 
     pub fn cache_resolved_document_state(
@@ -3589,7 +3633,7 @@ mod tests {
         async fn save_account_lifecycle(
             &self,
             _account_pk: AccountPk,
-            _actor_id: &str,
+            _account_id: &AccountId,
             _lifecycle: AccountLifecycleState,
         ) -> ServiceResult<()> {
             Ok(())
@@ -3598,7 +3642,7 @@ mod tests {
         async fn delete_account_lifecycle(
             &self,
             _account_pk: AccountPk,
-            _actor_id: &str,
+            _account_id: &AccountId,
         ) -> ServiceResult<()> {
             Ok(())
         }

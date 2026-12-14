@@ -203,7 +203,10 @@ pub(super) async fn account_response(
         SyncCursor::default()
     };
     if body.after.is_some()
-        && (session.agent_session().is_none() || current_details::sidecar_selection(&body))
+        && (session.agent_session().is_none()
+            || current_details::sidecar_selection(&state, &body)
+                .await
+                .unwrap_or(false))
     {
         let actor = match crate::routing::identity::session_actor::session_actor_from_credential(
             &state, &session,

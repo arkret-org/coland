@@ -40,6 +40,9 @@ pub(crate) const DISCLOSED_EVENT_KINDS: &[EventKind] = &[
     EventKind::RealmAssetPrivacyPolicy,
     EventKind::RealmDiscovery,
     EventKind::RealmAlias,
+    EventKind::RealmSchema,
+    EventKind::RealmSearchPolicy,
+    EventKind::ProfileRealmOverride,
     EventKind::RealmPlaintextVisibleServices,
     EventKind::MemberState,
     EventKind::MemberIdentityUpdate,
@@ -162,6 +165,9 @@ const AUDITED_FAMILIES: &[&str] = &[
     "moderation_state_current_states",
     "realm_organization_current_states",
     "realm_bootstrap_current_states",
+    "realm_schema_current_states",
+    "realm_search_policy_current_states",
+    "actor_profile_realm_override_current_states",
     "scope_read_receipt_policy_current_states",
     "agent_status_current_states",
     "agent_interaction_current_states",
@@ -243,11 +249,11 @@ pub(crate) struct DisclosureFacts {
     /// Original accepted Message creation scopes, including revised carriers.
     pub(crate) message_streams: std::collections::BTreeMap<arkret_wire::MessageId, StreamRef>,
     pub(crate) call_creations: std::collections::BTreeMap<arkret_wire::CallId, CallCreationFact>,
-    pub(crate) sidecar_floors: std::collections::BTreeMap<arkret_wire::SidecarId, ReadableFloor>,
+    pub(crate) sidecar_floors: std::collections::BTreeMap<arkret_wire::RealmId, ReadableFloor>,
     /// Pending desired recipients may learn public MLS current, never content.
     pub(crate) sidecar_public_floors:
-        std::collections::BTreeMap<arkret_wire::SidecarId, ReadableFloor>,
-    pub(crate) owned_sidecars: std::collections::BTreeSet<arkret_wire::SidecarId>,
+        std::collections::BTreeMap<arkret_wire::RealmId, ReadableFloor>,
+    pub(crate) owned_sidecars: std::collections::BTreeSet<arkret_wire::RealmId>,
     /// Report subjects whose exact scope's moderator grant is proved at this cut.
     /// Encrypted target subjects authorized through their actual signed scopes.
     pub(crate) relation_subjects: std::collections::BTreeSet<arkret_wire::RelationId>,
@@ -362,12 +368,16 @@ pub(crate) async fn continuation_heads_covered_in_material(
     minimum_heads: &[arkret_wire::CommitStreamHead],
 ) -> PersistenceResult<bool> {
     for required in minimum_heads {
-        if required
-            .stream_ref
-            .realm_id()
-            .is_some_and(|id| id != realm_id)
-            || (matches!(required.stream_ref, StreamRef::Sidecar { .. })
-                && material.purpose != arkret_wire::RealmSnapshotPurpose::StreamHistory)
+        let is_sidecar =
+            crate::sidecar_authority_cut::private_id(conn, &required.stream_ref.scope_ref())
+                .await?
+                .is_some();
+        if (is_sidecar && material.purpose != arkret_wire::RealmSnapshotPurpose::StreamHistory)
+            || (!is_sidecar
+                && required
+                    .stream_ref
+                    .realm_id()
+                    .is_some_and(|id| id != realm_id))
         {
             return Ok(false);
         }
@@ -1184,8 +1194,7 @@ async fn disclosure_facts_in_connection(
     material: &coland_storage::RealmStateSnapshotMaterial,
 ) -> PersistenceResult<DisclosureFacts> {
     let undisclosed_family_row = sql_query(
-        "SELECT (EXISTS(SELECT 1 FROM realm_link_current_states WHERE realm_id=$1) \
-            OR EXISTS(SELECT 1 FROM policy_current_states WHERE realm_id=$1 \
+        "SELECT (EXISTS(SELECT 1 FROM policy_current_states WHERE realm_id=$1 \
                 AND (value->>'schema' IS DISTINCT FROM 'ak.schema.policy.v1' \
                     OR COALESCE(value->>'policy_kind','') NOT IN ('access','moderation','agent','applet') \
                     OR value->>'realm_id' IS DISTINCT FROM realm_id)) \
@@ -1292,7 +1301,7 @@ async fn disclosure_facts_in_connection(
     if caller_floor.is_some() {
         for row in &authority_material.current_state_entries {
             if let CurrentState::Value {
-                selector: CurrentSelector::Sidecar { sidecar_id },
+                selector: CurrentSelector::Sidecar { realm_id: sidecar_id },
                 value,
                 ..
             } = row
@@ -1365,6 +1374,7 @@ async fn disclosure_facts_in_connection(
     let readable_pin_notes = crate::boxed_future(|| {
         pins::readable_notes(
             conn,
+            realm_id,
             &material.current_state_entries,
             actor,
             caller_floor.as_ref(),
@@ -1526,7 +1536,7 @@ pub(crate) async fn owner_history_material(
     .await?
     .ok_or_else(|| rejected("the active Sidecar has no owner floor"))?;
     let definition = CurrentSelector::Sidecar {
-        sidecar_id: sidecar_id.clone(),
+        realm_id: sidecar_id.clone(),
     };
     let latest = crate::authority_commit::stream_page_in_connection(
         conn,
@@ -1615,7 +1625,7 @@ pub(crate) async fn owner_history_material(
         || defined.state != arkret_models_collaboration::sidecar::SidecarState::Active
         || &create.commit.stream_ref != stream
         || create.event.scope_ref != arkret_wire::ScopeRef::RealmGenesis
-        || arkret_wire::SidecarId::from_event_id(&create.event.event_id) != *sidecar_id
+        || arkret_wire::RealmId::from_event_id(&create.event.event_id) != *sidecar_id
         || create.commit.event_ref != create.event.event_id
         || create.commit.commit_id != creation.0.commit_id
         || create.commit.stream_position != creation.0.stream_position
@@ -1872,18 +1882,27 @@ pub(crate) async fn private_current_rows(
         .map(|row| {
             let selector = match row.kind.as_str() {
                 "definition" => CurrentSelector::Sidecar {
-                    sidecar_id: sidecar_id.clone(),
+                    realm_id: sidecar_id.clone(),
                 },
                 "context" => CurrentSelector::SidecarContext {
-                    sidecar_id: sidecar_id.clone(),
+                    realm_id: sidecar_id.clone(),
                     source_context_ref: serde_json::from_value(row.context)
                         .map_err(PersistenceError::database)?,
                 },
-                "controls" => CurrentSelector::SidecarExchangeControls {
-                    sidecar_id: sidecar_id.clone(),
-                    source_context_ref: serde_json::from_value(row.context)
-                        .map_err(PersistenceError::database)?,
-                },
+                "controls" => {
+                    let context: arkret_models_collaboration::sidecar_operations::SidecarContextRef =
+                        serde_json::from_value(row.context).map_err(PersistenceError::database)?;
+                    let arkret_models_collaboration::sidecar_operations::SidecarContextRef::Strand {
+                        strand_id,
+                    } = context
+                    else {
+                        return Err(rejected("Sidecar exchange controls require a Strand context"));
+                    };
+                    CurrentSelector::SidecarExchangeControls {
+                        realm_id: sidecar_id.clone(),
+                        strand_id,
+                    }
+                }
                 "mls" => CurrentSelector::MlsGroup {
                     scope_ref: stream.scope_ref(),
                 },
@@ -1974,11 +1993,9 @@ fn disclose_proved_rows(
         .visible_stream_heads
         .retain(|head| match &head.stream_ref {
             StreamRef::Realm { realm_id } => {
-                realm_floor.is_some() && realm_id == &material.realm_id
-            }
-            StreamRef::Sidecar { sidecar_id } => {
-                facts.sidecar_floors.contains_key(sidecar_id)
-                    || facts.sidecar_public_floors.contains_key(sidecar_id)
+                (realm_floor.is_some() && realm_id == &material.realm_id)
+                    || facts.sidecar_floors.contains_key(realm_id)
+                    || facts.sidecar_public_floors.contains_key(realm_id)
             }
             _ => false,
         });
@@ -2068,10 +2085,10 @@ fn disclose_proved_rows(
                 }
                 _ => return Err(rejected("Pin home differs from its Realm")),
             }),
-            CurrentSelector::SidecarContext { sidecar_id, .. }
-            | CurrentSelector::SidecarExchangeControls { sidecar_id, .. } => {
-                Some(StreamRef::Sidecar {
-                    sidecar_id: sidecar_id.clone(),
+            CurrentSelector::SidecarContext { realm_id, .. }
+            | CurrentSelector::SidecarExchangeControls { realm_id, .. } => {
+                Some(StreamRef::Realm {
+                    realm_id: realm_id.clone(),
                 })
             }
             CurrentSelector::Strand { .. }
@@ -2185,15 +2202,15 @@ fn disclose_proved_rows(
             ..
         } => {
             let visible_stream = match source_stream_ref {
-                StreamRef::Realm { realm_id } => realm_id == &material.realm_id,
-                StreamRef::Sidecar { sidecar_id } => {
-                    facts.sidecar_floors.contains_key(sidecar_id)
+                StreamRef::Realm { realm_id } => {
+                    realm_id == &material.realm_id
+                        || facts.sidecar_floors.contains_key(realm_id)
                         || matches!(selector, CurrentSelector::MlsGroup {
-                                scope_ref: arkret_wire::ScopeRef::Sidecar {
-                                    sidecar_id: scope_sidecar,
+                                scope_ref: arkret_wire::ScopeRef::Realm {
+                                    realm_id: scope_realm,
                                 }
-                            } if scope_sidecar == sidecar_id
-                                && facts.sidecar_public_floors.contains_key(sidecar_id))
+                            } if scope_realm == realm_id
+                                && facts.sidecar_public_floors.contains_key(realm_id))
                 }
                 _ => false,
             };
@@ -2220,12 +2237,12 @@ fn disclose_proved_rows(
                     CurrentSelector::PolicyAction {
                         subject: arkret_wire::PolicyActionSelector::PolicyRef { .. },
                     } => false,
-                    CurrentSelector::Sidecar { sidecar_id }
-                    | CurrentSelector::SidecarContext { sidecar_id, .. } => {
-                        facts.owned_sidecars.contains(sidecar_id)
+                    CurrentSelector::Sidecar { realm_id }
+                    | CurrentSelector::SidecarContext { realm_id, .. } => {
+                        facts.owned_sidecars.contains(realm_id)
                     }
-                    CurrentSelector::SidecarExchangeControls { sidecar_id, .. } => {
-                        facts.sidecar_floors.contains_key(sidecar_id)
+                    CurrentSelector::SidecarExchangeControls { realm_id, .. } => {
+                        facts.sidecar_floors.contains_key(realm_id)
                     }
                     CurrentSelector::Relation { .. } => {
                         serde_json::from_value::<arkret_wire::RelationId>(value["id"].clone())
@@ -2258,7 +2275,7 @@ fn disclose_proved_rows(
         let exact_create = matches!(coverage, RealmRowCoverage::SidecarCreate(reference)
             if source_stream_ref == &reference.stream_ref
             && revision.commit_id == reference.commit_id && revision.stream_position == reference.stream_position
-            && matches!(selector, CurrentSelector::Sidecar { sidecar_id } if *sidecar_id == arkret_wire::SidecarId::from_event_id(&reference.event_id)));
+            && matches!(selector, CurrentSelector::Sidecar { realm_id } if *realm_id == arkret_wire::RealmId::from_event_id(&reference.event_id)));
         let source_head = material
             .visible_stream_heads
             .iter()
@@ -2292,14 +2309,14 @@ fn disclose_proved_rows(
                     return Err(rejected("Agent interaction current is not Realm scoped"));
                 }
             }
-            CurrentSelector::Sidecar { sidecar_id } => {
+            CurrentSelector::Sidecar { realm_id } => {
                 let sidecar: arkret_models_collaboration::sidecar::Sidecar =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                if sidecar.id != *sidecar_id
-                    || !facts.owned_sidecars.contains(sidecar_id)
+                if sidecar.id != *realm_id
+                    || !facts.owned_sidecars.contains(realm_id)
                     || source_stream_ref
-                        != &(StreamRef::Sidecar {
-                            sidecar_id: sidecar_id.clone(),
+                        != &(StreamRef::Realm {
+                            realm_id: realm_id.clone(),
                         })
                 {
                     return Err(rejected(
@@ -2308,7 +2325,7 @@ fn disclose_proved_rows(
                 }
             }
             CurrentSelector::SidecarContext {
-                sidecar_id,
+                realm_id,
                 source_context_ref,
             } => {
                 let context: arkret_models_collaboration::events_payloads::sidecar::SidecarContextAttachPayload = serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
@@ -2316,8 +2333,8 @@ fn disclose_proved_rows(
                     .validate()
                     .map_err(|error| rejected(error.to_string()))?;
                 if source_stream_ref
-                    != &(StreamRef::Sidecar {
-                        sidecar_id: sidecar_id.clone(),
+                    != &(StreamRef::Realm {
+                        realm_id: realm_id.clone(),
                     })
                     || context.source_context_ref != *source_context_ref
                 {
@@ -2325,12 +2342,12 @@ fn disclose_proved_rows(
                 }
             }
             CurrentSelector::SidecarExchangeControls {
-                sidecar_id,
-                source_context_ref,
+                realm_id,
+                strand_id,
             } => {
                 if source_stream_ref
-                    != &(StreamRef::Sidecar {
-                        sidecar_id: sidecar_id.clone(),
+                    != &(StreamRef::Realm {
+                        realm_id: realm_id.clone(),
                     })
                 {
                     return Err(rejected("Sidecar control differs from its stream"));
@@ -2338,7 +2355,7 @@ fn disclose_proved_rows(
                 let controls: arkret_models_collaboration::sidecar::SidecarExchangeControlsValue =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 controls
-                    .validate_for_context(source_context_ref)
+                    .validate_for_strand(strand_id)
                     .map_err(|error| rejected(error.to_string()))?;
                 if controls.assertions().is_empty() {
                     return Err(rejected(
@@ -2605,11 +2622,11 @@ fn disclose_proved_rows(
             CurrentSelector::MessageRevision { message_id } => {
                 let source_floor =
                     match source_stream_ref {
-                        StreamRef::Realm { .. } => realm_floor
+                        StreamRef::Realm { realm_id } if realm_id == &material.realm_id => realm_floor
                             .ok_or_else(|| rejected("Realm Message has no readable interval"))?,
-                        StreamRef::Sidecar { sidecar_id, .. } => facts
+                        StreamRef::Realm { realm_id } => facts
                             .sidecar_floors
-                            .get(sidecar_id)
+                            .get(realm_id)
                             .ok_or_else(|| rejected("a Sidecar Message has no readable floor"))?,
                         _ => return Err(rejected("Message source visibility is not proved")),
                     };
@@ -2647,6 +2664,55 @@ fn disclose_proved_rows(
             | CurrentSelector::InviteLiveTarget { .. }
             | CurrentSelector::InviteDirectedInvitee { .. }
             | CurrentSelector::CapabilityGrant { .. } => {}
+            CurrentSelector::RealmSchema => {
+                let schema_val: arkret_models_collaboration::governance::realm_lifecycle::RealmSchemaValue =
+                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
+                if !schema_val
+                    .schema_refs
+                    .iter()
+                    .any(|id| id.as_str() == "ak.schema.realm.v1")
+                    || source_stream_ref != &realm_stream
+                {
+                    return Err(rejected("Realm schema differs from its Realm subject"));
+                }
+            }
+            CurrentSelector::RealmSearchPolicy => {
+                let search_policy: arkret_models_collaboration::objects::productivity::SearchPolicy =
+                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
+                search_policy
+                    .validate()
+                    .map_err(PersistenceError::database)?;
+                if source_stream_ref != &realm_stream {
+                    return Err(rejected(
+                        "Realm search policy differs from its Realm subject",
+                    ));
+                }
+            }
+            CurrentSelector::RealmLink {
+                target_realm_id,
+                link_kind,
+            } => {
+                let link: arkret_models_collaboration::governance::realm_governance::RealmLinkPayload =
+                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
+                if &link.target_realm_id != target_realm_id
+                    || &link.link_kind != link_kind
+                    || source_stream_ref != &realm_stream
+                {
+                    return Err(rejected("Realm link differs from its Realm subject"));
+                }
+            }
+            CurrentSelector::ActorProfileRealmOverride { actor_profile_id } => {
+                crate::realm_metadata_current_states::validate_profile_realm_override_value(
+                    value,
+                    &material.realm_id,
+                    actor_profile_id,
+                )?;
+                if source_stream_ref != &realm_stream {
+                    return Err(rejected(
+                        "ActorProfile realm override differs from its Realm subject",
+                    ));
+                }
+            }
             CurrentSelector::ActorProfile { actor_profile_id } => {
                 crate::applet_scope_profiles::validate_disclosed(
                     actor_profile_id,
@@ -2670,10 +2736,9 @@ fn disclose_proved_rows(
             }
             CurrentSelector::MlsGroup { scope_ref } => {
                 if !matches!(scope_ref, arkret_wire::ScopeRef::Realm { realm_id }
-                    if realm_id == &material.realm_id)
-                    && !matches!(scope_ref, arkret_wire::ScopeRef::Sidecar { sidecar_id }
-                        if (facts.sidecar_floors.contains_key(sidecar_id)
-                                || facts.sidecar_public_floors.contains_key(sidecar_id)))
+                    if realm_id == &material.realm_id
+                        || facts.sidecar_floors.contains_key(realm_id)
+                        || facts.sidecar_public_floors.contains_key(realm_id))
                 {
                     return Err(rejected(
                         "the MLS group's exact scope visibility is not proved",
@@ -2688,12 +2753,9 @@ fn disclose_proved_rows(
                 value
                     .validate_for_subject(target_ref)
                     .map_err(PersistenceError::database)?;
-                if arkret_wire::MessageId::new(target_ref.as_str()).is_err() {
-                    return Err(rejected(
-                        "a non-Message redaction subject has no disclosure rule",
-                    ));
+                if arkret_wire::MessageId::new(target_ref.as_str()).is_ok() {
+                    redacted.insert(target_ref.clone());
                 }
-                redacted.insert(target_ref.clone());
             }
             _ => {
                 return Err(rejected(
@@ -2841,8 +2903,8 @@ fn disclose_proved_rows(
             .iter()
             .chain(&facts.sidecar_public_floors)
             .map(|(sidecar_id, floor)| StreamHistoryFloor {
-                stream_ref: StreamRef::Sidecar {
-                    sidecar_id: sidecar_id.clone(),
+                stream_ref: StreamRef::Realm {
+                    realm_id: sidecar_id.clone(),
                 },
                 oldest_position: floor.oldest_position,
             }),
@@ -2887,8 +2949,8 @@ mod tests {
 
     #[test]
     fn later_effective_sidecar_enrollment_refuses_first_generation_snapshot() {
-        let target = StreamRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id(0x71)),
+        let target = StreamRef::Realm {
+            realm_id: RealmId::from_event_id(&event_id(0x71)),
         };
         let initial = arkret_wire::StreamHistoryFloor {
             stream_ref: target.clone(),
@@ -3487,8 +3549,8 @@ mod tests {
 
         retained_out.message_streams.insert(
             floored,
-            StreamRef::Sidecar {
-                sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id(0x56)),
+            StreamRef::Realm {
+                realm_id: RealmId::from_event_id(&event_id(0x56)),
             },
         );
         assert!(disclose_to_account(material, &bob, &retained_out).is_err());
@@ -3949,8 +4011,8 @@ mod tests {
 
     #[test]
     fn hidden_streams_are_omitted_and_foreign_sources_and_later_tenures_are_refused() {
-        let private_stream = StreamRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id(0x55)),
+        let private_stream = StreamRef::Realm {
+            realm_id: RealmId::from_event_id(&event_id(0x55)),
         };
         let (founder, mut material, facts) = fixture();
         material.visible_stream_heads.push(CommitStreamHead {
@@ -4017,8 +4079,8 @@ mod tests {
     fn bootstrap_join_changes_only_its_own_stream_floor_and_content_interval() {
         let (caller, material, facts) = fixture();
         let mut disclosed = disclose_to_account(material, &caller, &facts).unwrap();
-        let stream = StreamRef::Sidecar {
-            sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id(0x51)),
+        let stream = StreamRef::Realm {
+            realm_id: RealmId::from_event_id(&event_id(0x51)),
         };
         disclosed
             .visible_stream_heads

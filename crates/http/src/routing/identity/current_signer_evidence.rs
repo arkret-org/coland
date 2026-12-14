@@ -74,7 +74,13 @@ async fn self_query(
         &session,
         arkret_wire::ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
     )?;
-    if matches!(body.stream_ref, arkret_wire::StreamRef::Sidecar { .. }) {
+    if state
+        .authority_commits()
+        .sidecar_private_realm_id(&body.stream_ref.scope_ref())
+        .await
+        .map_err(|error| AppError::internal(format!("sidecar resolution failed: {error}")))?
+        .is_some()
+    {
         let hidden = || AppError::not_found("signer key unavailable");
         let account = body.recipient_account_id.as_ref().ok_or_else(hidden)?;
         let (reader, home) =
@@ -332,6 +338,17 @@ pub(crate) async fn resolve_self_signer_keys(
                         .ok()
                         .unwrap_or(false)
             };
+        let selector_is_sidecar = if let Some(r) = selector.committed_event_ref() {
+            state
+                .authority_commits()
+                .sidecar_private_realm_id(&r.stream_ref.scope_ref())
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+        } else {
+            false
+        };
         let resolved = if visible {
             match selector {
                 SignerKeyQuerySelector::CurrentAdmission {
@@ -371,9 +388,7 @@ pub(crate) async fn resolve_self_signer_keys(
         } else if !ordinary
             && self_recipient
             && selector.actor().as_account_id() == Some(recipient)
-            && !selector
-                .committed_event_ref()
-                .is_some_and(|r| matches!(r.stream_ref, arkret_wire::StreamRef::Sidecar { .. }))
+            && !selector_is_sidecar
         {
             let found = observed_signer_lookup(
                 state

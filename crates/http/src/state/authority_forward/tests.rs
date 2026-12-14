@@ -182,7 +182,7 @@ fn commit_for(request: &PeerAuthoritySubmitRequestBody) -> arkret_wire::StreamCo
         signature: arkret_wire::DetachedObjectSignature {
             context: arkret_wire::DetachedSignatureContext::StreamCommit,
             signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
-            verification_method: arkret_wire::DidUrl::new("did:web:governance.example#notary-key")
+            verification_method: arkret_wire::DidUrl::new("did:web:governance.example#station-signing")
                 .unwrap(),
             signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
             created_at: at,

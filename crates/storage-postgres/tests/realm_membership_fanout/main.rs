@@ -2983,7 +2983,7 @@ fn snapshot_signer() -> impl Fn(
     &coland_storage::RealmStateSnapshotMaterial,
 ) -> coland_storage::PersistenceResult<arkret_wire::RealmStateSnapshot> {
     let key = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
-    let method = arkret_wire::DidUrl::new("did:web:ordinary-station.example#notary-key").unwrap();
+    let method = arkret_wire::DidUrl::new("did:web:ordinary-station.example#station-signing").unwrap();
     move |material| {
         coland_services::authority_commit::build_signed_realm_state_snapshot(
             material,
@@ -3876,7 +3876,7 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
     let wrong_key = ed25519_dalek::SigningKey::from_bytes(&[0x43; 32]);
     let wrong_signer = coland_services::authority_commit::build_signed_realm_state_snapshot(
         &next_material,
-        arkret_wire::DidUrl::new("did:web:member-station.example#notary-key").unwrap(),
+        arkret_wire::DidUrl::new("did:web:member-station.example#station-signing").unwrap(),
         &wrong_key,
         chrono::Utc::now(),
     )
@@ -5456,7 +5456,7 @@ async fn recipient_winner_count(pool: &PgPool) -> i64 {
         .count
 }
 
-/// encryption-and-audit.md §2.2 "跨站 recipient" and decision 0121 on the
+/// encryption-and-audit.md §2.2 (cross-station recipient) and decision 0121 on the
 /// member Station, which is the claim destination of its hosted recipients:
 /// the re-verified Welcomes of a replicated `ak.mls.commit` are queued and
 /// their claims bound in the replica transaction; a Welcome whose claim is no

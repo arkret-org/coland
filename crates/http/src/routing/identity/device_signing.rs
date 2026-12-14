@@ -4,7 +4,7 @@ use arkret_identifiers::EventId;
 use arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_models_crypto::DeviceStatus;
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coland_services::identity::{DeviceIdentity, FindDeviceQuery, RecoveryPolicyState};
 use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
 
@@ -381,10 +381,8 @@ pub(crate) fn decode_ed25519_key(material: &str, key_format: &str) -> Result<Ver
         "multibase" => arkret_canonical::decode_ed25519_multibase(material)
             .map(|bytes| bytes.to_vec())
             .map_err(|error| error.to_string())?,
-        "raw_base64url" => URL_SAFE_NO_PAD
-            .decode(material.as_bytes())
-            .or_else(|_| STANDARD.decode(material.as_bytes()))
-            .map_err(|error| format!("base64 decode: {error}"))?,
+        "raw_base64url" => arkret_canonical::base64url_decode(material)
+            .map_err(|error| format!("base64url decode: {error}"))?,
         other => return Err(format!("unsupported key_format `{other}`")),
     };
     let bytes: [u8; 32] = raw
@@ -395,10 +393,7 @@ pub(crate) fn decode_ed25519_key(material: &str, key_format: &str) -> Result<Ver
 }
 
 pub(crate) fn ed25519_verify(key: &VerifyingKey, message: &[u8], signature_b64: &str) -> bool {
-    let Ok(raw) = URL_SAFE_NO_PAD
-        .decode(signature_b64.as_bytes())
-        .or_else(|_| STANDARD.decode(signature_b64.as_bytes()))
-    else {
+    let Ok(raw) = arkret_canonical::base64url_decode(signature_b64) else {
         return false;
     };
     let Ok(signature) = Signature::from_slice(&raw) else {

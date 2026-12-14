@@ -176,9 +176,9 @@ async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result
     )
     .await?;
     let response = if g == local {
-        let key = state.notary_signing_key();
+        let key = state.station_signing_key();
         let method = state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .map_err(AppError::internal)?;
         state
             .persistence()

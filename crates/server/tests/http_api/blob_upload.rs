@@ -98,7 +98,7 @@ async fn storage_encryption_is_required_and_ciphertext_cannot_be_presigned_body(
     let receipt = &body["upload_receipt"];
     assert_eq!(
         receipt["signature"]["kid"],
-        format!("{}#notary-key", state.service_did())
+        format!("{}#station-signing", state.service_did())
     );
     let mut signed_fields = receipt.clone();
     signed_fields.as_object_mut().unwrap().remove("signature");
@@ -107,7 +107,7 @@ async fn storage_encryption_is_required_and_ciphertext_cannot_be_presigned_body(
         .unwrap();
     let signature = ed25519_dalek::Signature::from_slice(&signature_bytes).unwrap();
     state
-        .notary_signing_key()
+        .station_signing_key()
         .verifying_key()
         .verify(
             &arkret_wire::canonical::canonical_json_bytes(&signed_fields).unwrap(),

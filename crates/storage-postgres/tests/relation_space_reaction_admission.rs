@@ -1093,7 +1093,7 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
             &policy.authority_commit,
             arkret_wire::EventKind::RealmPolicyBundle,
             &founder(),
-            json!({"policy_revision":3,"media_service_decryption_allowed":true,"federation_policy":"closed"}),
+            json!({"policy_revision":3,"media_service_decryption_allowed":false,"federation_policy":"closed"}),
             at,
         ),
     ))

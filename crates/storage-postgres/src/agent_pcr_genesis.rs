@@ -58,6 +58,78 @@ fn schema(reason: &str) -> PgTransactionError {
     rejected(ConflictCode::SchemaViolation, reason)
 }
 
+pub(crate) fn verify_owned_agent_did_key_birth_anchor(
+    event: &arkret_wire::Event,
+    agent: &arkret_wire::AccountId,
+    controller: &arkret_wire::AccountId,
+    genesis: &arkret_models_collaboration::events_payloads::RealmGenesis,
+    birth_anchor_assertion: Option<&arkret_models_collaboration::events_payloads::BirthAnchorAssertion>,
+    requested_scope_digest: &arkret_wire::Hash,
+) -> Result<(), PgTransactionError> {
+    if event.authorization_ref.as_deref()
+        != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+    {
+        return Err(schema(
+            "owned Agent PCR genesis authorization_ref must be ak.authority.owned_agent_birth_anchor.v1",
+        ));
+    }
+    let initial_resolution = genesis
+        .initial_resolution
+        .as_ref()
+        .ok_or_else(|| schema("Agent PCR genesis must carry the accepted inception"))?;
+    let multibase = initial_resolution
+        .did
+        .as_str()
+        .strip_prefix("did:key:")
+        .ok_or_else(|| schema("owned Agent DID is missing did:key prefix"))?;
+    let _ = arkret_canonical::decode_ed25519_multibase(multibase)
+        .map_err(|error| schema(&format!("owned Agent did:key is invalid: {error}")))?;
+    let expected_head = arkret_canonical::sha256_digest(initial_resolution.did.as_str().as_bytes());
+    let expected_version = format!("synthetic-did-{expected_head}");
+    if initial_resolution.method_history_head != expected_head
+        || initial_resolution.version_id != expected_version
+    {
+        return Err(schema(
+            "owned Agent did:key initial_resolution does not match canonical derivation",
+        ));
+    }
+    let assertion = birth_anchor_assertion.ok_or_else(|| {
+        schema("owned Agent did:key PCR genesis requires birth_anchor_assertion")
+    })?;
+    if assertion.signature_algorithm != "Ed25519" {
+        return Err(schema("owned Agent birth_anchor_assertion must use Ed25519"));
+    }
+    let transcript = serde_json::json!({
+        "signature_algorithm": assertion.signature_algorithm,
+        "agent_id": agent.principal_id,
+        "controller_account_id": controller,
+        "station_id": agent.station_id,
+        "genesis_salt": genesis.genesis_salt,
+        "requested_scope_digest": requested_scope_digest,
+    });
+    let jcs = arkret_canonical::canonical_json_bytes(&transcript)
+        .map_err(|error| schema(&format!("birth_anchor_assertion transcript encode failed: {error}")))?;
+    let domain = arkret_wire::DomainSeparationId::AGENT_BIRTH_ANCHOR_BINDING_V1;
+    let mut signing_bytes = Vec::with_capacity(domain.len() + 1 + jcs.len());
+    signing_bytes.extend_from_slice(domain.as_bytes());
+    signing_bytes.push(b'\n');
+    signing_bytes.extend_from_slice(&jcs);
+    arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
+        &signing_bytes,
+        assertion.signature.as_str(),
+        &arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
+            value: multibase.to_owned(),
+        },
+    )
+    .map_err(|_| {
+        rejected(
+            ConflictCode::SignatureInvalid,
+            "owned Agent birth_anchor_assertion verification failed",
+        )
+    })?;
+    Ok(())
+}
+
 pub(crate) async fn admit_agent_pcr_genesis_in_connection(
     conn: &mut AsyncPgConnection,
     write: &AgentPcrGenesisAdmissionWrite,
@@ -99,10 +171,11 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
             "Agent PCR genesis is not the event-derived create at position zero",
         ));
     }
-    let genesis = event
+    let create_payload = event
         .as_realm_create()
-        .map_err(|error| schema(&format!("Agent PCR genesis payload is invalid: {error}")))?
-        .object;
+        .map_err(|error| schema(&format!("Agent PCR genesis payload is invalid: {error}")))?;
+    let genesis = create_payload.object;
+    let birth_anchor_assertion = create_payload.birth_anchor_assertion;
     genesis
         .validate()
         .map_err(|error| schema(&format!("Agent PCR genesis is invalid: {error}")))?;
@@ -120,7 +193,12 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
     let authorization_ref = event
         .authorization_ref
         .as_deref()
-        .ok_or_else(|| schema("Agent PCR genesis must carry the controller delegation"))?;
+        .ok_or_else(|| schema("Agent PCR genesis must carry authorization_ref"))?;
+    if authorization_ref != arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF {
+        return Err(schema(
+            "owned Agent PCR genesis authorization_ref must be ak.authority.owned_agent_birth_anchor.v1",
+        ));
+    }
     let initial_resolution = genesis
         .initial_resolution
         .as_ref()
@@ -207,14 +285,31 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
                     "no accepted ak.agent.provision declares this Agent PCR id",
                 )
             })?;
+    if initial_resolution.did.method() != "key" {
+        return Err(rejected(
+            ConflictCode::SchemaViolation,
+            "owned Agent PCR genesis requires did:key birth anchor",
+        ));
+    }
     if provision.agent_id != agent.principal_id
         || provision.controller_principal_id != controller.principal_id
-        || provision.controller_authorization_ref.as_str() != authorization_ref
+        || provision.controller_authorization_ref.as_str()
+            != format!("{}#managed-controller", initial_resolution.did.as_str())
     {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
             "Agent PCR genesis differs from the provision that declared its realm id",
         ));
+    }
+    if initial_resolution.did.method() == "key" {
+        verify_owned_agent_did_key_birth_anchor(
+            event,
+            &agent,
+            &controller,
+            &genesis,
+            birth_anchor_assertion.as_ref(),
+            &provision.requested_scope_digest,
+        )?;
     }
     let controller_pcr = sql_query(
         "SELECT pcr_realm_id FROM principal_resolutions WHERE principal_id=$1 AND station_id=$2",

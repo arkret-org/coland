@@ -47,11 +47,11 @@ arkret-canonical.workspace = true
 arkret-crypto = { workspace = true, features = ["account-data"] }
 arkret-egress-policy.workspace = true
 arkret-egress-reqwest.workspace = true
-arkret-event-draft.workspace = true
+arkret-event-draft = { workspace = true, features = ["extension"] }
 arkret-hlc.workspace = true
 arkret-http-client.workspace = true
 arkret-identifiers.workspace = true
-arkret-identity.workspace = true
+arkret-identity = { workspace = true, features = ["extension-agent", "extension-contact", "extension-realm-actor", "extension-applet", "extension-submission"] }
 arkret-keystore = { workspace = true, features = ["keystore-macos", "keystore-linux", "keystore-windows", "keystore-encrypted-file"] }
 arkret-mls.workspace = true
 arkret-models-collaboration.workspace = true
@@ -59,7 +59,7 @@ arkret-models-crypto.workspace = true
 arkret-models-discovery.workspace = true
 arkret-models-identity.workspace = true
 arkret-models-integration.workspace = true
-arkret-policy.workspace = true
+arkret-policy = { workspace = true, features = ["extension-agent", "extension-applet", "extension-signal"] }
 arkret-rate-limit.workspace = true
 arkret-schema = { workspace = true }
 arkret-server.workspace = true

@@ -16,6 +16,11 @@ pub trait SessionStore: Send + Sync {
         revoked_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<usize>;
     async fn cleanup_expired(&self) -> PersistenceResult<usize>;
+    async fn record_dpop_jti_replay(
+        &self,
+        replay_key: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<bool>;
     async fn snapshot_all(&self) -> PersistenceResult<Vec<SessionRecord>>;
 }
 #[doc(hidden)]

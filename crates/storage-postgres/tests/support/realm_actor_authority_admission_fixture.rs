@@ -54,11 +54,11 @@ async fn retain_candidate_preview(
     let governor = fixture.state.service_core_id();
     let issued_at = candidate.control_signature.created_at;
     let signer = Ed25519PayloadSigner::new(
-        fixture.state.notary_signing_key().as_ref().clone(),
+        fixture.state.station_signing_key().as_ref().clone(),
         fixture.state.service_did(),
         fixture
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
     );
     let mut basis = json!({"target_station_id":governor, "applet_id":candidate.applet_id, "service_id":candidate.service_id,

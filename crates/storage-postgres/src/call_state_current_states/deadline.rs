@@ -31,7 +31,7 @@ const DEADLINES: &str = "
         JOIN device_inventory_station local_station ON local_station.singleton
             AND local_station.station_id=h.controller_account_id->>'station_id'
         WHERE local_station.station_id=$1 AND h.value->>'state'='active'
-          AND h.source_stream_ref=jsonb_build_object('kind','sidecar','sidecar_id',h.sidecar_id)
+          AND h.source_stream_ref=jsonb_build_object('kind','realm','realm_id',h.sidecar_id)
     )
     SELECT s.source_stream_ref,s.call_id,s.current_commit_id,a.generation,
            s.value->>'to' AS lifecycle,
@@ -142,13 +142,16 @@ pub(crate) async fn commit(
     source: &CallDeadlineProducer,
 ) -> PersistenceResult<()> {
     let basis = &source.basis;
-    match &basis.stream_ref {
-        StreamRef::Realm { realm_id } => {
-            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm_id).await?;
-        }
+    if crate::sidecar_authority_cut::private_id(conn, &basis.stream_ref.scope_ref())
+        .await?
+        .is_some()
+        && basis.generation == 0
+    {
         // The private stream writer holds the owning Sidecar row lock.
-        StreamRef::Sidecar { .. } if basis.generation == 0 => {}
-        _ => return Err(conflict("Call deadline requires a native Call scope")),
+    } else if let StreamRef::Realm { realm_id } = &basis.stream_ref {
+        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm_id).await?;
+    } else {
+        return Err(conflict("Call deadline requires a native Call scope"));
     }
     if event.kind != EventKind::CallState
         || event.scope_ref != basis.stream_ref.scope_ref()

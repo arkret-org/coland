@@ -169,7 +169,7 @@ async fn current_at_authority(
         },
     };
     outcome.proof.jws = sign_ed25519_detached_jws(
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
         &outcome.signature_input().map_err(invalid)?,
     )
     .map_err(unavailable)?;
@@ -405,7 +405,7 @@ async fn admission_at_authority(
         },
     };
     outcome.proof.jws = sign_ed25519_detached_jws(
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
         &outcome.signature_input().map_err(invalid)?,
     )
     .map_err(unavailable)?;
@@ -720,10 +720,8 @@ fn require_invitation_scope(
     invitation: &CallInvitationEnvelope,
     envelope: &arkret_wire::SignalEnvelope,
 ) -> Result<(), AppError> {
-    if matches!(
-        &invitation.scope_ref,
-        arkret_wire::ScopeRef::Realm { .. } | arkret_wire::ScopeRef::Sidecar { .. }
-    ) && invitation.scope_ref == envelope.scope_ref
+    if matches!(&invitation.scope_ref, arkret_wire::ScopeRef::Realm { .. })
+        && invitation.scope_ref == envelope.scope_ref
     {
         return Ok(());
     }
@@ -781,15 +779,16 @@ pub(crate) async fn validate_relation(
         )
         .map_err(invalid)?;
     let invite = &request.invitation;
+    let is_sidecar = state
+        .authority_commits()
+        .sidecar_private_realm_id(&invite.scope_ref)
+        .await
+        .map_err(unavailable)?
+        .is_some();
     let accepted = match &invite.scope_ref {
-        arkret_wire::ScopeRef::Realm { realm_id } => state
-            .authority_commits()
-            .has_accepted_call_creation(realm_id, &invite.call_id)
-            .await
-            .map_err(unavailable)?,
-        arkret_wire::ScopeRef::Sidecar { sidecar_id } => {
-            let stream = arkret_wire::StreamRef::Sidecar {
-                sidecar_id: sidecar_id.clone(),
+        arkret_wire::ScopeRef::Realm { realm_id } if is_sidecar => {
+            let stream = arkret_wire::StreamRef::Realm {
+                realm_id: realm_id.clone(),
             };
             invite.holder_account_id.station_id == state.service_core_id()
                 && invite
@@ -811,6 +810,11 @@ pub(crate) async fn validate_relation(
                             && full.commit.event_ref == full.event.event_id
                     })
         }
+        arkret_wire::ScopeRef::Realm { realm_id } => state
+            .authority_commits()
+            .has_accepted_call_creation(realm_id, &invite.call_id)
+            .await
+            .map_err(unavailable)?,
         _ => false,
     };
     if !accepted {
@@ -1134,13 +1138,13 @@ mod verdict_tests {
             external.test_persistence(),
             external.service_identity_state().as_ref().clone(),
             external.service_resolution_commitment().as_ref().clone(),
-            external.notary_signing_key().to_bytes(),
+            external.station_signing_key().to_bytes(),
         );
         let service = state.service_core_id();
         let method = method(&state).unwrap();
         let at = Utc::now();
         let bytes = b"exact outstanding consent read";
-        let jws = sign_ed25519_detached_jws(state.notary_signing_key().as_ref(), bytes).unwrap();
+        let jws = sign_ed25519_detached_jws(state.station_signing_key().as_ref(), bytes).unwrap();
         verify_verdict_signature(&state, &service, at, &method, &jws, bytes)
             .await
             .unwrap();

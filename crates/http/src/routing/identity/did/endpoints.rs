@@ -7,19 +7,9 @@ use super::*;
 pub(crate) const IDENTITY_REGISTRY_OPERATION_BUNDLES: &[&str] =
     &[arkret_wire::OperationBundleDescriptor::IDENTITY_REGISTRY_HTTP_CORE_V1];
 
-#[cfg_attr(
-    feature = "openapi",
-    salvo::oapi::endpoint(
-        operation_id = "ak.root.identity.registry.read.describe",
-        tags("identity")
-    )
-)]
-#[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.root.identity.registry.read.describe.v1"))]
-pub(crate) async fn identity_describe(
-    depot: &mut Depot,
-) -> JsonResult<arkret_models_discovery::ServiceDescribe> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
+pub(crate) fn build_identity_description(
+    state: &AppState,
+) -> Result<arkret_models_discovery::ServiceDescribe, AppError> {
     let supported_did_methods = state
         .config()
         .did_resolver_allow_methods
@@ -59,7 +49,23 @@ pub(crate) async fn identity_describe(
             "identity ServiceDescribe validation failed: {error}"
         ))
     })?;
-    json_ok(description)
+    Ok(description)
+}
+
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.root.identity.registry.read.describe",
+        tags("identity")
+    )
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
+#[tracing::instrument(skip_all, fields(op = "ak.root.identity.registry.read.describe.v1"))]
+pub(crate) async fn identity_describe(
+    depot: &mut Depot,
+) -> JsonResult<arkret_models_discovery::ServiceDescribe> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    json_ok(build_identity_description(state)?)
 }
 
 fn ensure_webvh_document_id(did: &str, document: &Value) -> Result<(), AppError> {
@@ -605,7 +611,12 @@ pub(crate) async fn identity_submit_did_operation(
     validate_log_chain(&candidate)?;
     verify_scid_against_did(&did, &candidate[0])?;
     verify_log_subject(&did, &candidate)?;
-    validate_witness_policy_for_log(&candidate)?;
+    let witness_bytes = state
+        .dids()
+        .witness_bytes(predecessor_did)
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    validate_witness_policy_for_log_with_bytes(&candidate, witness_bytes.as_deref())?;
     validate_rotation_authorization_for_log(&candidate)?;
 
     let submitted_at = now();

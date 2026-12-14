@@ -62,12 +62,29 @@ pub(super) async fn submit_self_agent_pcr_genesis(
     if let Some(original) = super::authority_self_event_unit::exact_replay(state, event).await? {
         return Ok(original);
     }
-    let genesis = event
+    let genesis_payload = event
         .as_realm_create()
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?
-        .object;
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    let genesis = &genesis_payload.object;
     if genesis.trust_domain.as_str() != state.config().trust_domain.as_str() {
         return Err(precondition("Agent PCR genesis names another trust domain"));
+    }
+    let initial = genesis.initial_resolution.as_ref().ok_or_else(|| {
+        ServiceError::SchemaViolation("Agent PCR genesis must carry initial_resolution".to_owned())
+    })?;
+    if initial.did.method() != "key" {
+        return Err(ServiceError::protocol(
+            arkret_wire::ErrorCode::UnsupportedDidMethod,
+            "owned Agent PCR genesis requires did:key birth anchor",
+        ));
+    }
+    if event.authorization_ref.as_deref()
+        != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+    {
+        return Err(ServiceError::SchemaViolation(
+            "owned Agent PCR genesis authorization_ref must be ak.authority.owned_agent_birth_anchor.v1"
+                .to_owned(),
+        ));
     }
     // The create-locked inception is the one the provision prepare pinned,
     // never a value the genesis supplies for itself.
@@ -96,6 +113,14 @@ pub(super) async fn submit_self_agent_pcr_genesis(
             "Agent PCR genesis differs from the inception its provision pinned",
         ));
     }
+    let requested_scope_digest =
+        crate::routing::identity::agent_pcr::requested_scope_digest_for_record(&record)
+            .map_err(|error| ServiceError::SchemaViolation(error.message.to_string()))?;
+    crate::routing::identity::agent_pcr::verify_owned_agent_birth_anchor_assertion(
+        event,
+        &requested_scope_digest,
+    )
+    .map_err(|error| ServiceError::protocol(error.code, error.message))?;
 
     let origin_source = super::authority_forward::prepare_control_source(state, event).await?;
     let committed_at = Utc::now();
@@ -109,7 +134,7 @@ pub(super) async fn submit_self_agent_pcr_genesis(
         event,
         &state.service_core_id(),
         method,
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
         committed_at,
     )?;
     super::authority_forward::stage_control_source(state, &transaction, origin_source).await?;

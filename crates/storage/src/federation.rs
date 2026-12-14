@@ -307,4 +307,11 @@ pub trait FederationOperationsStore: Send + Sync {
         realm_id: &str,
     ) -> PersistenceResult<Vec<ProjectedEventOperation>>;
     async fn snapshot_all(&self) -> PersistenceResult<Vec<ProjectedEventOperation>>;
+    async fn record_signature_nonce(
+        &self,
+        source_service_id: &str,
+        key_id: &str,
+        nonce: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<bool>;
 }

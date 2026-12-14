@@ -85,23 +85,24 @@ async fn require_reference_visibility(
     event: &Event,
     referenced: &StreamCommit,
 ) -> PersistenceResult<()> {
-    let floor = match &event.scope_ref {
-        arkret_wire::ScopeRef::Realm { realm_id } => {
-            crate::account_stream_scan::caller_realm_floor_in_connection(
-                conn,
-                realm_id,
-                &event.actor_id,
-            )
-            .await?
-            .map(|floor| floor.oldest_position)
-        }
-        arkret_wire::ScopeRef::Sidecar { sidecar_id, .. } => {
+    let is_sidecar = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?;
+    let floor = match (&event.scope_ref, is_sidecar.as_ref()) {
+        (arkret_wire::ScopeRef::Realm { .. }, Some(sidecar_id)) => {
             let event_realm_id =
                 crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
             crate::sidecar_authority_cut::caller_floor_in_connection(
                 conn,
                 &event_realm_id,
                 sidecar_id,
+                &event.actor_id,
+            )
+            .await?
+            .map(|floor| floor.oldest_position)
+        }
+        (arkret_wire::ScopeRef::Realm { realm_id }, None) => {
+            crate::account_stream_scan::caller_realm_floor_in_connection(
+                conn,
+                realm_id,
                 &event.actor_id,
             )
             .await?
@@ -150,9 +151,11 @@ pub(crate) async fn require_reply_and_mentions_in_connection(
             let mentions: Vec<arkret_models_collaboration::events_payloads::mention::Mention> =
                 serde_json::from_value(raw.clone())
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            let is_sidecar =
+                crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?;
             for mention in mentions {
                 let actor = arkret_wire::ActorId::account(mention.subject_account_id);
-                if let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &event.scope_ref {
+                if let Some(ref sidecar_id) = is_sidecar {
                     let project =
                         crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
                     if !crate::sidecar_access::participant_in_connection(

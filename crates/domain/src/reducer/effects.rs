@@ -107,7 +107,7 @@ pub enum ProjectionEffect {
     ScopeReadReceiptPolicyProjected {
         scope_ref: arkret_wire::ScopeRef,
     },
-    RealmNotaryProjected {
+    RealmAuthorityProjected {
         realm_id: String,
     },
     RealmDigestSuiteTransitionProjected {

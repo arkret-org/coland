@@ -124,7 +124,7 @@ async fn sidecar_genesis_reserves_exact_controller_and_current_in_one_commit() {
     let row = &stored[0];
     assert_eq!(
         row.sidecar_id,
-        arkret_wire::SidecarId::from_event_id(&create.authority_commit.event.event_id).as_str()
+        arkret_wire::RealmId::from_event_id(&create.authority_commit.event.event_id).as_str()
     );
     assert_eq!(
         row.controller_account_id,
@@ -195,7 +195,7 @@ async fn sidecar_create_and_context_attach_case() {
     )
     .await;
     let create = heap_future(|| ordinary_realm::source_pcr_request(&pool, create)).await;
-    let sidecar_id = arkret_wire::SidecarId::from_event_id(&create.authority_commit.event.event_id);
+    let sidecar_id = arkret_wire::RealmId::from_event_id(&create.authority_commit.event.event_id);
     let source = serde_json::json!({"kind":"strand","strand_id":discussion.strand_id});
     let attach =
         heap_future(|| ordinary_realm::ensure_private(&pool, &create, &discussion.strand_id)).await;
@@ -274,7 +274,7 @@ async fn sidecar_create_and_context_attach_case() {
     let other_create =
         heap_future(|| ordinary_realm::source_pcr_request(&other_pool, other_create)).await;
     let other_id =
-        arkret_wire::SidecarId::from_event_id(&other_create.authority_commit.event.event_id);
+        arkret_wire::RealmId::from_event_id(&other_create.authority_commit.event.event_id);
     let absent_strand =
         arkret_wire::StrandId::from_event_id(&other_create.authority_commit.event.event_id);
     let invalid_attach = attach_request(

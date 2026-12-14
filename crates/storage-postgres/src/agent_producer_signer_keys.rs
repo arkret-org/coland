@@ -334,7 +334,9 @@ pub(crate) async fn prepare_self_pcr_outcome_in_connection(
         return Ok(None);
     };
     if !guard_matches_pcr_target(event, guard)
-        || matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
+        || crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
+            .await?
+            .is_some()
     {
         return Ok(None);
     }
@@ -1118,16 +1120,11 @@ pub(crate) fn validate_producer_fact_binding(
 ) -> PersistenceResult<()> {
     match (commit.producer_signer_fact_digest.as_ref(), fact) {
         (Some(_), Some(fact)) => {
-            let suite = match &commit.stream_ref {
-                arkret_wire::StreamRef::Sidecar { .. } => {
-                    event.event_id.digest_suite_code().digest_suite()
-                }
-                _ => event
-                    .require_realm_id()
-                    .map_err(PersistenceError::wire_validation)?
-                    .digest_suite_code()
-                    .digest_suite(),
-            };
+            let suite = event
+                .require_realm_id()
+                .map_err(PersistenceError::wire_validation)?
+                .digest_suite_code()
+                .digest_suite();
             fact.validate_commit_binding(
                 &arkret_wire::CommittedEventFullView {
                     event: event.clone(),
@@ -1403,7 +1400,9 @@ pub(crate) async fn read_original_in_connection(
             .is_some()
         || (event.applet_id.is_some()
             && matches!(event.actual_signer(), arkret_wire::ActorId::Service { .. })))
-        && (matches!(commit.stream_ref, arkret_wire::StreamRef::Sidecar { .. })
+        && (crate::sidecar_authority_cut::private_id(conn, &commit.stream_ref.scope_ref())
+            .await?
+            .is_some()
             || !native_control_target_in_connection(
                 conn,
                 &event

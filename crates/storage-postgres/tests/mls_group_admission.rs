@@ -1098,8 +1098,9 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
                 ));
             }
             "scope" => {
-                wrong.effective_scope = arkret_wire::ScopeRef::Sidecar {
-                    sidecar_id: arkret_wire::SidecarId::from_event_id(
+                wrong.effective_scope = arkret_wire::ScopeRef::Call {
+                    parent_scope: Box::new(wrong.effective_scope.clone()),
+                    call_id: arkret_wire::CallId::from_event_id(
                         &wrong_genesis.group_state_event_id,
                     ),
                 }

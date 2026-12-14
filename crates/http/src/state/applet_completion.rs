@@ -74,14 +74,14 @@ async fn deliver_one(
     state: &AppState,
     completion: &AppletAuthoringCompletion,
 ) -> Result<String, String> {
-    let method = state.service_verification_method("notary-key")?;
+    let method = state.service_verification_method("station-signing")?;
     let completion = state
         .authority_commits()
         .prepare_applet_authoring_completion(
             completion,
             &state.service_core_id(),
             &method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
         )
         .await
         .map_err(|error| error.to_string())?;
@@ -151,7 +151,7 @@ async fn deliver_one(
         .retry(RetryConfig::disabled())
         .http_message_signer(HttpMessageSigner::new(
             method.to_string(),
-            state.notary_signing_key().as_ref().clone(),
+            state.station_signing_key().as_ref().clone(),
         ));
     if state.config().development_mode {
         builder = builder.allow_insecure_localhost();

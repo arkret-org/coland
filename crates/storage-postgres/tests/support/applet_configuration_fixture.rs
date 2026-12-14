@@ -777,10 +777,10 @@ async fn deliver_configuration_completion(
         .http_message_signer(arkret_http_client::HttpMessageSigner::new(
             fixture
                 .state
-                .service_verification_method("notary-key")
+                .service_verification_method("station-signing")
                 .unwrap()
                 .to_string(),
-            fixture.state.notary_signing_key().as_ref().clone(),
+            fixture.state.station_signing_key().as_ref().clone(),
         ))
         .build()
         .unwrap();
@@ -826,9 +826,9 @@ async fn prepare_configuration_completion(
             &fixture.state.service_core_id(),
             &fixture
                 .state
-                .service_verification_method("notary-key")
+                .service_verification_method("station-signing")
                 .unwrap(),
-            fixture.state.notary_signing_key().as_ref(),
+            fixture.state.station_signing_key().as_ref(),
         )
         .await
 }
@@ -947,9 +947,9 @@ async fn activate_fixture_handoff(
         &material,
         previous
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
-        previous.state.notary_signing_key().as_ref(),
+        previous.state.station_signing_key().as_ref(),
         at,
     )
     .unwrap();
@@ -1051,20 +1051,20 @@ async fn activate_fixture_handoff(
         DetachedSignatureContext::RealmAuthorityHandoffOld,
         previous
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
         at,
-        previous.state.notary_signing_key().as_ref(),
+        previous.state.station_signing_key().as_ref(),
     )
     .unwrap();
     handoff.new_authority_acceptance_signature = sign_detached_object(
         &unsigned,
         DetachedSignatureContext::RealmAuthorityHandoffNewAcceptance,
         next.state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
         at,
-        next.state.notary_signing_key().as_ref(),
+        next.state.station_signing_key().as_ref(),
     )
     .unwrap();
     let bundle_request = RealmAuthorityBundleRequestBody {
@@ -1092,7 +1092,7 @@ async fn activate_fixture_handoff(
         bundle.genesis_commit.signature.verification_method,
         previous
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
         "handoff genesis must carry the actual governance signature"
     );
@@ -1124,10 +1124,10 @@ async fn activate_fixture_handoff(
         &arkret_canonical::unsigned_value(&bundle.current_assertion, &["signature"]).unwrap(),
         DetachedSignatureContext::RealmAuthorityCurrentAssertion,
         next.state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
         at,
-        next.state.notary_signing_key().as_ref(),
+        next.state.station_signing_key().as_ref(),
     )
     .unwrap();
     let activation = AuthorityRealmAuthorityHandoffRequestBody {
@@ -1796,7 +1796,7 @@ async fn configuration_peer_post_wire(
         ],
         body_digest: Some(digest),
     };
-    let signature = sign_http_message_for_scenario(
+    let mut signature = sign_http_message_for_scenario(
         &parts,
         HttpSignatureScenario::ServiceToServiceV1,
         &[
@@ -1808,13 +1808,26 @@ async fn configuration_peer_post_wire(
         "sig1",
         source
             .state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap()
             .as_str(),
         chrono::Utc::now().timestamp(),
-        source.state.notary_signing_key().as_ref(),
+        source.state.station_signing_key().as_ref(),
     )
     .unwrap();
+    let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 16]>());
+    signature.signature_input_header =
+        format!("{};nonce=\"{nonce}\"", signature.signature_input_header);
+    let parsed = arkret_signatures::http_signature::parse_signature_input(
+        &signature.signature_input_header,
+    )
+    .unwrap();
+    let base = arkret_signatures::http_signature::canonical_message(&parts, &parsed).unwrap();
+    let sig = arkret_signatures::http_signature::sign_message(
+        &base,
+        source.state.station_signing_key().as_ref(),
+    );
+    signature.signature_header = format!("sig1=:{sig}:");
     let client = native_http_client(std::time::Duration::from_secs(45));
     let mut request = client.post(request_url);
     for (name, value) in parts.headers {

@@ -240,8 +240,9 @@ fn rfc9421_sign_with_window(
     if idempotency_key.is_some() {
         covered.push(Component::Header("idempotency-key".to_owned()));
     }
+    let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 16]>());
     let signature_input = format!(
-        "{};created={created};expires={expires};keyid=\"{keyid}\";alg=\"ed25519\"",
+        "{};created={created};expires={expires};nonce=\"{nonce}\";keyid=\"{keyid}\";alg=\"ed25519\"",
         format_signature_input_component_list("sig1", &covered)
             .expect("federation signature component profile is valid")
     );
@@ -267,7 +268,7 @@ fn rfc9421_sign_with_window(
         .expect("generated federation signature components are present");
     let signature = arkret_signatures::http_signature::sign_message(
         &signature_base,
-        &state.notary_signing_key(),
+        &state.station_signing_key(),
     );
     let signature_header = format!("sig1=:{signature}:");
 

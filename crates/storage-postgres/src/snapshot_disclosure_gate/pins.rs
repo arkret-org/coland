@@ -11,10 +11,11 @@ pub(super) type ReadableNotes = BTreeMap<StreamCommitId, (PinScope, String, Comm
 
 pub(super) async fn readable_notes(
     conn: &mut AsyncPgConnection,
+    realm_id: &RealmId,
     rows: &[CurrentState],
     actor: &ActorId,
     realm_floor: Option<&ReadableFloor>,
-    sidecar_floors: &BTreeMap<arkret_wire::SidecarId, ReadableFloor>,
+    sidecar_floors: &BTreeMap<arkret_wire::RealmId, ReadableFloor>,
 ) -> PersistenceResult<ReadableNotes> {
     let mut notes = ReadableNotes::new();
     for row in rows {
@@ -33,8 +34,8 @@ pub(super) async fn readable_notes(
             .validate_at(source_stream_ref, revision)
             .map_err(PersistenceError::database)?;
         let floor = match source_stream_ref {
-            StreamRef::Realm { .. } => realm_floor,
-            StreamRef::Sidecar { sidecar_id, .. } => sidecar_floors.get(sidecar_id),
+            StreamRef::Realm { realm_id: source_realm } if source_realm == realm_id => realm_floor,
+            StreamRef::Realm { realm_id: source_realm } => sidecar_floors.get(source_realm),
             _ => None,
         };
         let Some(floor) = floor else { continue };

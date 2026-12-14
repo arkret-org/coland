@@ -152,21 +152,21 @@ pub(crate) async fn finish_root(
             .actor_id
             .as_account_id()
             .ok_or_else(|| invalid("requires a native Account"))?;
-        let destination = match &ctx.effective_scope {
-            arkret_wire::ScopeRef::Realm { realm_id } => {
-                crate::authority_commit::locked_authority(conn, realm_id)
-                    .await
-                    .map_err(crate::PgTransactionError::into_persistence)?
-                    .ok_or_else(|| invalid("missing Realm authority"))?
-                    .service_id
+        let sidecar_id =
+            crate::sidecar_authority_cut::private_id(conn, &ctx.effective_scope).await?;
+        let destination = if sidecar_id.is_some() {
+            if !crate::sidecar_access::is_owning_station_in_connection(conn, account).await? {
+                continue;
             }
-            arkret_wire::ScopeRef::Sidecar { .. }
-                if crate::sidecar_access::is_owning_station_in_connection(conn, account)
-                    .await? =>
-            {
-                account.station_id.clone()
-            }
-            _ => continue,
+            account.station_id.clone()
+        } else if let arkret_wire::ScopeRef::Realm { realm_id } = &ctx.effective_scope {
+            crate::authority_commit::locked_authority(conn, realm_id)
+                .await
+                .map_err(crate::PgTransactionError::into_persistence)?
+                .ok_or_else(|| invalid("missing Realm authority"))?
+                .service_id
+        } else {
+            continue;
         };
         let refs = super::rekey_exclusions::verified_predecessors(
             conn,
@@ -213,7 +213,7 @@ pub(crate) async fn finish_root(
             if isolated.is_none() {
                 continue;
             }
-            if let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &ctx.effective_scope {
+            if let Some(ref sidecar_id) = sidecar_id {
                 if &crate::agent_root_backup::sidecar_context(conn, sidecar_id).await? != ctx {
                     return Err(invalid("private root differs from governing scope"));
                 }

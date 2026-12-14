@@ -130,10 +130,37 @@ impl SessionStore for PgSessionStore {
 
     async fn cleanup_expired(&self) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
-        sql_query("DELETE FROM sessions WHERE expires_at <= NOW()")
+        let expired_sessions = sql_query("DELETE FROM sessions WHERE expires_at <= NOW()")
             .execute(&mut conn)
             .await
-            .map_err(PersistenceError::database)
+            .map_err(PersistenceError::database)?;
+        let _ = sql_query("DELETE FROM dpop_jti_replays WHERE expires_at <= NOW()")
+            .execute(&mut conn)
+            .await
+            .map_err(PersistenceError::database)?;
+        Ok(expired_sessions)
+    }
+
+    async fn record_dpop_jti_replay(
+        &self,
+        replay_key: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<bool> {
+        let mut conn = crate::pg_db(&self.pool);
+        sql_query("DELETE FROM dpop_jti_replays WHERE expires_at <= NOW()")
+            .execute(&mut conn)
+            .await
+            .map_err(PersistenceError::database)?;
+        let affected = sql_query(
+            "INSERT INTO dpop_jti_replays (replay_key, expires_at) VALUES ($1, $2) \
+             ON CONFLICT (replay_key) DO NOTHING",
+        )
+        .bind::<Text, _>(replay_key)
+        .bind::<Timestamptz, _>(expires_at)
+        .execute(&mut conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        Ok(affected == 1)
     }
 
     async fn snapshot_all(&self) -> PersistenceResult<Vec<SessionRecord>> {

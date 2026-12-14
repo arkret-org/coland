@@ -1,34 +1,54 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::ProjectedEventOperation as Operation;
-use arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload;
+use arkret_models_collaboration::governance::plaintext_visibility::{
+    PlaintextServiceVisibility, PlaintextVisibleService, PlaintextVisibleServicesPayload,
+};
 use arkret_wire::PlaintextDataClassKind;
 
 pub(super) fn plaintext_services_from_operation(operation: &Operation) -> Vec<String> {
-    plaintext_visible_services_payload(operation)
-        .map(|payload| {
-            payload
-                .services
-                .into_iter()
-                .map(|service| service.service_id.as_str().to_owned())
-                .collect()
-        })
-        .unwrap_or_default()
+    plaintext_service_grants_from_operation(operation)
+        .into_iter()
+        .filter(|service| service.expires_at.is_none_or(|expires| expires > operation.created_at))
+        .map(|service| service.service_id.as_str().to_owned())
+        .collect()
 }
 
 pub(super) fn plaintext_service_classes_from_operation(
     operation: &Operation,
 ) -> BTreeMap<String, BTreeSet<PlaintextDataClassKind>> {
     let mut by_service: BTreeMap<String, BTreeSet<PlaintextDataClassKind>> = BTreeMap::new();
-    if let Some(payload) = plaintext_visible_services_payload(operation) {
-        for service in payload.services {
-            let classes = by_service
+    for service in plaintext_service_grants_from_operation(operation) {
+        if service
+            .expires_at
+            .is_some_and(|expires| expires <= operation.created_at)
+        {
+            continue;
+        }
+        let allowed_classes: BTreeSet<PlaintextDataClassKind> = service
+            .data_classes
+            .into_iter()
+            .filter(|class| {
+                *class != PlaintextDataClassKind::MessageContent
+                    || service.visibility == PlaintextServiceVisibility::PrivatePlaintext
+            })
+            .collect();
+        if !allowed_classes.is_empty() {
+            by_service
                 .entry(service.service_id.as_str().to_owned())
-                .or_default();
-            classes.extend(service.data_classes);
+                .or_default()
+                .extend(allowed_classes);
         }
     }
     by_service
+}
+
+pub(super) fn plaintext_service_grants_from_operation(
+    operation: &Operation,
+) -> Vec<PlaintextVisibleService> {
+    plaintext_visible_services_payload(operation)
+        .map(|payload| payload.services)
+        .unwrap_or_default()
 }
 
 fn plaintext_visible_services_payload(

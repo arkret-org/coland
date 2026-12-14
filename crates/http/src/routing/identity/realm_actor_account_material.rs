@@ -281,7 +281,7 @@ async fn supply(
                     expires_at,
                     &state.service_core_id(),
                     &method,
-                    state.notary_signing_key().as_ref(),
+                    state.station_signing_key().as_ref(),
                 )
                 .await
                 .map(AccountRealmMaterialResponseBody::Ghost)

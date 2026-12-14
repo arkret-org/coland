@@ -227,7 +227,39 @@ pub(super) async fn commit(
     )
     .await?
     .ok_or_else(inconsistent)?;
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let stream = arkret_wire::StreamRef::Realm {
+        realm_id: event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
+    };
+    #[derive(QueryableByName)]
+    struct CompensationHeadRow {
+        #[diesel(sql_type = Jsonb)]
+        stream_ref: Value,
+        #[diesel(sql_type = BigInt)]
+        stream_position: i64,
+        #[diesel(sql_type = Text)]
+        commit_id: String,
+        #[diesel(sql_type = Timestamptz)]
+        committed_at: chrono::DateTime<chrono::Utc>,
+    }
+    let head_row = sql_query(
+        "SELECT stream_ref,stream_position,commit_id,committed_at \
+         FROM stream_commits WHERE stream_key=$1 ORDER BY stream_position DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind::<Text, _>(stream_key(&stream)?)
+    .get_result::<CompensationHeadRow>(&mut *conn)
+    .await?;
+    let head_committed_at = head_row.committed_at;
+    let head = arkret_wire::CommitStreamHead {
+        stream_ref: decode_json(head_row.stream_ref, "membership stream")?,
+        stream_position: to_u64(head_row.stream_position, "membership head")?,
+        commit_id: decode_text(head_row.commit_id, "membership head id")?,
+    };
+    let at = coland_storage::clamp_monotonic_committed_at(
+        chrono::Utc::now(),
+        Some(head_committed_at),
+    )?;
     if evidence.delegation != activation.delegation
         || cert.certified_at > at
         || event
@@ -273,18 +305,6 @@ pub(super) async fn commit(
             compensation_basis_digest: opening.basis_digest().map_err(invalid)?,
             executor_signer_fact: executor(conn, unit, source, local, at).await?,
         });
-    let stream = arkret_wire::StreamRef::Realm {
-        realm_id: event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?,
-    };
-    let head = sql_query("SELECT stream_ref,stream_position,commit_id FROM stream_commits WHERE stream_key=$1 ORDER BY stream_position DESC LIMIT 1")
-        .bind::<Text,_>(stream_key(&stream)?).get_result::<HeadRow>(&mut *conn).await?;
-    let head = arkret_wire::CommitStreamHead {
-        stream_ref: decode_json(head.stream_ref, "membership stream")?,
-        stream_position: to_u64(head.stream_position, "membership head")?,
-        commit_id: decode_text(head.commit_id, "membership head id")?,
-    };
     let commit = sign(&authority, Some(&head), &fact, at)?;
     let full = CommittedEventFullView {
         event: event.clone(),

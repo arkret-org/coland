@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_identifiers::{BlobRef, Hash};
+use arkret_models_collaboration::governance::plaintext_visibility::{
+    PlaintextServiceVisibility, PlaintextVisibleService,
+};
 use arkret_models_collaboration::objects::blob::{BlobStorageEncryption, BlobVisibility};
 use arkret_models_crypto::RecoveryIdentityModel;
 use arkret_wire::{
@@ -409,6 +412,7 @@ pub struct RealmMetaRecord {
     pub encryption_profile: Option<String>,
     pub plaintext_visible_services: BTreeSet<String>,
     pub plaintext_visible_service_classes: BTreeMap<String, BTreeSet<PlaintextDataClassKind>>,
+    pub plaintext_visible_service_grants: Vec<PlaintextVisibleService>,
     /// SEC-08 — the Realm declared `ak.profile.mls.minimal_metadata_realm.v1`
     /// (`crypto-media/encryption-and-audit.md` §2.9). Projected from the
     /// canonical genesis `schema_refs[]` carrier on `ak.realm.create`. Once
@@ -426,6 +430,24 @@ impl RealmMetaRecord {
         service_id: &str,
         data_class: PlaintextDataClassKind,
     ) -> bool {
+        self.allows_plaintext_data_class_at(service_id, data_class, chrono::Utc::now())
+    }
+
+    pub fn allows_plaintext_data_class_at(
+        &self,
+        service_id: &str,
+        data_class: PlaintextDataClassKind,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        if !self.plaintext_visible_service_grants.is_empty() {
+            return self.plaintext_visible_service_grants.iter().any(|grant| {
+                grant.service_id.as_str() == service_id
+                    && grant.data_classes.contains(&data_class)
+                    && (data_class != PlaintextDataClassKind::MessageContent
+                        || grant.visibility == PlaintextServiceVisibility::PrivatePlaintext)
+                    && grant.expires_at.is_none_or(|expires| expires > at)
+            });
+        }
         self.plaintext_visible_service_classes
             .get(service_id)
             .is_some_and(|classes| classes.contains(&data_class))

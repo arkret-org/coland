@@ -637,7 +637,7 @@ pub(in crate::routing) async fn submit_peer_pcr_genesis(
             exact_request_body,
             &authority,
             verification_method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             queued_at,
         )
         .map_err(|error| {

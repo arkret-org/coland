@@ -51,7 +51,7 @@ use super::{
     AccountAuthorityDevicePairingPort, PrivateAccountAuthorityDevicePairing,
     VerifiedBindingRouteFetcher, did_resolver_chain,
 };
-use crate::config::{AppConfig, NotarySigningKeyOrigin};
+use crate::config::{AppConfig, StationSigningKeyOrigin};
 use crate::verified_profiles::VerifiedProfileArtifactEntry;
 
 /// Upper bound on accepted DID bindings held in process. Eviction is
@@ -210,7 +210,7 @@ pub struct AppState {
     /// frames. This prevents a faulty or overloaded client from immediately
     /// re-opening the same subscribe scope after `dropped` /
     /// `resync_required`.
-    /// Persistent Ed25519 signing key for the NotaryWorker and service-owned signing paths.
+    /// Persistent Ed25519 signing key for the StationSigningAuthority and service-owned signing paths.
     /// Production construction receives the exact seed resolved and
     /// key-bound by service-identity bootstrap; AppState never re-resolves or
     /// independently mints this signer.
@@ -221,11 +221,17 @@ pub struct AppState {
     /// historical signing-key-only rotation path is fail-closed because it
     /// cannot atomically update WebVH, the DID document, durable identity,
     /// KeyStore, and recovery bundle.
-    notary_signing_key: Arc<ArcSwap<SigningKey>>,
+    station_signing_key: Arc<ArcSwap<SigningKey>>,
+    /// Dedicated HMAC secret for pairwise TURN pseudonym generation, never
+    /// derived from the Station signing key.
+    turn_pseudonym_key: zeroize::Zeroizing<[u8; 32]>,
+    /// Development-only fallback TURN shared secret when `COLAND_TURN_SHARED_SECRET`
+    /// is unset in development mode.
+    dev_turn_shared_secret: zeroize::Zeroizing<[u8; 32]>,
     /// The origin tag rotates with the key. Stored alongside it
     /// behind a [`Mutex`] (one-shot writes from the rotation path are not
     /// in the hot read path; the per-pass diagnostic helper just snapshots).
-    notary_signing_key_origin: Arc<Mutex<NotarySigningKeyOrigin>>,
+    station_signing_key_origin: Arc<Mutex<StationSigningKeyOrigin>>,
     /// G4.T3 — verified-profile descriptors loaded from the artifact path in
     /// `COLAND_VERIFIED_PROFILES_ARTIFACT` at startup. Filtered to entries
     /// whose `service_role == "station"` and additionally
@@ -600,6 +606,7 @@ mod test_construction {
                         encryption_profile: None,
                         plaintext_visible_services: BTreeSet::new(),
                         plaintext_visible_service_classes: BTreeMap::new(),
+                        plaintext_visible_service_grants: Vec::new(),
                         minimal_metadata_realm: false,
                         created_at: now,
                         updated_at: now,
@@ -611,9 +618,9 @@ mod test_construction {
     }
 
     fn fixture_signing_seed(config: &AppConfig, identity: &DidCoreIdentityState) -> [u8; 32] {
-        config.notary_signing_key_seed.unwrap_or_else(|| {
+        config.station_signing_key_seed.unwrap_or_else(|| {
             let mut hasher = Sha256::new();
-            hasher.update(b"coland:test-fixture-notary:");
+            hasher.update(b"coland:test-fixture-station:");
             hasher.update(
                 identity
                     .identity()
@@ -774,7 +781,7 @@ impl AppState {
         development_demo_realm_id(
             &identity.did,
             &identity.service_id,
-            self.notary_signing_key().to_bytes(),
+            self.station_signing_key().to_bytes(),
         )
     }
 
@@ -795,7 +802,7 @@ impl AppState {
             return Err("durable service identity does not match the serving service".to_owned());
         }
         let expected_multibase = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-            self.notary_verifying_key().as_bytes(),
+            self.station_verifying_key().as_bytes(),
         );
         let assertion_method = stored
             .did_document
@@ -949,11 +956,11 @@ impl AppState {
     }
 
     /// Snapshot the persistent Ed25519 signing key shared by
-    /// the NotaryWorker and service-owned signing paths. Returns a fresh
+    /// the StationSigningAuthority and service-owned signing paths. Returns a fresh
     /// `Arc<SigningKey>` (lock-free `ArcSwap::load_full`) so callers can
     /// hold the snapshot for the duration of a signing pass.
-    pub fn notary_signing_key(&self) -> Arc<SigningKey> {
-        self.notary_signing_key.load_full()
+    pub fn station_signing_key(&self) -> Arc<SigningKey> {
+        self.station_signing_key.load_full()
     }
 
     /// Public Ed25519 verifying key for the current notary signing key.
@@ -963,8 +970,8 @@ impl AppState {
     /// the notary signing key (`routing::interop::webrtc`), so the receiver
     /// verifies against this key after anchoring `issuer_kid` to the current
     /// media_service epoch.
-    pub fn notary_verifying_key(&self) -> ed25519_dalek::VerifyingKey {
-        self.notary_signing_key.load().verifying_key()
+    pub fn station_verifying_key(&self) -> ed25519_dalek::VerifyingKey {
+        self.station_signing_key.load().verifying_key()
     }
 
     /// Snapshot a verification key learned from a federation peer's
@@ -1017,8 +1024,16 @@ impl AppState {
     }
 
     /// Origin tag for diagnostics (`Configured` / `Ephemeral` / `Rotated`).
-    pub fn notary_signing_key_origin(&self) -> NotarySigningKeyOrigin {
-        *self.notary_signing_key_origin.lock()
+    pub fn station_signing_key_origin(&self) -> StationSigningKeyOrigin {
+        *self.station_signing_key_origin.lock()
+    }
+
+    pub fn turn_pseudonym_key(&self) -> &[u8; 32] {
+        &self.turn_pseudonym_key
+    }
+
+    pub fn dev_turn_shared_secret(&self) -> &[u8; 32] {
+        &self.dev_turn_shared_secret
     }
 
     /// The original durable vault is shared with service bootstrap, never reopened
@@ -1117,18 +1132,28 @@ impl AppState {
         // differently-derived key here would split the runtime signer from
         // its authoritative service identity.
         let signing_seed = resolved_signing_seed;
-        let notary_signing_key_origin =
-            if config.notary_signing_key_seed.is_some() || config.key_store.is_durable() {
-                NotarySigningKeyOrigin::Configured
+        let station_signing_key_origin =
+            if config.station_signing_key_seed.is_some() || config.key_store.is_durable() {
+                StationSigningKeyOrigin::Configured
             } else {
                 // Only fixture constructors can reach this branch. Production
                 // bootstrap requires durable key custody or an explicit secret.
-                NotarySigningKeyOrigin::Ephemeral
+                StationSigningKeyOrigin::Ephemeral
             };
 
-        let notary_signing_key =
+        let station_signing_key =
             Arc::new(ArcSwap::from_pointee(SigningKey::from_bytes(&signing_seed)));
-        let notary_signing_key_origin = Arc::new(Mutex::new(notary_signing_key_origin));
+        let station_signing_key_origin = Arc::new(Mutex::new(station_signing_key_origin));
+        let turn_pseudonym_key = match config.ice.turn_pseudonym_secret.as_deref() {
+            Some(secret) => {
+                let mut hasher = Sha256::new();
+                hasher.update(b"ak.media.turn_pseudonym.v1:");
+                hasher.update(secret.as_bytes());
+                zeroize::Zeroizing::new(hasher.finalize().into())
+            }
+            None => zeroize::Zeroizing::new(rand::random::<[u8; 32]>()),
+        };
+        let dev_turn_shared_secret = zeroize::Zeroizing::new(rand::random::<[u8; 32]>());
 
         let push_target_hmac_key: [u8; 32] = {
             let mut hasher = Sha256::new();
@@ -1244,8 +1269,10 @@ impl AppState {
             applet_transaction_slots: Arc::new(tokio::sync::Semaphore::new(
                 applet_transaction_inflight_capacity,
             )),
-            notary_signing_key,
-            notary_signing_key_origin,
+            station_signing_key,
+            turn_pseudonym_key,
+            dev_turn_shared_secret,
+            station_signing_key_origin,
             // G4.T3 — load verified-profile descriptors at startup. An unset
             // artifact path IS the feature flag; absence keeps the dev-mode
             // verified_profiles=[] invariant. See
@@ -1709,12 +1736,24 @@ impl AppState {
         self.account_registration_policy.lock().clone()
     }
 
-    pub fn account_lifecycle_status(&self, did: &str) -> AccountStatus {
-        self.identities.account_lifecycle_status(did)
+    pub fn account_lifecycle_status(&self, account_id: &arkret_wire::AccountId) -> AccountStatus {
+        self.identities.account_lifecycle_status(account_id)
     }
 
-    pub fn account_lifecycle_state(&self, did: &str) -> String {
-        self.identities.account_lifecycle_state(did)
+    pub fn account_lifecycle_state(&self, account_id: &arkret_wire::AccountId) -> String {
+        self.identities.account_lifecycle_state(account_id)
+    }
+
+    pub(crate) fn local_account_id(&self, principal_id: &str) -> Option<arkret_wire::AccountId> {
+        arkret_wire::DidCoreId::new(principal_id.to_owned())
+            .ok()
+            .map(|principal| arkret_wire::AccountId::new(principal, self.service_core_id()))
+    }
+
+    pub(crate) fn local_account_lifecycle_state(&self, principal_id: &str) -> String {
+        self.local_account_id(principal_id)
+            .map(|account| self.identities.account_lifecycle_state(&account))
+            .unwrap_or_else(|| AccountStatus::Active.as_str().to_owned())
     }
 
     /// Whether the push-gateway leg of `did`'s deactivation fanout is still
@@ -1928,6 +1967,35 @@ impl AppState {
         record: coland_services::identity::DidDocumentState,
     ) -> Result<arkret_identity::DidDocument, String> {
         self.dids.cache_resolved_document_state(record)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn test_set_account_lifecycle_state(
+        &self,
+        principal_id: &str,
+        next_state: &str,
+        changed_by: &str,
+        reason: Option<String>,
+    ) -> Result<crate::routing::identity::account::AccountLifecycleChange, crate::error::AppError>
+    {
+        crate::routing::identity::account::set_account_lifecycle_state(
+            self,
+            principal_id,
+            next_state,
+            changed_by,
+            reason,
+        )
+        .await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn test_devices_for_actor(
+        &self,
+        actor_id: &str,
+    ) -> coland_services::ServiceResult<Vec<coland_services::identity::DeviceIdentity>> {
+        self.identities.devices_for_actor(actor_id).await
     }
 }
 

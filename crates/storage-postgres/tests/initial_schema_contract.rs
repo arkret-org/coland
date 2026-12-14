@@ -60,16 +60,16 @@ fn actor_private_effects_share_one_exact_retry_ledger_outside_realm_history() {
 
 #[test]
 fn agent_principal_constraints_use_spec_identifier_kinds() {
-    let did_core_check = "^ak:did_core:webvh:[^[:space:]/:#?]+$";
-    let delegation_check = "^did:webvh:[^[:space:]/:#?]+:[^[:space:]/?#]+#managed-controller$";
+    let did_core_check = "^ak:did_core:key:[^[:space:]/:#?]+$";
+    let delegation_check = "^did:key:[^[:space:]/:#?]+#managed-controller$";
 
     assert!(INITIAL_UP.contains(did_core_check));
     assert!(INITIAL_UP.contains(delegation_check));
     assert!(
         INITIAL_UP.contains(
-            "id = 'ak:did_core:webvh:' || split_part(controller_authorization_ref, ':', 3)"
+            "id = 'ak:did_core:key:' || split_part(split_part(controller_authorization_ref, '#', 1), ':', 3)"
         ) || INITIAL_UP.contains(
-            "id = ('ak:did_core:webvh:'::text || split_part(controller_authorization_ref, ':'::text, 3))"
+            "id = ('ak:did_core:key:'::text || split_part(split_part(controller_authorization_ref, '#'::text, 1), ':'::text, 3))"
         )
     );
     assert!(!INITIAL_UP.contains("controller_authorization_ref LIKE (id || '#%')"));

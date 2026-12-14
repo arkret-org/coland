@@ -23,7 +23,8 @@ use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
 use serde_json::Value;
 
 use crate::routing::identity::webvh_validation::{
-    WebvhLogEntry, validate_log_chain, validate_witness_policy_for_log, verify_scid_against_did,
+    WebvhLogEntry, validate_log_chain, validate_witness_policy_for_log_with_bytes,
+    verify_scid_against_did,
 };
 use crate::state::AppState;
 
@@ -115,13 +116,13 @@ fn document_for_verification_sync(
             .resolve_did_document(did)
             .map_err(|error| error.to_string());
     }
-    if is_local_service_notary_method(state, did, verification_method) {
+    if is_local_station_signing_method(state, did, verification_method) {
         return Ok(DidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method.to_owned(),
                 arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-                    state.notary_verifying_key().as_bytes(),
+                    state.station_verifying_key().as_bytes(),
                 ),
             )]),
             also_known_as: Vec::new(),
@@ -160,13 +161,13 @@ async fn document_for_verification(
             .resolve_did_document(did)
             .map_err(|error| error.to_string());
     }
-    if is_local_service_notary_method(state, did, verification_method) {
+    if is_local_station_signing_method(state, did, verification_method) {
         return Ok(DidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method.to_owned(),
                 arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-                    state.notary_verifying_key().as_bytes(),
+                    state.station_verifying_key().as_bytes(),
                 ),
             )]),
             also_known_as: Vec::new(),
@@ -300,7 +301,7 @@ async fn principal_verification_source(
         ));
     }
     if method_did.method() != "key"
-        && !is_local_service_notary_method(state, &method_did, verification_method)
+        && !is_local_station_signing_method(state, &method_did, verification_method)
     {
         enforce_high_risk_did_freshness(state, &method_did)
             .await
@@ -915,7 +916,7 @@ fn principal_binding_acceptance(
         .map_err(|error| error.to_string())
 }
 
-pub fn is_local_service_notary_method(
+pub fn is_local_station_signing_method(
     state: &AppState,
     did: &Did,
     verification_method: &str,
@@ -923,7 +924,7 @@ pub fn is_local_service_notary_method(
     let service_did = state.service_did();
     did == &service_did
         && state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .is_ok_and(|method| method.as_str() == verification_method)
 }
 
@@ -1207,7 +1208,13 @@ async fn refresh_embedded_webvh_document_for_high_risk(
         .collect();
     validate_log_chain(&log).map_err(|error| error.to_string())?;
     verify_scid_against_did(did.as_str(), &log[0]).map_err(|error| error.to_string())?;
-    validate_witness_policy_for_log(&log).map_err(|error| error.to_string())?;
+    let witness_bytes = state
+        .dids()
+        .witness_bytes(did.as_str())
+        .await
+        .map_err(|error| format!("DID witness bytes lookup failed: {error}"))?;
+    validate_witness_policy_for_log_with_bytes(&log, witness_bytes.as_deref())
+        .map_err(|error| error.to_string())?;
 
     state
         .dids()
@@ -1250,13 +1257,13 @@ mod did_binding_tests {
     }
 
     #[tokio::test]
-    async fn async_ed25519_resolver_uses_the_local_service_notary_document() {
+    async fn async_ed25519_resolver_uses_the_local_station_signing_document() {
         let state = state_without_any_resolver();
-        let method = state.service_verification_method("notary-key").unwrap();
+        let method = state.service_verification_method("station-signing").unwrap();
         let resolved = resolve_ed25519_pubkey_async(&state, method.as_str())
             .await
             .expect("the local service notary must not depend on the external DID allowlist");
-        assert_eq!(resolved, state.notary_verifying_key());
+        assert_eq!(resolved, state.station_verifying_key());
     }
 
     fn document_for(did: &Did, verification_method: &str, key: &SigningKey) -> DidDocument {

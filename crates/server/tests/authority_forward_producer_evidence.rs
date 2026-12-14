@@ -1095,7 +1095,7 @@ async fn setup_agent_origin_with_gate() -> (
                 registration_key: &registration,
                 also_known_as: &[],
                 version_created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
-                did_key_fragment: Some("notary-key"),
+                did_key_fragment: Some("station-signing"),
             },
             &[0x52; 32],
             &[("account-authority", aa_public.as_str())],

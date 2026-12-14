@@ -47,9 +47,9 @@ pub(super) async fn issue_current(
     let attestation = arkret_signatures::device_projection::sign_device_projection_attestation(
         core,
         state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .map_err(|_| missing())?,
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
     )
     .map_err(|_| missing())?;
     let evidence = AccountDeviceSignerEvidence {

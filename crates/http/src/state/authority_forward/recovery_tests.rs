@@ -80,14 +80,14 @@ impl ServiceRouteFetcher for VerifiedSourceRoute {
 fn station(url: String) -> (AppState, PgPool, Arc<dyn coland_storage::PersistenceStore>) {
     let mut external = coland_test_support::app_config();
     external.public_base_url = url.clone();
-    external.notary_signing_key_seed = Some([83; 32]);
+    external.station_signing_key_seed = Some([83; 32]);
     external.seed_demo_data = false;
     external.development_mode = true;
     external.did_resolver_allow_methods.push("webvh".into());
     let (leased, pool) = coland_test_support::app_state_with_pool(external.clone());
     let local = crate::config::AppConfig {
         public_base_url: url,
-        notary_signing_key_seed: Some([83; 32]),
+        station_signing_key_seed: Some([83; 32]),
         seed_demo_data: false,
         development_mode: true,
         did_resolver_allow_methods: external.did_resolver_allow_methods.clone(),
@@ -924,7 +924,7 @@ async fn accepted_forward_witness_recovery_scenario() {
     let snapshot = coland_services::authority_commit::build_signed_realm_state_snapshot(
         &material,
         governor_state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
         &key,
         Utc::now(),
@@ -1480,7 +1480,7 @@ fn station_with_webvh_provider(
 ) -> (AppState, PgPool, Arc<dyn coland_storage::PersistenceStore>) {
     let mut external = coland_test_support::app_config();
     external.public_base_url = url.clone();
-    external.notary_signing_key_seed = Some([83; 32]);
+    external.station_signing_key_seed = Some([83; 32]);
     external.seed_demo_data = false;
     external.development_mode = true;
     external.did_resolver_allow_methods.push("webvh".into());
@@ -1488,7 +1488,7 @@ fn station_with_webvh_provider(
     let (leased, pool) = coland_test_support::app_state_with_pool(external.clone());
     let local = crate::config::AppConfig {
         public_base_url: url,
-        notary_signing_key_seed: Some([83; 32]),
+        station_signing_key_seed: Some([83; 32]),
         seed_demo_data: false,
         development_mode: true,
         did_resolver_allow_methods: external.did_resolver_allow_methods.clone(),
@@ -1520,7 +1520,7 @@ fn seal_service_commit(commit: &mut arkret_wire::StreamCommit, governor: &AppSta
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
         arkret_wire::DetachedSignatureContext::StreamCommit,
-        governor.service_verification_method("notary-key").unwrap(),
+        governor.service_verification_method("station-signing").unwrap(),
         commit.committed_at,
         &ed25519_dalek::SigningKey::from_bytes(&historical_human::station_authority_seed()),
     )
@@ -3457,7 +3457,7 @@ async fn tcp_opening_bootstrap(
         ).await.unwrap().unwrap();
         let key = ed25519_dalek::SigningKey::from_bytes(&historical_human::station_authority_seed());
         let snapshot = coland_services::authority_commit::build_signed_realm_state_snapshot(
-            &material, governor.service_verification_method("notary-key").unwrap(),
+            &material, governor.service_verification_method("station-signing").unwrap(),
             &key, Utc::now(),
         ).unwrap();
         let nonce = crate::routing::realm_join::nonce_for_request(&actual.request_id).unwrap();

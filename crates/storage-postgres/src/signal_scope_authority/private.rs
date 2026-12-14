@@ -4,13 +4,13 @@ use arkret_models_collaboration::signal_delivery::{
     RealmSignalProductAuthority, SidecarSignalAction, SidecarSignalProductAuthority,
     SidecarSignalProductKind, SidecarSignalSender, SignalProductAuthority,
 };
-use arkret_wire::{ActorId, CommitStreamHead, EndpointId, SidecarId};
+use arkret_wire::{ActorId, CommitStreamHead, EndpointId, RealmId};
 use diesel::sql_query;
 use serde_json::json;
 
 use super::*;
 
-pub(crate) async fn streams(pool: &PgPool, actor: &ActorId) -> PersistenceResult<Vec<SidecarId>> {
+pub(crate) async fn streams(pool: &PgPool, actor: &ActorId) -> PersistenceResult<Vec<RealmId>> {
     let Some(account) = actor.as_account_id() else {
         return Ok(Vec::new());
     };
@@ -152,7 +152,7 @@ async fn product(
     };
     let rows=sql_query("SELECT DISTINCT context_ref AS payload FROM sidecar_context_current_states
         WHERE sidecar_id=$1 AND source_stream_ref=$2 AND current_stream_position<=$3 ORDER BY payload")
-        .bind::<Text,_>(cut.sidecar_id.as_str()).bind::<Jsonb,_>(json!(head.stream_ref))
+        .bind::<Text,_>(cut.realm_id.as_str()).bind::<Jsonb,_>(json!(head.stream_ref))
         .bind::<diesel::sql_types::BigInt,_>(i64::try_from(head.stream_position).map_err(unavailable)?)
         .get_results::<crate::JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
     let attached_context_refs = rows
@@ -182,13 +182,13 @@ async fn product(
 pub(super) async fn read(
     conn: &mut AsyncPgConnection,
     query: SignalScopeAuthorityQuery<'_>,
-    id: &SidecarId,
+    id: &RealmId,
 ) -> PersistenceResult<Option<SignalScopeAuthority>> {
     if query.signal_class == SignalClass::Moderation {
         return Ok(None);
     }
-    let stream = StreamRef::Sidecar {
-        sidecar_id: id.clone(),
+    let stream = StreamRef::Realm {
+        realm_id: id.clone(),
     };
     let Some(declared) =
         declared_commit(conn, &stream, query.authority_commit_id, query.sent_at).await?

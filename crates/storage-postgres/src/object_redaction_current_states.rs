@@ -38,23 +38,26 @@ fn schema_violation(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::SchemaViolation(detail.to_string())
 }
 
-/// A native Realm redaction can target only a Blob in its own scope.
-pub(crate) async fn apply_blob_redaction(
+/// Shared cross-object `ak.redaction` writer (authority admission and replica apply).
+pub(crate) async fn apply_cross_object_redaction(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
+    enforce_authority: bool,
 ) -> PersistenceResult<()> {
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    if event.kind == arkret_wire::EventKind::Redaction
-        && let Some(target) = event
-            .payload
-            .get("target_ref")
-            .and_then(serde_json::Value::as_str)
-        && arkret_wire::BlobRef::new(target).is_ok()
-    {
+    if event.kind != arkret_wire::EventKind::Redaction {
+        return Ok(());
+    }
+    let payload: CrossObjectRedactionPayload =
+        serde_json::from_value(serde_json::to_value(&event.payload).map_err(schema_violation)?)
+            .map_err(schema_violation)?;
+    let target = payload.target_ref.as_str().to_owned();
+    let before = i64::try_from(commit.stream_position).map_err(schema_violation)?;
+    if enforce_authority {
         if crate::scope_access::scoped_event_stream(event)? != commit.stream_ref {
             return Err(PersistenceError::NotFound(
                 "scope target not found".to_owned(),
@@ -64,65 +67,71 @@ pub(crate) async fn apply_blob_redaction(
             conn, event, commit, prepared,
         )
         .await?;
-        let before = i64::try_from(commit.stream_position).map_err(schema_violation)?;
         crate::scope_access::ensure_scope_target(
             conn,
             &event_realm_id,
             &event.scope_ref,
-            target,
+            &target,
             before,
         )
         .await?;
-        let payload: CrossObjectRedactionPayload =
-            serde_json::from_value(serde_json::to_value(&event.payload).map_err(schema_violation)?)
-                .map_err(schema_violation)?;
-        #[derive(diesel::QueryableByName)]
-        struct Previous {
-            #[diesel(sql_type = Jsonb)]
-            value: serde_json::Value,
-        }
-        let mut value = diesel::sql_query(
-            "SELECT value FROM object_redaction_current_states WHERE realm_id=$1 AND target_ref=$2",
-        )
-        .bind::<Text, _>(event_realm_id.as_str())
-        .bind::<Text, _>(target)
-        .get_result::<Previous>(conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?
-        .map(|previous| serde_json::from_value::<ObjectRedactionCurrentValue>(previous.value))
-        .transpose()
-        .map_err(PersistenceError::database)?
-        .unwrap_or_else(|| ObjectRedactionCurrentValue { assertions: vec![] });
+    }
+    #[derive(diesel::QueryableByName)]
+    struct Previous {
+        #[diesel(sql_type = Jsonb)]
+        value: serde_json::Value,
+    }
+    let mut value = diesel::sql_query(
+        "SELECT value FROM object_redaction_current_states \
+         WHERE realm_id=$1 AND target_ref=$2 FOR UPDATE",
+    )
+    .bind::<Text, _>(event_realm_id.as_str())
+    .bind::<Text, _>(&target)
+    .get_result::<Previous>(conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    .map(|previous| serde_json::from_value::<ObjectRedactionCurrentValue>(previous.value))
+    .transpose()
+    .map_err(PersistenceError::database)?
+    .unwrap_or_else(|| ObjectRedactionCurrentValue { assertions: vec![] });
+    let tag_id = CanonicalEventDot::new(event.event_id.clone(), 0).map_err(schema_violation)?;
+    if !value
+        .assertions
+        .iter()
+        .any(|entry| entry.tag_id == tag_id)
+    {
         value.assertions.push(ObjectRedactionEntry {
-            tag_id: CanonicalEventDot::new(event.event_id.clone(), 0).map_err(schema_violation)?,
+            tag_id,
             value: ObjectRedactionAssertionValue::CrossObject(payload),
         });
         value
             .assertions
             .sort_unstable_by(|left, right| left.tag_id.cmp(&right.tag_id));
-        value
-            .validate_for_subject(target)
-            .map_err(schema_violation)?;
-        diesel::sql_query(
-            "INSERT INTO object_redaction_current_states \
-             (realm_id,target_ref,current_commit_id,current_stream_position,value,updated_at) \
-             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (realm_id,target_ref) DO UPDATE SET \
-             current_commit_id=EXCLUDED.current_commit_id, \
-             current_stream_position=EXCLUDED.current_stream_position, \
-             value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
-        )
-        .bind::<Text, _>(event_realm_id.as_str())
-        .bind::<Text, _>(target)
-        .bind::<Text, _>(commit.commit_id.as_str())
-        .bind::<BigInt, _>(before)
-        .bind::<Jsonb, _>(&serde_json::to_value(&value).map_err(PersistenceError::database)?)
-        .bind::<Timestamptz, _>(commit.committed_at)
-        .execute(conn)
-        .await
-        .map_err(PersistenceError::database)?;
+    }
+    value
+        .validate_for_subject(&target)
+        .map_err(schema_violation)?;
+    diesel::sql_query(
+        "INSERT INTO object_redaction_current_states \
+         (realm_id,target_ref,current_commit_id,current_stream_position,value,updated_at) \
+         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (realm_id,target_ref) DO UPDATE SET \
+         current_commit_id=EXCLUDED.current_commit_id, \
+         current_stream_position=EXCLUDED.current_stream_position, \
+         value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
+    )
+    .bind::<Text, _>(event_realm_id.as_str())
+    .bind::<Text, _>(&target)
+    .bind::<Text, _>(commit.commit_id.as_str())
+    .bind::<BigInt, _>(before)
+    .bind::<Jsonb, _>(&serde_json::to_value(&value).map_err(PersistenceError::database)?)
+    .bind::<Timestamptz, _>(commit.committed_at)
+    .execute(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if arkret_wire::BlobRef::new(&target).is_ok() {
         diesel::sql_query("UPDATE blobs SET redacted=true WHERE id=$1 AND realm_id=$2")
-            .bind::<Text, _>(target)
+            .bind::<Text, _>(&target)
             .bind::<Text, _>(event_realm_id.as_str())
             .execute(conn)
             .await

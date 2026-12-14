@@ -133,7 +133,7 @@ pub(crate) async fn local_authority_bundle(
             .await?;
     let route = serde_json::to_value(route).map_err(unavailable)?;
     let verification_method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(unavailable)?;
     state
         .authority_commits()
@@ -145,7 +145,7 @@ pub(crate) async fn local_authority_bundle(
             &state.service_core_id(),
             route,
             verification_method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             crate::wire::now(),
         )
         .await
@@ -275,9 +275,9 @@ async fn peer_bootstrap(
                 stream,
                 Some(&body.membership_commit_id),
                 &state
-                    .service_verification_method("notary-key")
+                    .service_verification_method("station-signing")
                     .map_err(unavailable)?,
-                state.notary_signing_key().as_ref(),
+                state.station_signing_key().as_ref(),
                 crate::wire::now(),
             )
             .await
@@ -307,9 +307,9 @@ async fn peer_bootstrap(
     let snapshot = coland_services::authority_commit::build_signed_realm_state_snapshot(
         &material,
         state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .map_err(unavailable)?,
-        state.notary_signing_key().as_ref(),
+        state.station_signing_key().as_ref(),
         crate::wire::now(),
     )
     .map_err(unavailable)?;

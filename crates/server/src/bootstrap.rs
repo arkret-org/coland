@@ -505,14 +505,14 @@ fn external_identity_material(
 ) -> anyhow::Result<ExternalIdentityMaterial> {
     let key_store = required_key_store(key_store)?;
     let suffix = registration_key_ref_suffix(registration_key)?;
-    let signing_key_ref = if config.notary_signing_key_seed.is_some() {
+    let signing_key_ref = if config.station_signing_key_seed.is_some() {
         DidCoreIdentityKeyRef::new(CONFIGURED_SIGNING_KEY_REF.to_owned())
             .map_err(|error| anyhow::anyhow!(error.to_string()))?
     } else {
-        DidCoreIdentityKeyRef::new(format!("arkret:signer:coland-notary:external:{suffix}"))
+        DidCoreIdentityKeyRef::new(format!("arkret:signer:coland-station:external:{suffix}"))
             .map_err(|error| anyhow::anyhow!(error.to_string()))?
     };
-    let signing_seed = match config.notary_signing_key_seed {
+    let signing_seed = match config.station_signing_key_seed {
         Some(seed) => seed,
         None => load_or_create_seed(key_store, &signing_key_ref, allow_create)?,
     };
@@ -533,7 +533,7 @@ fn external_identity_material(
                 registration_key,
                 also_known_as: &[],
                 version_created_at: chrono::Utc::now(),
-                did_key_fragment: Some("notary-key"),
+                did_key_fragment: Some("station-signing"),
             },
             &signing_seed,
             &assertion_keys,
@@ -1065,7 +1065,7 @@ fn validate_bundle_receipt_signatures(bundle: &DidCoreIdentityBundle) -> anyhow:
         if receipt.provider_id != bundle.identity.identity.service_id
             || receipt.proof.verification_method.as_str()
                 != format!(
-                    "{}#notary-key",
+                    "{}#station-signing",
                     entry
                         .pointer("/state/id")
                         .and_then(Value::as_str)
@@ -1115,7 +1115,7 @@ fn validate_registration_receipt_signature(stored: &StoredDidCoreIdentity) -> an
     if receipt.provider_id != stored.identity.service_id {
         anyhow::bail!("self-hosted identity bundle receipt was issued by a different service DID");
     }
-    let expected_method = format!("{}#notary-key", stored.identity.did);
+    let expected_method = format!("{}#station-signing", stored.identity.did);
     if receipt.proof.verification_method.as_str() != expected_method {
         anyhow::bail!("identity bundle receipt uses an unexpected verification method");
     }
@@ -1732,7 +1732,7 @@ fn reissue_registration_receipt(
 /// orphans every credential and derived id already issued under it.
 ///
 /// `identity-did.md` §3.7 never required that. I-4 defines the pre-rotation
-/// discipline for "inception 与每次 rotation", and the Provider paragraph makes
+/// discipline for inception and every rotation, and the Provider paragraph makes
 /// rotation, endpoint update and registration-key migration all signed by
 /// update keys the service itself holds. So the DID advances by one successor
 /// entry, signed by the update key the previous entry pre-committed, publishing
@@ -1844,7 +1844,7 @@ async fn ensure_service_assertion_signer(
     key_store: Option<&dyn KeyStore>,
     stored: StoredDidCoreIdentity,
 ) -> anyhow::Result<StoredDidCoreIdentity> {
-    let Some(desired_seed) = config.notary_signing_key_seed else {
+    let Some(desired_seed) = config.station_signing_key_seed else {
         return Ok(stored);
     };
     let current_seed =
@@ -1872,7 +1872,7 @@ async fn ensure_service_assertion_signer(
     );
     // The runtime uses one seed for both service receipts and federation
     // fanout. Both published assertion methods must move in this successor.
-    for fragment in ["notary-key", "federation-fanout-key"] {
+    for fragment in ["station-signing", "federation-fanout-key"] {
         let method_id = format!("{}#{fragment}", stored.identity.did);
         if !state["assertionMethod"]
             .as_array()
@@ -2056,7 +2056,7 @@ async fn publish_service_document_successor_impl(
     }
     updated.registration_receipt.did = did.clone();
     updated.registration_receipt.proof.verification_method =
-        arkret_wire::DidUrl::new(format!("{did}#notary-key")).map_err(anyhow::Error::msg)?;
+        arkret_wire::DidUrl::new(format!("{did}#station-signing")).map_err(anyhow::Error::msg)?;
 
     let signing_seed = if let Some((next_ref, next_seed)) = signer_successor {
         if !updated.identity.signing_key_refs.contains(next_ref) {
@@ -2139,7 +2139,7 @@ async fn mint_local_service_identity(
     let mut rng_seed = [0u8; 32];
     coland_http::state::getrandom_seed(&mut rng_seed);
     let mut rng = rand_chacha::ChaCha20Rng::from_seed(rng_seed);
-    let service_signing_seed = config.notary_signing_key_seed.unwrap_or_else(|| {
+    let service_signing_seed = config.station_signing_key_seed.unwrap_or_else(|| {
         let mut seed = [0u8; 32];
         coland_http::state::getrandom_seed(&mut seed);
         seed
@@ -2155,7 +2155,7 @@ async fn mint_local_service_identity(
                 registration_key: &registration_key,
                 also_known_as: &[],
                 version_created_at: chrono::Utc::now(),
-                did_key_fragment: Some("notary-key"),
+                did_key_fragment: Some("station-signing"),
             },
             &service_signing_seed,
             &assertion_keys,
@@ -2274,7 +2274,7 @@ fn sign_registration_receipt(
     let did = request.inception_operation.state.id.clone();
     let service_id = project_did_to_core_id(&did)?;
     let provider_id = project_did_to_core_id(provider_did)?;
-    let verification_method = arkret_wire::DidUrl::new(format!("{provider_did}#notary-key"))
+    let verification_method = arkret_wire::DidUrl::new(format!("{provider_did}#station-signing"))
         .map_err(|error| {
             anyhow::anyhow!("provider notary verification method is invalid: {error}")
         })?;
@@ -2318,10 +2318,10 @@ fn signing_key_ref(
     key_store: Option<&dyn KeyStore>,
 ) -> anyhow::Result<DidCoreIdentityKeyRef> {
     required_key_store(key_store)?;
-    if let Some(seed) = config.notary_signing_key_seed {
+    if let Some(seed) = config.station_signing_key_seed {
         return retained_signing_key_ref(service_did, &seed);
     }
-    DidCoreIdentityKeyRef::new(format!("arkret:signer:coland-notary:{service_did}"))
+    DidCoreIdentityKeyRef::new(format!("arkret:signer:coland-station:{service_did}"))
         .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
 
@@ -2335,7 +2335,7 @@ fn retained_signing_key_ref(
     let digest = Sha256::digest(public.as_bytes());
     let suffix: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     DidCoreIdentityKeyRef::new(format!(
-        "arkret:signer:coland-notary:{service_did}:{suffix}"
+        "arkret:signer:coland-station:{service_did}:{suffix}"
     ))
     .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
@@ -2384,9 +2384,9 @@ fn load_signing_seed(
     key_ref: &DidCoreIdentityKeyRef,
 ) -> anyhow::Result<[u8; 32]> {
     if key_ref.as_str() == CONFIGURED_SIGNING_KEY_REF {
-        return config.notary_signing_key_seed.ok_or_else(|| {
+        return config.station_signing_key_seed.ok_or_else(|| {
             anyhow::anyhow!(
-                "service signing KeyRef points to COLAND_NOTARY_SIGNING_KEY but the secret is unavailable"
+                "service signing KeyRef points to COLAND_STATION_SIGNING_KEY but the secret is unavailable"
             )
         });
     }
@@ -2484,7 +2484,7 @@ mod tests {
     fn bootstrap_config() -> AppConfig {
         AppConfig {
             public_base_url: "https://coland.example/".to_owned(),
-            notary_signing_key_seed: Some([0x39u8; 32]),
+            station_signing_key_seed: Some([0x39u8; 32]),
             ..AppConfig::test_default()
         }
     }
@@ -2898,7 +2898,7 @@ mod tests {
         let old_ref = before.identity.active_signing_key_ref.clone();
         let new_seed = [0x67; 32];
         let rotated_config = AppConfig {
-            notary_signing_key_seed: Some(new_seed),
+            station_signing_key_seed: Some(new_seed),
             ..original_config
         };
 
@@ -2973,7 +2973,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        for fragment in ["notary-key", "federation-fanout-key"] {
+        for fragment in ["station-signing", "federation-fanout-key"] {
             let method_id = format!("{}#{fragment}", after.identity.did);
             let published = after
                 .did_document
@@ -3457,13 +3457,13 @@ mod tests {
         latest.did_document = serde_json::from_value(state).unwrap();
         latest.registration_receipt.did = latest.identity.did.clone();
         latest.registration_receipt.proof.verification_method =
-            arkret_wire::DidUrl::new(format!("{new_did}#notary-key")).unwrap();
+            arkret_wire::DidUrl::new(format!("{new_did}#station-signing")).unwrap();
         latest.registration_receipt = reissue_registration_receipt(
             &latest,
             &moved.version_id,
             &head,
             &seed_public_multibase(&seed),
-            &config.notary_signing_key_seed.unwrap(),
+            &config.station_signing_key_seed.unwrap(),
             chrono::Utc::now(),
         )
         .unwrap();
@@ -3578,7 +3578,7 @@ mod tests {
             stored.identity.active_signing_key_ref.as_str(),
             retained_signing_key_ref(
                 &stored.identity.did,
-                &config.notary_signing_key_seed.unwrap()
+                &config.station_signing_key_seed.unwrap()
             )
             .unwrap()
             .as_str()
@@ -3648,7 +3648,7 @@ mod tests {
     async fn keystore_backed_key_authorization_event_survives_restart() {
         let config = AppConfig {
             public_base_url: "https://coland.example/".to_owned(),
-            notary_signing_key_seed: None,
+            station_signing_key_seed: None,
             key_store: coland_http::config::KeyStoreConfig::Platform,
             ..AppConfig::test_default()
         };
@@ -3687,7 +3687,7 @@ mod tests {
         assert_eq!(restarted_seed, first_seed);
         assert_eq!(
             restarted_identity.active_signing_key_ref.as_str(),
-            format!("arkret:signer:coland-notary:{}", restarted_identity.did)
+            format!("arkret:signer:coland-station:{}", restarted_identity.did)
         );
     }
 

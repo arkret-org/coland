@@ -31,7 +31,7 @@ fn sign_projection(
     let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
     let expires_at = arkret_canonical::normalize_timestamp_canonical(now + Duration::seconds(60));
     let verification_method = state
-        .service_verification_method("notary-key")
+        .service_verification_method("station-signing")
         .map_err(|_| unavailable())?;
     let mut response = MlsRemovalTargetsReadResponseBody {
         effective_scope: request.effective_scope.clone(),
@@ -57,7 +57,7 @@ fn sign_projection(
         .map_err(|_| unavailable())?,
     };
     let signing_bytes = response.signing_bytes().map_err(|_| unavailable())?;
-    let sig = state.notary_signing_key().sign(&signing_bytes).to_bytes();
+    let sig = state.station_signing_key().sign(&signing_bytes).to_bytes();
     response.signature = arkret_signatures::keypackages::keypackage_signature_from_bytes(
         verification_method.as_str(),
         &sig,

@@ -112,7 +112,7 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
     ))
     .await;
     let realm = &ordinary_realm::source_realm(&create);
-    let sidecar = arkret_wire::SidecarId::from_event_id(&create.authority_commit.event.event_id);
+    let sidecar = arkret_wire::RealmId::from_event_id(&create.authority_commit.event.event_id);
     let (mut head, history_custody) = sidecar_agent::history_custody(&pool, &principal).await;
     let authority = principal.unit.transactions[1].expected_authority.clone();
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };

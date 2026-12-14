@@ -1114,7 +1114,7 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
                                 description.service_resolution.did.as_str(),
                             );
                         let receipt_verification_method =
-                            format!("{}#notary-key", description.service_resolution.did);
+                            format!("{}#station-signing", description.service_resolution.did);
                         if document.id != description.service_resolution.did
                             || document.validate_for(&registration_key).is_err()
                             || !document

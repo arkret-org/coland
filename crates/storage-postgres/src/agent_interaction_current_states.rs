@@ -3,6 +3,7 @@ use arkret_event_draft::EventPayloadExt;
 use arkret_models_collaboration::agent_interaction::{
     AgentInteractionCurrentValue, AgentInteractionMode, AgentInteractionSetPayload,
 };
+use arkret_models_collaboration::governance::accountability::AccountabilityProjectionProvisionExt as _;
 use arkret_wire::{
     AccountId, ActorId, CurrentRevision, Event, EventKind, RealmId, ScopeRef, StreamCommit,
     StreamRef,
@@ -757,7 +758,7 @@ async fn owned_provenance(
             None,
         )
         .await?;
-        #[derive(QueryableByName)]
+    #[derive(QueryableByName)]
         struct LaterAccountability {
             #[diesel(sql_type=Jsonb)]
             envelope: Value,
@@ -829,11 +830,17 @@ pub(crate) async fn owned_bootstrap_in_connection(
     let genesis_event: Event = serde_json::from_value(genesis.envelope).map_err(invalid)?;
     let genesis_commit: StreamCommit =
         serde_json::from_value(genesis.commit_json).map_err(invalid)?;
-    let create = genesis_event.as_realm_create().map_err(invalid)?.object;
+    let create_payload = genesis_event.as_realm_create().map_err(invalid)?;
+    let create = &create_payload.object;
     let initial = create
         .initial_resolution
         .as_ref()
         .ok_or_else(|| precondition("Agent accepted genesis inception is unavailable"))?;
+    let expected_genesis_auth = if initial.did.method() == "key" {
+        arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF
+    } else {
+        provision.controller_authorization_ref.as_str()
+    };
     if genesis_event.kind != EventKind::RealmCreate
         || genesis_event.actor_id.as_account_id() != Some(agent)
         || genesis_event
@@ -841,8 +848,7 @@ pub(crate) async fn owned_bootstrap_in_connection(
             .as_ref()
             .and_then(ActorId::as_account_id)
             != Some(controller)
-        || genesis_event.authorization_ref.as_deref()
-            != Some(provision.controller_authorization_ref.as_str())
+        || genesis_event.authorization_ref.as_deref() != Some(expected_genesis_auth)
         || genesis_event
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?
@@ -904,6 +910,31 @@ pub(crate) async fn owned_bootstrap_in_connection(
         Some(&provision_ref),
     )
     .await?;
+    if initial.did.method() == "key" {
+        if provision.controller_authorization_ref.as_str()
+            != format!("{}#managed-controller", initial.did.as_str())
+        {
+            return Err(denied(
+                "Agent controller_authorization_ref differs from its did:key birth anchor",
+            ));
+        }
+        crate::agent_pcr_genesis::verify_owned_agent_did_key_birth_anchor(
+            &genesis_event,
+            agent,
+            controller,
+            create,
+            create_payload.birth_anchor_assertion.as_ref(),
+            &provision.requested_scope_digest,
+        )
+        .map_err(crate::PgTransactionError::into_persistence)?;
+        return Ok(json!({
+            "genesis_event": genesis_event,
+            "genesis_commit": genesis_commit,
+            "initial_resolution": initial,
+            "current_did": initial.did,
+            "current_head": initial.method_history_head,
+        }));
+    }
     #[derive(QueryableByName)]
     struct DocumentRow {
         #[diesel(sql_type=Text)]

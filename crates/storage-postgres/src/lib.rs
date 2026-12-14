@@ -213,6 +213,7 @@ mod realm_identity;
 mod realm_lifecycle_current_states;
 mod realm_management_archive;
 mod realm_management_history;
+mod realm_metadata_current_states;
 mod realm_reads;
 mod recovery;
 mod registry;

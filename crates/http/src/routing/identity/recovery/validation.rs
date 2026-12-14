@@ -79,8 +79,9 @@ pub(super) fn validate_recovery_policy(
         })?;
     if signature_algorithm != "Ed25519" {
         return Err(AppError::param_invalid(format!(
-            "signature_proof.signature_algorithm `{signature_algorithm}` not in {{Ed25519, Ed25519}}",
-        )));
+            "signature_proof.signature_algorithm `{signature_algorithm}` is not active; expected `Ed25519`",
+        ))
+        .with_reason_code(arkret_wire::ReasonCode::UNSUPPORTED_SIGNATURE_ALG));
     }
     signature_proof
         .get("signature")

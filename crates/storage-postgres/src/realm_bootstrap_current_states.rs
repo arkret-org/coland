@@ -280,6 +280,115 @@ pub(crate) async fn commit_realm_profile_current_state_in_connection(
     advance_singleton(conn, event, commit, "realm_profile", &value).await
 }
 
+pub(crate) async fn commit_realm_discovery_authority_current_state_in_connection(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::StreamCommit,
+    prepared: Option<&coland_storage::EventApprovalCommit>,
+) -> PersistenceResult<()> {
+    if event.kind != arkret_wire::EventKind::RealmDiscovery {
+        return Ok(());
+    }
+    crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
+        conn, event, commit, prepared,
+    )
+    .await?;
+    commit_realm_discovery_current_state_in_connection(conn, event, commit).await
+}
+
+pub(crate) async fn commit_realm_discovery_current_state_in_connection(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::StreamCommit,
+) -> PersistenceResult<()> {
+    if event.kind != arkret_wire::EventKind::RealmDiscovery {
+        return Ok(());
+    }
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    arkret_schema::validate_event_for_submit(event)
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    if event.scope_ref
+        != (arkret_wire::ScopeRef::Realm {
+            realm_id: event_realm_id.clone(),
+        })
+        || commit.stream_ref
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
+            })
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
+        || commit.event_ref != event.event_id
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "realm_discovery requires its exact Realm Event and covering Commit".to_owned(),
+        ));
+    }
+    let discovery = typed_payload(event, EventPayloadExt::as_realm_discovery)?;
+    advance_singleton(
+        conn,
+        event,
+        commit,
+        "realm_discovery",
+        &result_value(&discovery.value)?,
+    )
+    .await
+}
+
+pub(crate) async fn commit_realm_alias_authority_current_state_in_connection(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::StreamCommit,
+    prepared: Option<&coland_storage::EventApprovalCommit>,
+) -> PersistenceResult<()> {
+    if event.kind != arkret_wire::EventKind::RealmAlias {
+        return Ok(());
+    }
+    crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
+        conn, event, commit, prepared,
+    )
+    .await?;
+    commit_realm_alias_current_state_in_connection(conn, event, commit).await
+}
+
+pub(crate) async fn commit_realm_alias_current_state_in_connection(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::StreamCommit,
+) -> PersistenceResult<()> {
+    if event.kind != arkret_wire::EventKind::RealmAlias {
+        return Ok(());
+    }
+    let event_realm_id = event
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    arkret_schema::validate_event_for_submit(event)
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    if event.scope_ref
+        != (arkret_wire::ScopeRef::Realm {
+            realm_id: event_realm_id.clone(),
+        })
+        || commit.stream_ref
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
+            })
+        || *commit
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            != event_realm_id
+        || commit.event_ref != event.event_id
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "realm_alias requires its exact Realm Event and covering Commit".to_owned(),
+        ));
+    }
+    let alias = typed_payload(event, EventPayloadExt::as_realm_alias)?;
+    advance_singleton(conn, event, commit, "realm_alias", &result_value(&alias)?).await
+}
+
 /// A later declaration replaces the complete plaintext-service value under
 /// the ordinary same-cut capability/lifecycle rules, never a bootstrap bypass.
 pub(crate) async fn commit_plaintext_services_authority_current_state_in_connection(

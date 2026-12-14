@@ -64,7 +64,7 @@ fn seal(state: &AppState, key: &SigningKey, commit: &mut arkret_wire::StreamComm
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
         arkret_wire::DetachedSignatureContext::StreamCommit,
-        arkret_wire::DidUrl::new(format!("{}#notary-key", state.service_did())).unwrap(),
+        arkret_wire::DidUrl::new(format!("{}#station-signing", state.service_did())).unwrap(),
         commit.committed_at,
         key,
     )
@@ -129,7 +129,7 @@ async fn publish_fixture_status(session: &GrantSession, fixture: &PcrGenesisFixt
         &identity,
     ));
     let method =
-        arkret_wire::DidUrl::new(format!("{}#notary-key", session.state.service_did())).unwrap();
+        arkret_wire::DidUrl::new(format!("{}#station-signing", session.state.service_did())).unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let record = sign_account_status_record(
         UnsignedAccountStatusRecord {

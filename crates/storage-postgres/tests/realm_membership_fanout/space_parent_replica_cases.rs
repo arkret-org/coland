@@ -146,11 +146,11 @@ async fn snapshot_only_foreign_space_parent_uses_exact_verified_current_proof() 
 async fn snapshot_only_parent_cases() {
     let mut governor_config = coland_test_support::app_config();
     governor_config.public_base_url = "https://parent-snapshot-governor.example".into();
-    governor_config.notary_signing_key_seed = Some([83; 32]);
+    governor_config.station_signing_key_seed = Some([83; 32]);
     let (governor_state, governor_pool) = coland_test_support::app_state_with_pool(governor_config);
     let mut origin_config = coland_test_support::app_config();
     origin_config.public_base_url = "https://parent-snapshot-origin.example".into();
-    origin_config.notary_signing_key_seed = Some([83; 32]);
+    origin_config.station_signing_key_seed = Some([83; 32]);
     let (origin_state, source_pool) = coland_test_support::app_state_with_pool(origin_config);
     let caller = Box::pin(ordinary_realm::human_profile::admit_for_station_did(
         &source_pool,
@@ -277,7 +277,7 @@ async fn snapshot_only_parent_cases() {
     let snapshot = coland_services::authority_commit::build_signed_realm_state_snapshot(
         &material,
         governor_state
-            .service_verification_method("notary-key")
+            .service_verification_method("station-signing")
             .unwrap(),
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
         chrono::Utc::now(),

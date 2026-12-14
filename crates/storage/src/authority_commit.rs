@@ -14,6 +14,33 @@ use chrono::{DateTime, Utc};
 
 use crate::{PersistenceError, PersistenceResult};
 
+/// Maximum tolerated clock rollback against a stream predecessor before failing
+/// closed rather than silently clamping `committed_at`.
+pub const MAX_COMMIT_CLOCK_ROLLBACK_SECONDS: i64 = 300;
+
+/// Enforce the `StreamCommit.committed_at` non-decreasing invariant per stream
+/// when signing a successor commit, rejecting severe clock rollbacks.
+pub fn clamp_monotonic_committed_at(
+    requested_at: DateTime<Utc>,
+    previous_committed_at: Option<DateTime<Utc>>,
+) -> PersistenceResult<DateTime<Utc>> {
+    let requested_at = arkret_canonical::normalize_timestamp_canonical(requested_at);
+    if let Some(previous_at) = previous_committed_at {
+        let previous_at = arkret_canonical::normalize_timestamp_canonical(previous_at);
+        let rollback = previous_at.signed_duration_since(requested_at);
+        if rollback > chrono::Duration::seconds(MAX_COMMIT_CLOCK_ROLLBACK_SECONDS) {
+            return Err(PersistenceError::Conflict(format!(
+                "{}: station clock rolled back by {}s beyond monotonic commit tolerance ({}s)",
+                crate::ConflictCode::TemporarilyUnavailable.as_str(),
+                rollback.num_seconds(),
+                MAX_COMMIT_CLOCK_ROLLBACK_SECONDS,
+            )));
+        }
+        return Ok(requested_at.max(previous_at));
+    }
+    Ok(requested_at)
+}
+
 /// A delivered cross-Station KeyPackage claim whose exact pair Welcome may
 /// have been consumed since the last source-side observation.
 #[derive(Clone, Debug)]
@@ -1631,7 +1658,7 @@ pub struct CommittedReplica {
     pub received_at: chrono::DateTime<chrono::Utc>,
     /// The Welcomes the item carried for recipients this Station hosts whose
     /// claims the serving layer re-verified against this Station's ledger
-    /// (encryption-and-audit.md §2.2 "跨站 recipient"); queued in the same
+    /// (encryption-and-audit.md §2.2 cross-station recipient); queued in the same
     /// transaction as the replica, each on its own.
     pub welcomes: Vec<VerifiedMlsWelcome>,
 }
@@ -2174,6 +2201,12 @@ pub trait AuthorityCommitStore: Send + Sync {
         let _ = (issuer, actor, endpoint, expires, scope);
         Ok(Vec::new())
     }
+    async fn record_call_lease(
+        &self,
+        _frame: &arkret_models_collaboration::SignalStreamFrame,
+    ) -> PersistenceResult<bool> {
+        Ok(false)
+    }
     async fn call_current_cut(
         &self,
         _realm: &arkret_wire::RealmId,
@@ -2644,8 +2677,15 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn signal_recipient_sidecars(
         &self,
         _actor: &arkret_wire::ActorId,
-    ) -> PersistenceResult<Vec<arkret_wire::SidecarId>> {
+    ) -> PersistenceResult<Vec<arkret_wire::RealmId>> {
         Ok(Vec::new())
+    }
+
+    async fn sidecar_private_realm_id(
+        &self,
+        _scope: &arkret_wire::ScopeRef,
+    ) -> PersistenceResult<Option<arkret_wire::RealmId>> {
+        Ok(None)
     }
 
     async fn signal_recipient_realms(
@@ -2707,6 +2747,28 @@ pub trait AuthorityCommitStore: Send + Sync {
         replica: &CommittedReplica,
         receipt: Option<&crate::IdempotencyRecord>,
     ) -> PersistenceResult<(CommittedReplicaOutcome, bool)>;
+
+    async fn is_stream_quarantined(&self, _stream: &StreamRef) -> PersistenceResult<bool> {
+        Ok(false)
+    }
+
+    async fn equivocating_commit_at_coordinate(
+        &self,
+        _stream: &StreamRef,
+        _governance_generation: u64,
+        _stream_position: u64,
+        _candidate_commit_id: &arkret_wire::StreamCommitId,
+    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
+        Ok(None)
+    }
+
+    async fn record_stream_equivocation_quarantine(
+        &self,
+        _first: &arkret_wire::StreamCommit,
+        _conflicting: &arkret_wire::StreamCommit,
+    ) -> PersistenceResult<()> {
+        Ok(())
+    }
 
     /// Queue, in one transaction, the re-verified Welcomes of a Commit this
     /// Station already holds as the exact replica (a replay after scan
@@ -3352,6 +3414,11 @@ pub trait AuthorityCommitStore: Send + Sync {
         stream_ref: &StreamRef,
     ) -> PersistenceResult<Option<CommitStreamHead>>;
 
+    async fn stream_head_with_committed_at(
+        &self,
+        stream_ref: &StreamRef,
+    ) -> PersistenceResult<Option<(CommitStreamHead, DateTime<Utc>)>>;
+
     /// Resolve the unique successful StreamCommit for one Event id.
     ///
     /// A missing row returns `None`; storage uniqueness guarantees that this
@@ -3489,7 +3556,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn sidecar_participant_authority_cut(
         &self,
         _realm_id: &arkret_wire::RealmId,
-        _sidecar_id: &arkret_wire::SidecarId,
+        _sidecar_id: &arkret_wire::RealmId,
         _controller: &arkret_wire::AccountId,
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut>,
@@ -3531,7 +3598,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn sidecar_access_cut(
         &self,
         _realm: &arkret_wire::RealmId,
-        _sidecar: &arkret_wire::SidecarId,
+        _sidecar: &arkret_wire::RealmId,
         _controller: &arkret_wire::AccountId,
         _device: &arkret_wire::DeviceId,
     ) -> PersistenceResult<

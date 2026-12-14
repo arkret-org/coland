@@ -34,14 +34,14 @@ impl CurrentReceiptSigner {
         let issuer_id = DidCoreId::new(state.service_id().clone())
             .map_err(|error| AppError::internal(format!("service core id is invalid: {error}")))?;
         let issuer_did = state.service_resolution_commitment().did.clone();
-        let verification_method = arkret_wire::DidUrl::new(format!("{issuer_did}#notary-key"))
+        let verification_method = arkret_wire::DidUrl::new(format!("{issuer_did}#station-signing"))
             .map_err(|error| {
                 AppError::internal(format!(
                     "service notary verification method is invalid: {error}"
                 ))
             })?;
         let signer = Ed25519DetachedJwsSigner::new(
-            state.notary_signing_key().as_ref().clone(),
+            state.station_signing_key().as_ref().clone(),
             verification_method.as_str().to_owned(),
         );
         Ok(Self {

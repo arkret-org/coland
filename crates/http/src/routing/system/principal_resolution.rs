@@ -83,7 +83,7 @@ pub(crate) async fn current_public_principal_resolution(
                     + chrono::Duration::seconds(PROJECTION_ATTESTATION_TTL_SECONDS),
             },
             verification_method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
         )
         .map_err(|error| {
             AppError::internal(format!("principal resolution attestation failed: {error}"))

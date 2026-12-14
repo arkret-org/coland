@@ -140,20 +140,26 @@ pub(super) async fn require_current(
             .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         let roster: arkret_models_collaboration::events_payloads::call::CallRosterCurrentValue =
             serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
-        let entitled = roster
+        let mut entitled = false;
+        for (p, join) in roster
             .active_participants()
             .map_err(PersistenceError::database)?
-            .into_iter()
-            .any(|(p, join)| {
-                p.actor_id == *actor_id
-                    && p.endpoint == *endpoint
-                    && join.stream_ref == accepting.stream_ref
-                    && coland_storage::call_lease::covers(
-                        &join.commit_id,
-                        group.value.current_key_access_revision,
-                        accepting.committed_at,
-                    )
-            });
+        {
+            if p.actor_id == *actor_id
+                && p.endpoint == *endpoint
+                && join.stream_ref == accepting.stream_ref
+                && crate::call_state_current_states::lease::lease_covers_in_connection(
+                    conn,
+                    &join.commit_id,
+                    group.value.current_key_access_revision,
+                    accepting.committed_at,
+                )
+                .await?
+            {
+                entitled = true;
+                break;
+            }
+        }
         if !entitled {
             return Err(refused("producer has no current call media lease"));
         }

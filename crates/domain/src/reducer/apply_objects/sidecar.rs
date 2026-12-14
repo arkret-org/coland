@@ -8,7 +8,7 @@ use super::*;
 
 fn event_derived_sidecar_id(event_ref: &str) -> Option<String> {
     let event_id = arkret_identifiers::EventId::new(event_ref.to_owned()).ok()?;
-    Some(arkret_identifiers::SidecarId::from_event_id(&event_id).into_string())
+    Some(arkret_identifiers::RealmId::from_event_id(&event_id).into_string())
 }
 
 fn context_key(context_ref: &SidecarContextRef) -> String {
@@ -110,7 +110,9 @@ impl ProjectionState {
                 reason: "sidecar_context_attach_invalid".to_owned(),
             };
         }
-        let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &operation.context.accepted_scope_ref
+        let arkret_wire::ScopeRef::Realm {
+            realm_id: sidecar_id,
+        } = &operation.context.accepted_scope_ref
         else {
             return ProjectionEffect::Rejected {
                 reason: "sidecar_scope_required".to_owned(),
@@ -199,7 +201,9 @@ impl ProjectionState {
                 reason: REASON.to_owned(),
             };
         };
-        let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &operation.context.accepted_scope_ref
+        let arkret_wire::ScopeRef::Realm {
+            realm_id: sidecar_id,
+        } = &operation.context.accepted_scope_ref
         else {
             return ProjectionEffect::Rejected {
                 reason: "sidecar_scope_required".to_owned(),
@@ -261,12 +265,12 @@ mod tests {
         assert!(
             state
                 .sidecars
-                .contains_key("ak:sidecar:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw")
+                .contains_key("ak:realm:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw")
         );
         assert_eq!(
             state
                 .sidecar_create_refs
-                .get("ak:sidecar:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw")
+                .get("ak:realm:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw")
                 .map(String::as_str),
             Some("ak:event:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw")
         );

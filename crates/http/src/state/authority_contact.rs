@@ -122,7 +122,7 @@ pub(crate) async fn commit_contact_event_unit(
             event,
             &state.service_core_id(),
             method,
-            state.notary_signing_key().as_ref(),
+            state.station_signing_key().as_ref(),
             accepted_at,
         )
         .await?;

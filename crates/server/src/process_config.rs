@@ -17,6 +17,7 @@ const FILE_BACKED_SECRETS: &[&str] = &[
     "COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER",
     "COLAND_EXTERNAL_WEBVH_REGISTRATION_BEARER",
     "COLAND_TURN_SHARED_SECRET",
+    "COLAND_TURN_PSEUDONYM_SECRET",
 ];
 
 /// Read and resolve deployment configuration for a server process.
@@ -165,7 +166,11 @@ fn read_config_file(path: &Path) -> anyhow::Result<Vec<(String, String)>> {
 }
 
 fn is_allowed_config_key(key: &str) -> bool {
-    key.starts_with("COLAND_") || matches!(key, "DATABASE_URL" | "RUST_LOG")
+    key.starts_with("COLAND_")
+        || matches!(
+            key,
+            "DATABASE_URL" | "RUST_LOG" | "ARKRET_PQ_TLS_DEPLOYMENT_PROBE"
+        )
 }
 
 fn non_empty(values: &BTreeMap<String, String>, name: &str) -> Option<String> {

@@ -1117,7 +1117,6 @@ async fn setup_agent_origin_with_gate() -> (
             .require_realm_id()
             .expect("Realm fixture")
             .to_string(),
-        DidUrl::new(format!("{}#managed-controller", fixture.agent_did)).unwrap(),
         arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
         fixture.genesis.commit.committed_at,
     );

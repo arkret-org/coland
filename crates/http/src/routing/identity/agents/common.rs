@@ -712,7 +712,6 @@ pub(super) fn agent_key_state_from_record(
             .map_err(|error| {
                 AppError::internal(format!("persisted Agent PCR is invalid: {error}"))
             })?,
-        controller_authorization_ref: record.controller_authorization_ref.clone(),
         requested_scope,
         authorized_event_ref,
         authorized_verification_method,

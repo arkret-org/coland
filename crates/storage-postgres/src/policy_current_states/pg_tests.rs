@@ -125,7 +125,6 @@ async fn owned_agent_classification_survives_missing_projections_and_binds_exact
             "schema":"ak.schema.agent_provision.v1", "agent_id":agent.principal_id,
             "controller_principal_id":"ak:did_core:web:controller.example",
             "principal_control_realm_id":realm(),
-            "controller_authorization_ref":"did:web:agent.example#managed-controller",
             "agent_slug":"classification-agent", "accountability_scope":"agent_operator",
             "requested_scope_digest":format!("sha256:{}","b".repeat(64)),
             "selector_visibility":"private", "created_at":"2026-10-05T12:00:01.000Z"

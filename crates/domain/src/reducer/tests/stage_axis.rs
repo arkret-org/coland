@@ -28,6 +28,11 @@ fn strand_create(strand_id: &str, stage: Option<&str>) -> Operation {
     )
 }
 
+fn guarded_stage_set(strand_id: &str, stage: &str, expected: &str) -> Operation {
+    make_operation(arkret_wire::EventKind::StrandStageSet, REALM,
+        serde_json::json!({"strand_id":strand_id,"stage":stage,"expected_stage":expected}))
+}
+
 fn strand_stage_set(strand_id: &str, stage: &str) -> Operation {
     make_operation(
         arkret_wire::EventKind::StrandStageSet,
@@ -55,7 +60,7 @@ fn strand_stage_set_writes_stage_and_reducer_derived_timestamp() {
     // stays absent.
     assert_eq!(state.strands[strand_id].stage_changed_at, None);
 
-    let advance = strand_stage_set(strand_id, "done");
+    let advance = guarded_stage_set(strand_id, "done", "planned");
     let event_created_at = advance.created_at;
     let effect = state.apply(&advance, &hlc);
     assert!(matches!(
@@ -117,6 +122,7 @@ fn strand_stage_set_imposes_no_direction_rule() {
     let strand_id = "ak:strand:AeC6BSRzEkVPtZvqxpxC9cZzx8LzgKlSdyzxddWkHy9a";
 
     state.apply(&strand_create(strand_id, Some("planned")), &hlc);
+    let mut prior = "planned";
     for (stage, expected) in [
         // Skips `in_progress` entirely.
         ("done", arkret_wire::ObjectStage::Done),
@@ -130,7 +136,8 @@ fn strand_stage_set_imposes_no_direction_rule() {
         ("proposed", arkret_wire::ObjectStage::Proposed),
         ("draft", arkret_wire::ObjectStage::Draft),
     ] {
-        let effect = state.apply(&strand_stage_set(strand_id, stage), &hlc);
+        let effect = state.apply(&guarded_stage_set(strand_id, stage, prior), &hlc);
+        prior = stage;
         assert!(
             matches!(effect, ProjectionEffect::StrandLifecycle { .. }),
             "core reducer must accept {stage} from any predecessor"
@@ -148,12 +155,13 @@ fn strand_stage_set_same_value_leaves_stage_changed_at_untouched() {
     let strand_id = "ak:strand:AVn2mHTCEEyoAj8Wj-8IWs0zGDuqCoUwT1WrDMOa5MSt";
 
     state.apply(&strand_create(strand_id, Some("draft")), &hlc);
-    state.apply(&strand_stage_set(strand_id, "in_progress"), &hlc);
+    state.apply(&guarded_stage_set(strand_id, "in_progress", "draft"), &hlc);
     let changed_at = state.strands[strand_id].stage_changed_at;
     let updated_at = state.strands[strand_id].updated_at;
     assert!(changed_at.is_some());
 
-    let effect = state.apply(&strand_stage_set(strand_id, "in_progress"), &hlc);
+    assert!(matches!(state.apply(&strand_stage_set(strand_id, "in_progress"), &hlc), ProjectionEffect::Rejected { .. }));
+    let effect = state.apply(&guarded_stage_set(strand_id, "in_progress", "in_progress"), &hlc);
     assert!(matches!(effect, ProjectionEffect::StrandLifecycle { .. }));
     assert_eq!(
         state.strands[strand_id].stage,

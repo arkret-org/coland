@@ -2047,7 +2047,6 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             agent.principal_id.to_string(),
             controller.principal_id.to_string(),
             genesis.event.require_realm_id().expect("Realm fixture").to_string(),
-            arkret_wire::DidUrl::new(delegation.clone()).unwrap(),
             arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
             genesis.commit.committed_at,
         )
@@ -3554,7 +3553,6 @@ async fn provision_owned_agent_binding_phase_at_head(
                 initial_discoverability: arkret_wire::Discoverability::Secret,
             },
             executed_by: ActorId::account(controller.clone()),
-            authorization_ref: arkret_wire::AuthorizationRef::new(delegation.clone()).unwrap(),
             created_at: controller_head.committed_at,
         })
         .unwrap()
@@ -3730,7 +3728,6 @@ async fn provision_owned_agent_binding_phase_at_head(
             agent_id.to_string(),
             controller.principal_id.to_string(),
             agent_pcr.to_string(),
-            arkret_wire::DidUrl::new(delegation).unwrap(),
             arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
             genesis_commit.committed_at,
         );
@@ -4895,16 +4892,12 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         original_payload.principal_control_realm_id,
         genesis.event.require_realm_id().expect("Realm fixture")
     );
-    assert_eq!(
-        original_payload.controller_authorization_ref.as_str(),
-        delegation
-    );
+    assert!(original_provision.event.payload.get("controller_authorization_ref").is_none());
     coland_storage_postgres::PgAgentStore { pool: pool.clone() }
         .put(coland_storage::AgentPrincipalRecord::new(
             original_payload.agent_id.to_string(),
             original_payload.controller_principal_id.to_string(),
             original_payload.principal_control_realm_id.to_string(),
-            original_payload.controller_authorization_ref,
             arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
             original_provision.commit.committed_at,
         ))

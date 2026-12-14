@@ -21,18 +21,6 @@ fn managed_controller_core_id(controller_principal_id: &str) -> Result<DidCoreId
 
 const CONTROLLER_DELEGATION_FRAGMENT: &str = "managed-controller";
 
-pub(crate) fn controller_authorization_ref(agent_did: &Did) -> Result<DidUrl, AppError> {
-    DidUrl::new(format!(
-        "{}#{CONTROLLER_DELEGATION_FRAGMENT}",
-        agent_did.as_str()
-    ))
-    .map_err(|error| {
-        AppError::internal(format!(
-            "generated Agent controller authorization ref is invalid: {error}"
-        ))
-    })
-}
-
 pub(crate) fn verify_owned_agent_did_key_resolution(
     agent_did: &Did,
 ) -> Result<arkret_models_identity::ResolutionCommitment, AppError> {
@@ -227,7 +215,6 @@ pub(crate) async fn agent_binding_is_accepted(
     initial_resolution: &arkret_models_identity::ResolutionCommitment,
     controller_principal_id: &str,
     principal_control_realm_id: &RealmId,
-    authorization_ref: &DidUrl,
     requested_scope_digest: &Hash,
 ) -> Result<bool, AppError> {
     let expected_initial = verify_owned_agent_did_key_resolution(&initial_resolution.did)?;
@@ -269,8 +256,6 @@ pub(crate) async fn agent_binding_is_accepted(
         != Some(&AccountId::new(controller_core_id, state.service_core_id()))
         || genesis.event.authorization_ref.as_deref()
             != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
-        || authorization_ref.as_str()
-            != format!("{}#managed-controller", initial_resolution.did.as_str())
     {
         return Err(schema_error(
             "Agent PCR genesis executor or authorization_ref differs from provision",
@@ -697,7 +682,6 @@ pub(crate) async fn qualified_agent_scope_binding_at(
         || payload.agent_id != account.principal_id
         || payload.controller_principal_id != controller.principal_id
         || payload.principal_control_realm_id != realm
-        || payload.controller_authorization_ref != record.controller_authorization_ref
         || &payload.requested_scope_digest != requested_scope_digest
     {
         return Err(schema_error(
@@ -943,27 +927,7 @@ async fn agent_record(state: &AppState, agent_id: &str) -> Result<AgentPrincipal
 }
 
 fn agent_did(record: &AgentPrincipalRecord) -> Result<Did, AppError> {
-    let (controller, _) = record
-        .controller_authorization_ref
-        .as_str()
-        .split_once('#')
-        .ok_or_else(|| schema_error("Agent controller authorization ref has no fragment"))?;
-    let did = Did::new(controller.to_owned())
-        .map_err(|error| schema_error(format!("Agent DID is invalid: {error}")))?;
-    let projected = arkret_wire::project_did_to_core_id(&did)
-        .map_err(|error| schema_error(format!("Agent DID projection failed: {error}")))?;
-    if projected.as_str() != record.id.as_str() {
-        return Err(schema_error(
-            "Agent DID does not project to the stored core id",
-        ));
-    }
-    let expected_authorization_ref = controller_authorization_ref(&did)?;
-    if expected_authorization_ref != record.controller_authorization_ref {
-        return Err(schema_error(
-            "Agent controller authorization ref does not match its DID",
-        ));
-    }
-    Ok(did)
+    record.birth_did().ok_or_else(|| schema_error("invalid Agent birth DID"))
 }
 
 #[cfg(test)]
@@ -1097,10 +1061,6 @@ mod tests {
                 .require_realm_id()
                 .expect("Realm fixture")
                 .to_string(),
-            serde_json::from_value(
-                fixture.provision.event.payload["controller_authorization_ref"].clone(),
-            )
-            .unwrap(),
             super::AgentLifecycleState::Active,
             chrono::Utc::now(),
         );

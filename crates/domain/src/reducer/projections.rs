@@ -545,4 +545,6 @@ pub struct ColandRealmState {
     /// `strand_id == realm.default_strand_id` — there is no separate stored
     /// per-Strand column.
     pub default_strand_id: Option<String>,
+    /// Distinguishes cleared from never written for the signed omission guard.
+    pub default_strand_written: bool,
 }

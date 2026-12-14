@@ -407,6 +407,11 @@ impl ProjectionState {
         let updated_by = Some(by);
         if let Some(object_ref) = redaction_object_ref(operation) {
             if let Some(strand) = self.strands.get_mut(&object_ref) {
+                if let Some(realm) = self.realm_states.get_mut(&strand.realm_id)
+                    && realm.default_strand_id.as_deref() == Some(object_ref.as_str()) {
+                    realm.default_strand_id = None;
+                    realm.updated_at = operation.created_at;
+                }
                 strand.state = ObjectLifecycleState::Redacted;
                 strand.state_changed_at = Some(operation.created_at);
                 // common-fields.md 5.2: every registered content slot MUST be

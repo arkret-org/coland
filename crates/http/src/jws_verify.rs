@@ -662,7 +662,7 @@ pub fn verify_principal_authorized_event_proof_async<'a>(
                 .ok_or_else(|| {
                     fail("delegated Event has no controller authorization_ref".to_owned())
                 })?;
-            if authorization_ref != agent.controller_authorization_ref.as_str() {
+            if agent.genesis_event_id().as_ref().map(|id| id.as_str()) != Some(authorization_ref) {
                 return Err(fail(
                     "delegated Event does not use the Agent authorization_ref".to_owned(),
                 ));

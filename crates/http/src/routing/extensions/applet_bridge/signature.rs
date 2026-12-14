@@ -73,6 +73,7 @@ pub(super) async fn require_authority_material_signature(
         }
         let key=authority_material_current_service_key(state,&source,&signature_input.key_id).await?;
         http_signature::verify_signed_canonical_json_request(req,&crate::routing::federation::signature_target_uri(req,state),&crate::routing::federation::signature_authority(req,state),&bytes,&key,&policy).map_err(applet_verification_error)?;
+        http_signature::claim_transport_nonce(state,&source,&signature_input).await?;
         Ok(VerifiedAppletAuthorityService { applet_id, service_id:core, effective_scope:body.effective_scope })
     }.await;
     match verification {
@@ -245,6 +246,7 @@ async fn verify_self_service(
         )
     }
     .map_err(applet_verification_error)?;
+    http_signature::claim_transport_nonce(state, source.as_str(), &input).await?;
     Ok(VerifiedAppletService {
         service_id: source,
         verification_method: arkret_wire::DidUrl::new(input.key_id)
@@ -616,6 +618,7 @@ async fn verify_inbound_applet_service_signature(
         ));
     }
     applet_validate_signature_input(&signature_input, &verification_method)?;
+    http_signature::claim_transport_nonce(state, &header_source, &signature_input).await?;
     registration
         .manifest
         .registration_epoch_evidence
@@ -968,7 +971,7 @@ mod delivery_freshness_tests {
         .unwrap();
         let input = |created, expires| {
             arkret_signatures::http_signature::parse_signature_input(
-            &format!("sig1=(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={created};expires={expires};keyid=\"did:web:app#key\";alg=\"ed25519\""),
+            &format!("sig1=(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={created};expires={expires};nonce=\"AAECAwQFBgcICQoLDA0ODw\";keyid=\"did:web:app#key\";alg=\"ed25519\""),
         ).unwrap()
         };
         policy

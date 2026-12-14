@@ -29,6 +29,7 @@ fn seed_pin_target(state: &mut ProjectionState, hlc: &ServerHlc) {
             terminal_state: None,
             successor_realm_id: None,
             default_strand_id: None,
+            default_strand_written: false,
         },
     );
     state.set_realm_facet(

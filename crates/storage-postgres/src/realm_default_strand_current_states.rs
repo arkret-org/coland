@@ -128,10 +128,23 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
         return Err(conflict("default Strand payload names a different Realm"));
     }
     let prior = diesel::sql_query(
-        "SELECT c.commit_id,c.stream_position FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
-         WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<$3 \
-           AND e.kind='ak.realm.set_default_strand' AND e.state='committed' \
-         ORDER BY c.stream_position DESC LIMIT 1",
+        "WITH last_set AS (
+            SELECT c.commit_id,c.stream_position,e.envelope->'payload'->>'strand_id' AS target
+            FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+            WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<$3
+              AND e.kind='ak.realm.set_default_strand' AND e.state='committed'
+            ORDER BY c.stream_position DESC LIMIT 1
+        )
+        SELECT COALESCE(r.commit_id,s.commit_id) AS commit_id,
+               COALESCE(r.stream_position,s.stream_position) AS stream_position
+        FROM last_set s LEFT JOIN LATERAL (
+            SELECT c.commit_id,c.stream_position FROM stream_commits c
+            JOIN canonical_events e ON e.pk=c.event_pk
+            WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<$3
+              AND c.stream_position>s.stream_position AND e.kind='ak.redaction'
+              AND e.state='committed' AND e.envelope->'payload'->>'target_ref'=s.target
+            ORDER BY c.stream_position LIMIT 1
+        ) r ON true",
     )
     .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Jsonb, _>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
@@ -171,6 +184,12 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
     }
     let existing = match current.as_ref() {
         None => None,
+        Some(row) if row.value == serde_json::json!({"default_strand_id":null}) => {
+            if event.payload.get("expected_default_strand_id") != Some(&Value::Null) {
+                return Err(conflict("cleared default Strand requires explicit null"));
+            }
+            None
+        }
         Some(row) => {
             let object = row.value.as_object().ok_or_else(|| {
                 PersistenceError::Internal(
@@ -197,7 +216,7 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
     if existing
         != payload
             .expected_default_strand_id
-            .as_ref()
+            .as_ref().and_then(Option::as_ref)
             .map(arkret_wire::StrandId::as_str)
     {
         return Err(conflict("default Strand expected pointer CAS mismatch"));
@@ -205,7 +224,7 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
     let target = diesel::sql_query(
         "SELECT s.value,s.current_stream_position FROM strand_current_states s \
          JOIN stream_commits c ON c.commit_id=s.current_commit_id \
-         WHERE s.realm_id=$1 AND s.strand_id=$2 \
+         WHERE s.realm_id=$1 AND s.strand_id=$2 AND NOT EXISTS (SELECT 1 FROM object_redaction_current_states r WHERE r.realm_id=$1 AND r.target_ref=$2) \
            AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id \
          FOR SHARE OF s",
@@ -227,12 +246,13 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
            SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
            WHERE e.realm_id=$1 AND e.state='committed' \
              AND c.stream_position>$2 \
-             AND (e.kind LIKE 'ak.strand.%' OR e.kind='ak.redaction') \
+             AND (e.kind LIKE 'ak.strand.%' OR (e.kind='ak.redaction' AND e.envelope->'payload'->>'target_ref'=$3)) \
              AND e.kind NOT IN ('ak.strand.create','ak.strand.update','ak.strand.archive','ak.strand.restore','ak.strand.stage.set','ak.strand.watch.set','ak.strand.move','ak.strand.reorder') \
          ) AS present",
     )
     .bind::<Text, _>(event_realm_id.as_str())
     .bind::<BigInt, _>(target.current_stream_position)
+    .bind::<Text, _>(payload.strand_id.as_str())
     .get_result::<PresentRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;

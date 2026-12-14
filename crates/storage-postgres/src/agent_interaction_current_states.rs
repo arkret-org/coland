@@ -635,6 +635,7 @@ async fn owned_provenance(
         return Ok(None);
     };
     let (status_event, status_commit) = owned_current_source(&status, at)?;
+    let genesis_id = provision.principal_control_realm_id.event_id();
     if status_event.actor_id.as_account_id() != Some(agent)
         || status_event
             .executed_by
@@ -642,7 +643,7 @@ async fn owned_provenance(
             .and_then(ActorId::as_account_id)
             != Some(&controller)
         || status_event.authorization_ref.as_deref()
-            != Some(provision.controller_authorization_ref.as_str())
+            != Some(if status_event.kind == EventKind::RealmCreate { arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF } else { genesis_id.as_str() })
     {
         return Err(denied("owned status source controller differs"));
     }
@@ -836,11 +837,7 @@ pub(crate) async fn owned_bootstrap_in_connection(
         .initial_resolution
         .as_ref()
         .ok_or_else(|| precondition("Agent accepted genesis inception is unavailable"))?;
-    let expected_genesis_auth = if initial.did.method() == "key" {
-        arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF
-    } else {
-        provision.controller_authorization_ref.as_str()
-    };
+    let expected_genesis_auth = arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF;
     if genesis_event.kind != EventKind::RealmCreate
         || genesis_event.actor_id.as_account_id() != Some(agent)
         || genesis_event
@@ -911,13 +908,6 @@ pub(crate) async fn owned_bootstrap_in_connection(
     )
     .await?;
     if initial.did.method() == "key" {
-        if provision.controller_authorization_ref.as_str()
-            != format!("{}#managed-controller", initial.did.as_str())
-        {
-            return Err(denied(
-                "Agent controller_authorization_ref differs from its did:key birth anchor",
-            ));
-        }
         crate::agent_pcr_genesis::verify_owned_agent_did_key_birth_anchor(
             &genesis_event,
             agent,
@@ -935,82 +925,10 @@ pub(crate) async fn owned_bootstrap_in_connection(
             "current_head": initial.method_history_head,
         }));
     }
-    #[derive(QueryableByName)]
-    struct DocumentRow {
-        #[diesel(sql_type=Text)]
-        did: String,
-        #[diesel(sql_type=Jsonb)]
-        did_document: Value,
-        #[diesel(sql_type=diesel::sql_types::Nullable<Text>)]
-        key_log_head: Option<String>,
-        #[diesel(sql_type=BigInt)]
-        sequence: i64,
-    }
-    #[derive(QueryableByName)]
-    struct LogRow {
-        #[diesel(sql_type=Text)]
-        id: String,
-        #[diesel(sql_type=BigInt)]
-        sequence: i64,
-        #[diesel(sql_type=Jsonb)]
-        operation: Value,
-    }
-    // The normal WebVH writer locks this same document before appending a log.
-    // Keep that lock until the review/commit transaction completes, so a new
-    // head cannot race immutable pins with the current qualification check.
-    let document = sql_query(format!("SELECT id AS did,did_document,key_log_head,sequence FROM webvh_documents WHERE id=$1 OR (id LIKE 'did:webvh:%' AND split_part(id,':',3)=split_part($1,':',3)) ORDER BY sequence DESC LIMIT 1{}", if lock { " FOR SHARE" } else { "" }))
-        .bind::<Text,_>(initial.did.as_str()).get_result::<DocumentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
-        .ok_or_else(|| PersistenceError::Conflict("revision_unavailable: Agent complete native DID binding is unavailable".into()))?;
-    let logs = sql_query("SELECT id,sequence,operation FROM webvh_log_events WHERE did=$1 OR (did LIKE 'did:webvh:%' AND split_part(did,':',3)=split_part($1,':',3)) ORDER BY sequence,id")
-        .bind::<Text,_>(initial.did.as_str()).load::<LogRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let head = logs
-        .last()
-        .ok_or_else(|| precondition("Agent complete native DID history is unavailable"))?;
-    if logs.iter().enumerate().any(|(i, row)| {
-        row.sequence != i as i64 + 1
-            || arkret_canonical::canonical_sha256(&row.operation)
-                .ok()
-                .as_deref()
-                != Some(row.id.as_str())
-    }) || document.sequence != head.sequence
-        || document.key_log_head.as_deref() != Some(head.id.as_str())
-        || document.did_document != head.operation["state"]
-    {
-        return Err(denied(
-            "Agent native document and accepted log head are inconsistent",
-        ));
-    }
-    let current_did = arkret_wire::Did::new(document.did).map_err(invalid)?;
-    let entries = logs
-        .iter()
-        .map(|row| row.operation.clone())
-        .collect::<Vec<_>>();
-    let history =
-        arkret_identity::verify_did_webvh_v1_chain(&current_did, &entries).map_err(invalid)?;
-    if history
-        .entries
-        .last()
-        .is_some_and(|head| head.version_created_at > at)
-    {
-        return Err(precondition(
-            "Agent current native head is not effective at the review cut",
-        ));
-    }
-    validate_owned_bootstrap_history(
-        &history,
-        initial,
-        controller,
-        &provision.principal_control_realm_id,
-        &provision.controller_authorization_ref,
-        &provision.requested_scope_digest,
-        genesis_commit.committed_at,
-        at,
-    )?;
-    Ok(
-        json!({"genesis_event":genesis_event,"genesis_commit":genesis_commit,"initial_resolution":initial,"binding":entries[1],"current_did":current_did,"current_head":head.id,"current_document":document.did_document}),
-    )
+    Err(denied("owned Agent requires did:key"))
 }
 
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "Bootstrap verification binds independent controller, inception, authorization, scope and time evidence."

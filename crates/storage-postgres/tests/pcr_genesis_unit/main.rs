@@ -5375,7 +5375,6 @@ fn agent_provision_event(
             "agent_id": agent_id,
             "controller_principal_id": controller.principal_id,
             "principal_control_realm_id": agent_pcr_id,
-            "controller_authorization_ref": "did:webvh:z6mkfixture:agent.example#managed-controller",
             "agent_slug": slug,
             "accountability_scope": "agent_operator",
             "requested_scope_digest": format!("sha256:{}", "b".repeat(64)),
@@ -6125,10 +6124,6 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
         head.committed_at,
         head.committed_at,
     );
-    provision.payload.insert(
-        "controller_authorization_ref".to_owned(),
-        serde_json::json!(delegation),
-    );
     let provision = device_history_fixture::sign_event(provision, method.clone(), seed);
     let provision_commit = station_successor(&head, &provision, &station_did, 1);
     assert!(matches!(
@@ -6452,10 +6447,6 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         head.committed_at,
     );
     provision.payload.insert(
-        "controller_authorization_ref".to_owned(),
-        serde_json::json!(delegation),
-    );
-    provision.payload.insert(
         "requested_scope_digest".to_owned(),
         serde_json::to_value(&requested_scope_digest).unwrap(),
     );
@@ -6504,7 +6495,6 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         agent_id.to_string(),
         controller.principal_id.to_string(),
         agent_pcr.to_string(),
-        DidUrl::new(delegation.clone()).unwrap(),
         arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
         genesis_commit.committed_at,
     );

@@ -41,10 +41,7 @@ async fn fixture() -> OriginFixture {
 
 fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, IdempotencyRecord) {
     let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
-    let authority: DidUrl = serde_json::from_value(
-        fixture.provision.event.payload["controller_authorization_ref"].clone(),
-    )
-    .unwrap();
+
     let mut principal = AgentPrincipalRecord::new(
         fixture.agent.principal_id.to_string(),
         fixture.controller.history.account.principal_id.to_string(),
@@ -54,14 +51,9 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
             .require_realm_id()
             .expect("Realm fixture")
             .to_string(),
-        authority.clone(),
         AgentLifecycleState::Active,
         now,
     );
-    let pairing = OpaqueLocalId::new(format!("pairing-{label}")).unwrap();
-    principal.pairing_request_id = Some(pairing.clone());
-    principal.pairing_code = Some(label.into());
-    principal.pairing_expires_at = Some(now + Duration::minutes(5));
     let outcome = AgentProvisionResponseBody::Complete(AgentProvisionComplete {
         status: AgentProvisionCompleteStatus::Complete,
         agent_id: fixture.agent.principal_id.clone(),
@@ -75,10 +67,10 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
             .event
             .require_realm_id()
             .expect("Realm fixture"),
-        controller_authorization_ref: authority,
-        pairing_request_id: pairing,
-        pairing_code: principal.pairing_code.clone(),
-        expires_at: principal.pairing_expires_at.unwrap(),
+        agent_account_id: fixture.agent.clone(),
+        controller_account_id: fixture.controller.history.account.clone(),
+        station_base_url: format!("https://{label}.example"),
+        auth_base_url: "https://auth.example".into(),
     });
     let record = IdempotencyRecord {
         authenticated_actor: ActorId::account(fixture.controller.history.account.clone()),
@@ -94,7 +86,7 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
 }
 
 #[tokio::test]
-async fn real_source_pairing_concurrency_keeps_the_first_handle_and_exact_outcome_together() {
+async fn concurrent_provision_keeps_first_outcome_without_pairing() {
     let fixture = Box::pin(fixture()).await;
     let store = PgAgentStore {
         pool: fixture.pool.clone(),
@@ -117,9 +109,10 @@ async fn real_source_pairing_concurrency_keeps_the_first_handle_and_exact_outcom
     let AgentProvisionResponseBody::Complete(body) = body else {
         panic!("complete actual outcome expected")
     };
-    assert_eq!(original.pairing_request_id, Some(body.pairing_request_id));
-    assert_eq!(original.pairing_code, body.pairing_code);
-    assert_eq!(original.pairing_expires_at, Some(body.expires_at));
+    assert_eq!(body.agent_account_id, fixture.agent);
+    assert!(original.pairing_request_id.is_none());
+    assert!(original.pairing_code.is_none());
+    assert!(original.pairing_expires_at.is_none());
     let (mut late, record) = candidate(&fixture, "late-unrelated-code");
     late.pairing_code = Some("must-not-replace-original".into());
     assert_eq!(

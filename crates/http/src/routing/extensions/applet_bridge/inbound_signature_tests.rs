@@ -46,7 +46,7 @@ fn parameters(created: i64, expires: i64) -> String {
     format!(
         "(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \
          \"source-service-id\" \"destination-service-id\" \"idempotency-key\");\
-         created={created};expires={expires};keyid=\"did:web:app#applet-service-key\";\
+         created={created};expires={expires};nonce=\"AAECAwQFBgcICQoLDA0ODw\";keyid=\"did:web:app#applet-service-key\";\
          alg=\"ed25519\""
     )
 }

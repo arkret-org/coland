@@ -144,8 +144,8 @@ async fn participation_replays_the_signed_events_own_revision() {
     ));
     diesel::sql_query(
         "INSERT INTO agent_principals (id,controller_principal_id,principal_control_realm_id,
-        controller_authorization_ref,created_at,updated_at)
-        VALUES ($1,$2,$3,'did:key:z6mkfixtureparticipation#managed-controller',NOW(),NOW())",
+        created_at,updated_at)
+        VALUES ($1,$2,$3,NOW(),NOW())",
     )
     .bind::<Text,_>(agent_id.as_str())
     .bind::<Text,_>(holder().principal_id.as_str())

@@ -220,3 +220,20 @@ mod tests {
         assert!(reject_content_encoding(&request, || AppError::param_invalid("encoded")).is_err());
     }
 }
+
+/// Call only after validating the signature and binding the authenticated subject.
+pub(crate) async fn claim_transport_nonce(
+    state: &crate::state::AppState,
+    signer: &str,
+    input: &SignatureInput,
+) -> Result<(), AppError> {
+    let expiry = chrono::DateTime::from_timestamp(input.expires, 0)
+        .ok_or_else(|| crate::app_error!(SignatureWindowInvalid, "invalid signature expiry"))?;
+    let fresh = state.persistence().record_federation_signature_nonce(
+        signer, &input.key_id, &input.nonce, expiry,
+    ).await.map_err(|_| crate::app_error!(TemporarilyUnavailable, "transport replay store unavailable"))?;
+    if !fresh {
+        return Err(crate::app_error!(HttpSignatureInvalid, "transport nonce already consumed"));
+    }
+    Ok(())
+}

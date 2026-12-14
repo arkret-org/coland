@@ -161,7 +161,7 @@ fn agent_provision_event(
     seed: [u8; 32],
     agent_id: &DidCoreId,
     agent_pcr_id: &RealmId,
-    controller_authorization_ref: &str,
+    _legacy_reference: &str,
     created_at: chrono::DateTime<chrono::Utc>,
 ) -> arkret_wire::Event {
     let event = arkret_wire::test_support::raw_event_at(
@@ -176,7 +176,6 @@ fn agent_provision_event(
             "agent_id": agent_id,
             "controller_principal_id": controller.principal_id,
             "principal_control_realm_id": agent_pcr_id,
-            "controller_authorization_ref": controller_authorization_ref,
             "agent_slug": "direct-helper",
             "accountability_scope": "agent_operator",
             "requested_scope_digest": format!("sha256:{}", "b".repeat(64)),
@@ -2296,7 +2295,6 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         agent_id.to_string(),
         controller.principal_id.to_string(),
         agent_pcr.to_string(),
-        DidUrl::new(delegation.clone()).unwrap(),
         arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
         genesis_commit.committed_at,
     );

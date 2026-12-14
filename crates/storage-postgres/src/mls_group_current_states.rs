@@ -1050,7 +1050,7 @@ async fn qualified_pcr_genesis(
                         .map_err(coland_storage::PersistenceError::wire_validation)?
                 || provision.controller_principal_id != controller.principal_id
                 || event.authorization_ref.as_ref().map(|r| r.as_str())
-                    != Some(provision.controller_authorization_ref.as_str())
+                    != Some(provision.principal_control_realm_id.event_id().as_str())
             {
                 return Err(failed_precondition(
                     "Agent PCR Genesis differs from its accepted control delegation",

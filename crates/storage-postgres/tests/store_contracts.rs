@@ -61,8 +61,6 @@ async fn postgres_agent_participation_cas_mismatch_has_zero_effect_and_serialize
             agent.clone(),
             "ak:did_core:web:controller.example".to_owned(),
             realm.to_string(),
-            arkret_wire::DidUrl::new(format!("did:key:{scid}#managed-controller"))
-                .unwrap(),
             arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
             chrono::Utc::now(),
         ))
@@ -1427,7 +1425,6 @@ async fn postgres_agent_store_accepts_spec_agent_binding() {
         agent_id.clone(),
         "ak:did_core:web:controller.example".to_owned(),
         event_derived_realm_id(agent_id.as_bytes()),
-        arkret_wire::DidUrl::new(format!("{did}#managed-controller")).unwrap(),
         arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
         now,
     );
@@ -1449,13 +1446,12 @@ async fn postgres_agent_store_accepts_spec_agent_binding() {
 }
 
 #[tokio::test]
-async fn postgres_agent_table_rejects_mismatched_did_and_core_agent_ids() {
+async fn postgres_agent_table_rejects_non_key_agent_ids() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let _db_guard = DB_GUARD.lock().await;
     let suffix = uuid::Uuid::now_v7().simple().to_string();
-    let agent_id = format!("ak:did_core:key:zLeft{suffix}");
-    let authorization_ref = format!("did:key:zRight{suffix}#managed-controller");
+    let agent_id = format!("ak:did_core:web:zLeft{suffix}");
     let realm_id = event_derived_realm_id(agent_id.as_bytes());
     let now = chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros())
         .expect("timestamp round-trip");
@@ -1465,22 +1461,21 @@ async fn postgres_agent_table_rejects_mismatched_did_and_core_agent_ids() {
     let mut conn = pool.get().await.unwrap();
     let error = diesel::sql_query(
         "INSERT INTO agent_principals \
-         (id, controller_principal_id, principal_control_realm_id, controller_authorization_ref, \
+         (id, controller_principal_id, principal_control_realm_id, \
           created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $5)",
+         VALUES ($1, $2, $3, $4, $4)",
     )
     .bind::<Text, _>(&agent_id)
     .bind::<Text, _>("ak:did_core:web:controller.example")
     .bind::<Text, _>(&realm_id)
-    .bind::<Text, _>(&authorization_ref)
     .bind::<Timestamptz, _>(now)
     .execute(&mut *conn)
     .await
-    .expect_err("database must reject a DID that projects to a different Agent core id");
+    .expect_err("database must reject an Agent without a did:key birth anchor");
     assert!(
         error
             .to_string()
-            .contains("agent_principals_controller_authorization_ref_check"),
+            .contains("agent_principals_id_check"),
         "{error}"
     );
 }

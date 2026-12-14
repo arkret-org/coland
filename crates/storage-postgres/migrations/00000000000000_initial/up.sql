@@ -525,7 +525,6 @@ CREATE TABLE public.agent_principals (
     id text PRIMARY KEY,
     controller_principal_id text NOT NULL,
     principal_control_realm_id text NOT NULL,
-    controller_authorization_ref text NOT NULL,
     display_name text,
     agent_slug text,
     avatar_blob_ref text,
@@ -563,7 +562,6 @@ CREATE TABLE public.agent_principals (
     updated_at timestamp with time zone NOT NULL,
     CONSTRAINT agent_principals_id_check CHECK (((id ~ '^ak:did_core:key:[^[:space:]/:#?]+$'::text) AND (char_length(id) <= 512))),
     CONSTRAINT agent_principals_pcr_id_check CHECK ((principal_control_realm_id ~ '^ak:realm:[A-Za-z0-9_-]{44}$'::text)),
-    CONSTRAINT agent_principals_controller_authorization_ref_check CHECK (((controller_authorization_ref ~ '^did:key:[^[:space:]/:#?]+#managed-controller$'::text) AND (id = ('ak:did_core:key:'::text || split_part(split_part(controller_authorization_ref, '#'::text, 1), ':'::text, 3))))),
     CONSTRAINT agent_principals_agent_slug_check CHECK ((agent_slug IS NULL) OR ((char_length(agent_slug) BETWEEN 1 AND 64) AND (octet_length(agent_slug) <= 256) AND (agent_slug !~ '[[:space:][:cntrl:]]'::text) AND (strpos(agent_slug, ':'::text) = 0) AND (strpos(agent_slug, '@'::text) = 0) AND (strpos(agent_slug, '/'::text) = 0) AND (strpos(agent_slug, '#'::text) = 0) AND (strpos(agent_slug, '?'::text) = 0) AND (strpos(agent_slug, E'\\') = 0))),
     CONSTRAINT agent_principals_state_check CHECK ((state = ANY (ARRAY['active'::text, 'paused'::text, 'deactivated'::text])))
 );
@@ -5031,7 +5029,7 @@ CREATE TABLE realm_set_default_strand_current_states (
  updated_at TIMESTAMPTZ NOT NULL,
  CHECK(jsonb_typeof(value)='object'),
  CHECK((value - 'default_strand_id')='{}'::jsonb),
- CHECK(jsonb_typeof(value->'default_strand_id')='string')
+ CHECK(value ? 'default_strand_id' AND jsonb_typeof(value->'default_strand_id') IN ('string','null'))
 );
 
 -- Event-derived Message revision chain: the exact registered payload of the
@@ -5780,9 +5778,9 @@ CREATE TABLE agent_provisioning_current_states (
  PRIMARY KEY(realm_id,agent_id),
  CHECK(jsonb_typeof(value)='object'),
  CHECK(value ?& ARRAY['controller_principal_id','principal_control_realm_id',
-   'controller_authorization_ref','requested_scope_digest']),
+   'requested_scope_digest']),
  CHECK(value - ARRAY['controller_principal_id','principal_control_realm_id',
-   'controller_authorization_ref','requested_scope_digest'] = '{}'::jsonb)
+   'requested_scope_digest'] = '{}'::jsonb)
 );
 -- The forward declaration of an Agent PCR id, the index genesis and DID
 -- entry 1 admission read by realm id. The subject is unique within the

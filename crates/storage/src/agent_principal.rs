@@ -19,14 +19,13 @@ pub struct PendingAgentPairingCommitIntent {
 
 /// Durable projection of a Agent principal.
 ///
-/// The controller, PCR, and controller-authorization fields form the immutable
+/// The controller and PCR fields form the immutable
 /// identity binding. Adapters preserve those immutable fields during updates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentPrincipalRecord {
     pub id: String,
     pub controller_principal_id: String,
     pub principal_control_realm_id: String,
-    pub controller_authorization_ref: DidUrl,
     pub display_name: Option<String>,
     pub agent_slug: Option<String>,
     pub avatar_blob_ref: Option<String>,
@@ -66,11 +65,22 @@ pub struct AgentPrincipalRecord {
 }
 
 impl AgentPrincipalRecord {
+    pub fn genesis_event_id(&self) -> Option<EventId> {
+        arkret_wire::RealmId::new(self.principal_control_realm_id.clone())
+            .ok()
+            .map(|realm| realm.event_id())
+    }
+
+    pub fn birth_did(&self) -> Option<arkret_wire::Did> {
+        let key = self.id.strip_prefix("ak:did_core:key:")?;
+        let did = arkret_wire::Did::new(format!("did:key:{key}")).ok()?;
+        (arkret_wire::project_did_to_core_id(&did).ok()?.as_str() == self.id).then_some(did)
+    }
+
     pub fn new(
         id: String,
         controller_principal_id: String,
         principal_control_realm_id: String,
-        controller_authorization_ref: DidUrl,
         state: AgentLifecycleState,
         created_at: DateTime<Utc>,
     ) -> Self {
@@ -78,7 +88,6 @@ impl AgentPrincipalRecord {
             id,
             controller_principal_id,
             principal_control_realm_id,
-            controller_authorization_ref,
             display_name: None,
             agent_slug: None,
             avatar_blob_ref: None,
@@ -287,4 +296,27 @@ impl AgentPrincipalRecord {
             active_binding,
         })
     }
+}
+
+#[test]
+fn owned_agent_derives_birth_did_and_genesis_without_delegation() {
+    let key = "z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH";
+    let realm =
+        arkret_wire::RealmId::new("ak:realm:AU9PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09P").unwrap();
+    let mut agent = AgentPrincipalRecord::new(
+        format!("ak:did_core:key:{key}"),
+        "ak:did_core:web:controller.example".into(),
+        realm.to_string(),
+        AgentLifecycleState::Active,
+        Utc::now(),
+    );
+    assert_eq!(
+        agent.birth_did().unwrap().as_str(),
+        format!("did:key:{key}")
+    );
+    assert_eq!(agent.genesis_event_id(), Some(realm.event_id()));
+    agent.id = "ak:did_core:web:legacy.example".into();
+    agent.principal_control_realm_id = "did:web:legacy.example#managed-controller".into();
+    assert!(agent.birth_did().is_none());
+    assert!(agent.genesis_event_id().is_none());
 }

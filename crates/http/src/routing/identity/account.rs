@@ -2416,8 +2416,6 @@ mod tests {
             "did:web:agents.example:assistant".to_owned(),
             "did:web:alice.example".to_owned(),
             "ak:realm:AXqIXbu56hFXteZXtkBsqJxy_puV4mhSv1U0ZkUldxAL".to_owned(),
-            arkret_wire::DidUrl::new("did:web:agents.example:assistant#managed-controller")
-                .unwrap(),
             AgentLifecycleState::Active,
             created_at,
         );

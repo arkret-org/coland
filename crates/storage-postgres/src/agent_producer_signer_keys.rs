@@ -1653,16 +1653,6 @@ pub(crate) async fn read_self_pcr_in_connection(
                 );
                 PersistenceError::database(error)
             })?;
-        let delegation: arkret_wire::DidUrl = serde_json::from_value(
-            source["controller_delegation_ref"].clone(),
-        )
-        .map_err(|error| {
-            historical_fact_diagnostic(
-                "restricted_self_pcr_read",
-                "fact_or_selector_decode_failed",
-            );
-            PersistenceError::database(error)
-        })?;
         let provision_ref: arkret_wire::CommittedEventRef =
             serde_json::from_value(source["provision_ref"].clone()).map_err(|error| {
                 historical_fact_diagnostic(
@@ -1671,6 +1661,7 @@ pub(crate) async fn read_self_pcr_in_connection(
                 );
                 PersistenceError::database(error)
             })?;
+        let genesis_id = event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.event_id();
         if &controller != recipient
             || provision_ref
                 .stream_ref
@@ -1688,7 +1679,7 @@ pub(crate) async fn read_self_pcr_in_connection(
                 .as_ref()
                 .and_then(|actor| actor.as_account_id())
                 != Some(&controller)
-            || event.authorization_ref.as_deref() != Some(delegation.as_str())
+            || event.authorization_ref.as_deref() != Some(if event.kind == arkret_wire::EventKind::RealmCreate { arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF } else { genesis_id.as_str() })
         {
             historical_fact_diagnostic(
                 "restricted_self_pcr_read",
@@ -1777,7 +1768,6 @@ pub(crate) async fn read_self_pcr_in_connection(
             || agent.station_id != recipient.station_id
             || payload.principal_control_realm_id != *realm_id
             || payload.controller_principal_id != recipient.principal_id
-            || payload.controller_authorization_ref != delegation
         {
             historical_fact_diagnostic(
                 "restricted_self_pcr_read",
@@ -1863,7 +1853,6 @@ pub(crate) async fn prepare_agent_genesis_outcome_in_connection(
     controller: &arkret_wire::AccountId,
     device: &arkret_wire::DeviceId,
     provision_ref: &arkret_wire::CommittedEventRef,
-    delegation: &arkret_wire::DidUrl,
 ) -> PersistenceResult<PreparedSelfHistoricalFact> {
     if event.kind != arkret_wire::EventKind::RealmCreate
         || event
@@ -1880,7 +1869,7 @@ pub(crate) async fn prepare_agent_genesis_outcome_in_connection(
             .as_ref()
             .and_then(|actor| actor.as_account_id())
             != Some(controller)
-        || event.authorization_ref.as_deref() != Some(delegation.as_str())
+        || event.authorization_ref.as_deref() != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
     {
         return Err(PersistenceError::Conflict(
             "Agent genesis original controller source differs".into(),
@@ -1892,7 +1881,7 @@ pub(crate) async fn prepare_agent_genesis_outcome_in_connection(
     Ok(PreparedSelfHistoricalFact {
         outcome,
         kind: "agent_pcr_genesis",
-        provenance: serde_json::json!({"accepted_pcr_realm_id":status.authority.realm_id,"provision_ref":provision_ref,"controller_account":controller,"controller_delegation_ref":delegation}),
+        provenance: serde_json::json!({"accepted_pcr_realm_id":status.authority.realm_id,"provision_ref":provision_ref,"controller_account":controller}),
     })
 }
 
@@ -1928,7 +1917,7 @@ pub(crate) async fn prepare_agent_controller_outcome_in_connection(
             .and_then(|actor| actor.as_account_id())
             != Some(controller)
         || event.authorization_ref.as_deref()
-            != Some(provision.controller_authorization_ref.as_str())
+            != Some(provision.principal_control_realm_id.event_id().as_str())
     {
         return Err(PersistenceError::Conflict(
             "Agent controller original delegation differs".into(),
@@ -1940,7 +1929,7 @@ pub(crate) async fn prepare_agent_controller_outcome_in_connection(
     Ok(PreparedSelfHistoricalFact {
         outcome,
         kind: "agent_pcr_controller",
-        provenance: serde_json::json!({"accepted_pcr_realm_id":pcr,"provision_ref":provision_ref,"controller_account":controller,"controller_delegation_ref":provision.controller_authorization_ref}),
+        provenance: serde_json::json!({"accepted_pcr_realm_id":pcr,"provision_ref":provision_ref,"controller_account":controller}),
     })
 }
 

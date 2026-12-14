@@ -22,10 +22,6 @@ pub(super) async fn admitted_agent() -> (OriginFixture, AppState) {
             .require_realm_id()
             .expect("Realm fixture")
             .to_string(),
-        serde_json::from_value(
-            fixture.provision.event.payload["controller_authorization_ref"].clone(),
-        )
-        .unwrap(),
         arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
         fixture.provision.commit.committed_at,
     );

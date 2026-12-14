@@ -64,6 +64,7 @@ pub(crate) fn changes_account_summary_inputs(kind: &arkret_wire::EventKind) -> b
             | arkret_wire::EventKind::RealmInviteLinkAccept
             | arkret_wire::EventKind::RealmProfile
             | arkret_wire::EventKind::RealmSetDefaultStrand
+            | arkret_wire::EventKind::Redaction
     )
 }
 
@@ -129,15 +130,16 @@ async fn realm_default_strand_id(
     .await
     .optional()
     .map_err(PersistenceError::database)?;
-    row.map(|row| {
-        row.value
-            .get("default_strand_id")
-            .and_then(Value::as_str)
-            .and_then(|id| arkret_wire::StrandId::new(id.to_owned()).ok())
-            .map(|id| id.to_string())
-            .ok_or_else(|| malformed("realm_set_default_strand"))
-    })
-    .transpose()
+    match row {
+        None => Ok(None),
+        Some(row) => {
+            let value = row.value.get("default_strand_id")
+                .ok_or_else(|| malformed("realm_set_default_strand"))?;
+            serde_json::from_value::<Option<arkret_wire::StrandId>>(value.clone())
+                .map(|pointer| pointer.map(|id| id.to_string()))
+                .map_err(|_| malformed("realm_set_default_strand"))
+        }
+    }
 }
 
 /// Recompute every member's account summary for `realm_id` from the typed

@@ -1099,6 +1099,7 @@ pub async fn hydrate_projections_from_persistence(
                         terminal_state: None,
                         successor_realm_id: None,
                         default_strand_id: None,
+                        default_strand_written: false,
                     });
                 }
             }
@@ -1370,7 +1371,7 @@ pub async fn hydrate_projections_from_persistence(
                     "default Strand current value is malformed".to_owned(),
                 )
             })?;
-        let strand_id: arkret_wire::StrandId =
+        let strand_id: Option<arkret_wire::StrandId> =
             serde_json::from_value(object.get("default_strand_id").cloned().ok_or_else(|| {
                 coland_storage::PersistenceError::Internal(
                     "default Strand current value has no pointer".to_owned(),
@@ -1381,20 +1382,23 @@ pub async fn hydrate_projections_from_persistence(
                     "default Strand current pointer is invalid: {error}"
                 ))
             })?;
-        let strand = proj.strands.get(strand_id.as_str()).ok_or_else(|| {
-            coland_storage::PersistenceError::Internal(
-                "default Strand current pointer is dangling".to_owned(),
-            )
-        })?;
-        if strand.realm_id != realm_id.as_str()
-            || strand.state == coland_domain::reducer::ObjectLifecycleState::Redacted
-        {
-            return Err(coland_storage::PersistenceError::Internal(
-                "default Strand current pointer targets a redacted or foreign Strand".to_owned(),
-            ));
+        if let Some(strand_id) = &strand_id {
+            let strand = proj.strands.get(strand_id.as_str()).ok_or_else(|| {
+                coland_storage::PersistenceError::Internal(
+                    "default Strand current pointer is dangling".to_owned(),
+                )
+            })?;
+            if strand.realm_id != realm_id.as_str()
+                || strand.state == coland_domain::reducer::ObjectLifecycleState::Redacted
+            {
+                return Err(coland_storage::PersistenceError::Internal(
+                    "default Strand current pointer targets a redacted or foreign Strand".to_owned(),
+                ));
+            }
         }
         if let Some(realm) = proj.realm_states.get_mut(realm_id.as_str()) {
-            realm.default_strand_id = Some(strand_id.to_string());
+            realm.default_strand_id = strand_id.map(|id| id.to_string());
+            realm.default_strand_written = true;
         } else {
             // A since-join member replica need not retain Realm genesis. Its
             // proved pointer remains in typed current storage; do not invent

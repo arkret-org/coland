@@ -778,7 +778,6 @@ impl CommittedAgent {
                     "agent_id": agent_id,
                     "controller_principal_id": controller.account.principal_id,
                     "principal_control_realm_id": pcr_realm_id,
-                    "controller_authorization_ref": format!("{agent_did}#managed-controller"),
                     "agent_slug": "queue-agent",
                     "accountability_scope": "agent_operator",
                     "requested_scope_digest": requested_scope_digest,
@@ -873,7 +872,6 @@ impl CommittedAgent {
             agent_account.principal_id.to_string(),
             accepted_provision.controller_principal_id.to_string(),
             accepted_provision.principal_control_realm_id.to_string(),
-            accepted_provision.controller_authorization_ref,
             lifecycle,
             owner.created_at,
         );

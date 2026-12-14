@@ -166,10 +166,9 @@ async fn seed(f: &Fixture, conn: &mut AsyncPgConnection) {
     let genesis = event(f, EventKind::RealmCreate, &owner(f), json!({}), 0);
     let source = commit(f, &genesis, 0);
     history(conn, &genesis, &source).await;
-    sql_query("INSERT INTO agent_principals(id,controller_principal_id,principal_control_realm_id,controller_authorization_ref,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$5) ON CONFLICT(id) DO NOTHING")
+    sql_query("INSERT INTO agent_principals(id,controller_principal_id,principal_control_realm_id,created_at,updated_at) VALUES($1,$2,$3,$4,$4) ON CONFLICT(id) DO NOTHING")
         .bind::<Text,_>(agent(f).principal_id.as_str()).bind::<Text,_>(owner(f).principal_id.as_str())
         .bind::<Text,_>(f.origin.genesis.event.require_realm_id().expect("Realm fixture").as_str())
-        .bind::<Text,_>(f.origin.provision.event.payload.get("controller_authorization_ref").and_then(serde_json::Value::as_str).unwrap())
         .bind::<Timestamptz,_>(f.origin.provision.event.created_at).execute(&mut *conn).await.unwrap();
     sql_query("INSERT INTO realm_authority_root_current_states(realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref,current_commit_id,current_stream_position,updated_at) VALUES($1,$2,0,0,$3,$4,0,$5)")
         .bind::<Text,_>(realm(f).as_str()).bind::<Jsonb,_>(json!(ActorId::account(owner(f))))

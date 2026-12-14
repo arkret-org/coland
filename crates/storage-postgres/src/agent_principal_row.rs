@@ -1,5 +1,5 @@
-use arkret_identifiers::{Did, DidCoreId, project_did_to_core_id};
-use arkret_wire::{DidUrl, OpaqueLocalId};
+use arkret_identifiers::DidCoreId;
+use arkret_wire::OpaqueLocalId;
 use chrono::{DateTime, Utc};
 use coland_storage::{AccountPk, AgentPrincipalRecord, PersistenceError};
 use diesel::{AsChangeset, Insertable, Queryable, Selectable};
@@ -19,8 +19,6 @@ pub(crate) struct AgentPrincipalRow {
     pub controller_principal_id: DidCoreId,
     #[diesel(skip_update)]
     pub principal_control_realm_id: String,
-    #[diesel(skip_update)]
-    pub controller_authorization_ref: String,
     pub display_name: Option<String>,
     pub agent_slug: Option<String>,
     pub avatar_blob_ref: Option<String>,
@@ -179,6 +177,7 @@ impl TryFrom<AgentPrincipalRecord> for AgentPrincipalRow {
     type Error = PersistenceError;
 
     fn try_from(record: AgentPrincipalRecord) -> Result<Self, Self::Error> {
+        validate_owned_binding(&record)?;
         let id = DidCoreId::new(record.id).map_err(|error| {
             PersistenceError::SchemaViolation(format!("Agent id is not a did_core_id: {error}"))
         })?;
@@ -197,12 +196,10 @@ impl TryFrom<AgentPrincipalRecord> for AgentPrincipalRow {
                     "Agent recipient_id is not a did_core_id: {error}"
                 ))
             })?;
-        validate_agent_identity_binding(&id, &record.controller_authorization_ref)?;
         Ok(Self {
             id,
             controller_principal_id,
             principal_control_realm_id: record.principal_control_realm_id,
-            controller_authorization_ref: record.controller_authorization_ref.to_string(),
             display_name: record.display_name,
             agent_slug: record.agent_slug,
             avatar_blob_ref: record.avatar_blob_ref,
@@ -267,59 +264,16 @@ impl TryFrom<AgentPrincipalRecord> for AgentPrincipalRow {
     }
 }
 
-fn validate_agent_identity_binding(
-    agent_id: &DidCoreId,
-    controller_authorization_ref: &DidUrl,
-) -> Result<(), PersistenceError> {
-    let (agent_did, fragment) = controller_authorization_ref
-        .as_str()
-        .split_once('#')
-        .ok_or_else(|| {
-            PersistenceError::SchemaViolation(
-                "Agent controller_authorization_ref has no fragment".to_owned(),
-            )
-        })?;
-    if fragment != "managed-controller" {
-        return Err(PersistenceError::SchemaViolation(
-            "Agent controller_authorization_ref is not the managed-controller delegation"
-                .to_owned(),
-        ));
-    }
-    let agent_did = Did::new(agent_did.to_owned()).map_err(|error| {
-        PersistenceError::SchemaViolation(format!(
-            "Agent controller_authorization_ref does not contain a valid DID: {error}"
-        ))
-    })?;
-    let projected = project_did_to_core_id(&agent_did).map_err(|error| {
-        PersistenceError::SchemaViolation(format!(
-            "Agent controller_authorization_ref DID projection failed: {error}"
-        ))
-    })?;
-    if projected != *agent_id {
-        return Err(PersistenceError::SchemaViolation(
-            "Agent controller_authorization_ref does not belong to the Agent id".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 impl TryFrom<AgentPrincipalRow> for AgentPrincipalRecord {
     type Error = PersistenceError;
 
     fn try_from(row: AgentPrincipalRow) -> Result<Self, Self::Error> {
         let material = unpack_runtime_key_material(row.runtime_key_material)?;
         let authorized = unpack_authorized_key_material(row.authorized_key_event)?;
-        Ok(Self {
+        let record = Self {
             id: row.id.to_string(),
             controller_principal_id: row.controller_principal_id.to_string(),
             principal_control_realm_id: row.principal_control_realm_id,
-            controller_authorization_ref: DidUrl::new(row.controller_authorization_ref).map_err(
-                |error| {
-                    PersistenceError::SchemaViolation(format!(
-                        "stored Agent controller_authorization_ref is invalid: {error}"
-                    ))
-                },
-            )?,
             display_name: row.display_name,
             agent_slug: row.agent_slug,
             avatar_blob_ref: row.avatar_blob_ref,
@@ -373,33 +327,17 @@ impl TryFrom<AgentPrincipalRow> for AgentPrincipalRecord {
             state_changed_at: row.state_changed_at,
             created_at: row.created_at,
             updated_at: row.updated_at,
-        })
+        };
+        validate_owned_binding(&record)?;
+        Ok(record)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn agent_binding_accepts_did_delegation_for_projected_core() {
-        let authorization_ref =
-            DidUrl::new("did:webvh:z6mkfixtureagent:agent.example#managed-controller").unwrap();
-        let agent_id = DidCoreId::new("ak:did_core:webvh:z6mkfixtureagent").unwrap();
-
-        validate_agent_identity_binding(&agent_id, &authorization_ref)
-            .expect("the delegation DID projects to the stored Agent core id");
+fn validate_owned_binding(record: &AgentPrincipalRecord) -> Result<(), PersistenceError> {
+    if record.birth_did().is_none() || record.genesis_event_id().is_none() {
+        return Err(PersistenceError::SchemaViolation(
+            "owned Agent requires did:key and a valid PCR genesis".into(),
+        ));
     }
-
-    #[test]
-    fn agent_binding_rejects_controller_did_or_wrong_fragment() {
-        let controller_delegation =
-            DidUrl::new("did:web:controller.example#managed-controller").unwrap();
-        let agent_id = DidCoreId::new("ak:did_core:webvh:z6mkfixtureagent").unwrap();
-        assert!(validate_agent_identity_binding(&agent_id, &controller_delegation).is_err());
-
-        let wrong_fragment =
-            DidUrl::new("did:webvh:z6mkfixtureagent:agent.example#controller").unwrap();
-        assert!(validate_agent_identity_binding(&agent_id, &wrong_fragment).is_err());
-    }
+    Ok(())
 }

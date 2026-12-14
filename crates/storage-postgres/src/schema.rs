@@ -141,7 +141,6 @@ diesel::table! {
         id -> Text,
         controller_principal_id -> Text,
         principal_control_realm_id -> Text,
-        controller_authorization_ref -> Text,
         display_name -> Nullable<Text>,
         agent_slug -> Nullable<Text>,
         avatar_blob_ref -> Nullable<Text>,

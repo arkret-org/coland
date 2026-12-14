@@ -75,7 +75,7 @@ pub(crate) async fn admit_agent_provision_in_connection(
     if let PcrSelfEventCut::Known(stored) = verify_pcr_self_event(
         conn,
         &write.commit,
-        Some(payload.controller_authorization_ref.as_str()),
+        None,
         WHAT,
     )
     .await?

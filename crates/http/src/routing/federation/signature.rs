@@ -232,26 +232,7 @@ async fn verify_inbound_peer_http_signature_inner(
     };
     verification
         .map_err(|error| federation_verification_error(error, "outer", closed_peer_submit))?;
-    let nonce = extract_required_signature_nonce(&signature_input)?;
-    let expires_at = chrono::DateTime::<chrono::Utc>::from_timestamp(signature_input.expires, 0)
-        .ok_or_else(|| signature_error("outer Signature-Input expires timestamp out of range"))?
-        + chrono::Duration::seconds(60);
-    let recorded = state
-        .persistence()
-        .record_federation_signature_nonce(&source_id, &signature_input.key_id, &nonce, expires_at)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "federation signature nonce ledger write failed");
-            AppError::new(
-                ErrorCode::TemporarilyUnavailable,
-                "federation signature nonce ledger unavailable",
-            )
-        })?;
-    if !recorded {
-        return Err(signature_error(
-            "outer transport signature nonce has already been consumed",
-        ));
-    }
+    http_signature::claim_transport_nonce(state, &source_id, &signature_input).await?;
     state.install_federation_peer_verifying_key(None, &source_id, source_verifying_key);
     state.install_federation_peer_verification_method_key(
         None,
@@ -315,42 +296,6 @@ pub(super) fn validate_signature_input(
         )));
     }
     Ok(())
-}
-
-fn extract_required_signature_nonce(signature_input: &SignatureInput) -> Result<String, AppError> {
-    let Some(end_components) = signature_input.params_value.find(')') else {
-        return Err(signature_error("outer Signature-Input is malformed"));
-    };
-    for param in signature_input.params_value[end_components + 1..]
-        .split(';')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-    {
-        let Some((name, raw_value)) = param.split_once('=') else {
-            continue;
-        };
-        if name.trim() == "nonce" {
-            let trimmed = raw_value.trim();
-            let value = trimmed
-                .strip_prefix('"')
-                .and_then(|rest| rest.strip_suffix('"'))
-                .unwrap_or(trimmed);
-            if value.is_empty()
-                || value.len() > 256
-                || !value
-                    .bytes()
-                    .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\' | b';'))
-            {
-                return Err(signature_error(
-                    "outer Signature-Input carries an invalid nonce parameter",
-                ));
-            }
-            return Ok(value.to_owned());
-        }
-    }
-    Err(signature_error(
-        "outer Signature-Input missing required nonce parameter",
-    ))
 }
 
 fn is_closed_peer_submit(method: &str, path: &str) -> bool {
@@ -797,20 +742,11 @@ mod tests {
     }
 
     #[test]
-    fn inbound_signature_input_requires_valid_nonce_parameter() {
-        let missing = arkret_signatures::http_signature::parse_signature_input(
-            r#"sig1=("@method");created=1700000000;expires=1700000300;keyid="did:web:a.example#k";alg="ed25519""#,
-        )
-        .unwrap();
-        assert!(extract_required_signature_nonce(&missing).is_err());
-
-        let present = arkret_signatures::http_signature::parse_signature_input(
-            r#"sig1=("@method");created=1700000000;expires=1700000300;nonce="n-12345";keyid="did:web:a.example#k";alg="ed25519""#,
-        )
-        .unwrap();
-        assert_eq!(
-            extract_required_signature_nonce(&present).unwrap(),
-            "n-12345"
-        );
+    fn inbound_signature_input_derives_replay_token_and_rejects_malformed_nonce() {
+        let raw = r#"sig1=("@method");created=1700000000;expires=1700000300;keyid="did:web:a.example#k";alg="ed25519""#;
+        assert!(arkret_signatures::http_signature::parse_signature_input(raw).is_err());
+        assert!(arkret_signatures::http_signature::parse_signature_input(&format!(r#"{raw};nonce="short""#)).is_err());
+        let valid = format!(r#"{raw};nonce="AAECAwQFBgcICQoLDA0ODw""#);
+        assert_eq!(arkret_signatures::http_signature::parse_signature_input(&valid).unwrap().nonce, "AAECAwQFBgcICQoLDA0ODw");
     }
 }

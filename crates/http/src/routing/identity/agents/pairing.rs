@@ -55,7 +55,7 @@ pub(super) async fn resolve_agent_pairing(
     let controller_account_id =
         crate::routing::identity::agent_pcr::agent_controller_account(state, &record).await?;
     let runtime_identity = pairing_runtime_identity(
-        &record.controller_authorization_ref,
+        &record.birth_did().ok_or_else(agent_pairing_not_found)?,
         controller_account_id,
         pairing_request_id,
     )?;
@@ -85,16 +85,10 @@ pub(super) async fn resolve_agent_pairing(
 }
 
 fn pairing_runtime_identity(
-    controller_authorization_ref: &arkret_wire::DidUrl,
+    agent_did: &arkret_wire::Did,
     controller_account_id: arkret_wire::AccountId,
     pairing_request_id: &str,
 ) -> Result<arkret_models_collaboration::agent_operations::AgentPairingRuntimeIdentity, AppError> {
-    // The accepted controller delegation retains the complete Agent DID; its
-    // stable identity core alone cannot recover the DID method's locator.
-    let agent_did = arkret_identity::verification_method_did(controller_authorization_ref.as_str())
-        .map_err(|error| {
-            AppError::internal(format!("invalid Agent controller delegation: {error}"))
-        })?;
     let digest = arkret_canonical::sha256_digest(pairing_request_id.as_bytes());
     let verification_method = arkret_wire::DidUrl::new(format!(
         "{}#runtime-{}",
@@ -572,7 +566,7 @@ pub(super) async fn reconcile_accepted_agent_authorization(
     )
     .await?;
     let expected_realm_id = agent_record.principal_control_realm_id.clone();
-    let expected_authorization_ref = agent_record.controller_authorization_ref.clone();
+    let expected_authorization_ref = agent_record.genesis_event_id().ok_or_else(agent_pairing_not_found)?;
     let expected_request_digest = pairing_request_binding_digest(
         &agent_record,
         &controller_principal_id,
@@ -1456,7 +1450,7 @@ fn ensure_controller_pairing_authorization(
     if event.actor_id != pairing_account_actor(&record.id, service_id)?
         || event.executed_by.as_ref() != Some(&pairing_account_actor(controller, service_id)?)
         || event.authorization_ref.as_ref().map(|value| value.as_str())
-            != Some(record.controller_authorization_ref.as_str())
+            != Some(record.genesis_event_id().ok_or_else(agent_pairing_not_found)?.as_str())
         || event
             .require_realm_id()
             .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
@@ -1508,7 +1502,7 @@ pub(super) async fn submit_production_key_authorize_event(
             .as_str()
             != agent_record.principal_control_realm_id
         || event.authorization_ref.as_deref()
-            != Some(agent_record.controller_authorization_ref.as_str())
+            != Some(agent_record.genesis_event_id().ok_or_else(agent_pairing_not_found)?.as_str())
     {
         return Err(pairing_failed_precondition(
             "authorize Event is not the Agent PCR key authorization of this pairing",
@@ -1559,7 +1553,8 @@ pub(super) fn ensure_key_authorize_event_matches_request(
             "authorize_event.executed_by must match the authenticated controller Account",
         ));
     }
-    let expected_authorization_ref = agent_record.controller_authorization_ref.as_str();
+    let genesis = agent_record.genesis_event_id().ok_or_else(agent_pairing_not_found)?;
+    let expected_authorization_ref = genesis.as_str();
     if expected_authorization_ref.is_empty() {
         return Err(AppError::capability_denied(
             "Agent has no controller delegation binding",
@@ -1568,7 +1563,7 @@ pub(super) fn ensure_key_authorize_event_matches_request(
     if envelope.get("authorization_ref").and_then(Value::as_str) != Some(expected_authorization_ref)
     {
         return Err(AppError::capability_denied(
-            "authorize_event.authorization_ref must match the Agent DID controller delegation",
+            "authorize_event.authorization_ref must match the accepted Agent PCR genesis",
         ));
     }
     let expected_realm_id = agent_record.principal_control_realm_id.as_str();
@@ -2045,8 +2040,8 @@ mod requested_scope_tests {
 
     #[test]
     fn pairing_identity_preserves_complete_did_and_account_across_retries() {
-        let delegation = arkret_wire::DidUrl::new(
-            "did:webvh:z6mkfixture:agent.example#managed-controller".to_owned(),
+        let delegation = arkret_wire::Did::new(
+            "did:webvh:z6mkfixture:agent.example".to_owned(),
         )
         .unwrap();
         let account: arkret_wire::AccountId = serde_json::from_value(json!({
@@ -2074,7 +2069,6 @@ mod requested_scope_tests {
             "ak:did_core:web:agent.example".to_owned(),
             "ak:did_core:web:controller.example".to_owned(),
             "ak:realm:ASt7OPzypn1OkvoZOKtcz8H8ydfZ7fLDhL3nI1jLWTfX".to_owned(),
-            arkret_wire::DidUrl::new("did:web:controller.example#controller").unwrap(),
             AgentLifecycleState::Active,
             chrono::Utc::now(),
         );

@@ -231,7 +231,7 @@ impl Fixture {
         let provision=sign_event(arkret_wire::test_support::raw_event_for_actor_at(EventKind::AgentProvision.as_str(),
             ScopeRef::Realm {realm_id:pcr.unit.transactions[0].event.require_realm_id().expect("Realm fixture")},ActorId::account(controller.clone()),
             serde_json::json!({"schema":"ak.schema.agent_provision.v1","agent_id":agent.principal_id,"controller_principal_id":controller.principal_id,
-              "principal_control_realm_id":genesis.require_realm_id().unwrap(),"controller_authorization_ref":delegation,"agent_slug":"native-replay-agent",
+              "principal_control_realm_id":genesis.require_realm_id().unwrap(),"agent_slug":"native-replay-agent",
               "accountability_scope":"agent_operator","requested_scope_digest":format!("sha256:{}","b".repeat(64)),"selector_visibility":"private",
               "created_at":arkret_canonical::format_timestamp_canonical(at)}),at).unwrap(),
             pcr.history.device_verification_method.clone(),pcr.history.founding_device_signing_seed);

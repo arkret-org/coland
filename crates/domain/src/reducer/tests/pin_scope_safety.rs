@@ -20,6 +20,7 @@ fn seed_scoped_message(state: &mut ProjectionState, hlc: &ServerHlc) {
             terminal_state: None,
             successor_realm_id: None,
             default_strand_id: None,
+            default_strand_written: false,
         },
     );
     state.members.insert(

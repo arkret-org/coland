@@ -596,34 +596,14 @@ impl ProjectionState {
 
         // failed_precondition: the target Strand MUST already be projected in
         // this Realm. Prevents a dangling default pointer.
-        match self.strands.get(&strand_id) {
-            Some(strand) if strand.realm_id == realm_id => {}
-            Some(_) => {
-                return ProjectionEffect::Rejected {
-                    reason: "set_default_strand_strand_realm_mismatch".to_owned(),
-                };
-            }
-            None => {
-                return ProjectionEffect::Rejected {
-                    reason: "failed_precondition".to_owned(),
-                };
-            }
-        }
-
-        // Optimistic-concurrency CAS guard. `expected_default_strand_id` is
-        // `oneOf[strand_id, null]`: when the field is present (including an
-        // explicit JSON null), it MUST match the current pointer.
-        if let Some(expected) = operation.payload.get("expected_default_strand_id") {
-            let current = self
-                .realm_states
-                .get(&realm_id)
-                .and_then(|realm| realm.default_strand_id.as_deref());
-            let expected = expected.as_str();
-            if expected != current {
-                return ProjectionEffect::Rejected {
-                    reason: "cas_mismatch".to_owned(),
-                };
-            }
+        let current = self.realm_states.get(&realm_id).and_then(|realm| realm.default_strand_id.as_deref());
+        let expected = operation.payload.get("expected_default_strand_id").and_then(serde_json::Value::as_str);
+        if !self.strands.get(&strand_id).is_some_and(|strand|
+            strand.realm_id == realm_id && strand.state == ObjectLifecycleState::Active)
+            || current != expected
+            || (operation.payload.get("expected_default_strand_id").is_none()
+                && self.realm_states.get(&realm_id).is_some_and(|r| r.default_strand_written)) {
+            return ProjectionEffect::Rejected { reason: "failed_precondition".to_owned() };
         }
 
         // Structured cache: set the Realm default-Strand pointer. Create a
@@ -644,7 +624,9 @@ impl ProjectionState {
                 terminal_state: None,
                 successor_realm_id: None,
                 default_strand_id: None,
+                default_strand_written: false,
             });
+        realm.default_strand_written = true;
         realm.default_strand_id = Some(strand_id.clone());
         realm.updated_at = now;
 
@@ -919,6 +901,7 @@ impl ProjectionState {
                 terminal_state: None,
                 successor_realm_id: None,
                 default_strand_id: None,
+                default_strand_written: false,
             });
         // Lock trust_domain on first observation (ak.realm.create). The
         // mismatch case is already rejected above; here we only set the

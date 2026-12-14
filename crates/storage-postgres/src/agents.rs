@@ -407,10 +407,6 @@ async fn write_agent_principal(
             .and(
                 agent_principals::principal_control_realm_id
                     .eq(&principal.principal_control_realm_id),
-            )
-            .and(
-                agent_principals::controller_authorization_ref
-                    .eq(&principal.controller_authorization_ref),
             ),
     )
     .execute(&mut *conn)
@@ -737,9 +733,13 @@ impl AgentStore for PgAgentStore {
             if outcome.agent_id.as_str() != principal.id
                 || outcome.principal_control_realm_id.as_str()
                     != principal.principal_control_realm_id
-                || Some(&outcome.pairing_request_id) != principal.pairing_request_id.as_ref()
-                || outcome.pairing_code != principal.pairing_code
-                || Some(outcome.expires_at) != principal.pairing_expires_at
+                || outcome.agent_account_id.principal_id != outcome.agent_id
+                || outcome.agent_account_id.station_id != outcome.controller_account_id.station_id
+                || outcome.controller_account_id.principal_id.as_str() != principal.controller_principal_id
+                || primary.authenticated_actor.as_account_id() != Some(&outcome.controller_account_id)
+                || principal.pairing_request_id.is_some()
+                || principal.pairing_code.is_some()
+                || principal.pairing_expires_at.is_some()
             {
                 return Err(PersistenceError::SchemaViolation(
                     "Agent pairing private row differs from its first outcome".into(),

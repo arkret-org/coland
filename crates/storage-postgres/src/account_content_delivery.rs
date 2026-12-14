@@ -516,7 +516,7 @@ pub(crate) async fn authorizing_key_scope_in_connection(
             .authorization_ref
             .as_ref()
             .map(|reference| reference.as_str())
-            != Some(payload.controller_authorization_ref.as_str())
+            != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
         || genesis_payload.object.initial_resolution.as_ref() != Some(&binding.initial_resolution)
         || genesis.commit.committed_at > binding.verified_at
     {

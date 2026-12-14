@@ -598,7 +598,7 @@ async fn admit_agent_control_in_connection(
             != event
                 .require_realm_id()
                 .map_err(coland_storage::PersistenceError::wire_validation)?
-        || provisioning.controller_authorization_ref.as_str() != authorization_ref
+        || provisioning.principal_control_realm_id.event_id().as_str() != authorization_ref
     {
         return Err(precondition(
             "the Event differs from the controller delegation its provision recorded",
@@ -862,7 +862,7 @@ async fn admit_agent_control_in_connection(
                     .map_err(coland_storage::PersistenceError::wire_validation)?
             || original.agent_id != agent.principal_id
             || original.controller_principal_id != controller.principal_id
-            || original.controller_authorization_ref.as_str() != authorization_ref
+            || original.principal_control_realm_id.event_id().as_str() != authorization_ref
             || event
                 .actual_signer()
                 .as_account_id()

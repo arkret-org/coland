@@ -323,8 +323,6 @@ pub(super) async fn provision_agent(
                     &controller_principal_id,
                 )
                 .await?;
-            let controller_authorization_ref =
-                crate::routing::identity::agent_pcr::controller_authorization_ref(&did)?;
             let allocation_handle = issue_allocation_handle(
                 state,
                 controller_principal_id.as_str(),
@@ -341,7 +339,6 @@ pub(super) async fn provision_agent(
                         AppError::internal(format!("controller PCR id invalid: {error}"))
                     })?,
                     allocation_handle,
-                    controller_authorization_ref,
                 },
             );
             let prepared = PreparedAgentProvision {
@@ -417,7 +414,6 @@ pub(super) async fn provision_agent(
                     initial_resolution,
                     controller_realm_id,
                     allocation_handle: allocated_handle,
-                    controller_authorization_ref,
                 },
             ) = prepared.outcome
             else {
@@ -475,6 +471,8 @@ pub(super) async fn provision_agent(
                     &provision_event.event,
                 )
                 .map_err(|error| AppError::param_invalid(error.to_string()))?;
+            provision_payload.validate_envelope(&provision_event.event)
+                .map_err(|error| AppError::param_invalid(error.to_string()))?;
             let controller_core_id = &prepared.controller_authority.principal_id;
             if provision_event.event.actor_id
                 != arkret_wire::ActorId::account(prepared.controller_authority.clone())
@@ -486,7 +484,6 @@ pub(super) async fn provision_agent(
                 || provision_payload.agent_id != agent_id
                 || &provision_payload.controller_principal_id != controller_core_id
                 || provision_payload.principal_control_realm_id != principal_control_realm_id
-                || provision_payload.controller_authorization_ref != controller_authorization_ref
                 || provision_payload.agent_slug != slug
                 || provision_payload.requested_scope_digest != requested_scope_digest
             {
@@ -583,7 +580,6 @@ pub(super) async fn provision_agent(
                     &controller_realm_now,
                     &agent_id,
                     &principal_control_realm_id,
-                    &controller_authorization_ref,
                     &slug,
                     &requested_scope_digest,
                     provision_event,
@@ -595,7 +591,6 @@ pub(super) async fn provision_agent(
                     agent_id.to_string(),
                     controller_principal_id.clone(),
                     principal_control_realm_id.as_str().to_owned(),
-                    controller_authorization_ref.clone(),
                     AgentLifecycleState::Active,
                     allocation.created_at,
                 );
@@ -641,7 +636,6 @@ pub(super) async fn provision_agent(
                         initial_resolution,
                         principal_control_realm_id,
                         allocation_handle,
-                        controller_authorization_ref,
                     },
                 ));
             };
@@ -651,43 +645,11 @@ pub(super) async fn provision_agent(
                 &initial_resolution,
                 controller_principal_id.as_str(),
                 &principal_control_realm_id,
-                &controller_authorization_ref,
                 &requested_scope_digest,
             )
             .await?
             {
-                principal.provision_event_refs = Some(json!({
-                    "provision_event_id": provision_event_id,
-                    "operation_id": operation_id,
-                    "idempotency_key": idempotency_key,
-                    "allocation_handle": allocation_handle,
-                    "commit_request_hash": request_hash,
-                    "did": did,
-                    "initial_resolution": initial_resolution,
-                    "controller_authority": prepared.controller_authority,
-                    "pcr_genesis_accepted": true,
-                    "did_binding_accepted": false,
-                }));
-                state
-                    .agent_pairings()
-                    .save_accepted_agent_projection(principal)
-                    .await
-                    .map_err(|error| {
-                        AppError::internal(format!(
-                            "Agent DID binding checkpoint persist failed: {error}"
-                        ))
-                    })?;
-                return json_ok(AgentProvisionResponseBody::AwaitingDidBinding(
-                    AgentProvisionAwaitingDidBinding {
-                        status: AgentProvisionAwaitingDidBindingStatus::AwaitingDidBinding,
-                        agent_id,
-                        did,
-                        initial_resolution,
-                        principal_control_realm_id,
-                        allocation_handle,
-                        controller_authorization_ref,
-                    },
-                ));
+                return Err(AppError::internal("accepted Agent genesis has no verified birth binding"));
             }
             let controller_account = state
                 .identities()
@@ -699,13 +661,6 @@ pub(super) async fn provision_agent(
                     AppError::internal(format!("controller account lookup failed: {error}"))
                 })?
                 .ok_or_else(|| AppError::internal("controller account is missing"))?;
-            let pairing_request_id = arkret_wire::OpaqueLocalId::new(format!(
-                "agent_pairing_request:{}",
-                uuid::Uuid::now_v7()
-            ))
-            .expect("generated pairing request id must be valid");
-            let pairing_code = generate_pairing_code();
-            let expires_at = now_utc + chrono::Duration::minutes(15);
             principal.controller_account_pk = Some(controller_account.account_pk);
             principal.recipient_id = Some(state.service_id().clone());
             principal.provision_event_refs = Some(json!({
@@ -720,27 +675,24 @@ pub(super) async fn provision_agent(
                 "pcr_genesis_accepted": true,
                 "did_binding_accepted": true,
             }));
-            // Preserve the accepted public Agent before admitting a new
-            // private pairing handle. Closing the controller can refuse the
-            // latter without orphaning the already committed provision.
             state
                 .agent_pairings()
                 .save_accepted_agent_projection(principal.clone())
                 .await
                 .map_err(crate::state::actor_private_refusal)?;
-            principal.pairing_request_id = Some(pairing_request_id.clone());
-            principal.pairing_code = Some(pairing_code.clone());
-            principal.pairing_expires_at = Some(expires_at);
             let outcome = AgentProvisionResponseBody::Complete(AgentProvisionComplete {
                 status: AgentProvisionCompleteStatus::Complete,
                 agent_id: agent_id.clone(),
                 did: did.clone(),
                 initial_resolution: initial_resolution.clone(),
                 principal_control_realm_id: principal_control_realm_id.clone(),
-                controller_authorization_ref: controller_authorization_ref.clone(),
-                pairing_request_id: pairing_request_id.clone(),
-                pairing_code: Some(pairing_code.clone()),
-                expires_at,
+                agent_account_id: arkret_wire::AccountId::new(
+                    agent_id.clone(), prepared.controller_authority.station_id.clone(),
+                ),
+                controller_account_id: prepared.controller_authority.clone(),
+                station_base_url: state.config().public_base_url.clone(),
+                auth_base_url: state.config().account_authority_url.clone()
+                    .unwrap_or_else(|| state.config().public_base_url.clone()),
             });
             let first_outcome = coland_services::jobs::IdempotencyState {
                 authenticated_actor: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
@@ -775,9 +727,7 @@ pub(super) async fn provision_agent(
                     "agent_id": agent_id,
                     "controller_principal_id": controller_principal_id,
                     "slug": slug,
-                    "pairing_request_id": pairing_request_id,
                     "principal_control_realm_id": principal_control_realm_id,
-                    "controller_authorization_ref": controller_authorization_ref,
                     "requested_scope_digest": requested_scope_digest,
                     "provision_event_id": provision_event_id,
                 }),

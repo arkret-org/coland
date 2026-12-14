@@ -727,7 +727,7 @@ pub(super) async fn verify_agent_pcr_genesis_controller(
         || record.principal_control_realm_id != event_realm_id.as_str()
         || record.controller_principal_id != owner.principal_id.as_str()
         || event.authorization_ref.as_ref().map(|r| r.as_str())
-            != Some(record.controller_authorization_ref.as_str())
+            != Some(event_realm_id.event_id().as_str())
     {
         return Err(failed_precondition(
             "MLS creator differs from the Agent PCR controller",

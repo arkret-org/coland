@@ -52,7 +52,6 @@ pub fn agent_provision_event(
             agent_id: agent_id.clone(),
             controller_principal_id: controller.account.principal_id.clone(),
             principal_control_realm_id: agent_pcr_id.clone(),
-            controller_authorization_ref: arkret_wire::DidUrl::new("did:webvh:z6mkfixture:agent.example#managed-controller").unwrap(),
             agent_slug: slug.to_owned(),
             accountability_scope: arkret_models_collaboration::events_payloads::agent::AgentProvisionAccountabilityScope::AgentOperator,
             requested_scope_digest: arkret_wire::Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
@@ -430,7 +429,7 @@ impl OriginFixture {
                 .event
                 .require_realm_id()
                 .expect("Realm fixture"),
-            &format!("{}#managed-controller", self.agent_did),
+            self.genesis.event.event_id.as_str(),
             kind,
             serde_json::json!({"transition":transition,"expected_status":previous,
                 "status_changed_at":arkret_canonical::format_timestamp_canonical(at)}),
@@ -574,7 +573,6 @@ impl OriginFixture {
             arkret_wire::project_did_to_core_id(&agent_did).unwrap(),
             station.clone(),
         );
-        let delegation = format!("{agent_did}#managed-controller");
         let requested_scope_digest =
             arkret_wire::Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap();
         let genesis_salt =
@@ -660,10 +658,7 @@ impl OriginFixture {
             at,
             at,
         );
-        provision.payload.insert(
-            "controller_authorization_ref".into(),
-            serde_json::json!(delegation),
-        );
+
         provision = device_history_fixture::sign_event(
             provision,
             controller.history.device_verification_method.clone(),
@@ -842,7 +837,7 @@ impl OriginFixture {
                 .event
                 .require_realm_id()
                 .expect("Realm fixture"),
-            &format!("{}#managed-controller", self.agent_did),
+            self.genesis.event.event_id.as_str(),
             EventKind::AgentKeyAuthorize,
             payload,
             at,

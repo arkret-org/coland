@@ -147,6 +147,7 @@ async fn verify_mimi_provider_signature(
         &policy,
     )
     .map_err(mimi_verification_error)?;
+    http_signature::claim_transport_nonce(state, source_id.as_str(), &signature_input).await?;
     Ok(source_id.to_string())
 }
 

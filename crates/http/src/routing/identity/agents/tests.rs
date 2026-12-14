@@ -297,7 +297,6 @@ fn agent_record(agent_id: &str, controller_principal_id: &str) -> AgentPrincipal
         agent_id.to_owned(),
         controller_principal_id.to_owned(),
         "ak:realm:AZbOMvW-csKhom4LhjgFr2cuYB-cQ9oR21-cRX94cL9M".to_owned(),
-        arkret_wire::DidUrl::new(format!("{controller_did}#managed-controller")).unwrap(),
         AgentLifecycleState::Active,
         created_at,
     );
@@ -418,7 +417,7 @@ fn key_authorize_envelope(
             arkret_wire::DidCoreId::new(controller).unwrap(),
             arkret_wire::DidCoreId::new(service_id).unwrap(),
         )),
-        "authorization_ref": record.controller_authorization_ref.as_str(),
+        "authorization_ref": record.genesis_event_id().unwrap().as_str(),
         "realm_id": record.principal_control_realm_id.as_str(),
         "payload": {
             "agent_id": agent_id,
@@ -1509,7 +1508,7 @@ impl QualifiedAgentHistoryFixture {
             &self.initial,
             self.controller.as_str(),
             &self.realm,
-            &crate::routing::identity::agent_pcr::controller_authorization_ref(&self.did).unwrap(),
+            &arkret_wire::DidUrl::new(format!("{}#managed-controller",self.did)).unwrap(),
             &self.digest,
             at.parse().unwrap(),
         )

@@ -293,8 +293,7 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
     }
     if provision.agent_id != agent.principal_id
         || provision.controller_principal_id != controller.principal_id
-        || provision.controller_authorization_ref.as_str()
-            != format!("{}#managed-controller", initial_resolution.did.as_str())
+        || provision.principal_control_realm_id != realm_id
     {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
@@ -376,7 +375,6 @@ pub(crate) async fn admit_agent_pcr_genesis_in_connection(
             &controller,
             &signer,
             &provision_ref,
-            &provision.controller_authorization_ref,
         )
         .await?;
     let authority_inserted = sql_query(

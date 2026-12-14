@@ -106,7 +106,6 @@ pub(super) async fn submit_provision_event(
     controller_realm_id: &str,
     agent_id: &arkret_wire::DidCoreId,
     principal_control_realm_id: &arkret_wire::RealmId,
-    controller_authorization_ref: &arkret_wire::DidUrl,
     agent_slug: &str,
     requested_scope_digest: &arkret_wire::Hash,
     submission: arkret_wire::EventAdmissionSubmission,
@@ -131,7 +130,6 @@ pub(super) async fn submit_provision_event(
         || payload.agent_id != *agent_id
         || payload.controller_principal_id != session_core_id
         || payload.principal_control_realm_id != *principal_control_realm_id
-        || payload.controller_authorization_ref != *controller_authorization_ref
         || payload.agent_slug != agent_slug
         || payload.requested_scope_digest != *requested_scope_digest
     {

@@ -449,7 +449,7 @@ async fn operation_agent_write_context(
                 .map_err(|_| "agent_principal_lookup_unavailable")?;
             if executed_by == &arkret_wire::ActorId::account(controller_account)
                 && record.principal_control_realm_id == realm.as_str()
-                && record.controller_authorization_ref.as_str() == authorization_ref
+                && realm.event_id().as_str() == authorization_ref
             {
                 return Ok(None);
             }

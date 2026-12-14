@@ -1319,7 +1319,7 @@ pub(crate) fn index_for(
     start: &Event,
     opening: &CallRecordingStartPayload,
 ) -> PersistenceResult<Value> {
-    let ScopeRef::Sidecar { sidecar_id } = &start.scope_ref else {
+    let ScopeRef::Realm { realm_id } = &start.scope_ref else {
         return Err(conflict("private segment required"));
     };
     let key = opening
@@ -1328,7 +1328,7 @@ pub(crate) fn index_for(
         .as_ref()
         .ok_or_else(|| conflict("missing original capture key source"))?;
     let item:arkret_models_crypto::SecretStorageContentIndex=serde_json::from_value(json!({
-        "item_kind":"call_capture_segment_key","sidecar_id":sidecar_id,"call_id":opening.call_id,
+        "item_kind":"call_capture_segment_key","realm_id":realm_id,"call_id":opening.call_id,
         "recording_id":opening.recording_id,"capture_kind":opening.capture_kind,"start_event_ref":start.event_id,
         "call_group_state_ref":key.group_state_ref
     })).map_err(PersistenceError::database)?;
@@ -1378,15 +1378,17 @@ async fn require_deposit(
     opening: &CallRecordingStartPayload,
     commit: &StreamCommit,
 ) -> PersistenceResult<()> {
-    let ScopeRef::Sidecar { sidecar_id } = &start.scope_ref else {
-        return Ok(());
-    };
     let CaptureProducer::ParticipantEndpoint {
         endpoint: arkret_wire::EndpointId::AgentRuntime {
             verification_method,
         },
         ..
     } = &opening.capture_producer
+    else {
+        return Ok(());
+    };
+    let Some(ref sidecar_id) =
+        crate::sidecar_authority_cut::private_id(conn, &start.scope_ref).await?
     else {
         return Ok(());
     };

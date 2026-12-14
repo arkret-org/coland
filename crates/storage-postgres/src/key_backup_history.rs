@@ -446,7 +446,8 @@ pub(crate) async fn require_private_item_access(
     let actor = ActorId::account(owner.clone());
     let private;
     let sidecar = if let Some(segment) = &item.capture_segment {
-        &segment.sidecar_id
+        private = arkret_wire::SidecarId::from_event_id(&segment.realm_id.event_id());
+        &private
     } else {
         let context = item
             .root_context

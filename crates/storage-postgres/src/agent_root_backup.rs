@@ -674,13 +674,15 @@ pub(crate) async fn put(
     {
         let coords = item.capture_segment.as_ref().ok_or_else(denied)?;
         let query = SidecarCapturePrepareQuery {
-            realm_id: arkret_wire::RealmId::from_event_id(&coords.sidecar_id.event_id()),
+            realm_id: coords.realm_id.clone(),
             start_event_ref: coords.start_event_ref.clone(),
         };
         Box::pin(current(
             held.connection(),
             input,
-            Some(&coords.sidecar_id),
+            Some(&arkret_wire::SidecarId::from_event_id(
+                &coords.realm_id.event_id(),
+            )),
             Some((&query, Some(item))),
         ))
         .await?

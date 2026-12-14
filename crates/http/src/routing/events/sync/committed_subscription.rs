@@ -506,7 +506,8 @@ async fn response(
                         }
                     }
                     let commit = row.commit();
-                    if commit.stream_position != progress[index].head.stream_position + 1
+                    if commit.stream_ref != progress[index].stream_ref
+                        || commit.stream_position != progress[index].head.stream_position + 1
                         || commit.previous_commit_ref.as_ref() != Some(&progress[index].head.commit_id) {
                         yield Ok(super::events_query::ndjson_line(&control(Kind::ResyncRequired,None))); failed=true; break;
                     }
@@ -524,7 +525,16 @@ async fn response(
                         arkret_wire::CommittedEventView::Full(full) => selected.actors.contains(&full.event.actor_id.to_string()),
                         _ => false,
                     };
-                    let frame = if visible { Frame { kind:Kind::CommittedEvent,stream_ref:Some(commit.stream_ref.clone()),cursor:Some(next_token.clone()),payload:Some(Payload::CommittedEvent(Box::new(row))),reconnect_after_ms:None } }
+                    // client-sync §committed_event: only the signed Commit carries the stream.
+                    let frame = if visible {
+                        Frame {
+                            kind: Kind::CommittedEvent,
+                            stream_ref: None,
+                            cursor: Some(next_token.clone()),
+                            payload: Some(Payload::CommittedEvent(Box::new(row))),
+                            reconnect_after_ms: None,
+                        }
+                    }
                         else { control(Kind::Checkpoint,Some(next_token.clone())) };
                     let line = super::events_query::ndjson_line(&frame);
                     if bytes + line.len() > RESPONSE_BYTES {
@@ -776,6 +786,7 @@ mod tests {
         let mut body = tail.take_body();
         let event = next(&mut body).await;
         assert_eq!(event.kind, Kind::CommittedEvent);
+        assert!(serde_json::to_value(&event).unwrap().get("stream_ref").is_none());
         assert_eq!(
             event.committed_event().unwrap().commit(),
             &realm.head.commit
@@ -868,6 +879,7 @@ mod tests {
             first
         };
         assert_eq!(event.kind, Kind::CommittedEvent);
+        assert!(serde_json::to_value(&event).unwrap().get("stream_ref").is_none());
         assert_eq!(
             event.committed_event().unwrap().commit(),
             &realm.head.commit

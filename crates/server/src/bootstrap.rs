@@ -2276,8 +2276,8 @@ fn sign_registration_receipt(
     let provider_id = project_did_to_core_id(provider_did)?;
     let verification_method = arkret_wire::DidUrl::new(format!("{provider_did}#station-signing"))
         .map_err(|error| {
-            anyhow::anyhow!("provider notary verification method is invalid: {error}")
-        })?;
+        anyhow::anyhow!("provider notary verification method is invalid: {error}")
+    })?;
     let mut receipt = ServiceRegistrationReceipt {
         registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(format!(
             "ak:service_registration_receipt:{}",

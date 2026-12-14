@@ -919,7 +919,10 @@ async fn boundary_publish_first_root(
             ),
         )
         .unwrap();
-    let description = client.describe().await.unwrap();
+    let description = client
+        .describe_for_role(arkret_wire::ServiceKind::Station)
+        .await
+        .unwrap();
     let binding =
         OwnStationDeviceBinding::from_description(client.base_url(), &description).unwrap();
     let source = OwnStationDeviceSnapshot::new(

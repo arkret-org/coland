@@ -1006,7 +1006,10 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
                         continue;
                     }
                 };
-                match client.describe().await {
+                match client
+                    .describe_for_role(arkret_wire::ServiceKind::Station)
+                    .await
+                {
                     Ok(description)
                         if description.service_kind == arkret_wire::ServiceKind::Station
                             && description.service_id.as_str() != state.service_id() =>

@@ -253,7 +253,7 @@ async fn submit_peer_source(
                 .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
                 .collect(),
         };
-        let mut signature = arkret_signatures::http_signature::sign_http_message_for_scenario(
+        let signature = arkret_signatures::http_signature::sign_http_message_for_scenario(
             &parts,
             arkret_signatures::http_signature::HttpSignatureScenario::ServiceToServiceV1,
             &[
@@ -267,16 +267,6 @@ async fn submit_peer_source(
             signing_key.as_ref(),
         )
         .unwrap();
-        let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 16]>());
-        signature.signature_input_header =
-            format!("{};nonce=\"{nonce}\"", signature.signature_input_header);
-        let parsed = arkret_signatures::http_signature::parse_signature_input(
-            &signature.signature_input_header,
-        )
-        .unwrap();
-        let base = arkret_signatures::http_signature::canonical_message(&parts, &parsed).unwrap();
-        let sig = arkret_signatures::http_signature::sign_message(&base, signing_key.as_ref());
-        signature.signature_header = format!("sig1=:{sig}:");
         headers.insert(
             "signature-input",
             signature.signature_input_header.parse().unwrap(),

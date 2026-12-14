@@ -973,13 +973,22 @@ mod tests {
     #[test]
     fn subscribe_parameters_are_closed_and_selector_bound() {
         let realm = "ak:realm:ATdMSXE70ijF1u9M9PvT4WFuWRgKpqVf-tiHDAD-_stf";
-        assert!(selection(&format!("realm_ids={realm}")).is_ok());
+        let stream = StreamRef::Realm {
+            realm_id: arkret_wire::RealmId::new(realm).unwrap(),
+        };
+        let canonical = arkret_canonical::canonical_json_bytes(&stream).unwrap();
+        let selector = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("stream_refs", std::str::from_utf8(&canonical).unwrap())
+            .finish();
+        assert_eq!(selection(&selector).unwrap().streams, vec![stream]);
+        assert!(selection(&format!("{selector}&after=a&catchup=true")).is_ok());
         for query in [
-            format!("realm_ids={realm}&realm_ids={realm}"),
-            format!("realm_ids={realm}&catchup=true"),
-            format!("realm_ids={realm}&catchup=yes"),
-            format!("realm_ids={realm}&from=old"),
-            format!("realm_ids={realm}&after=a&after=b"),
+            format!("realm_ids={realm}"),
+            format!("{selector}&{selector}"),
+            format!("{selector}&catchup=true"),
+            format!("{selector}&catchup=yes"),
+            format!("{selector}&from=old"),
+            format!("{selector}&after=a&after=b"),
         ] {
             assert!(selection(&query).is_err(), "{query}");
         }

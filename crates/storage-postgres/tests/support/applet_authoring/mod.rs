@@ -659,24 +659,6 @@ impl Fixture {
             &transport_key,
         )
         .unwrap();
-        let signature = if peer_forward {
-            let mut updated = signature;
-            let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 16]>());
-            updated.signature_input_header =
-                format!("{};nonce=\"{nonce}\"", updated.signature_input_header);
-            let parsed = arkret_signatures::http_signature::parse_signature_input(
-                &updated.signature_input_header,
-            )
-            .unwrap();
-            let base =
-                arkret_signatures::http_signature::canonical_message(&signed_request, &parsed)
-                    .unwrap();
-            let raw_sig = arkret_signatures::http_signature::sign_message(&base, &transport_key);
-            updated.signature_header = format!("sig1=:{raw_sig}:");
-            updated
-        } else {
-            signature
-        };
         let mut request = TestClient::post(&request_url)
             .add_header("content-type", "application/json", true)
             .add_header("Content-Digest", digest, true)
@@ -2441,7 +2423,7 @@ mod realm_native_fixture {
             ],
             body_digest: Some(digest),
         };
-        let mut signature = sign_http_message_for_scenario(
+        let signature = sign_http_message_for_scenario(
             &parts,
             HttpSignatureScenario::ServiceToServiceV1,
             &[
@@ -2459,19 +2441,6 @@ mod realm_native_fixture {
             source.state.station_signing_key().as_ref(),
         )
         .unwrap();
-        let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 16]>());
-        signature.signature_input_header =
-            format!("{};nonce=\"{nonce}\"", signature.signature_input_header);
-        let parsed = arkret_signatures::http_signature::parse_signature_input(
-            &signature.signature_input_header,
-        )
-        .unwrap();
-        let base = arkret_signatures::http_signature::canonical_message(&parts, &parsed).unwrap();
-        let sig = arkret_signatures::http_signature::sign_message(
-            &base,
-            source.state.station_signing_key().as_ref(),
-        );
-        signature.signature_header = format!("sig1=:{sig}:");
         let mut request = TestClient::post(request_url);
         for (name, value) in parts.headers {
             request = request.add_header(
@@ -2540,7 +2509,7 @@ mod realm_native_fixture {
             ],
             body_digest: Some(digest),
         };
-        let mut signature = sign_http_message_for_scenario(
+        let signature = sign_http_message_for_scenario(
             &parts,
             HttpSignatureScenario::ServiceToServiceV1,
             &[
@@ -2558,19 +2527,6 @@ mod realm_native_fixture {
             source.state.station_signing_key().as_ref(),
         )
         .unwrap();
-        let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 16]>());
-        signature.signature_input_header =
-            format!("{};nonce=\"{nonce}\"", signature.signature_input_header);
-        let parsed = arkret_signatures::http_signature::parse_signature_input(
-            &signature.signature_input_header,
-        )
-        .unwrap();
-        let base = arkret_signatures::http_signature::canonical_message(&parts, &parsed).unwrap();
-        let sig = arkret_signatures::http_signature::sign_message(
-            &base,
-            source.state.station_signing_key().as_ref(),
-        );
-        signature.signature_header = format!("sig1=:{sig}:");
         let mut request = TestClient::post(request_url);
         for (name, value) in parts.headers {
             request = request.add_header(
@@ -7692,6 +7648,7 @@ mod realm_native_fixture {
         let path =
             std::env::temp_dir().join(format!("arkret-bridge-real-{}.redb", uuid::Uuid::now_v7()));
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .tls_backend_rustls()
             .tls_certs_only(
                 reqwest::Certificate::from_pem_bundle(&native_tls_material().ca).unwrap(),
@@ -7712,7 +7669,7 @@ mod realm_native_fixture {
                 station_url.port().unwrap(),
             )
             .unwrap()
-            .http_client(http)
+            .http_client_without_redirects(http)
             .build()
             .unwrap();
         let lost_receipt = Arc::new(std::sync::atomic::AtomicBool::new(false));

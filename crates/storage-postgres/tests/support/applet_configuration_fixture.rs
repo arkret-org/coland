@@ -1796,7 +1796,7 @@ async fn configuration_peer_post_wire(
         ],
         body_digest: Some(digest),
     };
-    let mut signature = sign_http_message_for_scenario(
+    let signature = sign_http_message_for_scenario(
         &parts,
         HttpSignatureScenario::ServiceToServiceV1,
         &[
@@ -1815,19 +1815,6 @@ async fn configuration_peer_post_wire(
         source.state.station_signing_key().as_ref(),
     )
     .unwrap();
-    let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 16]>());
-    signature.signature_input_header =
-        format!("{};nonce=\"{nonce}\"", signature.signature_input_header);
-    let parsed = arkret_signatures::http_signature::parse_signature_input(
-        &signature.signature_input_header,
-    )
-    .unwrap();
-    let base = arkret_signatures::http_signature::canonical_message(&parts, &parsed).unwrap();
-    let sig = arkret_signatures::http_signature::sign_message(
-        &base,
-        source.state.station_signing_key().as_ref(),
-    );
-    signature.signature_header = format!("sig1=:{sig}:");
     let client = native_http_client(std::time::Duration::from_secs(45));
     let mut request = client.post(request_url);
     for (name, value) in parts.headers {

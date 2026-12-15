@@ -596,7 +596,7 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
             .event,
         first_registration
     );
-    // A separate, real installation grants business and Bot operations but
+    // A separate, real installation grants other business operations but
     // intentionally withholds Bot provision. It cannot create a fresh Bot.
     let id = AppletId::new(format!("ak:applet:{}", uuid::Uuid::now_v7())).unwrap();
     let service = NativeService::new(&id, &factory.fixture.state.service_core_id());
@@ -748,7 +748,6 @@ pub(super) async fn policy_blocks_fresh_native_join(
         fixture,
         &registration.event_id,
         &arkret_wire::GrantId::from_event_id(&creation.event_id),
-        true,
         manager_archive,
     )
     .await;
@@ -938,8 +937,9 @@ pub(super) async fn admission_native_endpoint(
         package,
         fixture,
         &registration.event_id,
-        &arkret_wire::GrantId::from_event_id(&source(arkret_wire::CapabilityActionId::APPLET_BOT_PROVISION).event_id),
-        true,
+        &arkret_wire::GrantId::from_event_id(
+            &source(arkret_wire::CapabilityActionId::APPLET_BOT_PROVISION).event_id,
+        ),
         manager_archive,
     )
     .await;

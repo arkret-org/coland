@@ -233,14 +233,15 @@ pub(super) async fn authorize_key_backup_delete(
 ) -> Result<AuthorizedKeyBackupDelete, AppError> {
     let challenge = load_valid_challenge(state, body, backup_id, actor_id, now).await?;
     let pointers = super::listing::active_pointers(state, &challenge.account_id).await?;
-    let transcript = challenge.delete_intent_transcript(body.reason.as_deref());
+    let transcript =
+        challenge.delete_intent_transcript_for_proof(body.reason.as_deref(), &body.proof);
     let canonical = arkret_canonical::canonical_json_bytes(&transcript).map_err(|error| {
         AppError::internal(format!(
             "delete-intent transcript is not canonical: {error}"
         ))
     })?;
     let expected_digest = challenge
-        .delete_intent_digest(body.reason.as_deref())
+        .delete_intent_digest_for_proof(body.reason.as_deref(), &body.proof)
         .map_err(|error| AppError::internal(format!("delete-intent digest failed: {error}")))?;
 
     let mut expected_policy = None;

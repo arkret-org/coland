@@ -25,8 +25,7 @@ use arkret_models_collaboration::objects::media::{
     ArkretNativeMediaBackendToken, ArkretNativeMediaPermissions,
     ArkretNativeMediaSignatureAlgorithm, ArkretNativeMediaTokenPayload, MediaBackendKind,
     MediaBackendToken, MediaIceConfigurationRequestBody, MediaIceConfigurationResponseBody,
-    MediaIceConfigurationSignature, MediaIceCredentialType, MediaIceMode, MediaIceServer,
-    MediaIceSignatureAlgorithm,
+    MediaIceCredentialType, MediaIceMode, MediaIceServer,
 };
 use arkret_wire::{CapabilityActionId, DidUrl, XExtensionMap};
 use base64::Engine;
@@ -513,7 +512,7 @@ async fn issue_ice_config(
     if turn_required {
         ice_servers = vec![turn_server.clone()];
     }
-    let mut response = MediaIceConfigurationResponseBody {
+    let response = MediaIceConfigurationResponseBody {
         scope_ref: body.scope_ref,
         call_id: body.call_id,
         actor_id: body.actor_id,
@@ -525,14 +524,8 @@ async fn issue_ice_config(
         turn_required,
         constraints: None,
         next_retry_at: None,
-        signature: MediaIceConfigurationSignature {
-            kid: format!("{}#station-signing", state.service_did()),
-            signature_algorithm: MediaIceSignatureAlgorithm::Ed25519,
-            signature: "A".repeat(86),
-        },
         extensions: XExtensionMap::default(),
     };
-    sign_ice_config_outcome(state, &mut response)?;
     json_ok(response)
 }
 
@@ -628,20 +621,6 @@ fn turn_rest_credential(state: &AppState, username: &str) -> Result<String, AppE
         }
     };
     Ok(base64::engine::general_purpose::STANDARD.encode(hmac_sha256(secret, username.as_bytes())))
-}
-
-/// Sign the typed SDK response using its single protocol-owned canonical
-/// payload and domain-separated transcript implementation.
-fn sign_ice_config_outcome(
-    state: &AppState,
-    outcome: &mut MediaIceConfigurationResponseBody,
-) -> Result<(), AppError> {
-    let signing_input = outcome
-        .signature_input()
-        .map_err(|error| AppError::internal(format!("ICE config transcript: {error}")))?;
-    let signature = state.station_signing_key().sign(&signing_input);
-    outcome.signature.signature = URL_SAFE_NO_PAD.encode(signature.to_bytes());
-    Ok(())
 }
 
 // ── AKP-0010 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — media

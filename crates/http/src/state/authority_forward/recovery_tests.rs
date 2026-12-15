@@ -117,7 +117,10 @@ async fn foreign_request(
     kind: EventKind,
     payload: serde_json::Value,
 ) -> coland_storage::EventCommitRequest {
-    let at = previous.commit.committed_at + Duration::seconds(1);
+    // Earlier fixture commits advance a logical clock, while the forwarding
+    // Station attests against wall time. Issue the evidence only after the
+    // signed event and its predecessor, without rewriting an attestation.
+    let at = previous.commit.committed_at + Duration::milliseconds(1);
     let event = historical_human::signed_ordinary_event(joining, previous, kind, payload, at);
     let mut request = historical_human::request_for_event(joining, previous, event, at);
 
@@ -131,6 +134,9 @@ async fn foreign_request(
         mls_group_state_material: None,
     };
     let mut forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(unsigned);
+    if let Ok(delay) = (at - Utc::now()).to_std() {
+        tokio::time::sleep(delay).await;
+    }
     super::fresh_device_request(
         origin,
         &governor.pcr.history.account.station_id,
@@ -143,6 +149,10 @@ async fn foreign_request(
     };
     let evidence = forward.producer_device_evidence.unwrap();
     let core = &evidence.device_projection_attestation.attestation;
+    assert!(
+        core.attested_at >= at,
+        "attestation predates the forwarded event"
+    );
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
         &evidence,
         &request.authority_commit.event,

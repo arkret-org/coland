@@ -533,9 +533,17 @@ async fn budget_body() {
 
     // Request envelope members are closed and all required.
     let accepted = request(own.clone(), &realm_id, branches.to_vec());
-    for member in ["request_id", "realm_id", "recipient_account_id", "queries"] {
+    for member in [
+        "request_id",
+        "stream_ref",
+        "recipient_account_id",
+        "queries",
+    ] {
         let mut body = accepted.clone();
-        body.as_object_mut().unwrap().remove(member);
+        body.as_object_mut()
+            .unwrap()
+            .remove(member)
+            .expect("required member must exist before mutation");
         assert_problem(
             &app,
             &token,
@@ -546,6 +554,17 @@ async fn budget_body() {
         )
         .await;
     }
+    let mut body = accepted.clone();
+    body["realm_id"] = serde_json::json!(realm_id);
+    assert_problem(
+        &app,
+        &token,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "schema_violation",
+        "request with a redundant Realm outside stream_ref",
+    )
+    .await;
     let mut body = accepted.clone();
     body["receiver_station_id"] = serde_json::json!(state.service_core_id());
     assert_problem(

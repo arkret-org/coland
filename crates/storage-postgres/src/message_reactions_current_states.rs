@@ -59,9 +59,14 @@ fn reaction_payload(
                 serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
             )
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        let removal = remove
-            .reaction_actor_id
-            .zip(remove.expected_reaction_event_id);
+        let removal = remove.expected_reaction_event_id.map(|expected| {
+            (
+                remove
+                    .reaction_actor_id
+                    .unwrap_or_else(|| event.actor_id.clone()),
+                expected,
+            )
+        });
         (
             ReactionPayload {
                 target_ref: remove.target_ref,

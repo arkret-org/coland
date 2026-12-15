@@ -53,8 +53,8 @@ impl BackupWriterAdmission {
             subject: (backup.actor_id != *actor).then(|| backup.actor_id.clone()),
             signer_device: None,
             agent_method: Some(endpoint.verification_method.clone()),
-            custodian: backup.custodian_actor_id.clone(),
-            custody_provision: backup.custody_authorization_ref.clone(),
+            custodian: None,
+            custody_provision: None,
             authorization_event_ref: endpoint.authorization_ref.event_id.clone(),
             source_head: endpoint.authorization_ref.commit_id.clone(),
             generation: None,
@@ -76,24 +76,6 @@ impl BackupWriterAdmission {
         }
     }
 
-    pub(crate) fn bind_controller_subject(
-        mut self,
-        backup: &KeyBackup,
-    ) -> crate::PersistenceResult<Self> {
-        if self.signer_device.is_none()
-            || backup.custodian_actor_id.as_ref() != Some(&self.signer_actor)
-            || backup.actor_id == self.signer_actor
-        {
-            return Err(PersistenceError::Conflict(
-                "capability_denied: wrong backup custodian".into(),
-            ));
-        }
-        self.subject = Some(backup.actor_id.clone());
-        self.custodian = backup.custodian_actor_id.clone();
-        self.custody_provision = backup.custody_authorization_ref.clone();
-        self.verify_retained_envelope(backup)?;
-        Ok(self)
-    }
     pub(crate) fn matches_envelope(&self, digest: &str) -> bool {
         self.envelope_digest == digest
     }
@@ -167,8 +149,8 @@ impl BackupWriterAdmission {
                         == Some(&self.authorization_event_ref)
                     && proof.agent_authorization_event_ref.is_none() => {}
             (None, Some(method), None)
-                if (self.custodian.is_some() || self.deposit_agent().is_some())
-                    && self.custodian == backup.custodian_actor_id
+                if self.deposit_agent().is_some()
+                    && self.custodian.is_none()
                     && &proof.verification_method == method
                     && proof.agent_authorization_event_ref.as_ref()
                         == Some(&self.authorization_event_ref)
@@ -435,10 +417,7 @@ pub(crate) async fn verify_current_backup_recipient(
     backup
         .validate()
         .map_err(|error| rejected(ConflictCode::RecoveryPolicyMismatch, &error.to_string()))?;
-    let subject = backup
-        .custodian_actor_id
-        .as_ref()
-        .unwrap_or(&backup.actor_id);
+    let subject = &backup.actor_id;
     let reference = backup.recovery_policy_ref.as_ref().ok_or_else(|| {
         rejected(
             ConflictCode::RecoveryPolicyMismatch,
@@ -504,11 +483,10 @@ pub(crate) async fn verify_backup_writer(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     // Agent custody uses its own native provision/runtime gate. Until that
     // gate is connected, never reinterpret it as a Human Device writer.
-    if backup.custodian_actor_id.is_some()
-        || backup
-            .signature_proof
-            .agent_authorization_event_ref
-            .is_some()
+    if backup
+        .signature_proof
+        .agent_authorization_event_ref
+        .is_some()
     {
         return Err(rejected(
             ConflictCode::DeviceUnauthorized,

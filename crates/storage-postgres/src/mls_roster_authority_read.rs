@@ -490,34 +490,26 @@ pub(crate) async fn original_facts(
     if !recovery::merge(conn, request, &key, &target_commit, &mut records).await? {
         return Ok(unavailable());
     }
+    // Keep the accepted private-stream origin check, but the manifest
+    // cannot restate the Realm's signed backup strategy.
+    if let Some(sidecar_id) =
+        crate::sidecar_authority_cut::private_id(conn, &request.effective_scope).await?
+    {
+        use arkret_event_draft::EventPayloadExt as _;
+        let Some((create, commit)) = accepted(conn, &sidecar_id.event_id()).await? else {
+            return Ok(unavailable());
+        };
+        if create.scope_ref != arkret_wire::ScopeRef::RealmGenesis
+            || !create.is_sidecar_genesis()
+            || commit.stream_ref != expected_stream
+            || commit.stream_position != 0
+            || create.as_realm_create().is_err()
+        {
+            return Ok(unavailable());
+        }
+    }
     Ok(MlsRosterAuthorityRead::Authorized {
         facts: Some(MlsRosterAuthorityFacts {
-            sidecar_backup_strategy: if let Some(ref sidecar_id) =
-                crate::sidecar_authority_cut::private_id(conn, &request.effective_scope).await?
-            {
-                use arkret_event_draft::EventPayloadExt as _;
-                let Some((create, commit)) = accepted(conn, &sidecar_id.event_id()).await? else {
-                    return Ok(unavailable());
-                };
-                if create.scope_ref != arkret_wire::ScopeRef::RealmGenesis
-                    || !create.is_sidecar_genesis()
-                    || commit.stream_ref != expected_stream
-                    || commit.stream_position != 0
-                {
-                    return Ok(unavailable());
-                }
-                let strategy = create
-                    .as_realm_create()
-                    .map_err(PersistenceError::database)?
-                    .object
-                    .initial_encryption_backup_strategy;
-                match payload.encryption_backup_strategy {
-                    None => Some(strategy),
-                    _ => return Ok(unavailable()),
-                }
-            } else {
-                None
-            },
             group_info_ref: payload.group_info_ref,
             ratchet_tree_ref: payload.ratchet_tree_ref,
             authority_head_commit_event_ref: head_event.event_id,

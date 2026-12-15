@@ -82,7 +82,6 @@ async fn replacement(
     let id: BackupId = serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
     let backup = crate::content_root_packages::read_retained_envelope(conn, &id).await?;
     if &backup.actor_id != owner
-        || backup.custodian_actor_id.is_some()
         || backup.signature_proof.device_id.is_none()
         || backup.series_id.as_str() != series
         || backup.contents.as_slice() != std::slice::from_ref(item)

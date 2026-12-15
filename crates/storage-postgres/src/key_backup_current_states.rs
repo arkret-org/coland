@@ -350,10 +350,7 @@ pub(crate) async fn commit_key_backup_pointer_unit_in_connection(
         .actor_id
         .as_account_id()
         .ok_or_else(|| invalid("KeyBackup pointer actor is not an account"))?;
-    if record.actor_id != event.actor_id
-        || record.backup_kind != BackupKind::SecretStorage
-        || record.custodian_actor_id.is_some()
-    {
+    if record.actor_id != event.actor_id || record.backup_kind != BackupKind::SecretStorage {
         return Err(pointer_rejected(
             "key_backup_active_series_actor_or_class_mismatch",
         ));

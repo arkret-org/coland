@@ -344,13 +344,17 @@ fn sign_stream_position(
             "authority store returned a head for the wrong stream".to_owned(),
         ));
     }
+    const MAX_JSON_SAFE_STREAM_POSITION: u64 = 9_007_199_254_740_991;
     let (stream_position, previous_commit_ref) = match head {
-        Some(head) => (
-            head.stream_position.checked_add(1).ok_or_else(|| {
-                ServiceError::Internal("authority stream position overflow".to_owned())
-            })?,
-            Some(head.commit_id.clone()),
-        ),
+        Some(head) => {
+            if head.stream_position >= MAX_JSON_SAFE_STREAM_POSITION {
+                return Err(ServiceError::protocol(
+                    arkret_wire::ErrorCode::FailedPrecondition,
+                    "authority stream position exhausted JSON safe integer range",
+                ));
+            }
+            (head.stream_position + 1, Some(head.commit_id.clone()))
+        }
         None => (0, None),
     };
     let committed_at = arkret_canonical::normalize_timestamp_canonical(committed_at);
@@ -2801,7 +2805,10 @@ impl AuthorityCommitApplication {
         &self,
         stream_ref: &StreamRef,
     ) -> ServiceResult<Option<(CommitStreamHead, DateTime<Utc>)>> {
-        Ok(self.store().stream_head_with_committed_at(stream_ref).await?)
+        Ok(self
+            .store()
+            .stream_head_with_committed_at(stream_ref)
+            .await?)
     }
 
     pub async fn realm_stream_heads(
@@ -3933,10 +3940,8 @@ impl AuthorityCommitApplication {
             .stream_head_with_committed_at(&stream)
             .await?
             .ok_or_else(|| ServiceError::Conflict("native PCR head is unavailable".into()))?;
-        let committed_at = coland_storage::clamp_monotonic_committed_at(
-            committed_at,
-            Some(head_committed_at),
-        )?;
+        let committed_at =
+            coland_storage::clamp_monotonic_committed_at(committed_at, Some(head_committed_at))?;
         let commit = build_signed_event_commit(
             event,
             &authority,
@@ -4641,6 +4646,43 @@ mod tests {
             commit.signature.signed_digest,
             arkret_signatures::detached_object::detached_object_signed_digest(&unsigned).unwrap(),
             "whole-second Commit must seal the exact wire body"
+        );
+
+        let near_ceiling = CommitStreamHead {
+            stream_ref: commit.stream_ref.clone(),
+            stream_position: 9_007_199_254_740_990,
+            commit_id: commit.commit_id.clone(),
+        };
+        let ceiling_commit = build_signed_event_commit(
+            &event,
+            &authority,
+            Some(&near_ceiling),
+            DidUrl::new("did:web:station.example#station-signing").unwrap(),
+            &signing_key,
+            committed_at,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ceiling_commit.stream_position, 9_007_199_254_740_991);
+
+        let at_ceiling = CommitStreamHead {
+            stream_ref: commit.stream_ref.clone(),
+            stream_position: 9_007_199_254_740_991,
+            commit_id: ceiling_commit.commit_id.clone(),
+        };
+        let err = build_signed_event_commit(
+            &event,
+            &authority,
+            Some(&at_ceiling),
+            DidUrl::new("did:web:station.example#station-signing").unwrap(),
+            &signing_key,
+            committed_at,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ServiceError::Conflict(ref msg) if msg.starts_with("failed_precondition:")),
+            "expected failed_precondition conflict at JSON safe stream position ceiling, got {err:?}"
         );
     }
 

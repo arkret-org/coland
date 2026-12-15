@@ -154,9 +154,6 @@ async fn require_personal_root_writer(
                 .device_id
                 .as_ref()
                 .ok_or_else(denied)?;
-            if backup.custodian_actor_id.is_some() {
-                return Err(denied());
-            }
             // A device can reseal an accepted segment, never introduce a new one.
             let known = sql_query("SELECT EXISTS(SELECT 1 FROM key_backup_identities WHERE actor_id=$1 AND content_index=$2 AND writer_admission ? 'agent_method' AND writer_admission ? 'subject') AS present")
                 .bind::<Text,_>(backup.actor_id.to_string()).bind::<Jsonb,_>(serde_json::json!([item]))
@@ -288,12 +285,7 @@ pub(crate) async fn put_key_backup_in_connection(
     }
     let actor = typed.actor_id.to_string();
     let uuid = ids::typed_uuid_part_expect_internal(backup_id);
-    if let Some(account) = typed
-        .custodian_actor_id
-        .as_ref()
-        .unwrap_or(&typed.actor_id)
-        .as_account_id()
-    {
+    if let Some(account) = typed.actor_id.as_account_id() {
         crate::pcr_private_authority::require_active_account_owner(conn, account).await?;
     }
     lock_backup_series_in_connection(conn, &typed.actor_id).await?;
@@ -425,13 +417,14 @@ async fn list_page_in_connection(
     conn: &mut crate::AsyncPgConnection,
     query: &coland_storage::KeyBackupListQuery,
 ) -> PersistenceResult<coland_storage::KeyBackupListPage> {
-    list_filtered_page(conn, query, None).await
+    list_filtered_page(conn, query, None, None).await
 }
 
 async fn list_filtered_page(
     conn: &mut crate::AsyncPgConnection,
     query: &coland_storage::KeyBackupListQuery,
     custody: Option<(&arkret_wire::EventId, &arkret_wire::RealmId)>,
+    recovery_session: Option<&str>,
 ) -> PersistenceResult<coland_storage::KeyBackupListPage> {
     #[derive(QueryableByName)]
     struct PageRow {
@@ -455,12 +448,10 @@ async fn list_filtered_page(
             WITH candidates AS MATERIALIZED (
                 SELECT metadata, backup_kind, series_id, series_sequence, id FROM key_backups
                 WHERE actor_id=$1 AND ($2::text IS NULL OR backup_kind=$2) AND ($3::text IS NULL OR series_id=$3)
-                AND ($9::text IS NULL OR (
-                    payload->>'custody_authorization_ref'=$9 AND backup_kind='secret_storage'
-                    AND jsonb_array_length(payload->'contents')>0
-                    AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(payload->'contents') item
-                        WHERE item->>'item_kind' IS DISTINCT FROM 'content_epoch_root'
-                        OR item#>'{root_context,effective_scope}' IS DISTINCT FROM $10::jsonb)))
+                AND ($9::text IS NULL AND $10::jsonb IS NULL OR $9::text IS NULL)
+                AND ($11::text IS NULL OR EXISTS (
+                    SELECT 1 FROM key_backup_unlock_entries e
+                    WHERE e.authority_id=$11 AND e.backup_id='ak:backup:' || key_backups.id::text))
                 AND ($4::text IS NULL OR (backup_kind COLLATE "C",series_id COLLATE "C",series_sequence,id) >
                      ($4::text COLLATE "C",$5::text COLLATE "C",$6::bigint,$7::uuid))
                 ORDER BY backup_kind COLLATE "C",series_id COLLATE "C",series_sequence,id LIMIT $8
@@ -469,7 +460,7 @@ async fn list_filtered_page(
                     ORDER BY backup_kind COLLATE "C",series_id COLLATE "C",series_sequence,id
                     ROWS UNBOUNDED PRECEDING) AS running_bytes FROM candidates
             )
-            SELECT COALESCE((SELECT revision FROM key_backup_list_revisions WHERE actor_id=$1),0)::bigint AS revision,
+            SELECT CASE WHEN $11::text IS NULL THEN COALESCE((SELECT revision FROM key_backup_list_revisions WHERE actor_id=$1),0) ELSE 0 END::bigint AS revision,
                 EXISTS(SELECT 1 FROM sized WHERE running_bytes > 900000) AS byte_limited,
                 COALESCE((SELECT jsonb_agg(metadata ORDER BY backup_kind COLLATE "C",series_id COLLATE "C",series_sequence,id)
                     FROM sized WHERE running_bytes <= 900000), '[]'::jsonb) AS payloads
@@ -484,6 +475,7 @@ async fn list_filtered_page(
         .bind::<diesel::sql_types::BigInt,_>(i64::from(query.limit))
         .bind::<Nullable<Text>,_>(custody.map(|(id,_)|id.as_str()))
         .bind::<Nullable<Jsonb>,_>(custody.map(|(_,realm)|serde_json::json!(arkret_wire::ScopeRef::realm(realm.clone()))))
+        .bind::<Nullable<Text>,_>(recovery_session)
         .get_result::<PageRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let payloads = serde_json::from_value(row.payloads).map_err(PersistenceError::database)?;
     Ok(coland_storage::KeyBackupListPage {
@@ -512,7 +504,7 @@ pub(crate) async fn agent_catalog_page(
             .await?
             .filter(|p| &p.account_id == agent && &p.control_realm_id == realm)
             .ok_or_else(|| PersistenceError::Conflict("Agent backup pointer unavailable".into()))?;
-    let page = list_filtered_page(conn, query, Some((provision, realm))).await?;
+    let page = list_filtered_page(conn, query, Some((provision, realm)), None).await?;
     held.probe().await?;
     Ok(coland_storage::AgentKeyBackupListPage {
         provision: provision.clone(),
@@ -594,16 +586,6 @@ impl KeyBackupStore for PgKeyBackupStore {
         match writer {
             coland_storage::AgentRootBackupWriter::Runtime(input) => {
                 crate::agent_root_backup::put(&self.pool, input, backup, idempotency_key).await
-            }
-            coland_storage::AgentRootBackupWriter::Controller { account, device } => {
-                crate::agent_root_backup::put_controller(
-                    &self.pool,
-                    account,
-                    device,
-                    backup,
-                    idempotency_key,
-                )
-                .await
             }
         }
     }
@@ -693,6 +675,67 @@ impl KeyBackupStore for PgKeyBackupStore {
         )
         .await
     }
+    async fn recovery_list_page(
+        &self,
+        account_id: &arkret_wire::AccountId,
+        session_id: &str,
+        query: &coland_storage::KeyBackupListQuery,
+    ) -> PersistenceResult<coland_storage::ConfirmedKeyBackupListPage> {
+        if query.actor_id != arkret_wire::ActorId::account(account_id.clone()).to_string() {
+            return Err(PersistenceError::SchemaViolation(
+                "KeyBackup page actor differs from authenticated account".to_owned(),
+            ));
+        }
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
+            sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                .execute(&mut *conn)
+                .await?;
+            crate::recovery::lock_recovery_session_authority(conn, session_id).await?;
+            let owner = arkret_canonical::canonical_json_string(account_id)
+                .map_err(PersistenceError::database)?;
+            // IDs are immutable. Reject a removed or expired original rather
+            // than silently shortening the manifest or serving a successor.
+            #[derive(QueryableByName)]
+            struct RecoveryAuthority {
+                #[diesel(sql_type = Text, column_name = authority_id)]
+                _id: String,
+            }
+            sql_query(
+                "SELECT authority_id FROM key_backup_unlock_authorities a
+                WHERE a.authority_id=$1 AND a.account_id=$2 AND a.kind='recovery_session'
+                  AND a.expires_at>clock_timestamp() AND NOT EXISTS (
+                    SELECT 1 FROM key_backup_unlock_entries e LEFT JOIN key_backups b
+                      ON e.backup_id='ak:backup:' || b.id::text AND b.actor_id=$3
+                    WHERE e.authority_id=a.authority_id AND (b.id IS NULL
+                        OR (b.payload->>'expires_at')::timestamptz <= clock_timestamp()))
+                FOR SHARE OF a",
+            )
+            .bind::<Text, _>(session_id)
+            .bind::<Text, _>(owner)
+            .bind::<Text, _>(&query.actor_id)
+            .get_result::<RecoveryAuthority>(conn)
+            .await?;
+            let active_series =
+                crate::key_backup_current_states::confirmed_key_backup_pointer_in_connection(
+                    conn, account_id,
+                )
+                .await?
+                .ok_or_else(|| {
+                    PersistenceError::SchemaViolation(
+                        "KeyBackup list has no confirmed PCR cut".to_owned(),
+                    )
+                })?;
+            let page = list_filtered_page(conn, query, None, Some(session_id)).await?;
+            Ok(coland_storage::ConfirmedKeyBackupListPage {
+                active_series,
+                page,
+            })
+        })
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)
+    }
+
     async fn confirmed_list_page_for_account(
         &self,
         account_id: &arkret_wire::AccountId,
@@ -986,13 +1029,10 @@ impl KeyBackupStore for PgKeyBackupStore {
         conn.transaction::<_,crate::PgTransactionError,_>(async |conn| {
         crate::pcr_private_authority::require_active_account_owner(conn,&record.account_id).await?;
         let result:PersistenceResult<KeyBackupDeleteChallengeRecord> = async {
-        // The row is unique on `(principal_id, station_id, backup_id, request_id)`, and the
-        // `DO UPDATE ... WHERE` guard only replaces it once the held challenge
-        // is consumed or expired. So this statement mints a challenge exactly
-        // when §7.8.1 says a new one is due, and returns no row exactly when a
-        // still-valid one is held.
+        // The exact request identity survives expiry and consumption. Contending
+        // issuers either insert the sole row or lock and inspect that winner.
         let issued = sql_query(format!(
-            "INSERT INTO key_backup_delete_challenges ({DELETE_CHALLENGE_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL) ON CONFLICT (principal_id, station_id, backup_id, request_id) DO UPDATE SET challenge_id = EXCLUDED.challenge_id, challenge = EXCLUDED.challenge, issued_at = EXCLUDED.issued_at, expires_at = EXCLUDED.expires_at, consumed_at = NULL WHERE key_backup_delete_challenges.consumed_at IS NOT NULL OR key_backup_delete_challenges.expires_at <= $9 RETURNING {DELETE_CHALLENGE_COLUMNS}"
+            "INSERT INTO key_backup_delete_challenges ({DELETE_CHALLENGE_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL) ON CONFLICT (principal_id, station_id, backup_id, request_id) DO NOTHING RETURNING {DELETE_CHALLENGE_COLUMNS}"
         ))
         .bind::<Text, _>(&record.challenge_id)
         .bind::<Text, _>(&record.account_id.principal_id)
@@ -1002,21 +1042,15 @@ impl KeyBackupStore for PgKeyBackupStore {
         .bind::<Jsonb, _>(&record.challenge)
         .bind::<Timestamptz, _>(record.issued_at)
         .bind::<Timestamptz, _>(record.expires_at)
-        .bind::<Timestamptz, _>(now)
         .get_result::<KeyBackupDeleteChallengeRow>(&mut *conn)
         .await
         .optional()
         .map_err(PersistenceError::database)?;
-        if let Some(issued) = issued {
-            return Ok(KeyBackupDeleteChallengeRecord::from(issued));
-        }
-        // No row came back, so a still-valid challenge is held for this triple.
-        // Returning it is the contract, not an error: §7.8.1 requires the same
-        // `request_id` to keep receiving the same challenge while it is valid,
-        // so a client retrying the issue call does not invalidate the challenge
-        // it is already signing.
+        let held = if let Some(issued) = issued {
+            issued
+        } else {
         sql_query(format!(
-            "SELECT {DELETE_CHALLENGE_COLUMNS} FROM key_backup_delete_challenges WHERE principal_id = $1 AND station_id = $2 AND backup_id = $3 AND request_id = $4"
+            "SELECT {DELETE_CHALLENGE_COLUMNS} FROM key_backup_delete_challenges WHERE principal_id = $1 AND station_id = $2 AND backup_id = $3 AND request_id = $4 FOR UPDATE"
         ))
         .bind::<Text, _>(&record.account_id.principal_id)
         .bind::<Text, _>(&record.account_id.station_id)
@@ -1024,8 +1058,12 @@ impl KeyBackupStore for PgKeyBackupStore {
         .bind::<Text, _>(&record.request_id)
         .get_result::<KeyBackupDeleteChallengeRow>(&mut *conn)
         .await
-        .map(KeyBackupDeleteChallengeRecord::from)
-        .map_err(PersistenceError::database)
+        .map_err(PersistenceError::database)?
+        };
+        if held.consumed_at.is_some() || held.expires_at <= Utc::now().max(now) {
+            return Err(PersistenceError::Conflict("duplicate_conflict: delete issuance is terminal".into()));
+        }
+        Ok(KeyBackupDeleteChallengeRecord::from(held))
         }.await;
         Ok(result?)
         }).await.map_err(crate::PgTransactionError::into_persistence)
@@ -1120,7 +1158,7 @@ impl KeyBackupStore for PgKeyBackupStore {
         now: chrono::DateTime<Utc>,
     ) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
-        sql_query("DELETE FROM key_backup_delete_challenges WHERE expires_at <= $1")
+        sql_query("UPDATE key_backup_delete_challenges SET challenge = '{}'::jsonb WHERE expires_at <= $1 AND challenge <> '{}'::jsonb")
             .bind::<Timestamptz, _>(now)
             .execute(&mut conn)
             .await

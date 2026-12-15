@@ -523,7 +523,6 @@ mod tests {
             MlsPublicGroupTracker::from_external(&group_info, &tree, group.group_id().as_str(), 0)
                 .unwrap();
         let payload = MlsGenesisPayload {
-            encryption_backup_strategy: None,
             cipher_suite: arkret_wire::NonEmptyString::new(
                 tracker.ciphersuite_canonical_id().unwrap(),
             )

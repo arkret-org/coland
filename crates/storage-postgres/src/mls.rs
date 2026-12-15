@@ -515,15 +515,12 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .await
     }
 
-    async fn revoke_for_applet_device(
+    async fn revoke_for_device(
         &self,
         body: &arkret_models_crypto::KeyPackagesRevokeRequestBody,
-        authority: &coland_storage::AppletManagedDeviceAuthority,
-        scope: &arkret_wire::ScopeRef,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        signer: coland_storage::MlsKeyPackageRevokeSigner<'_>,
     ) -> PersistenceResult<coland_storage::MlsKeyPackageRevocation> {
-        crate::mls_keypackage_revocation::revoke(&self.pool, body, authority, scope, expires_at)
-            .await
+        crate::mls_keypackage_revocation::revoke(&self.pool, body, signer).await
     }
 
     async fn get(&self, id: &str) -> PersistenceResult<Option<MlsKeyPackageRow>> {
@@ -656,14 +653,9 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         let consume_digest = consumption
             .map(|evidence| evidence.request_digest())
             .transpose()?;
-        if consumption.is_some_and(|evidence| {
-            evidence
-                .request
-                .recipient_durable_receipt
-                .mls_group_id
-                .as_str()
-                != mls_group_id
-        }) {
+        if consumption
+            .is_some_and(|evidence| evidence.request.mls_group_id.as_str() != mls_group_id)
+        {
             return Err(PersistenceError::SchemaViolation(
                 "consume group differs from its original command".into(),
             ));
@@ -700,15 +692,35 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 .await
                 .optional()
                 .map_err(PersistenceError::database)?;
-            let Some(row) = row else {
-                return Ok(None);
+            // A reusable publication remains available. Serialize its exact
+            // Welcome claim with retirement and disposal without consuming the key.
+            let row = match (row, consumption) {
+                (Some(row), _) => row,
+                (None, Some(evidence)) => {
+                    let Some(realm) = evidence.request.effective_scope.realm_id() else {
+                        return Ok(None);
+                    };
+                    let Some(row) = sql_query("SELECT * FROM mls_key_packages
+                        WHERE id=$1 AND last_resort AND last_resort_realm_id=$2
+                        AND owner_actor_id->>'kind'<>'realm' AND keypackage_ref=$3
+                        AND disposal_proof IS NULL AND consumed_at IS NULL
+                        AND claimed_by_mls_group_id IS NULL AND lifetime_not_after>$4 FOR UPDATE")
+                        .bind::<Text,_>(id).bind::<Text,_>(realm.as_str())
+                        .bind::<Text,_>(evidence.request.keypackage_ref.as_str())
+                        .bind::<BigInt,_>(now_unix_ms.div_euclid(1000))
+                        .get_result::<MlsKeyPackagePgRow>(&mut *conn).await.optional()? else {
+                            return Ok(None);
+                        };
+                    row
+                }
+                (None, None) => return Ok(None),
             };
             if let Some(consumption) = consumption {
                 let receipt = serde_json::to_value(consumption.receipt).map_err(PersistenceError::database)?;
                 let updated = sql_query(
                     "UPDATE peer_keypackage_claims p \
                      SET state = 'consumed', consume_receipt = $2, consume_request_digest = $4, updated_at = $3 / 1000 \
-                     WHERE key_package_use = 'single_use' AND keypackage_id = $1 AND state = 'claimed' \
+                     WHERE keypackage_id = $1 AND ((NOT $8 AND key_package_use = 'single_use' AND state = 'claimed') OR ($8 AND key_package_use = 'last_resort' AND state = 'last_resort_claimed' AND claim_expires_at_unix_ms > $3 AND expires_at > $3 / 1000)) \
                      AND EXISTS (SELECT 1 FROM keypackage_claim_welcome_bindings b \
                          WHERE b.source_id=p.source_id AND b.claim_request_id=p.claim_request_id \
                          AND b.claim_id=$5 AND b.welcome_id=$6 AND b.welcome_digest=$7)",
@@ -718,12 +730,21 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 .bind::<BigInt, _>(now_unix_ms)
                 .bind::<Text, _>(consume_digest.as_ref().unwrap())
                 .bind::<Text, _>(consumption.request.claim_id.as_str())
-                .bind::<Text, _>(consumption.request.recipient_durable_receipt.welcome_ref.as_str())
-                .bind::<Text, _>(consumption.request.recipient_durable_receipt.welcome_digest.as_str())
-                .execute(conn)
+                .bind::<Text, _>(consumption.request.welcome_ref.as_str())
+                .bind::<Text, _>(consumption.request.welcome_digest.as_str())
+                .bind::<Bool, _>(row.last_resort)
+                .execute(&mut *conn)
                 .await
                 .map_err(PersistenceError::database)?;
-                if updated != 1 {
+                if updated == 0 && row.last_resort {
+                    return Ok(None);
+                }
+                let recorded = sql_query("UPDATE keypackage_claim_welcome_bindings SET consume_receipt=$2
+                    WHERE claim_id=$1 AND consume_receipt IS NULL")
+                    .bind::<Text,_>(consumption.request.claim_id.as_str())
+                    .bind::<Jsonb,_>(&receipt)
+                    .execute(&mut *conn).await?;
+                if updated != 1 || recorded != 1 {
                     return Err(PersistenceError::Conflict(
                         "consume has no unique original claim and Welcome binding".to_owned(),
                     )
@@ -766,7 +787,8 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         let rows = sql_query(
             "SELECT source_id, claim_request_id, request_digest, key_package_use, keypackage_id, outcome, terminal_receipt, consume_receipt, claim_expires_at_unix_ms, expires_at, state, updated_at \
              FROM peer_keypackage_claims \
-             WHERE outcome->'claims' @> jsonb_build_array(jsonb_build_object('claim_id', $1::text)) \
+             WHERE (outcome->'claims' @> jsonb_build_array(jsonb_build_object('claim_id', $1::text)) \
+                    OR consume_receipt #>> '{recipient_durable_receipt,claim_id}' = $1) \
              LIMIT 2",
         )
         .bind::<Text, _>(claim_id)

@@ -777,6 +777,18 @@ pub struct MlsGroupCurrentRecord {
     /// base the next transition is verified from. Never a wire value.
     pub public_state: Vec<u8>,
 }
+/// Both transports authenticate a real device. Session signatures are
+/// verified on ingress and the same authorization is locked on commit.
+#[derive(Clone, Copy)]
+pub enum MlsKeyPackageRevokeSigner<'a> {
+    Session(&'a crate::DeviceRevocationGateSelector),
+    Managed {
+        authority: &'a crate::AppletManagedDeviceAuthority,
+        scope: &'a ScopeRef,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    },
+}
+
 /// Internal committed result; the outcome is the shared SDK wire DTO.
 pub struct MlsKeyPackageRevocation {
     pub outcome: arkret_models_crypto::KeyPackagesRevokeResponseBody,
@@ -822,11 +834,10 @@ impl MlsKeyPackageConsumeEvidence<'_> {
         self.receipt.validate_shape().map_err(invalid)?;
         let digest = arkret_models_crypto::keypackages_consume_request_digest(self.request)
             .map_err(super::PersistenceError::database)?;
-        if self.receipt.claim_id != self.request.claim_id
-            || arkret_canonical::canonical_json_bytes(&self.receipt.recipient_durable_receipt)
+        if arkret_canonical::canonical_json_bytes(&self.receipt.recipient_durable_receipt)
+            .map_err(super::PersistenceError::database)?
+            != arkret_canonical::canonical_json_bytes(self.request)
                 .map_err(super::PersistenceError::database)?
-                != arkret_canonical::canonical_json_bytes(&self.request.recipient_durable_receipt)
-                    .map_err(super::PersistenceError::database)?
             || self.receipt.request_digest.as_str() != digest
         {
             return Err(invalid(
@@ -864,12 +875,10 @@ pub trait MlsKeyPackageStore: Send + Sync {
 
     /// Revoke original own material under the current PCR Device cut, even
     /// after an installation fence. No new business material is returned.
-    async fn revoke_for_applet_device(
+    async fn revoke_for_device(
         &self,
         _body: &arkret_models_crypto::KeyPackagesRevokeRequestBody,
-        _authority: &crate::AppletManagedDeviceAuthority,
-        _scope: &ScopeRef,
-        _expires_at: chrono::DateTime<chrono::Utc>,
+        _signer: MlsKeyPackageRevokeSigner<'_>,
     ) -> PersistenceResult<MlsKeyPackageRevocation> {
         Err(super::PersistenceError::Conflict(
             "capability_denied: native KeyPackage revocation is unavailable".into(),

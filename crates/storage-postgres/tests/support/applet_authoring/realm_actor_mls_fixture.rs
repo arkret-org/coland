@@ -1115,7 +1115,6 @@ pub(super) async fn publish_human_root(
         .unwrap(),
         series_sequence: 0,
         supersedes: None,
-        custody: None,
     }
     .seal(
         vec![ContentRootBackupEntry {
@@ -2039,6 +2038,7 @@ async fn receive_and_consume(
     .unwrap();
     assert_eq!(restored.epoch(), 1);
     let receipt = RecipientMlsDurableReceipt {
+        claim_id: queued.keypackage_claim_ref.clone(),
         domain: arkret_wire::NonEmptyString::new(
             arkret_wire::DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1.to_owned(),
         )
@@ -2069,13 +2069,7 @@ async fn receive_and_consume(
     };
     let command = joined
         .identity()
-        .signed_key_packages_consume_request(
-            queued.keypackage_claim_ref.clone(),
-            joined
-                .identity()
-                .sign_recipient_mls_durable_receipt(receipt)
-                .unwrap(),
-        )
+        .sign_recipient_mls_durable_receipt(receipt)
         .unwrap();
     let before_refusals =
         boxed_step(|| super::realm_native_fixture::native_business_footprint(recipient)).await;
@@ -2092,18 +2086,11 @@ async fn receive_and_consume(
         ),
     ] {
         let mut rejected = command.clone();
-        rejected.recipient_durable_receipt.welcome_digest = digest;
-        rejected.recipient_durable_receipt.mls_epoch = epoch;
-        rejected.recipient_durable_receipt = joined
-            .identity()
-            .sign_recipient_mls_durable_receipt(rejected.recipient_durable_receipt)
-            .unwrap();
+        rejected.welcome_digest = digest;
+        rejected.mls_epoch = epoch;
         rejected = joined
             .identity()
-            .signed_key_packages_consume_request(
-                queued.keypackage_claim_ref.clone(),
-                rejected.recipient_durable_receipt,
-            )
+            .sign_recipient_mls_durable_receipt(rejected)
             .unwrap();
         let (status, problem) = boxed_step(|| {
             account_request(

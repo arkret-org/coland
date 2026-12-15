@@ -472,10 +472,9 @@ async fn local_packages(
         let is_sidecar = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref)
             .await?
             .is_some();
-        if pcr_actor
-            .as_ref()
-            .is_some_and(|owner| !original.covers_personal_scope(owner, &event.scope_ref, is_sidecar))
-        {
+        if pcr_actor.as_ref().is_some_and(|owner| {
+            !original.covers_personal_scope(owner, &event.scope_ref, is_sidecar)
+        }) {
             return Err(invalid("root package subject does not cover this original").into());
         }
         let mut used = false;
@@ -494,8 +493,8 @@ async fn local_packages(
             )
             .await?;
             let recipient = agent_custody.map(|c| &c.endpoint.actor_id).or(pcr_actor);
-            if recipient.is_some_and(|owner| owner != &packet.recipient_subject)
-                || agent_custody.is_some_and(|c| !packet.has_profile_custody(c))
+            if agent_custody.is_some()
+                || recipient.is_some_and(|owner| owner != &packet.recipient_subject)
             {
                 return Err(
                     invalid("root package recipient does not cover this personal scope").into(),
@@ -1029,11 +1028,8 @@ async fn lock_recipient_policy(
     conn: &mut AsyncPgConnection,
     backup: &KeyBackup,
 ) -> Result<(), PgTransactionError> {
-    let subject = backup
-        .custodian_actor_id
-        .as_ref()
-        .unwrap_or(&backup.actor_id);
-    let account = subject
+    let account = backup
+        .actor_id
         .as_account_id()
         .ok_or_else(|| missing("root custodian has no full Account policy"))?;
     crate::pcr_recovery_policy_unit::current_policy(conn, account).await?;

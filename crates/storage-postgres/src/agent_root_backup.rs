@@ -18,10 +18,8 @@ use diesel::sql_query;
 use diesel::sql_types::Text;
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 
-mod controller;
 mod segment;
 use arkret_models_crypto::realm_actor_content_backup::SidecarCapturePrepareQuery;
-pub(crate) use controller::put_controller;
 pub(crate) use segment::prepare_capture;
 
 use crate::account_content_delivery::DeliveryGuard;
@@ -379,8 +377,7 @@ pub(crate) async fn sidecar_context(
         crate::committed_disclosure::accepted_full_event_in_connection(conn, &sidecar.event_id())
             .await?
             .ok_or_else(denied)?;
-    let creation: arkret_models_collaboration::events_payloads::RealmCreatePayload =
-        serde_json::from_value(serde_json::json!(create.event.payload)).map_err(|_| denied())?;
+    let creation = create.event.as_realm_create().map_err(|_| denied())?;
     if group.effective_scope != scope
         || !create.event.is_sidecar_genesis()
         || create.event.scope_ref != ScopeRef::RealmGenesis
@@ -392,44 +389,33 @@ pub(crate) async fn sidecar_context(
     {
         return Err(denied());
     }
-    let (encryption_backup_strategy, backup_strategy_ref) = if creation.object.encryption_mode
-        == Some(arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired)
+    // For an initially plaintext Sidecar the installed group must still
+    // trace to the accepted activation in this same private stream.
+    if creation.object.encryption_mode
+        == Some(arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed)
     {
-        (
-            creation.object.initial_encryption_backup_strategy,
-            create.event.event_id,
-        )
-    } else {
-        let genesis = crate::committed_disclosure::accepted_full_event_in_connection(
+        let activation = crate::committed_disclosure::accepted_full_event_in_connection(
             conn,
             &group.genesis_event_ref,
         )
         .await?
         .ok_or_else(denied)?;
-        if genesis.event.scope_ref != scope
-            || genesis.commit.stream_ref != create.commit.stream_ref
-            || genesis.commit.event_ref != group.genesis_event_ref
+        if activation.event.scope_ref != scope
+            || activation.commit.stream_ref != create.commit.stream_ref
+            || activation.commit.event_ref != group.genesis_event_ref
+            || activation.event.as_mls_genesis().is_err()
         {
             return Err(denied());
         }
-        (
-            genesis
-                .event
-                .as_mls_genesis()
-                .map_err(|_| denied())?
-                .encryption_backup_strategy
-                .ok_or_else(denied)?,
-            genesis.event.event_id,
-        )
-    };
+    }
     Ok(ContentRootContext {
         effective_scope: scope,
         genesis_event_ref: group.genesis_event_ref,
         epoch: group.epoch,
         group_state_ref: group.current_mls_commit_event_ref,
         cipher_suite: group.cipher_suite.as_str().into(),
-        encryption_backup_strategy,
-        backup_strategy_ref,
+        encryption_backup_strategy: creation.object.initial_encryption_backup_strategy,
+        backup_strategy_ref: create.event.event_id,
     })
 }
 
@@ -473,7 +459,6 @@ pub(crate) async fn active_owner_replacement(
     backup: &KeyBackup,
 ) -> PersistenceResult<bool> {
     if backup.signature_proof.device_id.is_none()
-        || backup.custodian_actor_id.is_some()
         || backup.actor_id != ActorId::account(owner.clone())
     {
         return Ok(false);
@@ -516,7 +501,6 @@ async fn covered_root(
             continue;
         };
         if backup.actor_id != cut.custodian
-            || backup.custodian_actor_id.is_some()
             || item.root_context.as_ref() != Some(context)
             || backup.recovery_policy_ref.as_ref() != Some(&cut.policy_ref)
             || backup.expires_at.flatten().is_some_and(|t| t <= Utc::now())
@@ -624,13 +608,9 @@ impl AccountContentDeliveryGuard for PreparedDelivery {
     }
     async fn prepare_handoff(&mut self) -> bool {
         self.permits_handoff()
-            && current_prepare(
-                self.held.connection(),
-                &self.input,
-                &self.expected.realm_id,
-            )
-            .await
-            .is_ok_and(|(prepare, _)| prepare == self.expected)
+            && current_prepare(self.held.connection(), &self.input, &self.expected.realm_id)
+                .await
+                .is_ok_and(|(prepare, _)| prepare == self.expected)
             && self.held.probe().await.is_ok()
             && self.permits_handoff()
     }
@@ -720,15 +700,8 @@ pub(crate) async fn put(
         || backup.created_at > now
         || now >= cut.valid_until
         || backup.expires_at.flatten().is_some_and(|at| at <= now)
-        || if cut.private {
-            backup.actor_id != cut.custodian
-                || backup.custodian_actor_id.is_some()
-                || backup.custody_authorization_ref.is_some()
-        } else {
-            backup.actor_id != cut.actor
-                || backup.custodian_actor_id.as_ref() != Some(&cut.custodian)
-                || backup.custody_authorization_ref.as_ref() != Some(&cut.custody_ref)
-        }
+        || !cut.private
+        || backup.actor_id != cut.custodian
         || backup.series_id != cut.series_id
         || backup.recovery_policy_ref.as_ref() != Some(&cut.policy_ref)
         || backup.encryption.recipient_method != KeyBackupRecipientMethod::RecoveryPublicKey

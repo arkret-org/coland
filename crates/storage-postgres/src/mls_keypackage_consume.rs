@@ -54,7 +54,7 @@ pub(super) async fn ordinary_winner(
     package_id: &str,
     command: &arkret_models_crypto::KeyPackagesConsumeRequestBody,
 ) -> PersistenceResult<bool> {
-    let receipt = &command.recipient_durable_receipt;
+    let receipt = command;
     let row = sql_query(
         "SELECT jsonb_build_object('outcome',l.outcome,'commit',c.commit_json) AS payload
         FROM peer_keypackage_claims l
@@ -62,7 +62,7 @@ pub(super) async fn ordinary_winner(
         JOIN canonical_events e ON e.envelope->>'event_id'=b.commit_event_ref
         JOIN stream_commits c ON c.event_pk=e.pk
         WHERE l.keypackage_id=$1 AND b.claim_id=$2 AND b.welcome_id=$3 AND b.welcome_digest=$4
-          AND e.kind='ak.mls.commit' AND e.state='committed' AND l.key_package_use='single_use'",
+          AND e.kind='ak.mls.commit' AND e.state='committed' AND l.key_package_use IN ('single_use','last_resort')",
     )
     .bind::<Text, _>(package_id)
     .bind::<Text, _>(command.claim_id.as_str())
@@ -200,7 +200,7 @@ pub(crate) async fn consume(
     } = input;
     body.validate_shape()
         .map_err(|error| PersistenceError::SchemaViolation(error.into()))?;
-    let receipt = &body.recipient_durable_receipt;
+    let receipt = body;
     let RecipientMlsDurableSigner::RealmDevice {
         recipient_actor_id,
         recipient_device_id,
@@ -248,27 +248,16 @@ pub(crate) async fn consume(
             "native consume method is not an original Device key alias",
         ));
     }
-    for (signature, bytes) in [
-        (
-            &body.signature,
-            arkret_models_crypto::keypackages_consume_signing_input(&body.unsigned())
-                .map_err(PersistenceError::database)?,
-        ),
-        (
-            &receipt.signature,
-            receipt
-                .canonical_signing_bytes()
-                .map_err(PersistenceError::database)?,
-        ),
-    ] {
-        arkret_signatures::keypackages::verify_keypackage_signing_input(
-            &authority.public_key,
-            method,
-            &bytes,
-            signature,
-        )
-        .map_err(|_| denied("native consume original Device signature is invalid"))?;
-    }
+    let bytes = receipt
+        .canonical_signing_bytes()
+        .map_err(PersistenceError::database)?;
+    arkret_signatures::keypackages::verify_keypackage_signing_input(
+        &authority.public_key,
+        method,
+        &bytes,
+        &receipt.signature,
+    )
+    .map_err(|_| denied("native consume original Device signature is invalid"))?;
     let digest = arkret_models_crypto::keypackages_consume_request_digest(body)
         .map_err(PersistenceError::database)?;
     let mut conn = pg_conn(pool).await.map_err(PersistenceError::database)?;
@@ -348,7 +337,7 @@ pub(crate) async fn consume(
         if ledger.state=="consumed" {
             let stored:KeyPackageConsumeReceipt=serde_json::from_value(ledger.consume_receipt.ok_or_else(||conflict("consumed claim has no receipt"))?).map_err(PersistenceError::database)?;
             stored.validate_shape().map_err(|_|conflict("stored consume receipt is invalid"))?;
-            if stored.request_digest.as_str()!=digest || stored.claim_id!=body.claim_id || !same(&stored.recipient_durable_receipt,receipt)?
+            if stored.request_digest.as_str()!=digest || !same(&stored.recipient_durable_receipt,receipt)?
                 || (!reusable && (package.consumed_at.is_none() || package.claimed_by_mls_group_id.as_deref()!=Some(receipt.mls_group_id.as_str()))) {
                 return Err(conflict("consume retry differs from the first accepted signed command").into());
             }
@@ -385,7 +374,7 @@ pub(crate) async fn consume(
         // above return the first receipt without invoking this issuer again.
         let signed=issue_receipt(body,at)?;
         signed.validate_shape().map_err(|_|conflict("consume issuer returned an invalid receipt"))?;
-        if signed.request_digest.as_str()!=digest || signed.claim_id!=body.claim_id || signed.consumed_at!=at || !same(&signed.recipient_durable_receipt,receipt)? {
+        if signed.request_digest.as_str()!=digest || signed.consumed_at!=at || !same(&signed.recipient_durable_receipt,receipt)? {
             return Err(conflict("consume issuer changed the original request").into());
         }
         let value=serde_json::to_value(&signed).map_err(PersistenceError::database)?;

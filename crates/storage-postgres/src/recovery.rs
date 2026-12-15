@@ -511,12 +511,6 @@ impl RecoverySessionStore for PgRecoverySessionStore {
                 "unlock manifest requires verified transition".to_owned(),
             ));
         }
-        let seconds = (record.expires_at - record.updated_at).num_seconds() - 60;
-        if seconds <= 0 {
-            return Err(PersistenceError::Conflict(
-                "insufficient recovery completion window".to_owned(),
-            ));
-        }
         let mut total = 0u64;
         let mut entries = Vec::new();
         let snapshot = manifest.clone();
@@ -533,18 +527,10 @@ impl RecoverySessionStore for PgRecoverySessionStore {
             })?;
             entries.push((backup, digest, charge));
         }
-        // Admission capacity bounds are conservative, and checked before verified is durable.
-        if total > (seconds as u64).saturating_mul(16 * 1024 * 1024)
-            || entries.len() as u64 > (seconds as u64).saturating_mul(4)
-        {
-            return Err(PersistenceError::Conflict(
-                "recovery manifest exceeds delivery capacity".to_owned(),
-            ));
-        }
-        let rate = ((entries.len() as u64)
-            .saturating_mul(60)
-            .div_ceil(seconds as u64))
-        .max(1) as i64;
+        // One of four dedicated slots: 1 request/s and 4 MiB/s per slot.
+        // Even serialized delivery and a rolling minute quota fit this bound.
+        let delivery_ms = recovery_delivery_ms(entries.len(), total)?;
+        let rate = 60_i64;
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -561,6 +547,18 @@ impl RecoverySessionStore for PgRecoverySessionStore {
             let revision=sql_query("SELECT COALESCE((SELECT revision FROM key_backup_list_revisions WHERE actor_id=$1),0)::bigint AS revision")
                 .bind::<Text,_>(snapshot["actor_id"].as_str().ok_or_else(||PersistenceError::Conflict("manifest actor missing".to_owned()))?).get_result::<SnapshotRevision>(&mut *conn).await.map_err(PersistenceError::database)?.revision;
             if Some(revision)!=snapshot["revision"].as_i64(){return Err(PersistenceError::Conflict("backup manifest changed before verification".to_owned()).into());}
+            // Serialize allocation across Accounts. Reservations expire with the
+            // original grant, including when delivery finishes early.
+            sql_query("SELECT pg_advisory_xact_lock(hashtextextended('recovery-delivery-capacity',0))")
+                .execute(&mut *conn).await?;
+            #[derive(QueryableByName)]
+            struct Occupancy { #[diesel(sql_type=sql_types::BigInt)] occupied:i64 }
+            let verified_at = chrono::Utc::now();
+            let occupied = sql_query("SELECT count(*) AS occupied FROM key_backup_unlock_authorities WHERE kind='recovery_session' AND expires_at>$1 AND EXISTS (SELECT 1 FROM key_backup_unlock_entries e WHERE e.authority_id=key_backup_unlock_authorities.authority_id)")
+                .bind::<Timestamptz,_>(verified_at).get_result::<Occupancy>(&mut *conn).await?.occupied;
+            if (!entries.is_empty() && occupied >= 4) || !delivery_fits(record.expires_at - verified_at, delivery_ms) {
+                return Err(PersistenceError::Conflict("insufficient guaranteed recovery delivery capacity".into()).into());
+            }
             let updated=sql_query("UPDATE recovery_sessions SET state='verified',proof_payload=$2,updated_at=$3 WHERE id=$1 AND principal_id=$4 AND station_id=$5 AND state='pending' AND expires_at>$3")
                 .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(&record.recovery_session_id))
                 .bind::<Nullable<Jsonb>,_>(record.proof_payload.as_ref()).bind::<Timestamptz,_>(record.updated_at)
@@ -573,7 +571,7 @@ impl RecoverySessionStore for PgRecoverySessionStore {
             sql_query("INSERT INTO key_backup_unlock_authorities(authority_id,identity_key,account_id,device_id,kind,challenge,expires_at,remaining_bytes,verified_at,rate_per_minute) VALUES($1,$1,$2,$3,'recovery_session',$4,$5,$6::numeric,$7,$8)")
                 .bind::<Text,_>(&record.recovery_session_id).bind::<Text,_>(&canonical_account).bind::<Text,_>(&record.requesting_device_id)
                 .bind::<Jsonb,_>(&challenge).bind::<Timestamptz,_>(record.expires_at).bind::<Text,_>(total.to_string())
-                .bind::<Timestamptz,_>(record.updated_at).bind::<sql_types::BigInt,_>(rate)
+                .bind::<Timestamptz,_>(verified_at).bind::<sql_types::BigInt,_>(rate)
                 .execute(&mut *conn).await.map_err(PersistenceError::database)?;
             for (backup,digest,charge) in entries {
                 let backup_id=backup["backup_id"].as_str().ok_or_else(||PersistenceError::Conflict("backup id missing".to_owned()))?;
@@ -585,6 +583,9 @@ impl RecoverySessionStore for PgRecoverySessionStore {
                 sql_query("INSERT INTO key_backup_unlock_entries(authority_id,backup_id,object_digest,charge) VALUES($1,$2,$3,$4)")
                     .bind::<Text,_>(&record.recovery_session_id).bind::<Text,_>(backup_id).bind::<Text,_>(&digest).bind::<sql_types::BigInt,_>(charge)
                     .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+            }
+            if !delivery_fits(record.expires_at - chrono::Utc::now(), delivery_ms) {
+                return Err(PersistenceError::Conflict("recovery delivery window elapsed during verification".into()).into());
             }
             Ok(())
         }).await.map_err(crate::PgTransactionError::into_persistence)
@@ -691,4 +692,35 @@ pub(crate) async fn lock_recovery_session_authority(
         );
     }
     Ok(locked)
+}
+
+fn recovery_delivery_ms(count: usize, bytes: u64) -> PersistenceResult<i64> {
+    i64::try_from(count)
+        .ok()
+        .and_then(|n| n.checked_add(bytes.div_ceil(4 * 1024 * 1024) as i64))
+        .and_then(|seconds| seconds.checked_mul(1000))
+        .ok_or_else(|| PersistenceError::Conflict("recovery delivery duration overflow".into()))
+}
+
+fn delivery_fits(remaining: chrono::Duration, delivery_ms: i64) -> bool {
+    remaining.num_milliseconds()
+        > delivery_ms.saturating_add(coland_storage::RECOVERY_COMPLETION_RESERVE_MS)
+}
+
+#[test]
+fn recovery_delivery_budget_is_strict_and_charges_bytes_and_requests() {
+    let reserve = coland_storage::RECOVERY_COMPLETION_RESERVE_MS;
+    assert_eq!(recovery_delivery_ms(0, 0).unwrap(), 0);
+    assert!(!delivery_fits(chrono::Duration::milliseconds(reserve), 0));
+    let duration = recovery_delivery_ms(2, 4 * 1024 * 1024).unwrap();
+    assert_eq!(duration, 3000);
+    assert!(delivery_fits(
+        chrono::Duration::milliseconds(reserve + duration + 1),
+        duration
+    ));
+    assert!(!delivery_fits(
+        chrono::Duration::milliseconds(reserve + duration),
+        duration
+    ));
+    assert!(recovery_delivery_ms(2, 4 * 1024 * 1024 + 1).unwrap() > duration);
 }

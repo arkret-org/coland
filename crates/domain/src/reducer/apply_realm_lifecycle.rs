@@ -582,33 +582,48 @@ impl ProjectionState {
         };
 
         let realm_id = operation_realm.to_string();
-        let Some(strand_id) = operation
-            .payload
-            .get("strand_id")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map(ToOwned::to_owned)
-        else {
-            return ProjectionEffect::Rejected {
-                reason: "set_default_strand_strand_id_missing".to_owned(),
-            };
+        let target_strand_id = match operation.payload.get("strand_id") {
+            Some(Value::Null) => None,
+            Some(Value::String(value)) if !value.trim().is_empty() => Some(value.to_owned()),
+            _ => {
+                return ProjectionEffect::Rejected {
+                    reason: "set_default_strand_strand_id_missing".to_owned(),
+                };
+            }
         };
 
-        // failed_precondition: the target Strand MUST already be projected in
-        // this Realm. Prevents a dangling default pointer.
-        let current = self.realm_states.get(&realm_id).and_then(|realm| realm.default_strand_id.as_deref());
-        let expected = operation.payload.get("expected_default_strand_id").and_then(serde_json::Value::as_str);
-        if !self.strands.get(&strand_id).is_some_and(|strand|
-            strand.realm_id == realm_id && strand.state == ObjectLifecycleState::Active)
-            || current != expected
-            || (operation.payload.get("expected_default_strand_id").is_none()
-                && self.realm_states.get(&realm_id).is_some_and(|r| r.default_strand_written)) {
-            return ProjectionEffect::Rejected { reason: "failed_precondition".to_owned() };
+        let current_expected: Option<Option<&str>> = self
+            .realm_states
+            .get(&realm_id)
+            .filter(|realm| realm.default_strand_written)
+            .map(|realm| realm.default_strand_id.as_deref());
+        let payload_expected: Option<Option<&str>> =
+            match operation.payload.get("expected_default_strand_id") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::String(value)) => Some(Some(value.as_str())),
+                Some(_) => {
+                    return ProjectionEffect::Rejected {
+                        reason: "failed_precondition".to_owned(),
+                    };
+                }
+            };
+        if current_expected != payload_expected {
+            return ProjectionEffect::Rejected {
+                reason: "failed_precondition".to_owned(),
+            };
+        }
+        if let Some(strand_id) = &target_strand_id
+            && !self.strands.get(strand_id).is_some_and(|strand| {
+                strand.realm_id == realm_id && strand.state == ObjectLifecycleState::Active
+            })
+        {
+            return ProjectionEffect::Rejected {
+                reason: "failed_precondition".to_owned(),
+            };
         }
 
-        // Structured cache: set the Realm default-Strand pointer. Create a
-        // minimal Realm row if we somehow haven't projected a create yet
-        // (federation backfill ordering tolerance).
+        // Structured cache: set or clear the Realm default-Strand pointer.
         let realm = self
             .realm_states
             .entry(realm_id.clone())
@@ -627,12 +642,12 @@ impl ProjectionState {
                 default_strand_written: false,
             });
         realm.default_strand_written = true;
-        realm.default_strand_id = Some(strand_id.clone());
+        realm.default_strand_id = target_strand_id.clone();
         realm.updated_at = now;
 
         ProjectionEffect::RealmDefaultStrandSet {
             realm_id,
-            strand_id,
+            strand_id: target_strand_id,
         }
     }
 

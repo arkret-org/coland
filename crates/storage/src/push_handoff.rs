@@ -145,6 +145,8 @@ pub struct PushRegistrationHandoffIntentRecord {
     pub desired_state: PushRegistrationHandoffState,
     pub request_digest: Hash,
     pub canonical_request: Vec<u8>,
+    /// Exact in-flight original to settle before revoking an uncertain installation.
+    pub pending_active_request: Option<Vec<u8>>,
     pub status: PushRegistrationHandoffIntentStatus,
     pub receipt: Option<PushRegistrationInstallationReceipt>,
     pub created_at: DateTime<Utc>,
@@ -187,11 +189,46 @@ impl PushRegistrationHandoffIntentRecord {
             desired_state: request.state(),
             request_digest,
             canonical_request,
+            pending_active_request: None,
             status: PushRegistrationHandoffIntentStatus::AwaitingReceipt,
             receipt: None,
             created_at: now,
             updated_at: now,
         })
+    }
+
+    pub fn pending_active(&self) -> PersistenceResult<Option<Self>> {
+        let Some(bytes) = self.pending_active_request.as_ref() else {
+            return Ok(None);
+        };
+        let active: PushRegistrationHandoffRequestBody =
+            serde_json::from_slice(bytes).map_err(PersistenceError::database)?;
+        let revoke = self.request()?;
+        if self.status != PushRegistrationHandoffIntentStatus::AwaitingReceipt
+            || self.desired_state != PushRegistrationHandoffState::Revoked
+            || active.state() != PushRegistrationHandoffState::Active
+            || active.registration_id() != &self.registration_id
+            || active.device_id() != revoke.device_id()
+            || active.push_target_id() != revoke.push_target_id()
+        {
+            return Err(PersistenceError::Conflict(
+                "invalid pending installation binding".to_owned(),
+            ));
+        }
+        let original = Self::prepare(
+            self.source_station_id.clone(),
+            self.local_route.clone(),
+            self.device_authorization.clone(),
+            self.client_input_digest.clone(),
+            &active,
+            self.created_at,
+        )?;
+        if &original.canonical_request != bytes {
+            return Err(PersistenceError::Conflict(
+                "noncanonical pending installation".to_owned(),
+            ));
+        }
+        Ok(Some(original))
     }
 
     pub fn request(&self) -> PersistenceResult<PushRegistrationHandoffRequestBody> {
@@ -376,6 +413,9 @@ pub fn apply_push_registration_desired_intent(
         && stored_request.device_id() == candidate_request.device_id()
     {
         let mut revoked = candidate.clone();
+        if stored.status == PushRegistrationHandoffIntentStatus::AwaitingReceipt {
+            revoked.pending_active_request = Some(stored.canonical_request.clone());
+        }
         revoked.created_at = stored.created_at;
         revoked.updated_at = candidate.updated_at;
         revoked.status = PushRegistrationHandoffIntentStatus::AwaitingReceipt;
@@ -427,6 +467,7 @@ pub fn apply_verified_push_registration_receipt(
         ));
     }
     let mut committed = record.clone();
+    committed.pending_active_request = None;
     committed.status = PushRegistrationHandoffIntentStatus::ReceiptVerified;
     committed.receipt = Some(receipt.clone());
     committed.updated_at = now;
@@ -508,8 +549,8 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
         &self,
         account_id: &AccountId,
         device_id: &DeviceId,
-        push_key: Option<&str>,
-        app_id: Option<&str>,
+        installation: Option<&str>,
+        cutoff: Option<chrono::DateTime<chrono::Utc>>,
         now: DateTime<Utc>,
     ) -> PersistenceResult<Vec<PushRegistrationHandoffIntentRecord>>;
 
@@ -834,6 +875,31 @@ mod tests {
             };
         assert_eq!(pending_revoked.request().unwrap(), revoked);
         assert!(pending_revoked.receipt.is_none());
+        assert_eq!(
+            pending_revoked
+                .pending_active()
+                .unwrap()
+                .unwrap()
+                .request()
+                .unwrap(),
+            active
+        );
+        let terminal = apply_verified_push_registration_receipt(
+            &pending_revoked,
+            &pending_revoked.request_digest,
+            &receipt_for(
+                &revoked,
+                &source,
+                &destination,
+                prepared_at + chrono::Duration::seconds(2),
+            ),
+            prepared_at + chrono::Duration::seconds(3),
+        )
+        .unwrap();
+        let PushRegistrationHandoffReceiptWrite::Stored(terminal) = terminal else {
+            unreachable!()
+        };
+        assert!(terminal.pending_active_request.is_none());
 
         let wrong_device_revoke: PushRegistrationHandoffRequestBody =
             serde_json::from_value(json!({

@@ -177,6 +177,15 @@ pub(crate) async fn commit_rsvp_current_state_in_connection(
             "plaintext RSVP lacks the required service declaration",
         ));
     }
+    if payload.entry.encrypted_response.is_some() {
+        if !activated {
+            return Err(refused(
+                "failed_precondition",
+                "encrypted RSVP response requires an activated MLS group for the effective scope",
+            ));
+        }
+        crate::mls_group_current_states::require_mls_send_gate_in_connection(conn, event).await?;
+    }
 
     let occurrence =
         serde_json::to_value(&payload.occurrence).map_err(PersistenceError::database)?;

@@ -431,10 +431,10 @@ pub(crate) async fn commit_strand_transition_in_connection(
         if row.value.get("stage").and_then(Value::as_str) != Some(body.stage.as_str()) {
             post["stage"] = Value::String(body.stage);
             post["stage_changed_at"] = time.clone();
-            post["updated_by"] =
-                serde_json::to_value(&event.actor_id).map_err(PersistenceError::database)?;
-            post["updated_at"] = lifecycle_time.clone();
         }
+        post["updated_by"] =
+            serde_json::to_value(&event.actor_id).map_err(PersistenceError::database)?;
+        post["updated_at"] = lifecycle_time.clone();
     } else {
         let (expected, next, reason) = if event.kind == EventKind::StrandArchive {
             (

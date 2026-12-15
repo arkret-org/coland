@@ -695,40 +695,16 @@ async fn admit_agent_control_in_connection(
                 .map_err(|error| schema(&error.to_string()))?;
             validate_key_backup_active_series_record(&record)
                 .map_err(|error| schema(error.reason_code()))?;
-            let (owner_pcr, provision, original) =
-                crate::agent_provisioning::declared_agent_provision_in_connection(
-                    conn,
-                    &event
-                        .require_realm_id()
-                        .map_err(coland_storage::PersistenceError::wire_validation)?,
-                )
-                .await?
-                .ok_or_else(|| precondition("Agent has no accepted provision"))?;
-            if !non_terminal
-                || owner_pcr != controller_realm
-                || provision.agent_id != agent.principal_id
-                || record.actor_id != event.actor_id
-                || record.backup_kind != arkret_models_crypto::BackupKind::SecretStorage
-                || record.custodian_actor_id.as_ref() != event.executed_by.as_ref()
-                || event
-                    .executed_by
-                    .as_ref()
-                    .and_then(|a| a.as_account_id())
-                    .map(|a| &a.principal_id)
-                    != Some(&provision.controller_principal_id)
-                || record.custody_authorization_ref.as_ref() != Some(&original.event_id)
-                || record.signature_proof.verification_method != proof.verification_method
-            {
-                return Err(precondition(
-                    "Agent backup series differs from its accepted custody or signer",
-                ));
-            }
-            crate::key_backup_current_states::verify_pointer_record(
-                conn,
-                &record,
-                &controller_status,
-            )
-            .await?;
+            let _ = (
+                non_terminal,
+                controller_realm,
+                agent,
+                proof,
+                controller_status,
+            );
+            return Err(precondition(
+                "Agent PCR does not admit cross-subject KeyBackupActiveSeries custody",
+            ));
         }
         EventKind::AgentKeyAuthorize => {
             let payload: AgentKeyAuthorizePayload = serde_json::from_value(payload_value)

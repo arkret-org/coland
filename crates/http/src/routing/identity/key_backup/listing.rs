@@ -199,6 +199,36 @@ async fn list(
             == arkret_models_identity::SessionGrantCredentialClass::RecoverySession
     });
     let missing = || AppError::not_found("account backup inventory unavailable");
+    let recovery_id = if recovery {
+        if query.agent_id.is_some() {
+            return Err(missing());
+        }
+        let grant = session.session_grant.as_ref().ok_or_else(missing)?;
+        let bound = state
+            .recovery_sessions()
+            .session_for_grant(&grant.grant_ref())
+            .await
+            .map_err(unavailable)?
+            .ok_or_else(missing)?;
+        if bound.session_grant_cnf_jkt != grant.cnf_jkt
+            || bound.state != coland_storage::RecoverySessionLifecycle::Verified
+        {
+            return Err(missing());
+        }
+        let generation = crate::routing::identity::device_generation::current_device_generation(
+            state,
+            &session.actor,
+        )
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(missing)?;
+        if generation.current_ref != bound.current_device_generation_ref {
+            return Err(missing());
+        }
+        Some(bound.recovery_session_id)
+    } else {
+        None
+    };
     let runtime;
     let human;
     let custody = if session.agent_session().is_some() {
@@ -265,6 +295,20 @@ async fn list(
         "operation":operation, "series_id":query.series_id, "backup_kind":query.backup_kind,
         "order":"backup_kind,series_id,series_sequence,backup_id", "active_series":active_series,
     });
+    if let Some(id) = &recovery_id {
+        // The verified Session owns one immutable snapshot. A later change
+        // to current pointers must not invalidate or redirect its cursor.
+        let grant = session.session_grant.as_ref().ok_or_else(missing)?;
+        filter["recovery"] = json!({
+            "recovery_session_id": id,
+            "session_grant_ref": grant.grant_ref(),
+            "cnf_jkt": grant.cnf_jkt,
+        });
+        filter
+            .as_object_mut()
+            .expect("filter object")
+            .remove("active_series");
+    }
     if let (Some((reader, agent)), Some(page)) = (&custody, &first) {
         filter["agent_custody"] = json!({"caller":account,"subject":agent,"selector":query.agent_id,"provision":page.provision});
         match reader {
@@ -339,10 +383,10 @@ async fn list(
         };
         guard = Some(page.guard);
         page.confirmed
-    } else if recovery {
+    } else if let Some(id) = &recovery_id {
         state
             .key_backups()
-            .confirmed_list_page_for_account(account, &storage_query)
+            .recovery_list_page(account, id, &storage_query)
             .await
             .map_err(unavailable)?
     } else {

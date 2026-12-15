@@ -93,7 +93,7 @@ pub fn active_push_registration_client_input_digest(
 ) -> ServiceResult<Hash> {
     let input = serde_json::json!({
         "account_id": account_id,
-        "device_id": body.device_id,
+        "request": body,
         "push_route_id": push_route_id,
         "destination_gateway_id": destination_gateway_id,
         "gateway_origin": origin,
@@ -120,7 +120,7 @@ pub enum ActivePushRegistrationPlan {
 pub fn plan_active_push_registration(
     existing: Option<PushRegistrationHandoffIntentRecord>,
     client_input_digest: &Hash,
-    current_push_target_id: &PushTargetId,
+    _current_push_target_id: &PushTargetId,
 ) -> ServiceResult<ActivePushRegistrationPlan> {
     let Some(existing) = existing else {
         return Ok(ActivePushRegistrationPlan::Create { predecessor: None });
@@ -147,9 +147,7 @@ pub fn plan_active_push_registration(
             Ok(ActivePushRegistrationPlan::ReplayPending(existing))
         }
         PushRegistrationHandoffIntentStatus::ReceiptVerified => {
-            if request.push_target_id() != current_push_target_id {
-                Ok(ActivePushRegistrationPlan::RetireBeforeCreate(existing))
-            } else if &existing.client_input_digest == client_input_digest {
+            if &existing.client_input_digest == client_input_digest {
                 Ok(ActivePushRegistrationPlan::ReturnVerified(existing))
             } else {
                 Ok(ActivePushRegistrationPlan::Create {
@@ -267,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_cross_epoch_replays_stored_body_but_verified_cross_epoch_retires() {
+    fn pending_cross_epoch_replays_stored_body_and_verified_cross_epoch_recovers_original() {
         let next_epoch_target =
             PushTargetId::new("ak:pseudonym:push:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
                 .unwrap();
@@ -285,7 +283,7 @@ mod tests {
         assert_eq!(
             plan_active_push_registration(Some(verified.clone()), &digest, &next_epoch_target)
                 .unwrap(),
-            ActivePushRegistrationPlan::RetireBeforeCreate(verified)
+            ActivePushRegistrationPlan::ReturnVerified(verified)
         );
     }
 

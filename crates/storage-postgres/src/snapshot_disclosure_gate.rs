@@ -1301,7 +1301,10 @@ async fn disclosure_facts_in_connection(
     if caller_floor.is_some() {
         for row in &authority_material.current_state_entries {
             if let CurrentState::Value {
-                selector: CurrentSelector::Sidecar { realm_id: sidecar_id },
+                selector:
+                    CurrentSelector::Sidecar {
+                        realm_id: sidecar_id,
+                    },
                 value,
                 ..
             } = row
@@ -1957,34 +1960,16 @@ pub(crate) fn disclose_to_actor(
             "the Account is not a joined member with a provable readable floor",
         ));
     };
-    disclose_proved_rows(
-        material,
-        actor,
-        facts,
-        RealmRowCoverage::Interval(floor),
-        None,
-    )
-}
-
-#[derive(Clone, Copy)]
-enum RealmRowCoverage<'a> {
-    Interval(&'a ReadableFloor),
-    SidecarCreate(&'a arkret_wire::CommittedEventRef),
+    disclose_proved_rows(material, actor, facts, floor)
 }
 
 // Caller-specific admission has completed before this shared row/floor check.
-// Only the native owner branch supplies an independently established PCR policy.
 fn disclose_proved_rows(
     mut material: coland_storage::RealmStateSnapshotMaterial,
     actor: &ActorId,
     facts: &DisclosureFacts,
-    coverage: RealmRowCoverage<'_>,
-    owner_history_access: Option<arkret_wire::HistoryAccess>,
+    realm_floor: &ReadableFloor,
 ) -> PersistenceResult<coland_storage::RealmStateSnapshotMaterial> {
-    let realm_floor = match coverage {
-        RealmRowCoverage::Interval(floor) => Some(floor),
-        RealmRowCoverage::SidecarCreate(_) => None,
-    };
     let caller = actor.clone();
     let realm_stream = StreamRef::Realm {
         realm_id: material.realm_id.clone(),
@@ -1993,17 +1978,16 @@ fn disclose_proved_rows(
         .visible_stream_heads
         .retain(|head| match &head.stream_ref {
             StreamRef::Realm { realm_id } => {
-                (realm_floor.is_some() && realm_id == &material.realm_id)
+                realm_id == &material.realm_id
                     || facts.sidecar_floors.contains_key(realm_id)
                     || facts.sidecar_public_floors.contains_key(realm_id)
             }
             _ => false,
         });
-    if realm_floor.is_some()
-        && !material
-            .visible_stream_heads
-            .iter()
-            .any(|head| head.stream_ref == realm_stream)
+    if !material
+        .visible_stream_heads
+        .iter()
+        .any(|head| head.stream_ref == realm_stream)
     {
         return Err(rejected("the disclosed cut has no Realm stream head"));
     }
@@ -2086,11 +2070,9 @@ fn disclose_proved_rows(
                 _ => return Err(rejected("Pin home differs from its Realm")),
             }),
             CurrentSelector::SidecarContext { realm_id, .. }
-            | CurrentSelector::SidecarExchangeControls { realm_id, .. } => {
-                Some(StreamRef::Realm {
-                    realm_id: realm_id.clone(),
-                })
-            }
+            | CurrentSelector::SidecarExchangeControls { realm_id, .. } => Some(StreamRef::Realm {
+                realm_id: realm_id.clone(),
+            }),
             CurrentSelector::Strand { .. }
             | CurrentSelector::Space { .. }
             | CurrentSelector::Relation { .. } => Some(object_scope(value)?),
@@ -2272,15 +2254,11 @@ fn disclose_proved_rows(
             revision,
             value,
         } = row;
-        let exact_create = matches!(coverage, RealmRowCoverage::SidecarCreate(reference)
-            if source_stream_ref == &reference.stream_ref
-            && revision.commit_id == reference.commit_id && revision.stream_position == reference.stream_position
-            && matches!(selector, CurrentSelector::Sidecar { realm_id } if *realm_id == arkret_wire::RealmId::from_event_id(&reference.event_id)));
         let source_head = material
             .visible_stream_heads
             .iter()
             .find(|head| &head.stream_ref == source_stream_ref);
-        if !exact_create {
+        {
             let source_head =
                 source_head.ok_or_else(|| rejected("a current row has no visible source head"))?;
             if revision.stream_position > source_head.stream_position
@@ -2620,16 +2598,14 @@ fn disclose_proved_rows(
                 *space_families.entry(space_id.clone()).or_insert(0_u8) |= 2;
             }
             CurrentSelector::MessageRevision { message_id } => {
-                let source_floor =
-                    match source_stream_ref {
-                        StreamRef::Realm { realm_id } if realm_id == &material.realm_id => realm_floor
-                            .ok_or_else(|| rejected("Realm Message has no readable interval"))?,
-                        StreamRef::Realm { realm_id } => facts
-                            .sidecar_floors
-                            .get(realm_id)
-                            .ok_or_else(|| rejected("a Sidecar Message has no readable floor"))?,
-                        _ => return Err(rejected("Message source visibility is not proved")),
-                    };
+                let source_floor = match source_stream_ref {
+                    StreamRef::Realm { realm_id } if realm_id == &material.realm_id => realm_floor,
+                    StreamRef::Realm { realm_id } => facts
+                        .sidecar_floors
+                        .get(realm_id)
+                        .ok_or_else(|| rejected("a Sidecar Message has no readable floor"))?,
+                    _ => return Err(rejected("Message source visibility is not proved")),
+                };
                 if revision.stream_position < source_floor.oldest_position {
                     below_floor.insert(message_id.clone());
                 }
@@ -2809,10 +2785,10 @@ fn disclose_proved_rows(
             }
         }
     }
-    let Some(history_access) = history_access.or(owner_history_access) else {
+    let Some(history_access) = history_access else {
         return Err(rejected("the cut has no Realm history-access current"));
     };
-    if owner_history_access.is_none() && (!genesis || !root || !own_join) {
+    if !genesis || !root || !own_join {
         return Err(rejected(
             "the cut omits the genesis, authority root, or the Account's join",
         ));
@@ -2890,13 +2866,10 @@ fn disclose_proved_rows(
             } if !visible_messages.contains(&(target_ref.clone(), source_stream_ref.clone()))
         )
     });
-    let mut stream_floors = realm_floor
-        .map(|floor| StreamHistoryFloor {
-            stream_ref: realm_stream,
-            oldest_position: floor.oldest_position,
-        })
-        .into_iter()
-        .collect::<Vec<_>>();
+    let mut stream_floors = vec![StreamHistoryFloor {
+        stream_ref: realm_stream,
+        oldest_position: realm_floor.oldest_position,
+    }];
     stream_floors.extend(
         facts
             .sidecar_floors

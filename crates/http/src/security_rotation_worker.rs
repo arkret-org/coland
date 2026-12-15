@@ -19,67 +19,6 @@ pub async fn execute_erase_for_test(
         .await
 }
 
-#[async_trait::async_trait]
-impl coland_storage::RecoveryInventoryPublicMaterial for AppState {
-    async fn governor_head(
-        &self,
-        realm: &arkret_wire::RealmId,
-        service: &arkret_wire::DidCoreId,
-    ) -> coland_storage::PersistenceResult<arkret_wire::RealmAuthorityCurrentAssertion> {
-        let located =
-            crate::routing::realm_join::resolve_verified_authority_of_service(self, realm, service)
-                .await
-                .map_err(|error| {
-                    coland_storage::PersistenceError::Conflict(format!(
-                        "revision_unavailable: recovery governor {}",
-                        error.wire_code()
-                    ))
-                })?;
-        Ok(located.bundle.current_assertion)
-    }
-
-    async fn remote_publication(
-        &self,
-        governor: &arkret_wire::DidCoreId,
-        request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
-    ) -> coland_storage::PersistenceResult<Option<arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody>>{
-        match crate::routing::mls::read_peer_group_state_material(self, governor, request).await {
-            Ok(response) => Ok(Some(response)),
-            Err(error) if matches!(error.wire_code(), "not_found" | "revision_unavailable") => {
-                Ok(None)
-            }
-            Err(error) => Err(coland_storage::PersistenceError::Conflict(format!(
-                "revision_unavailable: recovery publication {}",
-                error.wire_code()
-            ))),
-        }
-    }
-
-    async fn publication(
-        &self,
-        blob: &coland_storage::BlobRecord,
-    ) -> coland_storage::PersistenceResult<Option<Vec<u8>>> {
-        if blob.storage_backend != coland_storage::MLS_PUBLIC_STORAGE_BACKEND
-            && blob.storage_backend != self.deliveries().object_storage_backend_name()
-        {
-            return Ok(None);
-        }
-        let bytes = self
-            .deliveries()
-            .get_object(&blob.storage_key)
-            .await
-            .map_err(coland_storage::PersistenceError::database)?;
-        if bytes.len() as i64 != blob.size_bytes
-            || arkret_canonical::sha256_hex(&bytes) != blob.sha256
-        {
-            return Err(coland_storage::PersistenceError::Conflict(
-                "revision_unavailable: MLS publication differs from its registered Blob".into(),
-            ));
-        }
-        Ok(Some(bytes))
-    }
-}
-
 pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
     let interval =
         std::time::Duration::from_secs(state.config().security_rotation_worker_interval_seconds);
@@ -106,7 +45,7 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
             }
             if let Err(error) = state
                 .security_transactions()
-                .prepare_content_recoveries(&state.service_core_id(), Some(&state))
+                .prepare_content_recoveries(&state.service_core_id())
                 .await
             {
                 tracing::warn!(%error, "content recovery inventory worker deferred");

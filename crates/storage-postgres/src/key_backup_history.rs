@@ -52,9 +52,7 @@ pub(crate) async fn recipient(
     backup: &KeyBackup,
 ) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
     let account = backup
-        .custodian_actor_id
-        .as_ref()
-        .unwrap_or(&backup.actor_id)
+        .actor_id
         .as_account_id()
         .ok_or_else(|| denied("subject"))?;
     let current = crate::pcr_recovery_policy_unit::current_policy(conn, account)
@@ -71,11 +69,8 @@ pub(crate) async fn recipient_for_policy(
     backup: &KeyBackup,
     current: &RecoveryPolicy,
 ) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
-    let subject = backup
-        .custodian_actor_id
-        .as_ref()
-        .unwrap_or(&backup.actor_id);
-    let account = subject
+    let account = backup
+        .actor_id
         .as_account_id()
         .ok_or_else(|| denied("recipient subject"))?;
     let reference = backup
@@ -103,7 +98,7 @@ pub(crate) async fn recipient_for_policy(
         policy_revision: current.policy_revision,
     };
     arkret_models_crypto::key_backup::BackupRecoveryRecipient {
-        subject,
+        subject: &backup.actor_id,
         policy_ref: &current_ref,
         key_agreement_ref: key_ref,
         hpke_suite: backup.encryption.hpke_suite.as_deref(),
@@ -150,11 +145,9 @@ pub(crate) async fn qualify(
     let actor = ActorId::account(reader.account_id.clone());
     // A producer can sometimes fetch an individual original outside the
     // current membership window. Root recovery requires the history window too.
-    let is_sidecar = crate::sidecar_authority_cut::private_id(
-        conn,
-        &history.source.stream_ref.scope_ref(),
-    )
-    .await?;
+    let is_sidecar =
+        crate::sidecar_authority_cut::private_id(conn, &history.source.stream_ref.scope_ref())
+            .await?;
     let floor = match (&history.source.stream_ref, is_sidecar.as_ref()) {
         (StreamRef::Realm { .. }, Some(sidecar_id)) => {
             let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
@@ -277,10 +270,7 @@ pub(crate) async fn qualify(
     if backup.backup_id != *backup_id {
         return Err(denied("backup identity differs"));
     }
-    if backup.actor_id != actor
-        || backup.custodian_actor_id.is_some()
-        || backup.custody_authorization_ref.is_some()
-    {
+    if backup.actor_id != actor {
         return Err(denied("backup must belong to the current Account"));
     }
     // A pointer change cannot invalidate an original signed reference. A
@@ -339,12 +329,7 @@ pub(crate) async fn verify_proof(
         || challenge.audience != proof.audience
         || challenge.service_id != proof.service_id
         || proof.service_id != reader.account_id.station_id
-        || challenge.subject_actor_id != proof.subject_actor_id
-        || challenge.custody_authorization_ref != proof.custody_authorization_ref
         || challenge.content_history != proof.content_history
-        || proof.subject_actor_id.as_ref()
-            != backup.custodian_actor_id.as_ref().map(|_| &backup.actor_id)
-        || proof.custody_authorization_ref != backup.custody_authorization_ref
         || proof.issued_at < challenge.issued_at
         || proof.issued_at >= challenge.expires_at
         || proof.issued_at > chrono::Utc::now()
@@ -414,7 +399,6 @@ pub(crate) async fn qualify_request(
     crate::key_backup::lock_backup_series_in_connection(conn, &actor).await?;
     let backup = crate::content_root_packages::read_retained_envelope(conn, id).await?;
     if backup.actor_id != actor
-        || backup.custodian_actor_id.is_some()
         || backup
             .signature_proof
             .agent_authorization_event_ref
@@ -570,10 +554,7 @@ pub(crate) async fn issue(
     }
     let (backup, _) =
         qualify_request(held.connection(), reader, history, &challenge.backup_id).await?;
-    if challenge.subject_actor_id.as_ref()
-        != backup.custodian_actor_id.as_ref().map(|_| &backup.actor_id)
-        || challenge.custody_authorization_ref != backup.custody_authorization_ref
-        || challenge.series_id != backup.series_id
+    if challenge.series_id != backup.series_id
         || challenge.ciphertext_digest != backup.ciphertext_digest
     {
         return Err(denied("challenge immutable object"));
@@ -614,7 +595,6 @@ pub(crate) async fn delivery(
         .signature_proof
         .agent_authorization_event_ref
         .is_some()
-        && backup.custodian_actor_id.is_none()
     {
         let source=sql_query("SELECT writer_admission AS payload FROM key_backup_identities WHERE id=$1 AND deleted_at IS NULL FOR SHARE")
             .bind::<diesel::sql_types::Uuid,_>(crate::ids::typed_uuid_part_expect_internal(backup.backup_id.as_str())).get_result::<JsonPayloadRow>(held.connection()).await.map_err(PersistenceError::database)?;

@@ -29,8 +29,11 @@ fn strand_create(strand_id: &str, stage: Option<&str>) -> Operation {
 }
 
 fn guarded_stage_set(strand_id: &str, stage: &str, expected: &str) -> Operation {
-    make_operation(arkret_wire::EventKind::StrandStageSet, REALM,
-        serde_json::json!({"strand_id":strand_id,"stage":stage,"expected_stage":expected}))
+    make_operation(
+        arkret_wire::EventKind::StrandStageSet,
+        REALM,
+        serde_json::json!({"strand_id":strand_id,"stage":stage,"expected_stage":expected}),
+    )
 }
 
 fn strand_stage_set(strand_id: &str, stage: &str) -> Operation {
@@ -146,8 +149,9 @@ fn strand_stage_set_imposes_no_direction_rule() {
     }
 }
 
-/// §5.3.3 rule 4: a same-value self-transition is accepted but is not a
-/// change — `stage_changed_at` and the audit columns MUST NOT move.
+/// §5.3.3 rule 4: a same-value self-transition is accepted as a new Event:
+/// `stage_changed_at` MUST NOT move, while `updated_by` and `updated_at`
+/// advance to the newly accepted Event.
 #[test]
 fn strand_stage_set_same_value_leaves_stage_changed_at_untouched() {
     let mut state = ProjectionState::new();
@@ -157,18 +161,36 @@ fn strand_stage_set_same_value_leaves_stage_changed_at_untouched() {
     state.apply(&strand_create(strand_id, Some("draft")), &hlc);
     state.apply(&guarded_stage_set(strand_id, "in_progress", "draft"), &hlc);
     let changed_at = state.strands[strand_id].stage_changed_at;
-    let updated_at = state.strands[strand_id].updated_at;
+    let first_updated_at = state.strands[strand_id].updated_at;
     assert!(changed_at.is_some());
 
-    assert!(matches!(state.apply(&strand_stage_set(strand_id, "in_progress"), &hlc), ProjectionEffect::Rejected { .. }));
-    let effect = state.apply(&guarded_stage_set(strand_id, "in_progress", "in_progress"), &hlc);
+    assert!(matches!(
+        state.apply(&strand_stage_set(strand_id, "in_progress"), &hlc),
+        ProjectionEffect::Rejected { .. }
+    ));
+    let mut same_op = guarded_stage_set(strand_id, "in_progress", "in_progress");
+    same_op.created_at += chrono::Duration::seconds(5);
+    same_op.context.sender = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+        arkret_wire::DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
+        arkret_wire::DidCoreId::new("ak:did_core:web:station-a.example").unwrap(),
+    ));
+    let expected_sender = same_op.context.sender.to_string();
+    let effect = state.apply(&same_op, &hlc);
     assert!(matches!(effect, ProjectionEffect::StrandLifecycle { .. }));
     assert_eq!(
         state.strands[strand_id].stage,
         Some(arkret_wire::ObjectStage::InProgress)
     );
     assert_eq!(state.strands[strand_id].stage_changed_at, changed_at);
-    assert_eq!(state.strands[strand_id].updated_at, updated_at);
+    assert_eq!(
+        state.strands[strand_id].updated_at,
+        Some(same_op.created_at)
+    );
+    assert_ne!(state.strands[strand_id].updated_at, first_updated_at);
+    assert_eq!(
+        state.strands[strand_id].updated_by.as_deref(),
+        Some(expected_sender.as_str())
+    );
 }
 
 /// §5.3.3 rules 1-2, enforced both in the read-only admission preflight and

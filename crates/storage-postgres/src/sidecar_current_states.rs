@@ -1,6 +1,6 @@
 //! Home-station private stream genesis, retries and versioned context updates.
 
-use arkret_models_collaboration::events_payloads::sidecar::SidecarContextAttachPayload;
+use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::sidecar::{
     Sidecar, SidecarEncryptionMode, SidecarParticipantAuthorityCut,
 };
@@ -163,11 +163,9 @@ async fn admit_context_attach(
             "Sidecar context requires the native private stream",
         ));
     };
-    let payload: SidecarContextAttachPayload = serde_json::from_value(json!(&event.payload))
+    let payload = event
+        .as_sidecar_context_attach()
         .map_err(|_| invalid("Sidecar context payload is invalid"))?;
-    payload
-        .validate()
-        .map_err(|_| invalid("Sidecar context version/predecessor is invalid"))?;
     if event
         .stream_ref()
         .map_err(PersistenceError::wire_validation)?
@@ -280,7 +278,8 @@ pub(crate) async fn commit_in_connection(
                 "Sidecar context requires the native private stream",
             ));
         };
-        let payload: SidecarContextAttachPayload = serde_json::from_value(json!(&event.payload))
+        let payload = event
+            .as_sidecar_context_attach()
             .map_err(|_| invalid("Sidecar context payload is invalid"))?;
         let position = i64::try_from(commit.stream_position)
             .map_err(|_| invalid("Sidecar stream position exceeds storage"))?;
@@ -721,6 +720,7 @@ pub(crate) async fn control(
     if c.authority_ref != previous.authority_ref {
         return Err(denied("private stream authority changed").into());
     }
+    let mut encrypted_content = false;
     match event.kind {
         EventKind::CallCreate | EventKind::CallState | EventKind::CallRecordingStart => {}
         EventKind::SidecarContextAttach => admit_context_attach(conn, event, c).await?,
@@ -734,8 +734,10 @@ pub(crate) async fn control(
             .await?
             .ok_or_else(|| denied("current private membership unavailable"))?;
             let key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
-            let control:arkret_models_collaboration::events_payloads::sidecar::SidecarExchangeControlPayload=
-                serde_json::from_value(json!(event.payload)).map_err(|e|invalid(&e.to_string()))?;
+            let control = event
+                .as_sidecar_exchange_control()
+                .map_err(PersistenceError::wire_validation)?;
+            encrypted_content = control.encrypted_payload.is_some();
             if let Some(group) = crate::mls_group_current_states::locked_group(conn, &key).await? {
                 let current = &group.value;
                 if control.encrypted_payload.as_ref().is_none_or(|p| {
@@ -833,7 +835,10 @@ pub(crate) async fn control(
             .ok_or_else(|| denied("current private membership is unavailable"))?;
             let key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
             let group = crate::mls_group_current_states::locked_group(conn, &key).await?;
-            let payload:arkret_models_collaboration::events_payloads::message::MessageCreatePayload=serde_json::from_value(json!(event.payload)).map_err(|e| invalid(&e.to_string()))?;
+            let payload = event
+                .as_message_create()
+                .map_err(PersistenceError::wire_validation)?;
+            encrypted_content = payload.encrypted_content.is_some();
             if let Some(group) = &group {
                 let current = &group.value;
                 if !confirmed_audience(conn, &cut, &current.genesis_event_ref).await? {
@@ -960,10 +965,7 @@ pub(crate) async fn control(
         _ => return Err(denied("unsupported private control operation").into()),
     }
     append(conn, event, position).await?;
-    if (event.kind == EventKind::MessageCreate && event.payload.contains_key("encrypted_content"))
-        || (event.kind == EventKind::SidecarExchangeControl
-            && event.payload.contains_key("encrypted_payload"))
-    {
+    if encrypted_content {
         Box::pin(crate::content_dependencies::commit_private(
             conn, event, position, owner,
         ))
@@ -1048,13 +1050,12 @@ async fn audience_at(
     if cut.desired_agents.is_empty() {
         return Ok(true);
     }
-    use arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload;
     use arkret_models_collaboration::sidecar::SidecarEncryptionMode;
     let stream = StreamRef::Realm {
         realm_id: cut.realm_id.clone(),
     };
     let row = sql_query(
-        "SELECT e.envelope->'payload' AS value FROM stream_commits c
+        "SELECT e.envelope AS value FROM stream_commits c
        JOIN canonical_events e ON e.pk=c.event_pk
        WHERE c.stream_ref=$1 AND c.stream_position<=$2 AND e.kind='ak.sidecar.audience.confirm' AND e.state='committed'
        ORDER BY c.stream_position DESC LIMIT 1",
@@ -1066,8 +1067,10 @@ async fn audience_at(
     .optional()
     .map_err(PersistenceError::database)?;
     let Some(row) = row else { return Ok(false) };
-    let confirmed: SidecarAudienceConfirmPayload =
-        serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+    let audience: Event = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+    let confirmed = audience
+        .as_sidecar_audience_confirm()
+        .map_err(PersistenceError::wire_validation)?;
     let prior = &confirmed.participant_authority;
     Ok(
         (confirmed.encryption_mode == SidecarEncryptionMode::MlsRequired) == genesis.is_some()
@@ -1093,17 +1096,12 @@ async fn validate_control<'a>(
     cut: &'a arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
 ) -> PersistenceResult<&'a [arkret_models_collaboration::sidecar::SidecarParticipantAuthorityAgent]>
 {
-    use arkret_models_collaboration::events_payloads::sidecar::{
-        SidecarAudienceConfirmPayload, SidecarEndpointConfirmPayload, SidecarPermissionSetPayload,
-    };
     use arkret_models_collaboration::sidecar::SidecarEncryptionMode;
     let stream = &position.commit.stream_ref;
     match event.kind {
         EventKind::SidecarPermissionSet => {
-            let permission: SidecarPermissionSetPayload =
-                serde_json::from_value(json!(event.payload)).map_err(PersistenceError::database)?;
-            permission
-                .validate()
+            let permission = event
+                .as_sidecar_permission_set()
                 .map_err(PersistenceError::wire_validation)?;
             let admission = cut
                 .desired_agents
@@ -1132,10 +1130,8 @@ async fn validate_control<'a>(
             Ok(std::slice::from_ref(admission))
         }
         EventKind::SidecarAudienceConfirm => {
-            let audience: SidecarAudienceConfirmPayload =
-                serde_json::from_value(json!(event.payload)).map_err(PersistenceError::database)?;
-            audience
-                .validate()
+            let audience = event
+                .as_sidecar_audience_confirm()
                 .map_err(PersistenceError::wire_validation)?;
             let revision = sql_query("SELECT to_jsonb(audience_revision::text) AS value FROM sidecar_current_states WHERE sidecar_id=$1 FOR UPDATE")
                 .bind::<Text,_>(cut.realm_id.as_str()).get_result::<SourceValue>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -1168,10 +1164,8 @@ async fn validate_control<'a>(
             Ok(&cut.desired_agents)
         }
         EventKind::SidecarEndpointConfirm => {
-            let endpoint: SidecarEndpointConfirmPayload =
-                serde_json::from_value(json!(event.payload)).map_err(PersistenceError::database)?;
-            endpoint
-                .validate()
+            let endpoint = event
+                .as_sidecar_endpoint_confirm()
                 .map_err(PersistenceError::wire_validation)?;
             let coland_storage::SelfProducerCommitGuard::Agent {
                 authorization_ref,
@@ -1198,10 +1192,12 @@ async fn validate_control<'a>(
             let audience=sql_query("SELECT e.envelope AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
                 WHERE c.stream_ref=$1 AND e.kind='ak.sidecar.audience.confirm' AND e.state='committed' ORDER BY c.stream_position DESC LIMIT 1")
                 .bind::<Jsonb,_>(json!(stream)).get_result::<SourceValue>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||denied("private audience absent"))?;
-            let confirmed: SidecarAudienceConfirmPayload =
-                serde_json::from_value(audience.value["payload"].clone())
-                    .map_err(PersistenceError::database)?;
-            if audience.value["event_id"] != json!(endpoint.audience_event_ref)
+            let audience: Event =
+                serde_json::from_value(audience.value).map_err(PersistenceError::database)?;
+            let confirmed = audience
+                .as_sidecar_audience_confirm()
+                .map_err(PersistenceError::wire_validation)?;
+            if audience.event_id != endpoint.audience_event_ref
                 || confirmed.encryption_mode != sidecar.encryption_mode
                 || confirmed
                     .participant_authority

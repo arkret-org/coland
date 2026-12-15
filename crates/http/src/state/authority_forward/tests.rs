@@ -182,8 +182,10 @@ fn commit_for(request: &PeerAuthoritySubmitRequestBody) -> arkret_wire::StreamCo
         signature: arkret_wire::DetachedObjectSignature {
             context: arkret_wire::DetachedSignatureContext::StreamCommit,
             signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
-            verification_method: arkret_wire::DidUrl::new("did:web:governance.example#station-signing")
-                .unwrap(),
+            verification_method: arkret_wire::DidUrl::new(
+                "did:web:governance.example#station-signing",
+            )
+            .unwrap(),
             signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
             created_at: at,
             signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned()).unwrap(),
@@ -342,7 +344,6 @@ fn forwarded_mls_publication_matches_signed_genesis_and_commit_references() {
     assert_eq!(leaves[0].actor_id, creator);
     let at = Utc::now();
     let payload = arkret_models_collaboration::events_payloads::MlsGenesisPayload {
-        encryption_backup_strategy: None,
         cipher_suite: arkret_wire::NonEmptyString::new(
             "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
         )

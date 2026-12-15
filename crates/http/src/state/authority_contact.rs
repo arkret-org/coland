@@ -30,9 +30,9 @@ pub(crate) struct ContactProducer {
 
 /// Verify the Contact Event's producer against the authenticated session.
 ///
-/// A controller-device signature on behalf of an owned Agent (`executed_by`)
-/// needs the Agent's authenticated native delegation locator, which this
-/// Station does not yet freeze at admission; that branch stays closed.
+/// Owned Agents anchor Contact identity in their immutable Ed25519 `did:key`
+/// birth DID (`0453` / `0552`); local self-admission currently admits direct
+/// human-device and direct Agent-runtime producers (`executed_by == None`).
 pub(crate) async fn verify_contact_producer(
     state: &AppState,
     session: &SessionIdentityState,

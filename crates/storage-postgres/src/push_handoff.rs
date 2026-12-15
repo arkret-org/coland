@@ -57,6 +57,8 @@ struct HandoffIntentRow {
     client_input_digest: String,
     #[diesel(sql_type = Binary)]
     canonical_request: Vec<u8>,
+    #[diesel(sql_type = Nullable<Binary>)]
+    pending_active_request: Option<Vec<u8>>,
     #[diesel(sql_type = Text)]
     status: String,
     #[diesel(sql_type = Nullable<Jsonb>)]
@@ -107,6 +109,7 @@ impl TryFrom<HandoffIntentRow> for PushRegistrationHandoffIntentRecord {
             request_digest: Hash::new(row.request_digest)
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?,
             canonical_request: row.canonical_request,
+            pending_active_request: row.pending_active_request,
             status: match row.status.as_str() {
                 "awaiting_receipt" => PushRegistrationHandoffIntentStatus::AwaitingReceipt,
                 "receipt_verified" => PushRegistrationHandoffIntentStatus::ReceiptVerified,
@@ -136,7 +139,7 @@ impl TryFrom<HandoffIntentRow> for PushRegistrationHandoffIntentRecord {
 
 const HANDOFF_COLUMNS: &str = "source_station_id, local_account_id, local_device_id, \
     local_push_route_id, device_authorization, registration_id, destination_gateway_id, \
-    desired_state, request_digest, client_input_digest, canonical_request, status, receipt, \
+    desired_state, request_digest, client_input_digest, canonical_request, pending_active_request, status, receipt, \
     created_at, updated_at";
 
 #[derive(QueryableByName)]
@@ -298,7 +301,7 @@ async fn load_local_route_intent(
          WHERE source_station_id = $1 AND local_account_id = $2 \
            AND local_device_id = $3 AND local_push_route_id = $4 \
            AND destination_gateway_id = $5 \
-         ORDER BY (status = 'awaiting_receipt') DESC, updated_at DESC, registration_id DESC \
+         ORDER BY (status = 'awaiting_receipt') DESC, (pending_active_request IS NOT NULL OR desired_state = 'active') DESC, updated_at DESC, registration_id DESC \
          LIMIT 1{suffix}"
     );
     sql_query(query)
@@ -330,6 +333,53 @@ fn local_route_lock_key(
     ))
 }
 
+// Only a verified successor can retire its exact predecessor. Move the
+// predecessor out of the live handoff set atomically with receipt storage.
+async fn retire_superseded_installation(
+    conn: &mut AsyncPgConnection,
+    record: &PushRegistrationHandoffIntentRecord,
+    receipt: &PushRegistrationInstallationReceipt,
+) -> PersistenceResult<()> {
+    let original = record.pending_active()?;
+    let request = original.as_ref().unwrap_or(record).request()?;
+    let PushRegistrationHandoffRequestBody::Active {
+        supersedes_registration_id: Some(id),
+        ..
+    } = request
+    else {
+        return Ok(());
+    };
+    let digest = arkret_canonical::canonical_sha256(receipt).map_err(PersistenceError::database)?;
+    let moved = sql_query(
+        "WITH old AS (
+            DELETE FROM push_registration_handoff_intents
+            WHERE source_station_id = $1 AND registration_id = $2 AND local_account_id = $3
+              AND local_device_id = $4 AND local_push_route_id = $5 AND destination_gateway_id = $6
+            RETURNING source_station_id, registration_id, client_input_digest
+        ) INSERT INTO push_superseded_installations
+          (source_station_id, registration_id, client_input_digest, receipt_digest)
+          SELECT source_station_id, registration_id, client_input_digest, $7 FROM old",
+    )
+    .bind::<Text, _>(&record.source_station_id)
+    .bind::<Text, _>(id.as_str())
+    .bind::<Jsonb, _>(
+        serde_json::to_value(&record.local_route.account_id).map_err(PersistenceError::database)?,
+    )
+    .bind::<Text, _>(record.local_route.device_id.as_str())
+    .bind::<Text, _>(&record.local_route.push_route_id)
+    .bind::<Text, _>(&record.destination_gateway_id)
+    .bind::<Text, _>(digest)
+    .execute(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if moved != 1 {
+        return Err(PersistenceError::Conflict(
+            "superseded registration no longer matches the original route".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 async fn store_receipt_transition(
     conn: &mut AsyncPgConnection,
     source_station_id: &DidCoreId,
@@ -349,7 +399,7 @@ async fn store_receipt_transition(
     .map_err(PersistenceError::database)?;
     let updated = sql_query(
         "UPDATE push_registration_handoff_intents \
-         SET status = $4, receipt = $5, updated_at = $6 \
+         SET status = $4, receipt = $5, updated_at = $6, pending_active_request = NULL \
          WHERE source_station_id = $1 AND registration_id = $2 \
            AND request_digest = $3 AND status = 'awaiting_receipt' AND receipt IS NULL",
     )
@@ -370,37 +420,16 @@ async fn store_receipt_transition(
     Ok(())
 }
 
-fn active_request_matches_filters(
-    request: &PushRegistrationHandoffRequestBody,
-    push_key: Option<&str>,
-    app_id: Option<&str>,
-) -> bool {
-    let PushRegistrationHandoffRequestBody::Active {
-        push_key: request_push_key,
-        app_id: request_app_id,
-        ..
-    } = request
-    else {
-        return false;
-    };
-    push_key.is_none_or(|expected| expected == request_push_key.as_str())
-        && app_id.is_none_or(|expected| Some(expected) == request_app_id.as_deref())
-}
-
 fn public_unregistration_input_digest(
     account_id: &AccountId,
     device_id: &DeviceId,
-    push_key: Option<&str>,
-    app_id: Option<&str>,
+    installation: Option<&str>,
+    cutoff: Option<chrono::DateTime<chrono::Utc>>,
 ) -> PersistenceResult<Hash> {
-    let input = serde_json::json!({
-        "account_id": account_id,
-        "device_id": device_id,
-        "push_key": push_key,
-        "app_id": app_id,
-    });
-    Hash::new(arkret_canonical::canonical_sha256(&input).map_err(PersistenceError::database)?)
-        .map_err(|error| PersistenceError::Internal(error.to_string()))
+    let digest = arkret_canonical::canonical_sha256(&serde_json::json!({
+        "account_id": account_id, "device_id": device_id, "registration_id": installation, "cutoff": cutoff,
+    })).map_err(PersistenceError::database)?;
+    Hash::new(digest).map_err(PersistenceError::database)
 }
 
 async fn advance_active_intent_to_revoked(
@@ -442,7 +471,7 @@ async fn advance_active_intent_to_revoked(
     let updated = sql_query(
         "UPDATE push_registration_handoff_intents \
          SET desired_state = $5, request_digest = $6, client_input_digest = $7, \
-             canonical_request = $8, status = $9, receipt = NULL, updated_at = $10 \
+             pending_active_request = CASE WHEN status = 'awaiting_receipt' THEN canonical_request END, canonical_request = $8, status = $9, receipt = NULL, updated_at = $10 \
          WHERE source_station_id = $1 AND registration_id = $2 \
            AND destination_gateway_id = $3 AND request_digest = $4 \
            AND desired_state = 'active'",
@@ -831,7 +860,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 "invalid standard human hard logout journal reservation".to_owned(),
             ));
         }
-        let record = record.clone();
+        let mut record = record.clone();
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             lock_logout_family(conn, &record.revocation_ref).await?;
@@ -860,34 +889,26 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             }
             let account_json =
                 serde_json::to_value(&record.account_id).map_err(PersistenceError::database)?;
-            #[derive(QueryableByName)]
-            struct FamilyBindingRow {
-                #[diesel(sql_type = super::Jsonb)]
-                account_id: serde_json::Value,
-                #[diesel(sql_type = super::Text)]
-                device_id: String,
-            }
-            let existing_family = sql_query(
-                "SELECT account_id, device_id FROM push_hard_logout_journal \
-                 WHERE revocation_ref = $1 LIMIT 1 FOR UPDATE",
-            )
-            .bind::<Text, _>(&record.revocation_ref)
-            .get_result::<FamilyBindingRow>(conn)
-            .await
-            .optional()?;
-            if let Some(existing_family) = existing_family
-                && (existing_family.account_id != account_json
-                    || existing_family.device_id != record.device_id.as_str())
-            {
-                return Err(PersistenceError::Conflict(
-                    "cas_conflict: hard logout family account or device changed".to_owned(),
-                )
-                .into());
+            let family = sql_query(format!(
+                "SELECT {HARD_LOGOUT_COLUMNS} FROM push_hard_logout_journal WHERE revocation_ref = $1 ORDER BY created_at, grant_token_digest LIMIT 1 FOR UPDATE"
+            )).bind::<Text, _>(&record.revocation_ref)
+                .get_result::<HardLogoutJournalRow>(conn).await.optional()?;
+            if let Some(family) = family {
+                if family.account_id != account_json || family.device_id != record.device_id.as_str() {
+                    return Err(PersistenceError::Conflict(
+                        "cas_conflict: hard logout family account or device changed".to_owned(),
+                    ).into());
+                }
+                // Each grant retains its own proof binding. Rotation never moves
+                // the family's delivery cutoff or starts another logout.
+                record.created_at = family.created_at;
+                record.auth_side_confirmed = family.auth_side_confirmed;
+                record.completed_at = family.completed_at;
             }
             sql_query(
                 "INSERT INTO push_hard_logout_journal \
-                 (grant_token_digest, revocation_ref, account_id, device_id, cnf_jkt, created_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6)",
+                 (grant_token_digest, revocation_ref, account_id, device_id, cnf_jkt, created_at, auth_side_confirmed, completed_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             )
             .bind::<Text, _>(&record.grant_token_digest)
             .bind::<Text, _>(&record.revocation_ref)
@@ -895,6 +916,8 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             .bind::<Text, _>(record.device_id.as_str())
             .bind::<Text, _>(&record.cnf_jkt)
             .bind::<Timestamptz, _>(record.created_at)
+            .bind::<super::Bool, _>(record.auth_side_confirmed)
+            .bind::<Nullable<Timestamptz>, _>(record.completed_at)
             .execute(conn)
             .await?;
             Ok(record)
@@ -954,13 +977,13 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         let mut conn = pg_conn(&self.pool).await?;
         let changed = sql_query(
             "UPDATE push_hard_logout_journal SET auth_side_confirmed = TRUE \
-             WHERE grant_token_digest = $1",
+             WHERE revocation_ref = (SELECT revocation_ref FROM push_hard_logout_journal WHERE grant_token_digest = $1)",
         )
         .bind::<Text, _>(grant_token_digest)
         .execute(&mut conn)
         .await
         .map_err(PersistenceError::database)?;
-        if changed != 1 {
+        if changed == 0 {
             return Err(PersistenceError::NotFound("hard logout journal".to_owned()));
         }
         Ok(())
@@ -974,14 +997,14 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         let mut conn = pg_conn(&self.pool).await?;
         let changed = sql_query(
             "UPDATE push_hard_logout_journal SET completed_at = COALESCE(completed_at, $2) \
-             WHERE grant_token_digest = $1 AND auth_side_confirmed = TRUE",
+             WHERE revocation_ref = (SELECT revocation_ref FROM push_hard_logout_journal WHERE grant_token_digest = $1) AND auth_side_confirmed = TRUE",
         )
         .bind::<Text, _>(grant_token_digest)
         .bind::<Timestamptz, _>(now)
         .execute(&mut conn)
         .await
         .map_err(PersistenceError::database)?;
-        if changed != 1 {
+        if changed == 0 {
             return Err(PersistenceError::Conflict(
                 "cas_conflict: hard logout Auth-side completion is unconfirmed".to_owned(),
             ));
@@ -1058,7 +1081,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 let updated = sql_query(
                     "UPDATE push_registration_handoff_intents \
                      SET desired_state = $5, request_digest = $6, client_input_digest = $7, \
-                         canonical_request = $8, status = $9, receipt = NULL, updated_at = $10 \
+                         pending_active_request = CASE WHEN status = 'awaiting_receipt' THEN canonical_request END, canonical_request = $8, status = $9, receipt = NULL, updated_at = $10 \
                      WHERE source_station_id = $1 AND registration_id = $2 \
                        AND destination_gateway_id = $3 AND request_digest = $4 \
                        AND desired_state = 'active'",
@@ -1105,6 +1128,30 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 .into());
             }
 
+            // Check the selected predecessor under the same lock as insertion.
+            // A planner snapshot cannot authorize a later route generation.
+            if let PushRegistrationHandoffRequestBody::Active {
+                supersedes_registration_id: Some(predecessor), ..
+            } = candidate.request()? {
+                let current = load_local_route_intent(conn, &candidate.source_station_id, &candidate.local_route, true).await?;
+                if !current.is_some_and(|item| item.registration_id == predecessor
+                    && item.status == PushRegistrationHandoffIntentStatus::ReceiptVerified
+                    && item.desired_state == arkret_models_integration::PushRegistrationHandoffState::Active)
+                {
+                    return Err(PersistenceError::Conflict("push predecessor is no longer current".to_owned()).into());
+                }
+            }
+            #[derive(QueryableByName)]
+            struct SupersededRow {
+                #[diesel(sql_type = super::Bool)]
+                retired: bool,
+            }
+            if sql_query("SELECT EXISTS (SELECT 1 FROM push_superseded_installations WHERE source_station_id = $1 AND registration_id = $2) AS retired")
+                .bind::<Text, _>(&candidate.source_station_id)
+                .bind::<Text, _>(candidate.registration_id.as_str())
+                .get_result::<SupersededRow>(conn).await?.retired {
+                return Err(PersistenceError::Conflict("push registration was superseded".to_owned()).into());
+            }
             let inserted = sql_query(
                 "INSERT INTO push_registration_handoff_intents \
                  (source_station_id, local_account_id, local_device_id, local_push_route_id, \
@@ -1201,6 +1248,9 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 &receipt,
                 now,
             )?;
+            if matches!(&outcome, PushRegistrationHandoffReceiptWrite::Stored(_)) {
+                retire_superseded_installation(conn, &record, &receipt).await?;
+            }
             store_receipt_transition(
                 conn,
                 &source_station_id,
@@ -1219,19 +1269,18 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         &self,
         account_id: &AccountId,
         device_id: &DeviceId,
-        push_key: Option<&str>,
-        app_id: Option<&str>,
+        installation: Option<&str>,
+        cutoff: Option<chrono::DateTime<chrono::Utc>>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<Vec<PushRegistrationHandoffIntentRecord>> {
         account_id
             .validate()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
         let revoke_input_digest =
-            public_unregistration_input_digest(account_id, device_id, push_key, app_id)?;
+            public_unregistration_input_digest(account_id, device_id, installation, cutoff)?;
         let account_id = account_id.clone();
         let device_id = device_id.clone();
-        let push_key = push_key.map(str::to_owned);
-        let app_id = app_id.map(str::to_owned);
+        let installation = installation.map(str::to_owned);
         let account_json = serde_json::to_value(&account_id).map_err(PersistenceError::database)?;
         let account_lock_key = push_device_lock_key(&account_id, device_id.as_str());
         let mut conn = pg_conn(&self.pool).await?;
@@ -1243,17 +1292,26 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 .bind::<Text, _>(&account_lock_key)
                 .execute(&mut *conn)
                 .await?;
+            // Private deployment routes have no public receipt. The same device lock
+            // binds cleanup to the original installation or logout boundary.
+            sql_query("DELETE FROM push_devices WHERE payload->'account_id' = $1 AND device_id = $2 AND NOT public_handoff AND ($3 IS NULL OR id = $3) AND ($4 IS NULL OR updated_at <= $4)")
+                .bind::<Jsonb, _>(&account_json)
+                .bind::<Text, _>(device_id.as_str())
+                .bind::<Nullable<Text>, _>(installation.as_deref())
+                .bind::<Nullable<Timestamptz>, _>(cutoff)
+                .execute(&mut *conn).await?;
             let routes = sql_query(
                 "SELECT payload, device_authorization, public_handoff FROM push_devices \
                  WHERE payload->'account_id' = $1 AND device_id = $2 \
-                   AND ($3 IS NULL OR push_key = $3) \
-                   AND ($4 IS NULL OR app_id = $4) \
+                   AND ($3 IS NULL OR id = $3) \
+                   AND ($4 IS NULL OR EXISTS (SELECT 1 FROM push_registration_handoff_intents h WHERE h.registration_id = push_devices.id AND h.source_station_id = $5 AND h.created_at <= $4)) \
                  ORDER BY payload->>'push_route_id', id",
             )
             .bind::<Jsonb, _>(&account_json)
             .bind::<Text, _>(device_id.as_str())
-            .bind::<Nullable<Text>, _>(push_key.as_deref())
-            .bind::<Nullable<Text>, _>(app_id.as_deref())
+            .bind::<Nullable<Text>, _>(installation.as_deref())
+            .bind::<Nullable<Timestamptz>, _>(cutoff)
+            .bind::<Text, _>(&account_id.station_id)
             .load::<CurrentPushRouteRow>(&mut *conn)
             .await?;
             let awaiting_query = format!(
@@ -1273,14 +1331,15 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 "SELECT {HANDOFF_COLUMNS} FROM push_registration_handoff_intents \
                  WHERE source_station_id = $1 AND local_account_id = $2 \
                    AND local_device_id = $3 AND desired_state = 'revoked' \
-                   AND status = 'awaiting_receipt' AND client_input_digest = $4 \
+                   AND status = 'awaiting_receipt' AND ($4 IS NULL OR registration_id = $4) AND ($5 IS NULL OR created_at <= $5) \
                  ORDER BY local_push_route_id, destination_gateway_id, registration_id"
             );
             let mut revoked = sql_query(replay_query)
                 .bind::<Text, _>(&account_id.station_id)
                 .bind::<Jsonb, _>(&account_json)
                 .bind::<Text, _>(device_id.as_str())
-                .bind::<Text, _>(revoke_input_digest.as_str())
+                .bind::<Nullable<Text>, _>(installation.as_deref())
+                .bind::<Nullable<Timestamptz>, _>(cutoff)
                 .load::<HandoffIntentRow>(&mut *conn)
                 .await?
                 .into_iter()
@@ -1288,12 +1347,9 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 .collect::<PersistenceResult<Vec<_>>>()?;
             for snapshot in awaiting {
                 let snapshot: PushRegistrationHandoffIntentRecord = snapshot.try_into()?;
-                let request = snapshot.request()?;
-                if !active_request_matches_filters(
-                    &request,
-                    push_key.as_deref(),
-                    app_id.as_deref(),
-                ) {
+                if installation.as_deref().is_some_and(|id| id != snapshot.registration_id.as_str())
+                    || cutoff.is_some_and(|at| snapshot.created_at > at)
+                {
                     continue;
                 }
                 let route_lock_key =
@@ -1781,6 +1837,9 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 true,
             )
             .await?;
+            if matches!(&outcome, PushRegistrationHandoffReceiptWrite::Stored(_)) {
+                retire_superseded_installation(conn, &record, &receipt).await?;
+            }
             store_receipt_transition(
                 conn,
                 &source_station_id,
@@ -2267,15 +2326,36 @@ mod tests {
             at + chrono::Duration::seconds(3),
         )
         .await;
+        let delayed = cold
+            .begin_public_push_unregistration(
+                &route.account_id,
+                &route.device_id,
+                Some(retired.registration_id.as_str()),
+                None,
+                at + chrono::Duration::seconds(4),
+            )
+            .await
+            .unwrap();
+        assert!(delayed.is_empty());
+        cold.begin_public_push_unregistration(
+            &route.account_id,
+            &route.device_id,
+            None,
+            Some(at + chrono::Duration::seconds(2)),
+            at + chrono::Duration::seconds(5),
+        )
+        .await
+        .unwrap();
+        assert!(stored_push_route(&pool, &route).await.is_some());
         let delivery = PgPushDeviceStore { pool }.snapshot_all().await.unwrap();
-        assert_eq!(delivery.len(), 2);
+        assert_eq!(delivery.len(), 1);
         assert!(
             delivery
                 .iter()
                 .any(|row| row["push_target_id"] == next.push_target_id().as_str())
         );
         assert!(
-            delivery
+            !delivery
                 .iter()
                 .any(|row| row["push_target_id"] == other.push_target_id().as_str())
         );
@@ -2389,6 +2469,15 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let mut rotated = record.clone();
+        rotated.grant_token_digest.push_str("-rotated");
+        rotated.created_at += chrono::Duration::hours(1);
+        let replay = restarted_store
+            .reserve_hard_logout_journal(&rotated)
+            .await
+            .unwrap();
+        assert_eq!(replay.created_at, record.created_at);
+        assert!(replay.auth_side_confirmed && replay.completed_at.is_some());
     }
 
     #[tokio::test]
@@ -3290,16 +3379,21 @@ mod tests {
             .await
             .unwrap();
 
-        let revoked = store
-            .begin_public_push_unregistration(
-                &source.account,
-                &source.founding_device_id,
-                Some("provider-token-a"),
-                Some("com.example.app"),
-                started_at + chrono::Duration::seconds(4),
-            )
-            .await
-            .unwrap();
+        let mut revoked = Vec::new();
+        for installation in [&request_a, &successor, &other_gateway_pending] {
+            revoked.extend(
+                store
+                    .begin_public_push_unregistration(
+                        &source.account,
+                        &source.founding_device_id,
+                        Some(installation.registration_id().as_str()),
+                        None,
+                        started_at + chrono::Duration::seconds(4),
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
         assert_eq!(revoked.len(), 3);
         assert!(revoked.iter().all(|record| {
             record.desired_state == PushRegistrationHandoffState::Revoked
@@ -3341,16 +3435,21 @@ mod tests {
                 other_gateway_pending.registration_id().as_str(),
             ]
         );
-        let retry = store
-            .begin_public_push_unregistration(
-                &source.account,
-                &source.founding_device_id,
-                Some("provider-token-a"),
-                Some("com.example.app"),
-                started_at + chrono::Duration::seconds(5),
-            )
-            .await
-            .unwrap();
+        let mut retry = Vec::new();
+        for installation in [&request_a, &successor, &other_gateway_pending] {
+            retry.extend(
+                store
+                    .begin_public_push_unregistration(
+                        &source.account,
+                        &source.founding_device_id,
+                        Some(installation.registration_id().as_str()),
+                        None,
+                        started_at + chrono::Duration::seconds(5),
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
         assert_eq!(retry.len(), revoked.len());
         assert!(retry.iter().all(|replayed| {
             revoked.iter().any(|first| {
@@ -3451,16 +3550,21 @@ mod tests {
             )
             .await
             .unwrap();
-        let remaining = store
-            .begin_public_push_unregistration(
-                &source.account,
-                &source.founding_device_id,
-                Some("provider-token-a"),
-                Some("com.example.app"),
-                started_at + chrono::Duration::seconds(9),
-            )
-            .await
-            .unwrap();
+        let mut remaining = Vec::new();
+        for installation in [&request_a, &successor, &other_gateway_pending] {
+            remaining.extend(
+                store
+                    .begin_public_push_unregistration(
+                        &source.account,
+                        &source.founding_device_id,
+                        Some(installation.registration_id().as_str()),
+                        None,
+                        started_at + chrono::Duration::seconds(9),
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
         assert_eq!(
             remaining.len(),
             2,
@@ -3490,8 +3594,8 @@ mod tests {
                 .begin_public_push_unregistration(
                     &source.account,
                     &source.founding_device_id,
-                    Some("provider-token-a"),
-                    Some("com.example.app"),
+                    Some(request_a.registration_id().as_str()),
+                    None,
                     started_at + chrono::Duration::seconds(11),
                 )
                 .await
@@ -3516,8 +3620,8 @@ mod tests {
                 .begin_public_push_unregistration(
                     &source.account,
                     &source.founding_device_id,
-                    Some("provider-token-b"),
-                    Some("com.example.voip"),
+                    Some(request_b.registration_id().as_str()),
+                    None,
                     started_at + chrono::Duration::seconds(12),
                 )
                 .await,

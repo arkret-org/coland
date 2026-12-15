@@ -38,6 +38,12 @@ struct PresentRow {
     present: bool,
 }
 
+#[derive(diesel::QueryableByName)]
+struct OptionalTextRow {
+    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+    target: Option<String>,
+}
+
 fn conflict(detail: &'static str) -> PersistenceError {
     PersistenceError::Conflict(detail.to_owned())
 }
@@ -127,6 +133,25 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
     if payload.realm_id != event_realm_id {
         return Err(conflict("default Strand payload names a different Realm"));
     }
+    let sidecar_primary = diesel::sql_query(
+        "SELECT value->>'primary_strand_id' AS target FROM sidecar_current_states WHERE sidecar_id=$1 FOR SHARE",
+    )
+    .bind::<Text, _>(event_realm_id.as_str())
+    .get_result::<OptionalTextRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    if let Some(sidecar) = sidecar_primary
+        && payload
+            .strand_id
+            .as_ref()
+            .map(arkret_wire::StrandId::as_str)
+            != sidecar.target.as_deref()
+    {
+        return Err(conflict(
+            "Sidecar Realm default Strand cannot be cleared or pointed away from primary_strand_id",
+        ));
+    }
     let prior = diesel::sql_query(
         "WITH last_set AS (
             SELECT c.commit_id,c.stream_position,e.envelope->'payload'->>'strand_id' AS target
@@ -140,7 +165,8 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
         FROM last_set s LEFT JOIN LATERAL (
             SELECT c.commit_id,c.stream_position FROM stream_commits c
             JOIN canonical_events e ON e.pk=c.event_pk
-            WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<$3
+            WHERE s.target IS NOT NULL
+              AND c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<$3
               AND c.stream_position>s.stream_position AND e.kind='ak.redaction'
               AND e.state='committed' AND e.envelope->'payload'->>'target_ref'=s.target
             ORDER BY c.stream_position LIMIT 1
@@ -148,7 +174,10 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
     )
     .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Jsonb, _>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
-    .bind::<BigInt, _>(i64::try_from(commit.stream_position).map_err(|_| conflict("invalid default Strand stream position"))?)
+    .bind::<BigInt, _>(
+        i64::try_from(commit.stream_position)
+            .map_err(|_| conflict("invalid default Strand stream position"))?,
+    )
     .get_result::<CommitIdRow>(&mut *conn)
     .await
     .optional()
@@ -170,7 +199,7 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
             .map(|row| (row.current_commit_id.as_str(), row.current_stream_position))
     {
         return Err(conflict(
-            "default Strand current result is missing or stale",
+            "revision_unavailable: default Strand current result is missing or stale",
         ));
     }
     if let Some(current) = current.as_ref()
@@ -182,14 +211,9 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
             "default Strand current revision does not precede Event",
         ));
     }
-    let existing = match current.as_ref() {
+    let existing: Option<Option<&str>> = match current.as_ref() {
         None => None,
-        Some(row) if row.value == serde_json::json!({"default_strand_id":null}) => {
-            if event.payload.get("expected_default_strand_id") != Some(&Value::Null) {
-                return Err(conflict("cleared default Strand requires explicit null"));
-            }
-            None
-        }
+        Some(row) if row.value == serde_json::json!({"default_strand_id":null}) => Some(None),
         Some(row) => {
             let object = row.value.as_object().ok_or_else(|| {
                 PersistenceError::Internal(
@@ -201,7 +225,7 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
                     "stored default Strand current value has extra members".to_owned(),
                 ));
             }
-            Some(
+            Some(Some(
                 object
                     .get("default_strand_id")
                     .and_then(Value::as_str)
@@ -210,56 +234,57 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
                             "stored default Strand pointer is malformed".to_owned(),
                         )
                     })?,
-            )
+            ))
         }
     };
-    if existing
-        != payload
-            .expected_default_strand_id
-            .as_ref().and_then(Option::as_ref)
-            .map(arkret_wire::StrandId::as_str)
-    {
+    let expected = payload
+        .expected_default_strand_id
+        .as_ref()
+        .map(|inner| inner.as_ref().map(arkret_wire::StrandId::as_str));
+    if existing != expected {
         return Err(conflict("default Strand expected pointer CAS mismatch"));
     }
-    let target = diesel::sql_query(
-        "SELECT s.value,s.current_stream_position FROM strand_current_states s \
-         JOIN stream_commits c ON c.commit_id=s.current_commit_id \
-         WHERE s.realm_id=$1 AND s.strand_id=$2 AND NOT EXISTS (SELECT 1 FROM object_redaction_current_states r WHERE r.realm_id=$1 AND r.target_ref=$2) \
-           AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position \
-           AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id \
-         FOR SHARE OF s",
-    )
-    .bind::<Text, _>(event_realm_id.as_str())
-    .bind::<Text, _>(payload.strand_id.as_str())
-    .get_result::<TargetRow>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?
-    .ok_or_else(|| conflict("default Strand target has no confirmed current result"))?;
-    if target.value.get("state") != Some(&Value::String("active".to_owned())) {
-        return Err(conflict("default Strand target is not active"));
-    }
-    // Unsupported structural or terminal writes cannot be inferred from
-    // this current row. Materialized lifecycle and progress writes can.
-    let changed = diesel::sql_query(
-        "SELECT EXISTS ( \
-           SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
-           WHERE e.realm_id=$1 AND e.state='committed' \
-             AND c.stream_position>$2 \
-             AND (e.kind LIKE 'ak.strand.%' OR (e.kind='ak.redaction' AND e.envelope->'payload'->>'target_ref'=$3)) \
-             AND e.kind NOT IN ('ak.strand.create','ak.strand.update','ak.strand.archive','ak.strand.restore','ak.strand.stage.set','ak.strand.watch.set','ak.strand.move','ak.strand.reorder') \
-         ) AS present",
-    )
-    .bind::<Text, _>(event_realm_id.as_str())
-    .bind::<BigInt, _>(target.current_stream_position)
-    .bind::<Text, _>(payload.strand_id.as_str())
-    .get_result::<PresentRow>(&mut *conn)
-    .await
-    .map_err(PersistenceError::database)?;
-    if changed.present {
-        return Err(conflict(
-            "default Strand target has an unprojected successor",
-        ));
+    if let Some(target_strand_id) = payload.strand_id.as_ref() {
+        let target = diesel::sql_query(
+            "SELECT s.value,s.current_stream_position FROM strand_current_states s \
+             JOIN stream_commits c ON c.commit_id=s.current_commit_id \
+             WHERE s.realm_id=$1 AND s.strand_id=$2 AND NOT EXISTS (SELECT 1 FROM object_redaction_current_states r WHERE r.realm_id=$1 AND r.target_ref=$2) \
+               AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position \
+               AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id \
+             FOR SHARE OF s",
+        )
+        .bind::<Text, _>(event_realm_id.as_str())
+        .bind::<Text, _>(target_strand_id.as_str())
+        .get_result::<TargetRow>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+        .ok_or_else(|| conflict("default Strand target has no confirmed current result"))?;
+        if target.value.get("state") != Some(&Value::String("active".to_owned())) {
+            return Err(conflict("default Strand target is not active"));
+        }
+        // Unsupported structural or terminal writes cannot be inferred from
+        // this current row. Materialized lifecycle and progress writes can.
+        let changed = diesel::sql_query(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
+               WHERE e.realm_id=$1 AND e.state='committed' \
+                 AND c.stream_position>$2 \
+                 AND (e.kind LIKE 'ak.strand.%' OR (e.kind='ak.redaction' AND e.envelope->'payload'->>'target_ref'=$3)) \
+                 AND e.kind NOT IN ('ak.strand.create','ak.strand.update','ak.strand.archive','ak.strand.restore','ak.strand.stage.set','ak.strand.watch.set','ak.strand.move','ak.strand.reorder') \
+             ) AS present",
+        )
+        .bind::<Text, _>(event_realm_id.as_str())
+        .bind::<BigInt, _>(target.current_stream_position)
+        .bind::<Text, _>(target_strand_id.as_str())
+        .get_result::<PresentRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        if changed.present {
+            return Err(conflict(
+                "revision_unavailable: default Strand target has an unprojected successor",
+            ));
+        }
     }
     let value = serde_json::json!({"default_strand_id":payload.strand_id});
     let position = i64::try_from(commit.stream_position)

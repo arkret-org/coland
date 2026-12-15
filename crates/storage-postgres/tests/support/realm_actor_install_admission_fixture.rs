@@ -85,7 +85,7 @@ fn install_admission_rebind_package(fixture: &Fixture, body: &mut AppletInstallR
 }
 
 async fn install_admission_repreview(fixture: &Fixture, body: &mut AppletInstallRequestBody) {
-    let preview = AppletInstallPreviewRequestBody {
+    let preview = AppletInstallPrepareRequestBody {
         applet_package: body.applet_package.clone(),
         authoring_request_basis: body.authoring_request_basis.clone(),
     };

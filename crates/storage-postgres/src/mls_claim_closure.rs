@@ -14,7 +14,7 @@ pub(crate) async fn entry_state(
 ) -> PersistenceResult<Option<Terminal>> {
     let proof = &entry.claim_attestation;
     let facts=sql_query("SELECT jsonb_build_object(
-        'consume', COALESCE(b.consume_receipt,CASE WHEN l.consume_receipt->>'claim_id'=$3
+        'consume', COALESCE(b.consume_receipt,CASE WHEN l.consume_receipt #>> '{recipient_durable_receipt,claim_id}'=$3
             AND l.consume_receipt->>'request_digest'=l.consume_request_digest THEN l.consume_receipt END),
         'welcome', b.welcome_id, 'digest', b.welcome_digest, 'delivery', w.state,
         'governance', f.proof, 'winner', rw.commit_event_ref)
@@ -30,7 +30,7 @@ pub(crate) async fn entry_state(
         let receipt: arkret_models_crypto::KeyPackageConsumeReceipt =
             serde_json::from_value(facts["consume"].clone()).map_err(PersistenceError::database)?;
         if receipt.validate_shape().is_err()
-            || receipt.claim_id != proof.claim_id
+            || receipt.recipient_durable_receipt.claim_id != proof.claim_id
             || Some(receipt.recipient_durable_receipt.welcome_ref.as_str())
                 != facts["welcome"].as_str()
             || Some(receipt.recipient_durable_receipt.welcome_digest.as_str())

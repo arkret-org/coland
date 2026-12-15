@@ -400,9 +400,6 @@ pub(super) async fn issue_key_backup_unlock_challenge(
     request
         .validate()
         .map_err(|error| schema_error(error.to_string()))?;
-    if request.subject_actor_id.is_some() && request.content_history.is_none() {
-        return Err(AppError::not_found("key backup history source unavailable"));
-    }
     let session = aa.authenticated_session(state, req).await?;
     if session.agent_session().is_some() {
         return Err(AppError::not_found("key backup unavailable"));
@@ -430,13 +427,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
         .ok_or_else(|| AppError::not_found("key backup not found"))?;
-    if !allows_history_subject(
-        &backup,
-        &local_backup_actor(state, &session.actor)?,
-        request.content_history.as_ref(),
-        request.subject_actor_id.as_ref(),
-        request.custody_authorization_ref.as_ref(),
-    ) {
+    if !backup_actor_matches(&backup, &local_backup_actor(state, &session.actor)?) {
         return Err(AppError::not_found("key backup not found"));
     }
     let typed: KeyBackup =
@@ -466,8 +457,6 @@ pub(super) async fn issue_key_backup_unlock_challenge(
             .map_err(|error| AppError::internal(error.to_string()))?,
         service_id: state.service_core_id(),
         request_id,
-        subject_actor_id: request.subject_actor_id,
-        custody_authorization_ref: request.custody_authorization_ref,
         content_history: request.content_history,
         issued_at: now,
         expires_at: now + chrono::Duration::seconds(300),
@@ -476,11 +465,10 @@ pub(super) async fn issue_key_backup_unlock_challenge(
         .validate_for_request(&challenge.request_body(), &challenge.backup_id)
         .map_err(|error| AppError::internal(error.to_string()))?;
     if challenge.content_history.is_some()
-        || (typed
+        || typed
             .signature_proof
             .agent_authorization_event_ref
             .is_some()
-            && typed.custodian_actor_id.is_none())
     {
         let reader = crate::routing::events::pcr_history::current_reader(state, &session).await?;
         let stored = state
@@ -500,7 +488,15 @@ pub(super) async fn issue_key_backup_unlock_challenge(
             now,
         )
         .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
+        .map_err(|error| match error.conflict_code() {
+            Some(coland_storage::ConflictCode::DuplicateConflict) => {
+                AppError::conflict("unlock challenge cannot be reissued")
+            }
+            Some(coland_storage::ConflictCode::RateLimited) => {
+                crate::app_error!(RateLimited, "backup unlock rate limit")
+            }
+            _ => AppError::internal(error.to_string()),
+        })?;
     json_ok(
         arkret_models_crypto::KeysBackupsIssueUnlockChallengeResponseBody::Account(
             serde_json::from_value(stored)
@@ -512,7 +508,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
 pub(super) fn history_unlock_error(error: coland_services::ServiceError) -> AppError {
     match error.conflict_code() {
         Some(coland_storage::ConflictCode::DuplicateConflict) => {
-            crate::app_error!(DuplicateConflict, "unlock issuance request changed")
+            AppError::conflict("unlock challenge cannot be reissued")
         }
         _ if error.to_string().contains("rate_limited") => {
             crate::app_error!(RateLimited, "backup unlock rate limit")
@@ -554,27 +550,6 @@ pub(super) async fn unlock_active_basis(
 pub(super) fn backup_revision_stale(detail: &str) -> AppError {
     crate::app_error!(FailedPrecondition, detail)
         .with_reason_code(arkret_wire::ReasonCode::BACKUP_REVISION_STALE)
-}
-
-/// Route only an exactly bound cross-subject packet to the history authorization transaction.
-pub(super) fn allows_history_subject(
-    backup: &Value,
-    caller: &arkret_wire::ActorId,
-    history: Option<&arkret_models_crypto::ContentHistoryBackupAccess>,
-    subject: Option<&arkret_wire::ActorId>,
-    provision: Option<&arkret_wire::EventId>,
-) -> bool {
-    match (subject, provision) {
-        (None, None) => {
-            backup.get("custodian_actor_id").is_none() && backup_actor_matches(backup, caller)
-        }
-        (Some(subject), Some(provision)) => {
-            history.is_some_and(|h| matches!(h.source.stream_ref, arkret_wire::StreamRef::Realm { .. })) && backup_actor_matches(backup, subject)
-                && backup.get("custodian_actor_id") == Some(&json!(caller))
-                && backup.get("custody_authorization_ref") == Some(&json!(provision))
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]

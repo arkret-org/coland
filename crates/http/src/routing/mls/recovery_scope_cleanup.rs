@@ -337,7 +337,6 @@ pub(super) async fn reconcile(
         let key = state.station_signing_key();
         let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
         let governor = Governor {
-            material: Some(state),
             service: &home,
             generation: 0,
             method: &method,
@@ -481,7 +480,6 @@ pub(super) async fn reconcile_peer(
     let key = state.station_signing_key();
     let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
     let governor = Governor {
-        material: Some(state),
         service: &local,
         generation: located.authority.current_generation(),
         method: &method,

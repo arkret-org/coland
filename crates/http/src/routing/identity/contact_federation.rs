@@ -36,7 +36,6 @@ fn verify_exact_contact_event_producer(
     holder: &ContactPeer,
     signer: &ContactProducerSigner,
     source_id: &str,
-    agent_history: Option<&arkret_identity::VerifiedDidWebvhLog>,
 ) -> Result<(), AppError> {
     signer.validate_for_event(event, holder).map_err(|error| {
         super::super::events::peer::schema_violation(format!(
@@ -55,14 +54,8 @@ fn verify_exact_contact_event_producer(
         ));
     }
     if matches!(holder, ContactPeer::Agent { .. }) {
-        let history = agent_history.ok_or_else(|| {
-            crate::app_error!(
-                FailedPrecondition,
-                "Agent Contact producer history is unavailable",
-            )
-        })?;
-        arkret_identity::contact_producer_identity::validate_agent_contact_native_history(
-            event, holder, signer, history,
+        arkret_identity::contact_producer_identity::validate_agent_contact_birth_identity(
+            event, holder, signer,
         )
         .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
     }
@@ -784,29 +777,11 @@ pub(crate) async fn verify_original_contact_operation(
         }
         _ => {}
     }
-    let history = if matches!(operation.holder(), ContactPeer::Agent { .. }) {
-        let did = arkret_identity::contact_producer_identity::agent_contact_identity_did(
-            operation.event(),
-            operation.holder(),
-            operation.producer_signer(),
-        )
-        .map_err(contact_error)?;
-        Some(
-            state
-                .dids()
-                .verified_webvh_history(&did)
-                .await
-                .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?,
-        )
-    } else {
-        None
-    };
     verify_exact_contact_event_producer(
         operation.event(),
         operation.holder(),
         operation.producer_signer(),
         operation.holder().delivery_station_id().as_str(),
-        history.as_ref(),
     )
 }
 async fn verify_round_originals(

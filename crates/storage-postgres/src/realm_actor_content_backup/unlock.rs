@@ -170,7 +170,7 @@ pub(crate) async fn issue_native_unlock(
             if arkret_canonical::canonical_sha256(&original_request).map_err(unavailable)?!=full_request {
                 return Err(PersistenceError::Conflict("duplicate_conflict: native unlock request identity is immutable".into()).into());
             }
-            if issued.expires_at<=chrono::Utc::now()||issued.manager_ref!=manager_ref||issued.recovery_ref!=recovery_ref {
+            if existing.fixed_reply.is_some() || issued.expires_at<=chrono::Utc::now()||issued.manager_ref!=manager_ref||issued.recovery_ref!=recovery_ref {
                 return Err(unavailable("native unlock challenge is no longer current").into());
             }
             return Ok(issued);

@@ -985,8 +985,7 @@ pub(crate) async fn guard_frame(
     let rejected = || undisclosable("private window no longer matches its authorized originals");
     let mut held = crate::account_content_delivery::DeliveryGuard::begin(pool).await?;
     let expiry = qualify_delivery(&mut held, reader, realm, issuer).await?;
-    let current = detail.current.as_ref();
-    if current.is_some() || detail.baseline.is_some() {
+    if detail.current.is_some() || detail.baseline.is_some() {
         return Err(rejected());
     }
     let windows = detail.streams.as_ref().ok_or_else(rejected)?;
@@ -1000,7 +999,6 @@ pub(crate) async fn guard_frame(
             .iter()
             .map(|(window, _)| window)
             .eq(windows.iter())
-        || current.is_some_and(|c| &c.realm_id != realm || c.governance_generation != 0)
         || windows.is_empty()
         || windows.len() > 64
         || detail.state_at_window_start.is_some()
@@ -1074,13 +1072,6 @@ pub(crate) async fn guard_frame(
             for row in rows {
                 let signed: RealmStateSnapshot = serde_json::from_value(row.snapshot_json)
                     .map_err(PersistenceError::database)?;
-                if signed
-                    .visible_stream_heads
-                    .iter()
-                    .any(|h| current.is_some_and(|c| !c.stream_heads.contains(h)))
-                {
-                    continue;
-                }
                 retained(held.connection(), reader, &signed, issuer).await?;
                 for h in signed.visible_stream_heads {
                     if !heads.contains(&h) {
@@ -1144,22 +1135,6 @@ pub(crate) async fn guard_frame(
                 return Err(rejected());
             }
         }
-    }
-    if let Some(current) = current
-        && (heads.len() != current.stream_heads.len()
-            || heads.iter().any(|h| !current.stream_heads.contains(h))
-            || entries.len() != current.entries.len()
-            || entries.iter().any(|r| !current.entries.contains(r)))
-    {
-        return Err(rejected());
-    }
-    if let (Some(base), Some(current)) = (&detail.baseline, current)
-        && (base.complete
-            || base.coverage.complete_for_authorized_streams
-            || base.coverage.realm_id != *realm
-            || base.coverage.stream_heads != current.stream_heads)
-    {
-        return Err(rejected());
     }
     let delivered = detail.committed_events.as_deref().ok_or_else(rejected)?;
     let mut remaining = delivered;

@@ -1767,27 +1767,9 @@ async fn submit_recovery_unit(
         .map_err(recovery_receipt_validation_error)?;
     let summary = recovery_proof_summary(&recovery_session)
         .ok_or_else(|| AppError::conflict("verified proof summary unavailable"))?;
-    let quorum_count = if summary.kind == RecoveryProofKind::DeviceQuorum {
-        let signatures = recovery_session
-            .proof_payload
-            .as_ref()
-            .and_then(|p| p["proof"]["signatures"].as_array())
-            .ok_or_else(|| AppError::conflict("verified Device quorum participants unavailable"))?;
-        let participants = signatures
-            .iter()
-            .filter_map(|s| s["device_id"].as_str())
-            .collect::<BTreeSet<_>>();
-        Some(u64::try_from(participants.len()).map_err(|e| AppError::internal(e.to_string()))?)
-    } else {
-        None
-    };
-    if receipt.started_at != recovery_session.created_at
-        || summary.kind != receipt.proof_summary.kind
-        || summary.proof_digest != receipt.proof_summary.proof_digest
-        || quorum_count != receipt.proof_summary.quorum_participant_count
-    {
+    if receipt.started_at != recovery_session.created_at || summary != receipt.proof_summary {
         return Err(AppError::conflict(
-            "Recovery R changed the verified proof summary, quorum participants or Session start",
+            "Recovery R changed the verified proof summary or Session start",
         ));
     }
     validate_frozen_session_policy(state, &recovery_session, None).await?;
@@ -1835,11 +1817,8 @@ async fn submit_recovery_unit(
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
         .ok_or_else(|| AppError::conflict("PCR accepted predecessor missing"))?;
-    let now = coland_storage::clamp_monotonic_committed_at(
-        now,
-        Some(predecessor_at),
-    )
-    .map_err(|e| AppError::conflict(e.to_string()))?;
+    let now = coland_storage::clamp_monotonic_committed_at(now, Some(predecessor_at))
+        .map_err(|e| AppError::conflict(e.to_string()))?;
     if predecessor != recovery_session.accepted_stream_head
         || predecessor.commit_id != receipt.recovery_unit.predecessor_ref
     {

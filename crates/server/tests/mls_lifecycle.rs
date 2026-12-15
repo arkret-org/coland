@@ -684,17 +684,22 @@ async fn assert_closed_upload_boundary(
         no_endpoint.as_object_mut().unwrap().remove(field);
     }
     negatives.push(("missing_endpoint".to_owned(), no_endpoint));
-    for algorithm in [Value::Null, json!("EdDSA")] {
+    assert!(
+        original["endpoint_signature"]
+            .get("signature_algorithm")
+            .is_none()
+    );
+    for field in ["principal_id", "intended_scope"] {
+        assert!(original.get(field).is_none());
+        let mut candidate = original.clone();
+        candidate[field] = json!(upload.actor_id.signing_principal_id());
+        negatives.push((format!("removed_{field}"), candidate));
+    }
+    for algorithm in [Value::Null, json!("EdDSA"), json!("Ed25519")] {
         let mut candidate = original.clone();
         candidate["endpoint_signature"]["signature_algorithm"] = algorithm;
         negatives.push(("invalid_signature_algorithm".to_owned(), candidate));
     }
-    let mut candidate = original.clone();
-    candidate["endpoint_signature"]
-        .as_object_mut()
-        .unwrap()
-        .remove("signature_algorithm");
-    negatives.push(("missing_signature_algorithm".to_owned(), candidate));
     let mut candidate = original.clone();
     candidate["endpoint_signature"]["signature"] = json!("AA");
     negatives.push(("invalid_signature_bytes".to_owned(), candidate));
@@ -735,7 +740,7 @@ async fn assert_closed_upload_boundary(
     negatives.push(("truncated_entries".to_owned(), truncated));
     let mut wrong_station = upload.unsigned();
     wrong_station.actor_id = ActorId::account(AccountId::new(
-        upload.principal_id.clone(),
+        upload.actor_id.signing_principal_id().clone(),
         arkret_wire::DidCoreId::new("ak:did_core:web:another-station.example")?,
     ));
     let signature = arkret_signatures::keypackages::sign_keypackages_upload_request(
@@ -1290,6 +1295,7 @@ async fn mls_lifecycle_body() {
     let signer = bob.mls_identity();
     let consume = |welcome_digest: arkret_wire::Hash, mls_epoch: u64| {
         let receipt = arkret_models_crypto::RecipientMlsDurableReceipt {
+            claim_id: arkret_wire::KeypackageClaimId::new(claim.claim_id.clone()).unwrap(),
             domain: arkret_wire::NonEmptyString::new(
                 arkret_wire::DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1.to_owned(),
             )
@@ -1316,12 +1322,7 @@ async fn mls_lifecycle_body() {
                 signature: arkret_wire::Base64UrlString::new("AA".to_owned()).unwrap(),
             },
         };
-        signer
-            .signed_key_packages_consume_request(
-                arkret_wire::KeypackageClaimId::new(claim.claim_id.clone()).unwrap(),
-                signer.sign_recipient_mls_durable_receipt(receipt).unwrap(),
-            )
-            .unwrap()
+        signer.sign_recipient_mls_durable_receipt(receipt).unwrap()
     };
     let digest = welcome.durable_receipt_digest().unwrap();
     for (name, tampered) in [
@@ -1353,6 +1354,33 @@ async fn mls_lifecycle_body() {
         assert_eq!(ledger.state, "claimed", "{name} left the claim live");
     }
     let exact = consume(digest, 1);
+    let request_json = serde_json::to_value(&exact).unwrap();
+    assert_eq!(request_json["claim_id"], claim.claim_id);
+    assert!(request_json.get("recipient_durable_receipt").is_none());
+    assert!(
+        request_json["signature"]
+            .get("signature_algorithm")
+            .is_none()
+    );
+    let legacy = json!({
+        "claim_id": exact.claim_id,
+        "recipient_durable_receipt": request_json,
+        "signature": exact.signature,
+    });
+    assert!(
+        serde_json::from_value::<arkret_models_crypto::KeyPackagesConsumeRequestBody>(legacy)
+            .is_err()
+    );
+    let mut substituted = exact.clone();
+    substituted.claim_id = arkret_wire::KeypackageClaimId::new(format!(
+        "ak:keypackage_claim:{}",
+        uuid::Uuid::now_v7()
+    ))
+    .unwrap();
+    assert_ne!(
+        exact.canonical_signing_bytes().unwrap(),
+        substituted.canonical_signing_bytes().unwrap()
+    );
     let consumed = bob
         .post(
             &state,
@@ -1369,10 +1397,34 @@ async fn mls_lifecycle_body() {
     );
     let outcome: arkret_models_crypto::KeyPackagesConsumeResponseBody =
         serde_json::from_slice(&consumed.bytes).unwrap();
+    assert!(
+        serde_json::to_value(&outcome.consume_receipt)
+            .unwrap()
+            .get("claim_id")
+            .is_none()
+    );
     assert_eq!(
-        outcome.consume_receipt.claim_id.as_str(),
+        outcome
+            .consume_receipt
+            .recipient_durable_receipt
+            .claim_id
+            .as_str(),
         claim.claim_id.as_str()
     );
+    // Re-signing a changed durable timestamp under the same claim_id is
+    // authenticated but cannot replace the first receipt.
+    let mut changed = exact.clone();
+    changed.durable_at -= chrono::Duration::milliseconds(1);
+    let changed = signer.sign_recipient_mls_durable_receipt(changed).unwrap();
+    let conflicting_consume = bob
+        .post(
+            &state,
+            "/_arkret/self/keys/keypackages/consume",
+            arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CONSUME_V1,
+            &changed,
+        )
+        .await;
+    assert_eq!(conflicting_consume.status, StatusCode::CONFLICT);
     let replayed = bob
         .post(
             &state,

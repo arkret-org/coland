@@ -77,12 +77,10 @@ pub(super) fn recovery_session_unlock_verifying_key(
     record: &coland_services::identity::RecoverySessionState,
     verification_method: &str,
 ) -> Result<VerifyingKey, AppError> {
-    let summary = recovery_proof_summary(record).ok_or_else(|| {
-        AppError::capability_denied("recovery session has no verified proof summary")
+    let (proof, _) = verified_recovery_evidence(record).ok_or_else(|| {
+        AppError::capability_denied("recovery session has no verified proof evidence")
     })?;
-    if summary.kind != RecoveryProofKind::RecoveryUnlock
-        || summary.verification_method.as_ref().map(DidUrl::as_str) != Some(verification_method)
-    {
+    if !authorizes_recovery_unlock_method(&proof, verification_method) {
         return Err(AppError::capability_denied(
             "key backup unlock signature is not identified by the recovery key accepted for the session",
         ));

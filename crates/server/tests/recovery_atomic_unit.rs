@@ -121,7 +121,7 @@ async fn recovery_freezes_unresolved_claims_without_fabricating_prepared_invento
     assert_eq!(
         store
             .security_transactions()
-            .prepare_content_recoveries(&fixture.state.service_core_id(), None)
+            .prepare_content_recoveries(&fixture.state.service_core_id())
             .await
             .unwrap(),
         0
@@ -991,7 +991,6 @@ async fn fixture_with_damage(
         proof_summary: RecoveryProofSummary {
             kind: transcript.kind,
             proof_digest: hash(&transcript),
-            quorum_participant_count: None,
         },
         recovery_unit,
         unlocked_backups: Vec::new(),

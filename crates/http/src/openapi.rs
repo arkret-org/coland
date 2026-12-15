@@ -60,6 +60,12 @@ const OPENAPI_METHODS: &[&str] = &[
 ];
 
 fn install_blob_download_bindings(doc: &mut Value, routes: &RegisteredRoutes) {
+    use salvo::oapi::security::{ApiKey, ApiKeyValue};
+    use salvo::oapi::{
+        BasicType, Content, Header, KnownFormat, Object, Operation, Parameter, ParameterIn,
+        Response as ApiResponse, SchemaFormat, SecurityRequirement, SecurityScheme,
+    };
+
     let path = arkret_wire::ServiceOperationId::SelfBlobResourceGetV1
         .descriptor()
         .http_path;
@@ -67,13 +73,30 @@ fn install_blob_download_bindings(doc: &mut Value, routes: &RegisteredRoutes) {
         return;
     };
     let schemes = &mut doc["components"]["securitySchemes"];
-    schemes["PresignParam"] = json!({"type": "apiKey", "in": "query", "name": "presign"});
-    schemes["HttpMessageSignature"] =
-        json!({"type": "apiKey", "in": "header", "name": "Signature"});
-    schemes["ManagedDeviceMetadata"] =
-        json!({"type": "apiKey", "in": "header", "name": "Arkret-Managed-Device"});
-    schemes["DestinationServiceId"] =
-        json!({"type": "apiKey", "in": "header", "name": "Destination-Service-ID"});
+    for (name, key) in [
+        ("PresignParam", ApiKey::Query(ApiKeyValue::new("presign"))),
+        (
+            "HttpMessageSignature",
+            ApiKey::Header(ApiKeyValue::new("Signature")),
+        ),
+        (
+            "ManagedDeviceMetadata",
+            ApiKey::Header(ApiKeyValue::new("Arkret-Managed-Device")),
+        ),
+        (
+            "DestinationServiceId",
+            ApiKey::Header(ApiKeyValue::new("Destination-Service-ID")),
+        ),
+    ] {
+        schemes[name] = serde_json::to_value(SecurityScheme::ApiKey(key))
+            .expect("Blob security scheme is serializable");
+    }
+    let text = |name: &str, location| {
+        Parameter::new(name)
+            .location(location)
+            .schema(Object::with_type(BasicType::String))
+    };
+    let scopes: [&str; 0] = [];
     for operation in [
         arkret_wire::ServiceOperationId::SelfBlobResourceGetV1,
         arkret_wire::ServiceOperationId::SelfBlobResourceHeadV1,
@@ -82,34 +105,40 @@ fn install_blob_download_bindings(doc: &mut Value, routes: &RegisteredRoutes) {
         if !methods.contains(&method) {
             continue;
         }
-        let mut binding = json!({
-            "operationId": operation.as_str(),
-            "security": [
-                {"SessionGrantAuth": [], "DpopProof": []},
-                {"PresignParam": []},
-                {"HttpMessageSignature": [], "ManagedDeviceMetadata": [], "DestinationServiceId": []}
-            ],
-            "parameters": [
-                {"name": "blob_ref", "in": "query", "required": true, "schema": {"type": "string"}},
-                {"name": "purpose", "in": "query", "schema": {"type": "string"}},
-                {"name": "presign", "in": "query", "schema": {"type": "string"}},
-                {"name": "X-Arkret-Wait-For", "in": "header", "schema": {"type": "string"}}
-            ],
-            "responses": {"200": {"description": "Visible Blob representation"}}
-        });
-        if method == "get" {
-            binding["parameters"].as_array_mut().unwrap().push(json!({
-                "name": "Range", "in": "header", "schema": {"type": "string"}
-            }));
-            let body = json!({"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}});
-            binding["responses"]["200"]["content"] = body.clone();
-            binding["responses"]["206"] = json!({
-                "description": "Requested range of the visible Blob",
-                "headers": {"Content-Range": {"required": true, "schema": {"type": "string"}}},
-                "content": body,
-            });
+        let mut binding = Operation::new()
+            .operation_id(operation.as_str())
+            .securities([
+                SecurityRequirement::new("SessionGrantAuth", scopes).add("DpopProof", scopes),
+                SecurityRequirement::new("PresignParam", scopes),
+                SecurityRequirement::new("HttpMessageSignature", scopes)
+                    .add("ManagedDeviceMetadata", scopes)
+                    .add("DestinationServiceId", scopes),
+            ])
+            .parameters([
+                text("blob_ref", ParameterIn::Query).required(true),
+                text("purpose", ParameterIn::Query),
+                text("presign", ParameterIn::Query),
+                text("X-Arkret-Wait-For", ParameterIn::Header),
+            ]);
+        let mut full = ApiResponse::new("Visible Blob representation");
+        if operation == arkret_wire::ServiceOperationId::SelfBlobResourceGetV1 {
+            let binary = Content::new(
+                Object::with_type(BasicType::String)
+                    .format(SchemaFormat::KnownFormat(KnownFormat::Binary)),
+            );
+            full = full.add_content("application/octet-stream", binary.clone());
+            let partial = ApiResponse::new("Requested range of the visible Blob")
+                .add_header(
+                    "Content-Range",
+                    Header::new(Object::with_type(BasicType::String)).required(true),
+                )
+                .add_content("application/octet-stream", binary);
+            binding = binding
+                .add_parameter(text("Range", ParameterIn::Header))
+                .add_response("206", partial);
         }
-        doc["paths"][path][method] = binding;
+        doc["paths"][path][method] = serde_json::to_value(binding.add_response("200", full))
+            .expect("Blob download operation is serializable");
     }
 }
 
@@ -268,4 +297,50 @@ fn write_openapi_body(res: &mut Response, content_type: &'static str, body: Vec<
             .expect("valid OpenAPI content length"),
     );
     res.write_body(body).ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blob_download_preserves_range_headers_and_bodyless_head() {
+        use arkret_wire::ServiceOperationId::{SelfBlobResourceGetV1, SelfBlobResourceHeadV1};
+        let path = SelfBlobResourceGetV1.descriptor().http_path;
+        let routes = RegisteredRoutes::from([(
+            path.to_owned(),
+            ["get".to_owned(), "head".to_owned()].into(),
+        )]);
+        let mut doc = Value::Null;
+        install_blob_download_bindings(&mut doc, &routes);
+        let get = &doc["paths"][path]["get"];
+        let head = &doc["paths"][path]["head"];
+        assert_eq!(get["operationId"], SelfBlobResourceGetV1.as_str());
+        assert_eq!(head["operationId"], SelfBlobResourceHeadV1.as_str());
+        assert_eq!(get["security"], head["security"]);
+        assert_eq!(get["security"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            doc["components"]["securitySchemes"]["PresignParam"]["in"],
+            "query"
+        );
+        for code in ["200", "206"] {
+            let schema = &get["responses"][code]["content"]["application/octet-stream"]["schema"];
+            assert_eq!(schema["type"], "string");
+            assert_eq!(schema["format"], "binary");
+        }
+        let header = &get["responses"]["206"]["headers"]["Content-Range"];
+        assert_eq!(header["required"], true);
+        assert_eq!(header["schema"]["type"], "string");
+        let has_range = |op: &Value| {
+            op["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|parameter| parameter["name"] == "Range" && parameter["in"] == "header")
+        };
+        assert!(has_range(get));
+        assert!(!has_range(head));
+        assert!(head["responses"].get("206").is_none());
+        assert!(head["responses"]["200"].get("content").is_none());
+    }
 }

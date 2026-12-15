@@ -1348,6 +1348,7 @@ async fn confirm_welcome_audience(
         SidecarParticipantAuthorityPreimage,
     };
     let payload = SidecarAudienceConfirmPayload {
+        epoch: None,
         expected_audience_revision: 0,
         participant_authority: SidecarParticipantAuthorityPreimage {
             domain: SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN.to_owned(),
@@ -2515,6 +2516,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         let durable = recipient_group
             .identity()
             .sign_recipient_mls_durable_receipt(RecipientMlsDurableReceipt {
+                claim_id: claim_id.clone(),
                 domain: arkret_wire::NonEmptyString::new(
                     arkret_wire::DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1,
                 )
@@ -2541,10 +2543,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
                 },
             })
             .unwrap();
-        let consume = recipient_group
-            .identity()
-            .signed_key_packages_consume_request(claim_id.clone(), durable.clone())
-            .unwrap();
+        let consume = durable.clone();
         let mut receipt = KeyPackageConsumeReceipt {
             domain: arkret_wire::NonEmptyString::new(
                 arkret_wire::DomainSeparationId::KEYPACKAGE_CONSUME_RECEIPT_V1,
@@ -2554,7 +2553,6 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
                 arkret_models_crypto::keypackages_consume_request_digest(&consume).unwrap(),
             )
             .unwrap(),
-            claim_id,
             recipient_durable_receipt: durable,
             consumed_at: now,
             signature: KeyOperationSignature {
@@ -2575,12 +2573,15 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         assert!(packages.consume_claim(
             &package.keypackage_id, group_id.as_str(), now.timestamp_millis(),
             Some(coland_storage::MlsKeyPackageConsumeEvidence { request:&changed_command,receipt:&receipt }),
-        ).await.is_err(), "changing only the outer signature must not reuse a consume receipt");
+        ).await.is_err(), "changing only the recipient signature must not reuse a consume receipt");
         assert!(packages.get(&package.keypackage_id).await.unwrap().unwrap().consumed_at.is_none());
+        let mut unsigned = serde_json::to_value(&consume).unwrap();
+        unsigned.as_object_mut().unwrap().remove("signature").unwrap();
+        let unsigned_digest = arkret_canonical::canonical_sha256(&unsigned).unwrap();
         assert_ne!(
             receipt.request_digest.as_str(),
-            arkret_canonical::canonical_sha256(&consume.unsigned()).unwrap(),
-            "the consume identity includes its outer signature"
+            unsigned_digest,
+            "the consume identity includes the recipient signature"
         );
         let receipt_json = serde_json::to_value(&receipt).unwrap();
         packages
@@ -2626,7 +2627,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         }
         for digest in [
             ledger.request_digest.clone(),
-            arkret_canonical::canonical_sha256(&consume.unsigned()).unwrap(),
+            unsigned_digest,
             format!("sha256:{}", "f".repeat(64)),
         ] {
         let mut wrong_digest = receipt_json.clone();
@@ -4892,7 +4893,13 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         original_payload.principal_control_realm_id,
         genesis.event.require_realm_id().expect("Realm fixture")
     );
-    assert!(original_provision.event.payload.get("controller_authorization_ref").is_none());
+    assert!(
+        original_provision
+            .event
+            .payload
+            .get("controller_authorization_ref")
+            .is_none()
+    );
     coland_storage_postgres::PgAgentStore { pool: pool.clone() }
         .put(coland_storage::AgentPrincipalRecord::new(
             original_payload.agent_id.to_string(),
@@ -12411,10 +12418,7 @@ async fn owned_consumer_queue_later_welcome(
     use coland_storage::{MlsGroupCurrentStore, MlsKeyPackageStore};
     use diesel::sql_types::{BigInt, Text};
     use diesel_async::RunQueryDsl;
-    let ScopeRef::Realm {
-        realm_id: sidecar,
-    } = scope
-    else {
+    let ScopeRef::Realm { realm_id: sidecar } = scope else {
         panic!("continuation must retain the original accepted Sidecar scope");
     };
     let stream = arkret_wire::StreamRef::from_scope(scope, None).unwrap();

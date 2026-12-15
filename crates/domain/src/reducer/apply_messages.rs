@@ -408,7 +408,8 @@ impl ProjectionState {
         if let Some(object_ref) = redaction_object_ref(operation) {
             if let Some(strand) = self.strands.get_mut(&object_ref) {
                 if let Some(realm) = self.realm_states.get_mut(&strand.realm_id)
-                    && realm.default_strand_id.as_deref() == Some(object_ref.as_str()) {
+                    && realm.default_strand_id.as_deref() == Some(object_ref.as_str())
+                {
                     realm.default_strand_id = None;
                     realm.updated_at = operation.created_at;
                 }
@@ -485,9 +486,14 @@ impl ProjectionState {
             >(operation.payload.clone()) else {
                 return reject(arkret_wire::ErrorCode::SCHEMA_VIOLATION);
             };
-            let removal = payload
-                .reaction_actor_id
-                .zip(payload.expected_reaction_event_id);
+            let removal = payload.expected_reaction_event_id.map(|expected| {
+                (
+                    payload
+                        .reaction_actor_id
+                        .unwrap_or_else(|| operation.context.sender.clone()),
+                    expected,
+                )
+            });
             (
                 ReactionPayload {
                     target_ref: payload.target_ref,

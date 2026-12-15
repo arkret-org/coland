@@ -7,12 +7,12 @@ pub(super) fn validate_recovery_policy(
     let typed: RecoveryPolicy = serde_json::from_value(payload.clone()).map_err(|error| {
         AppError::schema_violation(format!("recovery policy violates SDK shape: {error}"))
     })?;
-    reject_unexecutable_recovery_policy(&typed)?;
     typed.validate_shape().map_err(|error| {
         AppError::schema_violation(format!(
             "recovery policy violates protocol invariants: {error}"
         ))
     })?;
+    reject_unexecutable_recovery_policy(&typed)?;
     require_const_string(payload, "schema", arkret_wire::SchemaId::RECOVERY_POLICY_V1)?;
     let policy_id = require_string(payload, "policy_id")?;
     require_policy_id_pattern(&policy_id)?;
@@ -97,7 +97,33 @@ fn recovery_policy_unexecutable(message: impl Into<String>) -> AppError {
     crate::app_error!(FailedPrecondition, message.into())
 }
 
+pub(super) fn require_recovery_window(
+    policy: &RecoveryPolicy,
+    start: chrono::DateTime<chrono::Utc>,
+    end: chrono::DateTime<chrono::Utc>,
+) -> Result<(), AppError> {
+    check_recovery_window(policy.cooldown_ms, end.signed_duration_since(start))
+}
+
+fn check_recovery_window(
+    cooldown_ms: Option<u64>,
+    available: chrono::Duration,
+) -> Result<(), AppError> {
+    if !coland_storage::recovery_window_fits(cooldown_ms, available) {
+        return Err(recovery_policy_unexecutable(
+            "recovery cooldown leaves insufficient time to finish within the effective window",
+        ));
+    }
+    Ok(())
+}
+
 fn reject_unexecutable_recovery_policy(policy: &RecoveryPolicy) -> Result<(), AppError> {
+    if !policy.revokes_recovery() {
+        check_recovery_window(
+            policy.cooldown_ms,
+            chrono::Duration::seconds(arkret_models_crypto::RECOVERY_SESSION_DEFAULT_TTL_SECONDS),
+        )?;
+    }
     for method in &policy.methods {
         match method {
             arkret_models_crypto::RecoveryMethod::DidRoot => {}
@@ -272,6 +298,18 @@ pub(super) fn require_policy_id_pattern(value: &str) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_cooldown_requires_time_after_the_boundary() {
+        let reserve = coland_storage::RECOVERY_COMPLETION_RESERVE_MS;
+        let short = chrono::Duration::milliseconds(reserve + 1);
+        assert!(check_recovery_window(None, short).is_ok());
+        assert!(check_recovery_window(Some(0), short).is_ok());
+        assert!(check_recovery_window(Some(1), short).is_err());
+        let full = chrono::Duration::seconds(900);
+        assert!(check_recovery_window(Some(899_999), full).is_err());
+        assert!(check_recovery_window(Some(u64::MAX), full).is_err());
+    }
 
     #[test]
     fn a_receipt_authored_after_the_commit_is_refused_with_its_registered_reason() {

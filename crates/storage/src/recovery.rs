@@ -501,6 +501,17 @@ pub enum RecoveryPolicyPublicationOutcome {
     Duplicate(RecoveryPolicyRecord),
 }
 
+/// Minimum time retained for the replacement transaction after backup delivery.
+pub const RECOVERY_COMPLETION_RESERVE_MS: i64 = 60_000;
+
+/// Session creation and first publication share the same strict window.
+/// An accepted Event replay is resolved before applying this time-dependent gate.
+pub fn recovery_window_fits(cooldown_ms: Option<u64>, available: chrono::Duration) -> bool {
+    i64::try_from(cooldown_ms.unwrap_or_default()).is_ok_and(|cooldown| {
+        available.num_milliseconds() > cooldown.saturating_add(RECOVERY_COMPLETION_RESERVE_MS)
+    })
+}
+
 /// Durable recovery session lifecycle store.
 ///
 /// A verified session is consumed only by atomically binding it to a recovery
@@ -528,27 +539,6 @@ pub trait RecoverySessionStore: Send + Sync {
         manifest: serde_json::Value,
     ) -> PersistenceResult<()>;
     async fn update(&self, record: RecoverySessionRecord) -> PersistenceResult<()>;
-}
-
-/// Read immutable public MLS publication bytes from the Station object store.
-#[async_trait]
-pub trait RecoveryInventoryPublicMaterial: Send + Sync {
-    /// Verify the registered governor's nonce-bound current assertion before
-    /// entering the database transaction that freezes the inventory.
-    async fn governor_head(
-        &self,
-        realm: &arkret_wire::RealmId,
-        service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_wire::RealmAuthorityCurrentAssertion>;
-
-    /// Fetch the exact governor publication under the Station's replication right.
-    async fn remote_publication(
-        &self,
-        governor: &arkret_wire::DidCoreId,
-        request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody>>;
-
-    async fn publication(&self, blob: &crate::BlobRecord) -> PersistenceResult<Option<Vec<u8>>>;
 }
 
 /// The credential and native evidence already bound by the HTTP session.
@@ -580,7 +570,6 @@ pub type RecoveryScopeCleanupIssuer<'a> = dyn Fn(&RecoveryScopeCleanupReservatio
 
 /// Current governor signing material stays inside the receiving Station.
 pub struct RecoveryScopeCleanupGovernor<'a> {
-    pub material: Option<&'a dyn RecoveryInventoryPublicMaterial>,
     pub service: &'a arkret_wire::DidCoreId,
     pub generation: u64,
     pub method: &'a arkret_wire::DidUrl,
@@ -636,7 +625,6 @@ pub trait SecurityTransactionStore: Send + Sync {
     async fn prepare_content_recoveries(
         &self,
         _service: &arkret_wire::DidCoreId,
-        _materials: Option<&dyn crate::RecoveryInventoryPublicMaterial>,
     ) -> PersistenceResult<usize> {
         Err(PersistenceError::Conflict(
             "revision_unavailable: native recovery inventory unavailable".into(),

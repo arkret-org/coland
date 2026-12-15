@@ -1,7 +1,7 @@
 //! Service-authenticated preview for independent Realm Bot creation.
 use arkret_models_collaboration::events_payloads::CapabilityGrantPayload;
 use arkret_models_integration::{
-    AppletBotAuthoringRequestBasis, AppletBotPreviewResponseBody,
+    AppletBotAuthoringRequestBasis, AppletBotPrepareResponseBody,
     AppletManagedActorAuthoringRequest, AppletManagedActorPurpose,
 };
 use arkret_wire::CapabilityActionId;
@@ -42,7 +42,7 @@ fn authorization(record: &super::types::AppletRecord) -> Result<arkret_wire::Gra
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-pub(super) async fn preview(depot: &mut Depot) -> JsonResult<AppletBotPreviewResponseBody> {
+pub(super) async fn preview(depot: &mut Depot) -> JsonResult<AppletBotPrepareResponseBody> {
     let verified = depot
         .remove_typed::<VerifiedAppletProvisionService>()
         .map_err(|_| AppError::unauthenticated("Applet Service signature missing"))?;
@@ -96,5 +96,5 @@ pub(super) async fn preview(depot: &mut Depot) -> JsonResult<AppletBotPreviewRes
     )
     .map_err(|e| AppError::internal(e.to_string()))?;
     let authoring_request = issue_applet_authoring_preview(state, authoring_request).await?;
-    json_ok(AppletBotPreviewResponseBody { authoring_request })
+    json_ok(AppletBotPrepareResponseBody { authoring_request })
 }

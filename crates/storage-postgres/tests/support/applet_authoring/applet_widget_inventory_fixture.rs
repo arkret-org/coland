@@ -120,7 +120,7 @@ impl Fixture {
             "actor_policy":{"ghost_actor_mode":"policy_declared"},"e2ee_policy":{"mls_join_allowed":false},"widget_policy":{"widget_allowed":true},
             "registration_event":registration,"capability_grant_events":grants,
         })).unwrap();
-        let preview_body = serde_json::to_value(AppletInstallPreviewRequestBody {
+        let preview_body = serde_json::to_value(AppletInstallPrepareRequestBody {
             applet_package: package.clone(),
             authoring_request_basis: basis.clone(),
         })

@@ -834,13 +834,6 @@ pub trait AgentPairingPort: Send + Sync {
         after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
         limit: u16,
     ) -> ServiceResult<Vec<AgentPairingState>>;
-    async fn put_pairing_renewal(
-        &self,
-        expected: AgentPairingState,
-        replacement: AgentPairingState,
-        outcome: &coland_storage::IdempotencyRecord,
-        notice: Option<coland_storage::AccountNotificationDeltaWrite>,
-    ) -> ServiceResult<coland_storage::IdempotencyRecord>;
     async fn save_agent(&self, agent: AgentPairingState) -> ServiceResult<()>;
     async fn save_accepted_agent_projection(&self, agent: AgentPairingState) -> ServiceResult<()>;
     async fn commit_agent_pairing_preparation(
@@ -1070,7 +1063,6 @@ pub trait SecurityTransactionPort: Send + Sync {
     async fn prepare_content_recoveries(
         &self,
         _service: &arkret_wire::DidCoreId,
-        _materials: Option<&dyn coland_storage::RecoveryInventoryPublicMaterial>,
     ) -> crate::ServiceResult<usize> {
         Err(coland_storage::PersistenceError::Conflict(
             "revision_unavailable: native recovery inventory unavailable".into(),
@@ -1256,11 +1248,8 @@ impl SecurityTransactionService {
     pub async fn prepare_content_recoveries(
         &self,
         service: &arkret_wire::DidCoreId,
-        materials: Option<&dyn coland_storage::RecoveryInventoryPublicMaterial>,
     ) -> crate::ServiceResult<usize> {
-        self.transactions
-            .prepare_content_recoveries(service, materials)
-            .await
+        self.transactions.prepare_content_recoveries(service).await
     }
 
     pub async fn read_content_inventory(
@@ -1518,9 +1507,10 @@ pub trait KeyBackupPort: Send + Sync {
             "Agent history custody unavailable".into(),
         ))
     }
-    async fn confirmed_list_page_for_account(
+    async fn recovery_list_page(
         &self,
         account_id: &AccountId,
+        session_id: &str,
         query: &KeyBackupListQuery,
     ) -> ServiceResult<coland_storage::ConfirmedKeyBackupListPage>;
     async fn confirmed_list_page_for_device(
@@ -1794,13 +1784,14 @@ impl KeyBackupService {
         self.backups.commit_active_series_pointer(write).await
     }
 
-    pub async fn confirmed_list_page_for_account(
+    pub async fn recovery_list_page(
         &self,
         account_id: &AccountId,
+        session_id: &str,
         query: &KeyBackupListQuery,
     ) -> ServiceResult<coland_storage::ConfirmedKeyBackupListPage> {
         self.backups
-            .confirmed_list_page_for_account(account_id, query)
+            .recovery_list_page(account_id, session_id, query)
             .await
     }
 
@@ -1997,18 +1988,6 @@ impl AgentPairingService {
     ) -> ServiceResult<Vec<AgentPairingState>> {
         self.pairing
             .controller_agent_page(controller, through, after, limit)
-            .await
-    }
-
-    pub async fn put_pairing_renewal(
-        &self,
-        expected: AgentPairingState,
-        replacement: AgentPairingState,
-        outcome: &coland_storage::IdempotencyRecord,
-        notice: Option<coland_storage::AccountNotificationDeltaWrite>,
-    ) -> ServiceResult<coland_storage::IdempotencyRecord> {
-        self.pairing
-            .put_pairing_renewal(expected, replacement, outcome, notice)
             .await
     }
 

@@ -663,10 +663,6 @@ fn sealed_root_package(
             .supersedes_id
             .clone()
             .zip(package.supersedes_digest.clone()),
-        custody: package
-            .custodian_actor_id
-            .clone()
-            .zip(package.custody_authorization_ref.clone()),
     };
     draft
         .seal(vec![entry], &key[2..], |bytes| {

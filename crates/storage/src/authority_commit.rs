@@ -1277,7 +1277,6 @@ pub struct MlsRosterProjection {
 
 #[derive(Clone, Debug)]
 pub struct MlsRosterAuthorityFacts {
-    pub sidecar_backup_strategy: Option<arkret_wire::EncryptionBackupStrategy>,
     pub group_info_ref: arkret_wire::BlobRef,
     pub ratchet_tree_ref: arkret_wire::BlobRef,
     pub authority_head_commit_event_ref: EventId,

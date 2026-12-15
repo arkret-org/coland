@@ -366,24 +366,6 @@ impl AgentStore for FaultAgentStore {
             .check(FaultPoint::AgentPut, FaultTiming::After)?;
         Ok(result)
     }
-    async fn put_pairing_renewal(
-        &self,
-        expected: AgentPrincipalRecord,
-        replacement: AgentPrincipalRecord,
-        outcome: &coland_storage::IdempotencyRecord,
-        notice: Option<coland_storage::AccountNotificationDeltaWrite>,
-    ) -> PersistenceResult<coland_storage::IdempotencyRecord> {
-        self.injector
-            .check(FaultPoint::AgentPut, FaultTiming::Before)?;
-        let outcome = self
-            .inner
-            .agents()
-            .put_pairing_renewal(expected, replacement, outcome, notice)
-            .await?;
-        self.injector
-            .check(FaultPoint::AgentPut, FaultTiming::After)?;
-        Ok(outcome)
-    }
     async fn put_accepted_projection(&self, record: AgentPrincipalRecord) -> PersistenceResult<()> {
         self.injector
             .check(FaultPoint::AgentPut, FaultTiming::Before)?;

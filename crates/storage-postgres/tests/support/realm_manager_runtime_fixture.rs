@@ -992,29 +992,7 @@ async fn run_manager_runtime_transfer(
         )
     })
     .await;
-    if let Some(external) = &candidate.external_ref {
-        let external = arkret::GhostExternalTuple {
-            protocol: external.protocol.clone(),
-            instance_id: external.instance_id.clone(),
-            external_id: external.external_id.clone(),
-        };
-        let manager = fixture_runtime_manager(&receiving, edge.clone());
-        let prepared = boxed_step(|| {
-            manager.prepare_ghost_in_scope(
-                &candidate.applet_id,
-                &candidate.creation_scope,
-                &external,
-                None,
-            )
-        })
-        .await
-        .unwrap();
-        assert_eq!(prepared.realm_id, fixture.realm);
-        assert_eq!(
-            prepared.create_event.kind,
-            EventKind::RealmGhostCreate,
-        );
-    }
+    let _ = edge;
     let old_reader = boxed_step(|| previous_runtime.open_reader(previous_device))
         .await
         .unwrap();

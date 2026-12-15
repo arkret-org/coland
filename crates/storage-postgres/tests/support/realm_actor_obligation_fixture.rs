@@ -1795,6 +1795,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
     );
     std::fs::remove_file(path).unwrap();
     let receipt = RecipientMlsDurableReceipt {
+        claim_id: welcome.keypackage_claim_ref.clone(),
         domain: arkret_wire::NonEmptyString::new(
             arkret_wire::DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1.to_owned(),
         )
@@ -1822,28 +1823,12 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
     };
     let command = restored
         .identity()
-        .signed_key_packages_consume_request(
-            welcome.keypackage_claim_ref.clone(),
-            restored
-                .identity()
-                .sign_recipient_mls_durable_receipt(receipt)
-                .unwrap(),
-        )
+        .sign_recipient_mls_durable_receipt(receipt)
         .unwrap();
     command.validate_shape().unwrap();
-    for (signature, input) in [
-        (
-            &command.signature,
-            keypackages_consume_signing_input(&command.unsigned()).unwrap(),
-        ),
-        (
-            &command.recipient_durable_receipt.signature,
-            command
-                .recipient_durable_receipt
-                .canonical_signing_bytes()
-                .unwrap(),
-        ),
-    ] {
+    {
+        let input = command.canonical_signing_bytes().unwrap();
+        let signature = &command.signature;
         arkret_signatures::keypackages::verify_keypackage_signing_input(
             &recipient_authority.public_key,
             recipient_method.as_str(),
@@ -1885,7 +1870,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
             match boundary {
                 NativeConsumeExpiryBoundary::InitialCurrent => {
                     NativeWriterWaitTarget::ConsumePackage {
-                        keypackage_ref: command.recipient_durable_receipt.keypackage_ref.as_str(),
+                        keypackage_ref: command.keypackage_ref.as_str(),
                         actor_id: &recipient_authority.actor_id,
                         device_id: &recipient_authority.device_id,
                     }

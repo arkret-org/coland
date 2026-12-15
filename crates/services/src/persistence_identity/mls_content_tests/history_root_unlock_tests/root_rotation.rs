@@ -321,8 +321,6 @@ pub(super) async fn exercise(
         service_id: previous_proof.service_id.clone(),
         request_id: arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
             .unwrap(),
-        subject_actor_id: None,
-        custody_authorization_ref: None,
         content_history: previous_proof.content_history.clone(),
         issued_at: replacement.created_at,
         expires_at: replacement.created_at + chrono::Duration::seconds(300),

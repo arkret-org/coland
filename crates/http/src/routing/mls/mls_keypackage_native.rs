@@ -653,7 +653,7 @@ pub(super) async fn consume(
     body: &KeyPackagesConsumeRequestBody,
 ) -> JsonResult<KeyPackagesConsumeResponseBody> {
     body.validate_shape().map_err(AppError::param_invalid)?;
-    let receipt = &body.recipient_durable_receipt;
+    let receipt = body;
     let authority = &native.authority;
     let arkret_models_crypto::RecipientMlsDurableSigner::RealmDevice {
         recipient_actor_id,

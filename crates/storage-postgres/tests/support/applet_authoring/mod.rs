@@ -169,7 +169,9 @@ impl Fixture {
                 issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
                 expires_at: None,
             },
-            state.service_verification_method("station-signing").unwrap(),
+            state
+                .service_verification_method("station-signing")
+                .unwrap(),
             state.station_signing_key().as_ref(),
         )
         .unwrap();
@@ -1713,7 +1715,7 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
             "actor_policy":{"ghost_actor_mode":"policy_declared"},"e2ee_policy":{"mls_join_allowed":package.e2ee_policy.enabled},"widget_policy":{"widget_allowed":false},
             "registration_event":registration,"capability_grant_events":grants,
         })).unwrap();
-        let preview_body = serde_json::to_value(AppletInstallPreviewRequestBody {
+        let preview_body = serde_json::to_value(AppletInstallPrepareRequestBody {
             applet_package: package.clone(),
             authoring_request_basis: basis.clone(),
         })
@@ -7858,11 +7860,10 @@ mod realm_native_fixture {
             .unwrap(),
         )));
         if !bot {
-            let prepared = boxed_step(|| {
-                manager.prepare_ghost_in_scope(&id, &content_scope, &external, None)
-            })
-            .await
-            .unwrap();
+            let prepared =
+                boxed_step(|| manager.prepare_ghost_in_scope(&id, &content_scope, &external, None))
+                    .await
+                    .unwrap();
             assert_eq!(prepared.realm_id, factory.fixture.realm);
             assert_eq!(
                 prepared.create_event.kind,
@@ -9108,10 +9109,10 @@ mod realm_native_fixture {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|action| action == "ak.realm.ghost.create")
+                    .any(|action| action == "ak.applet.bot.provision")
             })
             .unwrap();
-        let grant = arkret_wire::GrantId::from_event_id(&source.event_id);
+        let grant = boxed_step(|| realm_creation_quota_grant(&factory.fixture, source)).await;
         for index in 0..count {
             let (candidate, signer) = realm_candidate(
                 &package,
@@ -9123,7 +9124,6 @@ mod realm_native_fixture {
             let mut value = json!(candidate);
             value.as_object_mut().unwrap().remove("control_signature");
             value["request_id"] = json!(arkret_wire::new_prefixed_uuid7("ak:request:"));
-            value["external_ref"]["external_id"] = json!(format!("completion-{index}"));
             let transcript: RealmActorCreationTranscript =
                 serde_json::from_value(value.clone()).unwrap();
             value["control_signature"] = json!(
@@ -9137,6 +9137,7 @@ mod realm_native_fixture {
                 .unwrap()
             );
             let candidate: RealmActorCreatePayload = serde_json::from_value(value).unwrap();
+            retain_candidate_preview(&factory.fixture, &package, &candidate).await;
             let event = arkret::author_realm_actor_create(
                 candidate.clone(),
                 arkret_canonical::DigestSuite::Sha256,

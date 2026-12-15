@@ -476,23 +476,23 @@ impl ProjectionState {
                 reason: "strand_not_active".to_owned(),
             };
         }
-        if payload.expected_stage.as_deref().map(object_stage_from_wire_value)
-            != strand.stage.as_ref().map(|s| Some(s.clone())) {
-            return ProjectionEffect::Rejected { reason: "failed_precondition".to_owned() };
-        }
-        if strand.stage.as_ref() == Some(&stage) {
-            // §5.3.3 rule 4 — an idempotent same-value self-transition is
-            // accepted but records no change: neither `stage_changed_at` nor
-            // the audit columns move.
-            return ProjectionEffect::StrandLifecycle {
-                strand_id,
-                new_state: strand.state,
+        if payload
+            .expected_stage
+            .as_deref()
+            .map(object_stage_from_wire_value)
+            != strand.stage.as_ref().map(|s| Some(s.clone()))
+        {
+            return ProjectionEffect::Rejected {
+                reason: "failed_precondition".to_owned(),
             };
         }
-        strand.stage = Some(stage);
-        // §5.3.3 rule 3 — any actor-supplied `stage_changed_at` is ignored; the
-        // triggering event's `created_at` is the only source.
-        strand.stage_changed_at = Some(now);
+        if strand.stage.as_ref() != Some(&stage) {
+            strand.stage = Some(stage);
+            // Any actor-supplied `stage_changed_at` is ignored; the triggering
+            // event's `created_at` is the only source, and a same-value new
+            // Event preserves `stage_changed_at` while advancing `updated_*`.
+            strand.stage_changed_at = Some(now);
+        }
         strand.updated_by = Some(operation.context.sender.to_string());
         strand.updated_at = Some(now);
         ProjectionEffect::StrandLifecycle {

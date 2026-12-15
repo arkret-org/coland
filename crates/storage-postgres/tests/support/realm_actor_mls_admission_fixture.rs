@@ -290,7 +290,10 @@ pub(super) async fn keypackage_admission(
             .unwrap();
     let wrong = wrong.into_signed(signature);
     let bad_signature = admission_revoke(&recipient, &[91; 32], revoke.keypackage_refs.clone());
-    for invalid in [wrong, bad_signature] {
+    let missing = format!("sha256:{}", "00".repeat(32));
+    let unknown = admission_revoke(&recipient, &seed, vec![missing.clone()]);
+    let mixed = admission_revoke(&recipient, &seed, vec![first_ref.clone(), missing]);
+    for invalid in [wrong, bad_signature, unknown, mixed] {
         let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
         let (status, problem) = boxed_step(|| {
             obligation_recipient_post(
@@ -317,33 +320,6 @@ pub(super) async fn keypackage_admission(
             before
         );
     }
-    let unknown = admission_revoke(
-        &recipient,
-        &seed,
-        vec![format!("sha256:{}", "00".repeat(32))],
-    );
-    let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
-    let (status, value) = boxed_step(|| {
-        obligation_recipient_post(
-            fixture,
-            &recipient,
-            &seed,
-            "/_arkret/self/keys/keypackages/revoke",
-            ServiceOperationId::SelfKeysKeypackagesCommandRevokeV1,
-            json!(unknown),
-        )
-    })
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "unknown exact package is opaque: {value}"
-    );
-    assert_eq!(value["failures"][0]["reason_code"], "keypackage_unknown");
-    assert_eq!(
-        boxed_step(|| obligation_mls_footprint(fixture)).await,
-        before
-    );
     let mut connection = fixture.pool.get().await.unwrap();
     connection.batch_execute(&format!("CREATE FUNCTION test_native_admission_revoke_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.keypackage_ref='{}' THEN RAISE EXCEPTION 'native second package writer failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER test_native_admission_revoke_failure BEFORE UPDATE ON mls_key_packages FOR EACH ROW EXECUTE FUNCTION test_native_admission_revoke_failure();",second_ref.replace('\'',"''"))).await.unwrap();
     drop(connection);
@@ -409,6 +385,23 @@ pub(super) async fn keypackage_admission(
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(replay, value);
+    let reordered = admission_revoke(
+        &recipient,
+        &seed,
+        vec![second_ref.clone(), first_ref.clone()],
+    );
+    let (status, _) = boxed_step(|| {
+        obligation_recipient_post(
+            fixture,
+            &recipient,
+            &seed,
+            "/_arkret/self/keys/keypackages/revoke",
+            ServiceOperationId::SelfKeysKeypackagesCommandRevokeV1,
+            json!(reordered),
+        )
+    })
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "a new command cannot borrow a prior result");
     assert_eq!(
         boxed_step(|| obligation_mls_footprint(fixture)).await,
         before
@@ -840,6 +833,7 @@ async fn admission_native_last_resort(
     let recipient_method =
         DidUrl::new(format!("{}#{}", recipient.native_did, recipient.device_id)).unwrap();
     let durable = RecipientMlsDurableReceipt {
+        claim_id: welcome.keypackage_claim_ref.clone(),
         domain: arkret_wire::NonEmptyString::new(
             arkret_wire::DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1.to_owned(),
         )
@@ -868,27 +862,11 @@ async fn admission_native_last_resort(
     };
     let command = restored
         .identity()
-        .signed_key_packages_consume_request(
-            welcome.keypackage_claim_ref.clone(),
-            restored
-                .identity()
-                .sign_recipient_mls_durable_receipt(durable)
-                .unwrap(),
-        )
+        .sign_recipient_mls_durable_receipt(durable)
         .unwrap();
-    for (signature, input) in [
-        (
-            &command.signature,
-            keypackages_consume_signing_input(&command.unsigned()).unwrap(),
-        ),
-        (
-            &command.recipient_durable_receipt.signature,
-            command
-                .recipient_durable_receipt
-                .canonical_signing_bytes()
-                .unwrap(),
-        ),
-    ] {
+    {
+        let input = command.canonical_signing_bytes().unwrap();
+        let signature = &command.signature;
         arkret_signatures::keypackages::verify_keypackage_signing_input(
             &recipient.public_key,
             recipient_method.as_str(),
@@ -914,11 +892,11 @@ async fn admission_native_last_resort(
         "real native last-resort durable consume: {value}"
     );
     let outcome: KeyPackagesConsumeResponseBody = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(outcome.consume_receipt.claim_id, command.claim_id);
+    assert_eq!(outcome.consume_receipt.recipient_durable_receipt.claim_id, command.claim_id);
     assert_eq!(
         arkret_canonical::canonical_json_bytes(&outcome.consume_receipt.recipient_durable_receipt)
             .unwrap(),
-        arkret_canonical::canonical_json_bytes(&command.recipient_durable_receipt).unwrap()
+        arkret_canonical::canonical_json_bytes(&command).unwrap()
     );
     let store = fixture.state.test_persistence();
     let ledger = store

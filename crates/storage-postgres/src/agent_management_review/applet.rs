@@ -280,16 +280,15 @@ pub(crate) async fn require_creation_preview(
             "creation requires an unexpired candidate and matching issued preview",
         )
     };
-    let mut basis = if let Some(external) = &candidate.external_ref {
-        json!({"purpose":"provision_ghost", "external_ref":external})
-    } else {
-        json!({"purpose":"provision_bot", "request_id":candidate.request_id})
-    };
-    basis["applet_id"] = json!(candidate.applet_id);
-    basis["effective_scope"] = json!(candidate.creation_scope);
-    basis["registration_event_ref"] = json!(candidate.registration_ref);
-    basis["authorization_ref"] = json!(candidate.creation_authorization_ref);
-    basis["service_id"] = json!(candidate.service_id);
+    let basis = json!({
+        "purpose": "provision_bot",
+        "request_id": candidate.request_id,
+        "applet_id": candidate.applet_id,
+        "effective_scope": candidate.creation_scope,
+        "registration_event_ref": candidate.registration_ref,
+        "authorization_ref": candidate.creation_authorization_ref,
+        "service_id": candidate.service_id,
+    });
     // The signed ledger moves with the Realm at handoff. Match the governor's
     // original issuance at control-signing time, including a since superseded row.
     let row = sql_query(
@@ -310,13 +309,6 @@ pub(crate) async fn require_creation_preview(
     let preview: arkret_models_integration::AppletManagedActorAuthoringRequest =
         serde_json::from_value(row.value).map_err(invalid)?;
     preview.validate_bindings().map_err(invalid)?;
-    if preview
-        .basis
-        .ghost()
-        .is_some_and(|b| b.existing_managed_actor.is_some())
-    {
-        return Err(invalid_preview());
-    }
     Ok(())
 }
 

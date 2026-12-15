@@ -3,8 +3,8 @@
 use arkret_models_collaboration::sidecar::SidecarExchangeControlsValue;
 use arkret_models_crypto::EncryptedEnvelope;
 use arkret_wire::{
-    ActorId, CurrentSelector, CurrentState, EncryptedPayloadScheme, EventKind, ScopeRef,
-    RealmId, SemanticRef, StreamRef,
+    ActorId, CurrentSelector, CurrentState, EncryptedPayloadScheme, EventKind, RealmId, ScopeRef,
+    SemanticRef, StreamRef,
 };
 use coland_storage::{AuthorityCommitStore, MlsGroupCurrentStore};
 use coland_storage_postgres::{PgAuthorityCommitStore, PgPool};
@@ -424,39 +424,16 @@ async fn publish_human_root(
         .await
         .unwrap()
         .unwrap();
-    let create: arkret_models_collaboration::events_payloads::RealmCreatePayload =
-        serde_json::from_value(serde_json::json!(creation.event.payload)).unwrap();
-    let (encryption_backup_strategy, backup_strategy_ref) = if create.object.encryption_mode
-        == Some(arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired)
-    {
-        (
-            create.object.initial_encryption_backup_strategy,
-            creation.event.event_id,
-        )
-    } else {
-        let genesis = store
-            .committed_event(&current.genesis_event_ref)
-            .await
-            .unwrap()
-            .unwrap();
-        (
-            genesis
-                .event
-                .as_mls_genesis()
-                .unwrap()
-                .encryption_backup_strategy
-                .unwrap(),
-            genesis.event.event_id,
-        )
-    };
+    let create = creation.event.as_realm_create().unwrap();
+    assert_ne!(creation.event.event_id, current.genesis_event_ref);
     let context = ContentRootContext {
         effective_scope: group.scope().clone(),
         genesis_event_ref: current.genesis_event_ref.clone(),
         epoch: current.epoch,
         group_state_ref: current.current_mls_commit_event_ref.clone(),
         cipher_suite: group.group_ciphersuite_canonical_id().unwrap().to_owned(),
-        encryption_backup_strategy,
-        backup_strategy_ref,
+        encryption_backup_strategy: create.object.initial_encryption_backup_strategy,
+        backup_strategy_ref: creation.event.event_id,
     };
     let root = group.export_content_root(&context).unwrap();
     let recovery =
@@ -496,7 +473,6 @@ async fn publish_human_root(
         .unwrap(),
         series_sequence: 0,
         supersedes: None,
-        custody: None,
     }
     .seal(
         vec![ContentRootBackupEntry {

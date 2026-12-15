@@ -735,8 +735,10 @@ impl AgentStore for PgAgentStore {
                     != principal.principal_control_realm_id
                 || outcome.agent_account_id.principal_id != outcome.agent_id
                 || outcome.agent_account_id.station_id != outcome.controller_account_id.station_id
-                || outcome.controller_account_id.principal_id.as_str() != principal.controller_principal_id
-                || primary.authenticated_actor.as_account_id() != Some(&outcome.controller_account_id)
+                || outcome.controller_account_id.principal_id.as_str()
+                    != principal.controller_principal_id
+                || primary.authenticated_actor.as_account_id()
+                    != Some(&outcome.controller_account_id)
                 || principal.pairing_request_id.is_some()
                 || principal.pairing_code.is_some()
                 || principal.pairing_expires_at.is_some()
@@ -768,55 +770,6 @@ impl AgentStore for PgAgentStore {
         })
         .await
         .map_err(PgTransactionError::into_persistence)
-    }
-
-    async fn put_pairing_renewal(
-        &self,
-        expected: AgentPrincipalRecord,
-        replacement: AgentPrincipalRecord,
-        outcome: &IdempotencyRecord,
-        notice: Option<AccountNotificationDeltaWrite>,
-    ) -> PersistenceResult<IdempotencyRecord> {
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            let owner = accepted_controller_account(conn, &replacement.id, &replacement.principal_control_realm_id).await?;
-            if outcome.authenticated_actor != arkret_wire::ActorId::account(owner.clone())
-                || outcome.operation_id != "ak.self.agent.command.renew_pairing.v1"
-                || expected.id != replacement.id
-            {
-                return Err(PersistenceError::SchemaViolation("Agent renewal diverged from its owner or target".into()).into());
-            }
-            crate::pcr_private_authority::require_active_account_owner(conn, &owner).await?;
-            let identity = arkret_canonical::canonical_json_string(&(&outcome.authenticated_actor, &outcome.operation_id, &outcome.idempotency_key))
-                .map_err(PersistenceError::database)?;
-            sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind::<Text,_>(identity).execute(&mut *conn).await?;
-            if let Some(original) = crate::idempotency::preparation_record(conn, outcome).await? {
-                if original.request_hash != outcome.request_hash {
-                    return Err(PersistenceError::Conflict("duplicate_conflict: Agent renewal changed its exact request".into()).into());
-                }
-                return Ok(original);
-            }
-            let current = agent_principals::table.find(&expected.id).for_update().select(AgentPrincipalRow::as_select())
-                .first::<AgentPrincipalRow>(&mut *conn).await?;
-            if AgentPrincipalRecord::try_from(current)? != expected {
-                return Err(PersistenceError::Conflict("failed_precondition: Agent pairing changed before renewal".into()).into());
-            }
-            let response: arkret_models_collaboration::agent_operations::AgentRenewPairingResponseBody = serde_json::from_value(outcome.response_body.clone()).map_err(PersistenceError::database)?;
-            if response.agent_id.as_str() != replacement.id
-                || response.principal_control_realm_id.as_str() != replacement.principal_control_realm_id
-                || Some(&response.pairing_request_id) != replacement.pairing_request_id.as_ref()
-                || Some(&response.pairing_code) != replacement.pairing_code.as_ref()
-                || Some(response.expires_at) != replacement.pairing_expires_at
-            {
-                return Err(PersistenceError::SchemaViolation("Agent renewal outcome differs from its saved pairing".into()).into());
-            }
-            write_agent_principal(conn, replacement, &owner).await?;
-            if let Some(notice) = notice {
-                crate::notifications::put_account_delta_in_connection(conn, notice).await?;
-            }
-            crate::idempotency::record_idempotency_in_connection(conn, outcome).await?;
-            Ok(outcome.clone())
-        }).await.map_err(PgTransactionError::into_persistence)
     }
 
     async fn controller_account(

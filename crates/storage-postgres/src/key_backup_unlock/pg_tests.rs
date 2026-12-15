@@ -88,9 +88,6 @@ impl Fixture {
         let device = wire::DeviceId::new("ak:device:01904100-0000-7000-8000-000000000023").unwrap();
         let mut backup = crypto::KeyBackup {
             authorization_binding: None,
-            custodian_actor_id: None,
-            custody_authorization_ref: None,
-
             backup_id: wire::BackupId::new(BACKUP).unwrap(),
             actor_id: wire::ActorId::account(typed_policy.account_id.clone()),
             device_id: Some(device.clone()),
@@ -290,16 +287,12 @@ impl Fixture {
                     arkret_canonical::canonical_sha256(&proof.proof).unwrap(),
                 )
                 .unwrap(),
-                verification_method: Some(
-                    wire::DidUrl::new("did:web:unlock-test.example#root").unwrap(),
-                ),
             }),
             transaction_id: None,
             rejection_reason_code: None,
             expires_at: now + chrono::Duration::minutes(15),
             created_at: now,
             updated_at: now,
-            frozen_core_backups: Default::default(),
         };
         public_session.validate_shape().unwrap();
         let mut session = serde_json::to_value(&public_session).unwrap();

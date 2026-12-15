@@ -489,6 +489,24 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
         )
     })?;
 
+    // Already accepted exact retries returned their original Commit above.
+    // Only new publications need a usable window at the current clock.
+    if !policy.revokes_recovery() {
+        let start = chrono::Utc::now()
+            .max(policy.issued_at)
+            .max(policy.not_before.unwrap_or(policy.issued_at));
+        let lifetime =
+            chrono::Duration::seconds(arkret_models_crypto::RECOVERY_SESSION_DEFAULT_TTL_SECONDS);
+        let available = policy
+            .expires_at
+            .map_or(lifetime, |end| (end - start).min(lifetime));
+        if !coland_storage::recovery_window_fits(policy.cooldown_ms, available) {
+            return Err(rejected(
+                ConflictCode::FailedPrecondition,
+                "recovery policy cooldown leaves insufficient completion time",
+            ));
+        }
+    }
     root_coverage::require_human_coverage(conn, policy).await?;
     let historical =
         crate::agent_producer_signer_keys::prepare_confirmed_human_outcome_in_connection(

@@ -23,7 +23,6 @@ pub(super) async fn resolve(
     if let Some(native) = native {
         let authority = &native.authority;
         if body.actor_id != authority.actor_id
-            || &body.principal_id != authority.actor_id.signing_principal_id()
             || body.device_id.as_ref() != Some(&authority.device_id)
             || body.agent_verification_method.is_some()
             || body.agent_key_authorize_event_id.is_some()
@@ -90,7 +89,6 @@ pub(super) async fn resolve(
     // never a credential issuer's local SQL identity.
     let owner_account_id = local_keypackage_owner_account_id(state, &session).await?;
 
-    body.validate_shape().map_err(AppError::param_invalid)?;
     if session.agent_session().is_some()
         != (body.device_id.is_none()
             && body.agent_verification_method.is_some()
@@ -100,8 +98,8 @@ pub(super) async fn resolve(
             "KeyPackage signer branch must match the calling session",
         ));
     }
-    let principal_id = body.principal_id.clone();
-    let actor_id = body.principal_id.to_string();
+    let principal_id = body.actor_id.signing_principal_id().clone();
+    let actor_id = principal_id.to_string();
     let expected_actor = arkret_wire::ActorId::account(arkret_wire::AccountId {
         principal_id: principal_id.clone(),
         station_id: state.service_core_id().clone(),

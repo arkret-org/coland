@@ -449,11 +449,7 @@ fn field<'a>(source: &'a Value, key: &str) -> PersistenceResult<&'a str> {
         .ok_or_else(|| invalid(format!("missing {key}")))
 }
 
-pub(super) async fn sweep(
-    pool: &PgPool,
-    service: &DidCoreId,
-    _materials: Option<&dyn coland_storage::RecoveryInventoryPublicMaterial>,
-) -> PersistenceResult<usize> {
+pub(super) async fn sweep(pool: &PgPool, service: &DidCoreId) -> PersistenceResult<usize> {
     let mut conn = pg_conn(pool).await?;
     let pending=sql_query("SELECT to_jsonb(authorization_event_ref) AS payload FROM content_recovery_episodes WHERE state='pending' AND security_completed_at IS NULL ORDER BY created_at,authorization_event_ref")
         .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;

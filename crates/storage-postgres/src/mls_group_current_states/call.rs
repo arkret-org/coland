@@ -418,7 +418,6 @@ async fn install(
                 || binding.key_access_revision() != 0
                 || binding.effective_scope() != scope
                 || !welcomes.is_empty()
-                || payload.encryption_backup_strategy.is_some()
                 || roster.creator != event.actor_id
                 || installation.member_principals.len() != 1
                 || payload.creator_leaf_authority.endpoint != endpoint

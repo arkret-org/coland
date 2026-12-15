@@ -36,13 +36,6 @@ impl RootPacket {
             .is_some_and(|state| state.secret_storage.series_id() == Some(&self.backup.series_id)))
     }
 
-    pub(crate) fn has_profile_custody(
-        &self,
-        custody: &crate::agent_control::ProfileRootCustody,
-    ) -> bool {
-        self.backup.custodian_actor_id.as_ref() == Some(&custody.endpoint.actor_id)
-            && self.backup.custody_authorization_ref.as_ref() == Some(&custody.provision_ref)
-    }
     pub(crate) async fn require_current_recipient(
         &self,
         conn: &mut AsyncPgConnection,
@@ -94,10 +87,7 @@ pub(crate) async fn read_in_connection(
         .collect();
     Ok(RootPacket {
         actor: backup.actor_id.clone(),
-        recipient_subject: backup
-            .custodian_actor_id
-            .clone()
-            .unwrap_or_else(|| backup.actor_id.clone()),
+        recipient_subject: backup.actor_id.clone(),
         expires_at: backup.expires_at.flatten(),
         roots,
         backup,

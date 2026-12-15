@@ -308,7 +308,7 @@ pub(super) async fn start(
                 &call_scope,
                 service_id,
                 commit.committed_at,
-                true,
+                crate::call_state_current_states::MediaDecryptionMlsContext::RecordingStart,
             )
             .await?;
             let media = media_in_connection(conn, &event_realm_id)
@@ -1284,15 +1284,11 @@ pub(crate) async fn capture_blob_access(
         {
             return Ok(Some(false));
         }
-        if let Some(ref sidecar_id) =
-            crate::sidecar_authority_cut::private_id(conn, scope).await?
-        {
-            let project =
-                crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
-            let Some(owner) = crate::sidecar_access::controller_account_in_connection(
-                conn, &project, sidecar_id,
-            )
-            .await?
+        if let Some(ref sidecar_id) = crate::sidecar_authority_cut::private_id(conn, scope).await? {
+            let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+            let Some(owner) =
+                crate::sidecar_access::controller_account_in_connection(conn, &project, sidecar_id)
+                    .await?
             else {
                 return Ok(Some(false));
             };
@@ -1434,7 +1430,6 @@ async fn require_deposit(
             crate::key_backup_authority::BackupWriterAdmission,
         ) = serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
         if backup.actor_id != arkret_wire::ActorId::account(owner.clone())
-            || backup.custodian_actor_id.is_some()
             || backup.encryption.recipient_key_ref.as_deref()
                 != Some(recipient.backup_hpke.key_agreement_ref.as_str())
             || json!(backup.contents) != json!([index])

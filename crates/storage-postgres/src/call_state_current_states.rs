@@ -448,17 +448,174 @@ pub(crate) async fn media_plaintext_service_authorized_in_connection(
     }))
 }
 
+pub(crate) enum MediaDecryptionMlsContext<'a> {
+    IssueToken {
+        cut: &'a coland_storage::CallCurrentCut,
+        request: &'a arkret_models_collaboration::objects::media::CallMediaTokenExchangeRequestBody,
+    },
+    RosterJoin {
+        cut: &'a coland_storage::CallCurrentCut,
+        participant: &'a CallParticipant,
+        accepting_commit_id: &'a arkret_wire::StreamCommitId,
+    },
+    LiveMediaRelease,
+    RecordingStart,
+}
+
+async fn scope_has_committed_mls_genesis(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    scope: &ScopeRef,
+) -> PersistenceResult<bool> {
+    let scope_json = serde_json::to_value(scope).map_err(PersistenceError::database)?;
+    Ok(sql_query(
+        "SELECT EXISTS (
+            SELECT 1 FROM canonical_events e
+            JOIN stream_commits c ON c.event_pk = e.pk
+            WHERE e.realm_id = $1
+              AND e.state = 'committed'
+              AND e.kind = 'ak.mls.genesis'
+              AND (e.envelope->'scope_ref' = $2 OR e.envelope#>'{payload,governance_binding,effective_scope}' = $2)
+        ) AS present",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .bind::<Jsonb, _>(scope_json)
+    .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?
+    .present)
+}
+
+async fn parent_scope_authoritatively_never_activated_mls(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    parent_scope: &ScopeRef,
+) -> PersistenceResult<bool> {
+    if scope_has_committed_mls_genesis(conn, realm, parent_scope).await? {
+        return Ok(false);
+    }
+    #[derive(QueryableByName)]
+    struct GenesisRow {
+        #[diesel(sql_type = Jsonb)]
+        object: serde_json::Value,
+    }
+    let Some(genesis) = sql_query(
+        "SELECT e.envelope#>'{payload,object}' AS object
+         FROM canonical_events e
+         JOIN stream_commits c ON c.event_pk = e.pk
+         WHERE e.realm_id = $1
+           AND e.state = 'committed'
+           AND e.kind = 'ak.realm.create'
+         ORDER BY c.stream_position ASC
+         LIMIT 1",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .get_result::<GenesisRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    else {
+        return Ok(false);
+    };
+    Ok(genesis
+        .object
+        .get("encryption_mode")
+        .and_then(|v| v.as_str())
+        != Some("mls_required"))
+}
+
+async fn call_is_first_leg_bootstrap_eligible(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    call_id: &CallId,
+    cut: &coland_storage::CallCurrentCut,
+    caller_actor: &arkret_wire::ActorId,
+    caller_endpoint: &arkret_wire::EndpointId,
+    excluded_commit_id: Option<&arkret_wire::StreamCommitId>,
+) -> PersistenceResult<bool> {
+    if cut.lifecycle != CallLifecycleState::Ringing
+        || !cut.participants.is_empty()
+        || cut.roster_revision.is_some()
+    {
+        return Ok(false);
+    }
+    let prior_join = sql_query(
+        "SELECT EXISTS (
+            SELECT 1 FROM canonical_events e
+            JOIN stream_commits c ON c.event_pk = e.pk
+            WHERE e.realm_id = $1
+              AND e.state = 'committed'
+              AND e.kind = 'ak.call.state'
+              AND e.envelope#>>'{payload,call_id}' = $2
+              AND e.envelope#>>'{payload,roster_delta,operation}' = 'join'
+              AND ($3::text IS NULL OR c.commit_id <> $3)
+        ) AS present",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .bind::<Text, _>(call_id.as_str())
+    .bind::<diesel::sql_types::Nullable<Text>, _>(excluded_commit_id.map(|id| id.as_str()))
+    .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?
+    .present;
+    if prior_join {
+        return Ok(false);
+    }
+    let Some((original, _)) =
+        crate::boxed_future(|| scope::accepted_creation(conn, realm, call_id)).await?
+    else {
+        return Ok(false);
+    };
+    if &original.event.actor_id != caller_actor {
+        return Ok(false);
+    }
+    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    let Some(source) = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+        conn,
+        &original.event,
+        &original.commit,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    let (origin_actor, origin_endpoint) = match source {
+        Fact::AccountDevice(f) => (
+            f.actor,
+            arkret_wire::EndpointId::Device {
+                device_id: f.device_id,
+            },
+        ),
+        Fact::AgentRuntime(f) => (
+            f.actor_id,
+            arkret_wire::EndpointId::AgentRuntime {
+                verification_method: f.verification_method,
+            },
+        ),
+        Fact::RealmDevice(f) => (
+            f.actor_id,
+            arkret_wire::EndpointId::Device {
+                device_id: f.device_id,
+            },
+        ),
+        _ => return Ok(false),
+    };
+    Ok(&origin_actor == caller_actor && &origin_endpoint == caller_endpoint)
+}
+
 /// Three-layer governance gate for media service decryption (`media-service-binding.md` §8.2):
 /// 1. `realm_policy_bundle.media_service_decryption_allowed == true`
-/// 2. `plaintext_visible_services[]` grants `media_plaintext` to `media_service_id` with `expires_at > committed_at`
-/// 3. Current MLS group `covered_key_access_revision == current_key_access_revision`
+/// 2. `plaintext_visible_services[]` grants `media_plaintext` to `media_service_id` with
+///    `expires_at > committed_at`
+/// 3. Independent parent-domain and Call-dedicated MLS group `covered_key_access_revision ==
+///    current_key_access_revision`
 pub(crate) async fn check_media_service_decryption_gate_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     call_scope: &ScopeRef,
     media_service_id: &arkret_wire::DidCoreId,
     committed_at: chrono::DateTime<chrono::Utc>,
-    require_decryption_allowed: bool,
+    mls_context: MediaDecryptionMlsContext<'_>,
 ) -> PersistenceResult<()> {
     #[derive(QueryableByName)]
     struct BundleRow {
@@ -484,6 +641,8 @@ pub(crate) async fn check_media_service_decryption_gate_in_connection(
         .as_ref()
         .and_then(|b| b.media_service_decryption_allowed)
         == Some(true);
+    let require_decryption_allowed =
+        matches!(mls_context, MediaDecryptionMlsContext::RecordingStart);
     if !decryption_allowed {
         if require_decryption_allowed {
             return Err(PersistenceError::Conflict(format!(
@@ -507,27 +666,126 @@ pub(crate) async fn check_media_service_decryption_gate_in_connection(
             media_service_id,
         )));
     }
-    let call_scope_key = crate::mls_group_current_states::scope_key(call_scope)?;
-    let group = crate::mls_group_current_states::locked_group(conn, &call_scope_key).await?;
-    let governing_group = match group {
-        Some(found) => Some(found),
-        None => {
-            if let ScopeRef::Call { parent_scope, .. } = call_scope {
-                let parent_key = crate::mls_group_current_states::scope_key(parent_scope)?;
-                crate::mls_group_current_states::locked_group(conn, &parent_key).await?
-            } else {
-                None
+    let stale_err = |detail: String| {
+        PersistenceError::Conflict(format!(
+            "{}: {detail}",
+            arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE,
+        ))
+    };
+    let ScopeRef::Call {
+        parent_scope,
+        call_id,
+    } = call_scope
+    else {
+        return Err(stale_err(
+            "media decryption gate requires an explicit Call effective scope".to_owned(),
+        ));
+    };
+
+    // Axis A: independent parent chat security domain check.
+    let parent_key = crate::mls_group_current_states::scope_key(parent_scope)?;
+    match crate::mls_group_current_states::locked_group(conn, &parent_key).await? {
+        Some(parent_group) => {
+            if parent_group.value.covered_key_access_revision
+                != parent_group.value.current_key_access_revision
+            {
+                return Err(stale_err(format!(
+                    "parent MLS group covered_key_access_revision {} lags current_key_access_revision {}",
+                    parent_group.value.covered_key_access_revision,
+                    parent_group.value.current_key_access_revision,
+                )));
             }
         }
-    };
-    if let Some(group) = governing_group {
-        if group.value.covered_key_access_revision != group.value.current_key_access_revision {
-            return Err(PersistenceError::Conflict(format!(
-                "{}: MLS group covered_key_access_revision {} lags current_key_access_revision {}",
-                arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE,
-                group.value.covered_key_access_revision,
-                group.value.current_key_access_revision,
-            )));
+        None => {
+            if !parent_scope_authoritatively_never_activated_mls(conn, realm, parent_scope).await? {
+                return Err(stale_err(
+                    "parent MLS group authority is missing or unconfirmed".to_owned(),
+                ));
+            }
+        }
+    }
+
+    // Axis B: independent Call-dedicated MLS group check (`ScopeRef::Call`).
+    let call_scope_key = crate::mls_group_current_states::scope_key(call_scope)?;
+    match crate::mls_group_current_states::locked_group(conn, &call_scope_key).await? {
+        Some(call_group) => {
+            if call_group.value.covered_key_access_revision
+                != call_group.value.current_key_access_revision
+            {
+                return Err(stale_err(format!(
+                    "Call MLS group covered_key_access_revision {} lags current_key_access_revision {}",
+                    call_group.value.covered_key_access_revision,
+                    call_group.value.current_key_access_revision,
+                )));
+            }
+        }
+        None => {
+            if scope_has_committed_mls_genesis(conn, realm, call_scope).await? {
+                return Err(stale_err(
+                    "Call MLS group Genesis is committed without a current covered state"
+                        .to_owned(),
+                ));
+            }
+            match mls_context {
+                MediaDecryptionMlsContext::RecordingStart => {
+                    return Err(PersistenceError::Conflict(format!(
+                        "{}: Call-dedicated MLS group has not been established",
+                        coland_storage::ConflictCode::FailedPrecondition,
+                    )));
+                }
+                MediaDecryptionMlsContext::LiveMediaRelease => {
+                    return Err(stale_err(
+                        "live media release requires an established Call-dedicated MLS group"
+                            .to_owned(),
+                    ));
+                }
+                MediaDecryptionMlsContext::IssueToken { cut, request } => {
+                    let is_voluntary = matches!(
+                        request.join_context,
+                        arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(_)
+                    );
+                    if !is_voluntary
+                        || !call_is_first_leg_bootstrap_eligible(
+                            conn,
+                            realm,
+                            call_id,
+                            cut,
+                            &request.actor_id,
+                            &request.endpoint,
+                            None,
+                        )
+                        .await?
+                    {
+                        return Err(stale_err(
+                            "Call-dedicated MLS group is required outside first-leg creator bootstrap"
+                                .to_owned(),
+                        ));
+                    }
+                }
+                MediaDecryptionMlsContext::RosterJoin {
+                    cut,
+                    participant,
+                    accepting_commit_id,
+                } => {
+                    if participant.answer_invitation.is_some()
+                        || !call_is_first_leg_bootstrap_eligible(
+                            conn,
+                            realm,
+                            call_id,
+                            cut,
+                            &participant.actor_id,
+                            &participant.endpoint,
+                            Some(accepting_commit_id),
+                        )
+                        .await?
+                    {
+                        return Err(stale_err(
+                            "Call-dedicated MLS group is required before non-bootstrap roster join"
+                                .to_owned(),
+                        ));
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -1079,6 +1337,26 @@ async fn commit_state(
                     {
                         return Err(conflict("participant_binding_invalid"));
                     }
+                    let call_scope = ScopeRef::Call {
+                        parent_scope: Box::new(current.scope_ref.clone()),
+                        call_id: payload.call_id.clone(),
+                    };
+                    let join_realm_id = event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?;
+                    check_media_service_decryption_gate_in_connection(
+                        conn,
+                        &join_realm_id,
+                        &call_scope,
+                        service,
+                        commit.committed_at,
+                        MediaDecryptionMlsContext::RosterJoin {
+                            cut: &current,
+                            participant,
+                            accepting_commit_id: &commit.commit_id,
+                        },
+                    )
+                    .await?;
                     if let Some(identity) = participant.participant_id.as_deref()
                         && let Some((_, original)) =
                             first_media_join(conn, identity, Some(&commit.commit_id)).await?
@@ -1470,13 +1748,18 @@ pub(crate) async fn release_in_connection(
         parent_scope: Box::new(cut.scope_ref.clone()),
         call_id: request.call_id.clone(),
     };
+    let mls_context = if livekit_join.is_some() {
+        MediaDecryptionMlsContext::LiveMediaRelease
+    } else {
+        MediaDecryptionMlsContext::IssueToken { cut: &cut, request }
+    };
     check_media_service_decryption_gate_in_connection(
         conn,
         &request_realm_id,
         &call_scope,
         &media.service_id,
         cut_time,
-        false,
+        mls_context,
     )
     .await?;
     if &media.service_id != issuer

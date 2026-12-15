@@ -383,7 +383,7 @@ pub(super) async fn require_inbound_transaction_signature(
 /// transaction delivery's mandatory idempotency header or delivery record.
 #[derive(Clone, Debug)]
 pub(super) struct VerifiedAppletProvisionService {
-    pub(super) body: arkret_models_integration::AppletBotPreviewRequestBody,
+    pub(super) body: arkret_models_integration::AppletBotPrepareRequestBody,
     pub(super) install: AppletRecord,
 }
 
@@ -436,7 +436,7 @@ pub(super) async fn require_provision_preview_signature(
                 "preview differs from the installed Service method",
             ));
         }
-        let body: arkret_models_integration::AppletBotPreviewRequestBody =
+        let body: arkret_models_integration::AppletBotPrepareRequestBody =
             serde_json::from_value(body).map_err(|e| {
                 AppError::new(
                     coland_http::error::ErrorCode::SchemaViolation,

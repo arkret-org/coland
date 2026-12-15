@@ -418,9 +418,6 @@ fn recovery_operation_for_request(method: &str, path: &str) -> Option<&'static s
         ("POST", "/_arkret/self/recovery-sessions") => {
             Some(ServiceOperationId::SELF_RECOVERY_SESSION_COMMAND_CREATE_V1)
         }
-        ("GET", "/_arkret/root/identity/log") => {
-            Some(ServiceOperationId::ROOT_IDENTITY_LOG_READ_LIST_V1)
-        }
         ("POST", "/_arkret/self/streams/scan") => {
             Some(ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1)
         }
@@ -459,14 +456,6 @@ fn recovery_operation_for_request(method: &str, path: &str) -> Option<&'static s
             ) =>
         {
             Some(ServiceOperationId::SELF_SECURITY_TRANSACTION_RESOURCE_GET_V1)
-        }
-        _ if method == "POST"
-            && path_template_matches(
-                "/_arkret/self/security-transactions/{transaction_id}/continue",
-                path,
-            ) =>
-        {
-            Some(ServiceOperationId::SELF_SECURITY_TRANSACTION_COMMAND_CONTINUE_V1)
         }
         _ => None,
     }
@@ -1355,7 +1344,6 @@ mod tests {
     #[test]
     fn recovery_request_gate_is_exactly_the_sdk_closed_operation_set() {
         let admitted = [
-            ("GET", "/_arkret/root/identity/log"),
             ("GET", "/_arkret/self/recovery-policy"),
             ("POST", "/_arkret/self/recovery-sessions"),
             (
@@ -1370,10 +1358,6 @@ mod tests {
             ("POST", "/_arkret/self/keys/backups/ak:key_backup:1/unlock"),
             ("GET", "/_arkret/self/keys/backups"),
             ("POST", "/_arkret/self/keys/query"),
-            (
-                "POST",
-                "/_arkret/self/security-transactions/ak:security_transaction:1/continue",
-            ),
             ("POST", "/_arkret/self/security-transactions"),
             (
                 "GET",
@@ -1393,6 +1377,11 @@ mod tests {
         );
 
         for (method, path) in [
+            ("GET", "/_arkret/root/identity/log"),
+            (
+                "POST",
+                "/_arkret/self/security-transactions/ak:security_transaction:1/continue",
+            ),
             ("POST", "/_arkret/self/events"),
             // No registered operation binds QUERY on the Event submit path;
             // the recovery read of committed history is the stream scan.

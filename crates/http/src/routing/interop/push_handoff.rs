@@ -76,6 +76,37 @@ pub(super) async fn register(
         .await
         .map_err(service_storage_error)?;
 
+    // A keyed, domain-separated identifier lets all workers find the original
+    // durable row even when a retry changes its body, gateway or route.
+    let registration_id = registration_id_for_intent(
+        state.deliveries().push_target_hmac_key(),
+        &input.account_id,
+        &input.body,
+    )?;
+    if let Some(previous) = state
+        .persistence()
+        .push_registration_by_id(&source_station_id, &registration_id)
+        .await
+        .map_err(service_storage_error)?
+    {
+        if previous.desired_state != arkret_models_integration::PushRegistrationHandoffState::Active
+        {
+            return Err(AppError::conflict("push registration is no longer active"));
+        }
+        if previous.client_input_digest != client_input_digest
+            || previous.local_route != local_route
+        {
+            return Err(AppError::conflict(
+                "push request_id was already used with different input",
+            ));
+        }
+        if !existing
+            .as_ref()
+            .is_some_and(|record| record.registration_id == registration_id)
+        {
+            return Err(AppError::conflict("push registration has been superseded"));
+        }
+    }
     let plan = match plan_active_push_registration(existing, &client_input_digest, &push_target_id)
         .map_err(service_storage_error)?
     {
@@ -113,7 +144,7 @@ pub(super) async fn register(
         ActivePushRegistrationPlan::ReplayPending(record) => record,
         ActivePushRegistrationPlan::Create { predecessor } => {
             let request = PushRegistrationHandoffRequestBody::Active {
-                registration_id: random_registration_id()?,
+                registration_id,
                 push_target_id,
                 device_id: input.body.device_id.clone(),
                 push_key: input.body.push_key.clone(),
@@ -192,13 +223,13 @@ pub(super) async fn unregister(
     state: &AppState,
     account_id: &AccountId,
     device_id: &arkret_wire::DeviceId,
-    push_key: Option<&str>,
-    app_id: Option<&str>,
+    installation: Option<&str>,
+    cutoff: Option<DateTime<Utc>>,
 ) -> Result<usize, AppError> {
     let source_station_id = state.service_core_id();
     let intents = state
         .persistence()
-        .begin_public_push_unregistration(account_id, device_id, push_key, app_id, Utc::now())
+        .begin_public_push_unregistration(account_id, device_id, installation, cutoff, Utc::now())
         .await
         .map_err(service_storage_error)?;
     confirm_revoked_intents(intents, |intent| {
@@ -212,8 +243,9 @@ pub(crate) async fn unregister_for_hard_logout(
     state: &AppState,
     account_id: &AccountId,
     device_id: &arkret_wire::DeviceId,
+    cutoff: DateTime<Utc>,
 ) -> Result<(), AppError> {
-    unregister(state, account_id, device_id, None, None).await?;
+    unregister(state, account_id, device_id, None, Some(cutoff)).await?;
     Ok(())
 }
 
@@ -306,20 +338,9 @@ async fn reconcile_confirmed_hard_logouts_once(
     let full_page = rows.len() == REVOKE_RETRY_BATCH_LIMIT;
     for row in rows {
         *cursor = Some(row.grant_token_digest.clone());
-        let device_id = row.device_id.as_str();
         let result = async {
-            crate::routing::identity::auth::revoke_sessions_for_hard_logout_device(
-                state,
-                &row.account_id,
-                device_id,
-            )
-            .await?;
-            unregister_for_hard_logout(state, &row.account_id, &row.device_id).await?;
-            state
-                .deliveries()
-                .purge_device_delivery(&row.account_id, device_id)
-                .await
-                .map_err(|error| AppError::internal(error.to_string()))?;
+            unregister_for_hard_logout(state, &row.account_id, &row.device_id, row.created_at)
+                .await?;
             state
                 .persistence()
                 .mark_push_hard_logout_completed(&row.grant_token_digest, Utc::now())
@@ -508,6 +529,42 @@ async fn confirm_revoked_intent(
     source_station_id: &arkret_wire::DidCoreId,
     intent: PushRegistrationHandoffIntentRecord,
 ) -> Result<(), AppError> {
+    // A queued predecessor must never race an unresolved successor to the
+    // Gateway. Once superseded, its signed replacement already closed it.
+    let latest = state
+        .persistence()
+        .push_registration_handoff_for_local_route(source_station_id, &intent.local_route)
+        .await
+        .map_err(service_storage_error)?;
+    if let Some(latest) = latest
+        && latest.registration_id != intent.registration_id
+    {
+        let original = latest.pending_active().map_err(persistence_error)?;
+        if let PushRegistrationHandoffRequestBody::Active {
+            supersedes_registration_id: Some(predecessor),
+            ..
+        } = original
+            .as_ref()
+            .unwrap_or(&latest)
+            .request()
+            .map_err(persistence_error)?
+            && predecessor == intent.registration_id
+        {
+            if latest.status == PushRegistrationHandoffIntentStatus::AwaitingReceipt {
+                return Err(AppError::conflict("push replacement must settle first"));
+            }
+            return Ok(());
+        }
+    }
+    if state
+        .persistence()
+        .push_registration_by_id(source_station_id, &intent.registration_id)
+        .await
+        .map_err(service_storage_error)?
+        .is_none()
+    {
+        return Ok(());
+    }
     let registry = state.trusted_push_gateways();
     let gateway = registry
         .get_by_service_id(&intent.destination_gateway_id)
@@ -519,6 +576,11 @@ async fn confirm_revoked_intent(
             )
         })?;
     let origin = gateway.canonical_origin().clone();
+    if let Some(original) = intent.pending_active().map_err(persistence_error)? {
+        // The Gateway only accepts active -> revoked. Settle a lost installation
+        // response without ever enabling a local route, then revoke that exact ID.
+        send_and_verify_handoff_intent(state, &origin, &gateway, &original).await?;
+    }
     let (_, receipt) = send_and_verify_handoff_intent(state, &origin, &gateway, &intent).await?;
     let committed = state
         .persistence()
@@ -757,12 +819,25 @@ fn trusted_gateway_for_origin(
         .ok_or_else(|| handoff_unavailable("Gateway origin is not onboarded", origin))
 }
 
-fn random_registration_id() -> Result<PushRegistrationId, AppError> {
-    PushRegistrationId::new(URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>())).map_err(|error| {
-        AppError::internal(format!(
-            "generated push registration id is invalid: {error}"
-        ))
-    })
+fn registration_id_for_intent(
+    key: &[u8; 32],
+    account: &AccountId,
+    body: &PushRegisterDeviceRequestBody,
+) -> Result<PushRegistrationId, AppError> {
+    let bytes = arkret_canonical::canonical_json_bytes(&(
+        "ak.edge.push.command.register_device.v1",
+        account,
+        &body.device_id,
+        &body.request_id,
+    ))
+    .map_err(|error| AppError::internal(error.to_string()))?;
+    PushRegistrationId::new(URL_SAFE_NO_PAD.encode(super::hmac_sha256(key, &bytes))).map_err(
+        |error| {
+            AppError::internal(format!(
+                "generated push registration id is invalid: {error}"
+            ))
+        },
+    )
 }
 
 fn local_registration(
@@ -943,6 +1018,7 @@ mod tests {
     fn client_body() -> PushRegisterDeviceRequestBody {
         serde_json::from_value(json!({
             "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
+            "request_id": "ak:request:01964137-0000-7000-8000-000000000001",
             "push_gateway_url": "https://push.example/_arkret/edge/push/notify",
             "push_key": "provider-secret",
             "platform": "desktop",
@@ -1090,11 +1166,23 @@ mod tests {
     }
 
     #[test]
-    fn registration_ids_have_full_random_128_bit_payload_and_origins_are_canonical() {
-        let first = random_registration_id().unwrap();
-        let second = random_registration_id().unwrap();
-        assert_eq!(first.as_str().len(), 22);
-        assert_ne!(first, second);
+    fn registration_id_recovers_only_the_same_intent_and_origins_are_canonical() {
+        let account = record(PushRegistrationHandoffIntentStatus::AwaitingReceipt)
+            .local_route
+            .account_id;
+        let mut body = client_body();
+        let first = registration_id_for_intent(&[42; 32], &account, &body).unwrap();
+        body.visible_notification_opt_in = true;
+        assert_eq!(
+            first,
+            registration_id_for_intent(&[42; 32], &account, &body).unwrap()
+        );
+        body.request_id =
+            arkret_wire::RequestId::new("ak:request:01964137-0000-7000-8000-000000000002").unwrap();
+        assert_ne!(
+            first,
+            registration_id_for_intent(&[42; 32], &account, &body).unwrap()
+        );
         assert_eq!(
             canonical_gateway_origin("https://push.example/_arkret/edge/push/notify")
                 .unwrap()
@@ -1179,7 +1267,9 @@ mod tests {
         let verified = record(PushRegistrationHandoffIntentStatus::ReceiptVerified);
         assert!(matches!(
             plan_active_push_registration(Some(verified), &digest, &next_epoch_target).unwrap(),
-            ActivePushRegistrationPlan::RetireBeforeCreate(_)
+            ActivePushRegistrationPlan::Create {
+                predecessor: Some(_)
+            }
         ));
     }
 

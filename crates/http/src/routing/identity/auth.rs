@@ -38,7 +38,6 @@ use crate::{JsonResult, json_ok};
 
 mod login;
 mod logout;
-pub(crate) use logout::revoke_sessions_for_account_device as revoke_sessions_for_hard_logout_device;
 mod revocation;
 mod sessions;
 

@@ -112,9 +112,8 @@ impl crate::key_backup::PgKeyBackupStore {
             let session=sql_query("SELECT to_jsonb(s) AS payload FROM recovery_sessions s WHERE id=$1 AND state='verified' AND expires_at>$2 FOR SHARE")
                 .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(id)).bind::<Timestamptz,_>(now).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||rejected("recovery_evidence_unbound"))?.payload;
             if authority.expires_at<=now || holder!=recovery_session_holder(&session)? {return Err(rejected("recovery_evidence_unbound").into());}
-            let replay=sql_query("SELECT count(*) AS count FROM key_backup_unlock_entries WHERE authority_id=$1 AND request_digest=$2 AND holder=$3 AND consumed_at IS NOT NULL")
-                .bind::<Text,_>(id).bind::<Text,_>(request_digest).bind::<Text,_>(holder).get_result::<CountRow>(&mut *conn).await.map_err(PersistenceError::database)?.count;
-            if replay>0 {return Ok(true);}
+            // Exact replay is free of allowance charges, but still transfers
+            // the object and must fit the same per-session transport budget.
             let row=sql_query("INSERT INTO key_backup_unlock_attempt_windows(authority_id,window_start,attempts,last_request_digest,last_attempt_at) VALUES($1,date_trunc('minute',$2::timestamptz),1,$3,$2) ON CONFLICT(authority_id,window_start) DO UPDATE SET attempts=LEAST(key_backup_unlock_attempt_windows.attempts+1,$4+1),last_request_digest=EXCLUDED.last_request_digest,last_attempt_at=EXCLUDED.last_attempt_at RETURNING attempts AS count")
                 .bind::<Text,_>(id).bind::<Timestamptz,_>(now).bind::<Text,_>(request_digest).bind::<BigInt,_>(authority.rate_per_minute).get_result::<CountRow>(&mut *conn).await.map_err(PersistenceError::database)?;
             // A denied attempt is committed too; no backup allowance is touched here.
@@ -203,8 +202,7 @@ impl crate::key_backup::PgKeyBackupStore {
             if current_device {
                 let challenge=sql_query("SELECT challenge AS payload FROM key_backup_unlock_authorities WHERE authority_id=$1")
                     .bind::<Text,_>(&id).get_result::<JsonPayloadRow>(&mut *conn).await?.payload;
-                if challenge.get("content_history").is_some() != historical
-                    || (!historical && (challenge.get("subject_actor_id").is_some() || challenge.get("custody_authorization_ref").is_some())) {
+                if challenge.get("content_history").is_some() != historical {
                     return Err(rejected("unlock history binding requires its native delivery gate").into());
                 }
             }
@@ -224,6 +222,13 @@ impl crate::key_backup::PgKeyBackupStore {
                 }
             }
             let current = backup;
+            if authority.kind == "recovery_session"
+                && let Some(raw) = current.get("expires_at")
+            {
+                let valid = raw.as_str().and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                    .is_some_and(|expires| expires > Utc::now());
+                if !valid {return Err(rejected("recovery backup expired").into());}
+            }
             let (digest,charge)=object_charge(&current)?;
             if digest!=entry.object_digest || charge!=entry.charge {return Err(rejected("backup_frontier_stale").into());}
             if history_expires.is_some_and(|expires| chrono::Utc::now() >= expires) {
@@ -662,10 +667,10 @@ pub(crate) async fn issue_unlock_in_connection(
     }
     // The idempotency key never drops subject, custody or history
     // bindings, including after an earlier challenge expires or is consumed.
-    let known=sql_query("SELECT challenge AS payload FROM key_backup_unlock_authorities WHERE account_id=$1 AND device_id=$2 AND kind='current_device' AND challenge->>'backup_id'=$3 AND challenge->>'request_id'=$4 ORDER BY verified_at DESC,authority_id DESC LIMIT 1")
+    let known=sql_query("SELECT challenge AS payload FROM key_backup_unlock_authorities WHERE account_id=$1 AND device_id=$2 AND kind='current_device' AND challenge->>'backup_id'=$3 AND challenge->>'request_id'=$4 ORDER BY verified_at DESC,authority_id DESC LIMIT 1 FOR UPDATE")
                 .bind::<Text,_>(&account).bind::<Text,_>(&device).bind::<Text,_>(&backup_id)
                 .bind::<Text,_>(request.request_id.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional()?;
-    if let Some(known) = known
+    if let Some(known) = &known
         && issuance_request(&known.payload)? != request
     {
         return Err(rejected("duplicate_conflict: unlock issuance request changed").into());
@@ -679,25 +684,22 @@ pub(crate) async fn issue_unlock_in_connection(
     {
         return Err(rejected("backup_frontier_stale").into());
     }
-    let existing=sql_query("SELECT challenge AS payload FROM key_backup_unlock_authorities WHERE identity_key=$1 AND expires_at>$2 AND NOT EXISTS (SELECT 1 FROM key_backup_unlock_entries e WHERE e.authority_id=key_backup_unlock_authorities.authority_id AND consumed_at IS NOT NULL)")
-                .bind::<Text,_>(&identity).bind::<Timestamptz,_>(now).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    if let Some(row) = existing {
-        return Ok(row.payload);
+    if known.is_some() {
+        // The issuance row is locked. Re-read consumption after that lock so a
+        // concurrent unlock cannot make an already consumed challenge look live.
+        let live = sql_query("SELECT challenge AS payload FROM key_backup_unlock_authorities a WHERE identity_key=$1 AND expires_at>$2 AND NOT EXISTS (SELECT 1 FROM key_backup_unlock_entries e WHERE e.authority_id=a.authority_id AND consumed_at IS NOT NULL)")
+            .bind::<Text,_>(&identity).bind::<Timestamptz,_>(Utc::now().max(now))
+            .get_result::<JsonPayloadRow>(&mut *conn).await.optional()?;
+        if let Some(held) = live {
+            return Ok(held.payload);
+        }
+        return Err(rejected("duplicate_conflict: unlock issuance is terminal").into());
     }
     let pending=sql_query("SELECT count(*) AS count FROM key_backup_unlock_authorities a WHERE account_id=$1 AND kind='current_device' AND expires_at>$2 AND NOT EXISTS(SELECT 1 FROM key_backup_unlock_entries e WHERE e.authority_id=a.authority_id AND consumed_at IS NOT NULL)")
                 .bind::<Text,_>(&account).bind::<Timestamptz,_>(now).get_result::<CountRow>(&mut *conn).await.map_err(PersistenceError::database)?.count;
     if pending >= 64 {
         return Err(rejected("rate_limited: outstanding unlock challenges").into());
     }
-    // Keep consumed identities and their results for exact replay; a new issuance gets a distinct
-    // row.
-    sql_query(
-        "UPDATE key_backup_unlock_authorities SET identity_key=authority_id WHERE identity_key=$1",
-    )
-    .bind::<Text, _>(&identity)
-    .execute(&mut *conn)
-    .await
-    .map_err(PersistenceError::database)?;
     let backup = sql_query("SELECT payload FROM key_backups WHERE id=$1 FOR SHARE")
         .bind::<sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(&backup_id))
         .get_result::<JsonPayloadRow>(&mut *conn)

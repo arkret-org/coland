@@ -550,17 +550,6 @@ pub(crate) async fn owned_provenance_in_connection(
     owned_provenance(conn, agent, controller, at, lock, false).await
 }
 
-pub(crate) async fn history_custodian_provenance(
-    conn: &mut AsyncPgConnection,
-    agent: &AccountId,
-    controller: &AccountId,
-    at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<bool> {
-    Ok(owned_provenance(conn, agent, controller, at, true, true)
-        .await?
-        .is_some())
-}
-
 async fn owned_provenance(
     conn: &mut AsyncPgConnection,
     agent: &AccountId,
@@ -643,7 +632,11 @@ async fn owned_provenance(
             .and_then(ActorId::as_account_id)
             != Some(&controller)
         || status_event.authorization_ref.as_deref()
-            != Some(if status_event.kind == EventKind::RealmCreate { arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF } else { genesis_id.as_str() })
+            != Some(if status_event.kind == EventKind::RealmCreate {
+                arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF
+            } else {
+                genesis_id.as_str()
+            })
     {
         return Err(denied("owned status source controller differs"));
     }
@@ -759,7 +752,7 @@ async fn owned_provenance(
             None,
         )
         .await?;
-    #[derive(QueryableByName)]
+        #[derive(QueryableByName)]
         struct LaterAccountability {
             #[diesel(sql_type=Jsonb)]
             envelope: Value,

@@ -1,318 +1,9 @@
 use arkret_models_collaboration::agent_operations::{
     AgentKeyPairActivationState, AgentKeyPairRequestBody, AgentKeyPairResponseBody,
-    AgentPairingBootstrap, AgentPairingResolveRequestBody, AgentRuntimeApprovalResponseBody,
-    AgentRuntimeApprovalStatusRequestBody, AgentRuntimeApprovalStatusResponseBody,
 };
 use arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody;
 
 use super::*;
-
-#[cfg_attr(
-    feature = "openapi",
-    salvo::oapi::endpoint(
-        operation_id = "ak.open.agent_pairing.read.resolve",
-        summary = "Resolve an agent pairing bootstrap",
-        tags("agent_pairing")
-    )
-)]
-#[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.open.agent_pairing.read.resolve.v1"))]
-pub(super) async fn resolve_agent_pairing(
-    depot: &mut Depot,
-    req: &mut Request,
-) -> JsonResult<AgentPairingBootstrap> {
-    if agent_pairing_token_appears_in_url(req) {
-        return Err(AppError::schema_violation(
-            "pairing_token must be sent in the JSON body, never in URL path or query",
-        ));
-    }
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let body = req
-        .parse_json::<AgentPairingResolveRequestBody>()
-        .await
-        .map_err(|_| AppError::json_invalid("invalid agent pairing resolve request body"))?;
-    let pairing_token = body.pairing_token.trim();
-    if !is_agent_pairing_token_shape(pairing_token) {
-        return Err(agent_pairing_not_found());
-    }
-    let token = decode_agent_pairing_token(pairing_token).ok_or_else(agent_pairing_not_found)?;
-    let pairing_request_id = token
-        .get("r")
-        .or_else(|| token.get("pairing_request_id"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(agent_pairing_not_found)?;
-    let pairing_code = token
-        .get("c")
-        .or_else(|| token.get("pairing_code"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(agent_pairing_not_found)?;
-    let record = lookup_pairing_record(state, pairing_request_id, pairing_code, None).await?;
-    ensure_pairing_request_open(&record).map_err(|_| agent_pairing_not_found())?;
-    let agent_id = record.id.as_str();
-    let pairing_expires_at = required_pairing_expires_at(&record)?;
-    let controller_account_id =
-        crate::routing::identity::agent_pcr::agent_controller_account(state, &record).await?;
-    let runtime_identity = pairing_runtime_identity(
-        &record.birth_did().ok_or_else(agent_pairing_not_found)?,
-        controller_account_id,
-        pairing_request_id,
-    )?;
-    let bootstrap = AgentPairingBootstrap {
-        runtime_identity: Some(runtime_identity),
-        arkret_base_url: state
-            .config()
-            .public_base_url
-            .trim_end_matches('/')
-            .to_owned(),
-        service_id: arkret_identifiers::DidCoreId::new(state.service_id().clone()).map_err(
-            |error| AppError::internal(format!("configured service_id invalid: {error}")),
-        )?,
-        agent_id: arkret_wire::DidCoreId::new(agent_id)
-            .map_err(|error| AppError::internal(format!("agent principal DID invalid: {error}")))?,
-        pairing_request_id: arkret_wire::OpaqueLocalId::new(pairing_request_id.to_owned())
-            .map_err(|error| {
-                AppError::internal(format!("stored pairing request id invalid: {error}"))
-            })?,
-        pairing_code: pairing_code.to_owned(),
-        pairing_expires_at,
-    };
-    bootstrap
-        .validated_runtime_identity()
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    json_ok(bootstrap)
-}
-
-fn pairing_runtime_identity(
-    agent_did: &arkret_wire::Did,
-    controller_account_id: arkret_wire::AccountId,
-    pairing_request_id: &str,
-) -> Result<arkret_models_collaboration::agent_operations::AgentPairingRuntimeIdentity, AppError> {
-    let digest = arkret_canonical::sha256_digest(pairing_request_id.as_bytes());
-    let verification_method = arkret_wire::DidUrl::new(format!(
-        "{}#runtime-{}",
-        agent_did.as_str(),
-        digest.trim_start_matches("sha256:")
-    ))
-    .map_err(|error| AppError::internal(format!("invalid pairing runtime DID URL: {error}")))?;
-    Ok(
-        arkret_models_collaboration::agent_operations::AgentPairingRuntimeIdentity {
-            controller_account_id,
-            verification_method,
-        },
-    )
-}
-
-#[cfg_attr(
-    feature = "openapi",
-    salvo::oapi::endpoint(
-        operation_id = "ak.open.agent_pairing.command.submit_runtime_key_request",
-        summary = "Submit an agent runtime key request",
-        tags("agent_pairing")
-    )
-)]
-#[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(
-    skip_all,
-    fields(op = "ak.open.agent_pairing.command.submit_runtime_key_request.v1")
-)]
-pub(super) async fn submit_agent_runtime_key_request(
-    body: JsonBody<AgentRuntimeApprovalRequestBody>,
-    depot: &mut Depot,
-) -> JsonResult<AgentRuntimeApprovalResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let body = body.into_inner();
-    body.validate()
-        .map_err(|error| AppError::schema_violation(error.to_string()))?;
-    let pairing_code = body.pairing_code.trim();
-    if pairing_code.is_empty() {
-        return Err(AppError::param_invalid("pairing_code is required"));
-    }
-    let agent_id = body.agent_id.as_str();
-    validate_agent_id(agent_id)?;
-    if body.verification_method.trim().is_empty() {
-        return Err(AppError::param_invalid("verification_method is required"));
-    }
-    if verification_method_principal(&body.verification_method)
-        .is_none_or(|principal| principal.as_str() != agent_id)
-    {
-        return Err(AppError::param_invalid(
-            "verification_method DID must project to agent_id",
-        ));
-    }
-    let agent_record = lookup_pairing_record(
-        state,
-        &body.pairing_request_id,
-        pairing_code,
-        Some(agent_id),
-    )
-    .await?;
-    ensure_pairing_request_open(&agent_record)?;
-    ensure_pairing_request_id_matches(&agent_record, &body.pairing_request_id)?;
-    let proof_verified_at = chrono::Utc::now();
-    verify_runtime_approval_proof_of_possession(
-        &body,
-        &agent_record,
-        agent_id,
-        state.service_id(),
-        proof_verified_at,
-    )?;
-    let agent_id = arkret_wire::DidCoreId::new(agent_id.to_owned())
-        .map_err(|error| AppError::param_invalid(format!("agent_id invalid: {error}")))?;
-    let public_key_digest = arkret_signatures::agent::validate_agent_runtime_public_key(
-        &body.public_key,
-        &body.verification_method,
-    )
-    .map_err(|error| AppError::param_invalid(format!("public_key invalid: {error}")))?
-    .public_key_digest;
-    let runtime_attestation = runtime_attestation_value(body.runtime_attestation.as_ref())?;
-    let attestation_digest =
-        arkret_signatures::agent::agent_runtime_attestation_digest(runtime_attestation.as_ref())
-            .map_err(|error| {
-                AppError::param_invalid(format!("runtime_attestation invalid: {error}"))
-            })?;
-    let binding_digest = arkret_signatures::agent::agent_runtime_key_binding_digest_from_digests(
-        &agent_id,
-        &body.pairing_request_id,
-        &body.verification_method,
-        &public_key_digest,
-        &attestation_digest,
-    )
-    .map_err(|error| AppError::param_invalid(format!("runtime key binding invalid: {error}")))?;
-    let existing_binding = agent_record.runtime_key_binding_digest.as_deref();
-    if existing_binding.is_some_and(|existing| existing != binding_digest.as_str()) {
-        return Err(crate::app_error!(
-            Conflict,
-            "a different runtime key binding is already pending for this pairing request",
-        )
-        .with_reason_code("agent_runtime_request_conflict"));
-    }
-
-    let controller_principal_id = agent_record.controller_principal_id.clone();
-    let account = state
-        .identities()
-        .find_account_by_actor(coland_services::identity::FindAccountByActorQuery {
-            account_id: arkret_wire::AccountId::new(
-                arkret_wire::DidCoreId::new(controller_principal_id.clone()).map_err(|error| {
-                    AppError::internal(format!("controller account id is invalid: {error}"))
-                })?,
-                state.service_core_id().clone(),
-            ),
-        })
-        .await
-        .map_err(|error| AppError::internal(format!("controller account lookup failed: {error}")))?
-        .ok_or_else(|| AppError::internal("controller account is missing"))?;
-    let proposed_approval_request_id =
-        agent_record.approval_request_id.clone().unwrap_or_else(|| {
-            arkret_wire::OpaqueLocalId::new(format!(
-                "agent_runtime_approval:{}",
-                uuid::Uuid::now_v7()
-            ))
-            .expect("generated approval request id must be valid")
-        });
-    let proposed_notification_id = agent_record
-        .approval_notification_id
-        .map(|id| ids::format_typed_uuid("notification", &id))
-        .unwrap_or_else(|| ids::generate("notification"));
-    let proposed_requested_at = agent_record
-        .approval_requested_at
-        .unwrap_or_else(chrono::Utc::now);
-    let expires_at = required_pairing_expires_at(&agent_record)?;
-    let write = coland_services::identity::StoreAgentRuntimeApprovalCommand {
-        agent_id: agent_id.to_string(),
-        pairing_request_id: body.pairing_request_id.clone(),
-        approval_request_id: proposed_approval_request_id.clone(),
-        approval_notification_id: proposed_notification_id.clone(),
-        approval_requested_at: proposed_requested_at,
-        proof_verified_at,
-        controller_account_pk: account.account_pk,
-        recipient_id: state.service_id().clone(),
-        runtime_key_binding_digest: binding_digest.as_str().to_owned(),
-        runtime_public_key_digest: public_key_digest.as_str().to_owned(),
-        runtime_attestation_digest: attestation_digest.as_str().to_owned(),
-        runtime_key_request: body.clone(),
-    };
-    let stored = state
-        .agent_pairings()
-        .store_runtime_approval(&write)
-        .await
-        .map_err(|err| AppError::internal(format!("runtime approval request save failed: {err}")))?
-        .ok_or_else(|| {
-            crate::app_error!(
-                Conflict,
-                "a different runtime key binding is already pending for this pairing request",
-            )
-            .with_reason_code("agent_runtime_request_conflict")
-        })?;
-    let approval_request_id = stored.approval_request_id.clone().ok_or_else(|| {
-        pairing_failed_precondition("agent pairing metadata is incomplete")
-            .with_reason_detail("missing approval_request_id")
-    })?;
-    let notification_id = stored
-        .approval_notification_id
-        .map(|id| ids::format_typed_uuid("notification", &id))
-        .ok_or_else(|| {
-            pairing_failed_precondition("agent pairing metadata is incomplete")
-                .with_reason_detail("missing approval_notification_id")
-        })?;
-    let requested_at = stored.approval_requested_at.ok_or_else(|| {
-        pairing_failed_precondition("agent pairing metadata is incomplete")
-            .with_reason_detail("missing approval_requested_at")
-    })?;
-    let _ = (
-        state,
-        body,
-        account,
-        controller_principal_id,
-        approval_request_id,
-        notification_id,
-        requested_at,
-        expires_at,
-        stored,
-    );
-    Err(AppError::not_found(
-        "agent runtime approval notifications are retired",
-    ))
-}
-
-#[cfg_attr(
-    feature = "openapi",
-    salvo::oapi::endpoint(
-        operation_id = "ak.open.agent_pairing.read.runtime_key_request_status",
-        summary = "Get an agent runtime key request status",
-        tags("agent_pairing")
-    )
-)]
-#[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(
-    skip_all,
-    fields(op = "ak.open.agent_pairing.read.runtime_key_request_status.v1")
-)]
-pub(super) async fn agent_runtime_key_request_status(
-    body: JsonBody<AgentRuntimeApprovalStatusRequestBody>,
-    depot: &mut Depot,
-    res: &mut Response,
-) -> JsonResult<AgentRuntimeApprovalStatusResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let body = body.into_inner();
-    body.validate()
-        .map_err(|error| AppError::schema_violation(error.to_string()))?;
-    let agent_record = lookup_pairing_record(
-        state,
-        &body.pairing_request_id,
-        &body.pairing_code,
-        Some(body.agent_id.as_str()),
-    )
-    .await?;
-    res.headers_mut()
-        .insert(salvo::http::header::RETRY_AFTER, "1".parse().unwrap());
-    json_ok(agent_runtime_key_request_status_outcome(
-        &agent_record,
-        &body,
-        chrono::Utc::now(),
-    )?)
-}
 
 /// Resolve the private pairing credential tuple without revealing which
 /// component failed. Endpoint-specific lifecycle checks remain at the caller.
@@ -566,7 +257,9 @@ pub(super) async fn reconcile_accepted_agent_authorization(
     )
     .await?;
     let expected_realm_id = agent_record.principal_control_realm_id.clone();
-    let expected_authorization_ref = agent_record.genesis_event_id().ok_or_else(agent_pairing_not_found)?;
+    let expected_authorization_ref = agent_record
+        .genesis_event_id()
+        .ok_or_else(agent_pairing_not_found)?;
     let expected_request_digest = pairing_request_binding_digest(
         &agent_record,
         &controller_principal_id,
@@ -801,75 +494,6 @@ pub(super) async fn reconcile_accepted_agent_authorization(
 /// to the same not_found as an unknown `pairing_request_id`. An open pairing
 /// whose `pairing_expires_at` has passed is reported as `pairing_expired`
 /// without waiting for the lazy-expiry write.
-pub(super) fn agent_runtime_key_request_status_outcome(
-    agent_record: &AgentPrincipalRecord,
-    body: &AgentRuntimeApprovalStatusRequestBody,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<AgentRuntimeApprovalStatusResponseBody, AppError> {
-    let pairing_code = body.pairing_code.trim();
-    if pairing_code.is_empty() {
-        return Err(agent_pairing_not_found());
-    }
-    if agent_record.pairing_code.as_deref() != Some(pairing_code) {
-        return Err(agent_pairing_not_found());
-    }
-    if agent_record.id != body.agent_id.as_str() {
-        return Err(agent_pairing_not_found());
-    }
-    let lifecycle = agent_lifecycle_from_record(agent_record);
-    let bindings = agent_record.runtime_bindings().map_err(|error| {
-        AppError::internal(format!(
-            "persisted Agent runtime binding state is invalid: {error}"
-        ))
-    })?;
-    let has_active_authorization = bindings.active_binding.is_some();
-    let handle_live = bindings
-        .open_handle
-        .as_ref()
-        .is_some_and(|handle| handle.is_live_at(now));
-    let runtime_state = AgentRuntimeState::derive(has_active_authorization);
-    let approval_request_id =
-        if handle_live && runtime_state == AgentRuntimeState::PendingRuntimeKey {
-            agent_record.approval_request_id.clone()
-        } else {
-            None
-        };
-    // Replacement pairing keeps the previous authorization active until the
-    // new request is approved. Do not expose that previous binding as the
-    // outcome for this handle: runtimes may reuse the same key digest, which
-    // would otherwise make a pending replacement look approved and persist a
-    // reference that is revoked as soon as replacement completes.
-    let completed_binding = bindings.active_binding.as_ref().filter(|binding| {
-        binding
-            .completed_pairing_request_id
-            .as_ref()
-            .is_some_and(|id| id.as_str() == body.pairing_request_id.as_str())
-    });
-    let authorized_event_ref =
-        completed_binding.map(|binding| binding.authorized_event_ref.clone());
-    let projection = agent_projection_from_record(agent_record, runtime_state);
-    Ok(AgentRuntimeApprovalStatusResponseBody {
-        lifecycle,
-        runtime_state,
-        readiness: projection.readiness,
-        presence: projection.presence,
-        approval_request_id,
-        authorized_event_ref,
-        authorized_verification_method: completed_binding
-            .map(|binding| binding.verification_method.clone()),
-        authorized_public_key_digest: completed_binding
-            .map(|binding| binding.public_key_digest.clone()),
-        signer_resolution_evidence_ref: completed_binding
-            .map(|binding| binding.signer_resolution_evidence_ref.clone()),
-        current_signer_evidence: completed_binding.map(|binding| {
-            arkret_models_collaboration::agent_operations::KeyStateCurrentSignerEvidence {
-                signer_resolution_evidence_ref: binding.signer_resolution_evidence_ref.clone(),
-                authenticated_signer_evidence: binding.current_signer_evidence.clone(),
-            }
-        }),
-    })
-}
-
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
@@ -1450,7 +1074,12 @@ fn ensure_controller_pairing_authorization(
     if event.actor_id != pairing_account_actor(&record.id, service_id)?
         || event.executed_by.as_ref() != Some(&pairing_account_actor(controller, service_id)?)
         || event.authorization_ref.as_ref().map(|value| value.as_str())
-            != Some(record.genesis_event_id().ok_or_else(agent_pairing_not_found)?.as_str())
+            != Some(
+                record
+                    .genesis_event_id()
+                    .ok_or_else(agent_pairing_not_found)?
+                    .as_str(),
+            )
         || event
             .require_realm_id()
             .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
@@ -1502,7 +1131,12 @@ pub(super) async fn submit_production_key_authorize_event(
             .as_str()
             != agent_record.principal_control_realm_id
         || event.authorization_ref.as_deref()
-            != Some(agent_record.genesis_event_id().ok_or_else(agent_pairing_not_found)?.as_str())
+            != Some(
+                agent_record
+                    .genesis_event_id()
+                    .ok_or_else(agent_pairing_not_found)?
+                    .as_str(),
+            )
     {
         return Err(pairing_failed_precondition(
             "authorize Event is not the Agent PCR key authorization of this pairing",
@@ -1553,7 +1187,9 @@ pub(super) fn ensure_key_authorize_event_matches_request(
             "authorize_event.executed_by must match the authenticated controller Account",
         ));
     }
-    let genesis = agent_record.genesis_event_id().ok_or_else(agent_pairing_not_found)?;
+    let genesis = agent_record
+        .genesis_event_id()
+        .ok_or_else(agent_pairing_not_found)?;
     let expected_authorization_ref = genesis.as_str();
     if expected_authorization_ref.is_empty() {
         return Err(AppError::capability_denied(
@@ -2037,32 +1673,6 @@ pub(super) fn agent_pairing_not_found() -> AppError {
 #[cfg(test)]
 mod requested_scope_tests {
     use super::*;
-
-    #[test]
-    fn pairing_identity_preserves_complete_did_and_account_across_retries() {
-        let delegation = arkret_wire::Did::new(
-            "did:webvh:z6mkfixture:agent.example".to_owned(),
-        )
-        .unwrap();
-        let account: arkret_wire::AccountId = serde_json::from_value(json!({
-            "principal_id": "ak:did_core:web:controller.example",
-            "station_id": "ak:did_core:web:station.example"
-        }))
-        .unwrap();
-        let first = pairing_runtime_identity(&delegation, account.clone(), "pair-1").unwrap();
-        let retry = pairing_runtime_identity(&delegation, account.clone(), "pair-1").unwrap();
-        let replacement = pairing_runtime_identity(&delegation, account.clone(), "pair-2").unwrap();
-        assert_eq!(first.controller_account_id, account);
-        assert_eq!(first.verification_method, retry.verification_method);
-        assert_ne!(first.verification_method, replacement.verification_method);
-        assert!(
-            first
-                .verification_method
-                .as_str()
-                .starts_with("did:webvh:z6mkfixture:agent.example#runtime-")
-        );
-        assert!(!first.verification_method.as_str().contains("ak:device:"));
-    }
 
     fn agent_record(requested_scope: Option<Value>) -> AgentPrincipalRecord {
         let mut record = AgentPrincipalRecord::new(

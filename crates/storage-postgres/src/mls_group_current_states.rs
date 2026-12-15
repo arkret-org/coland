@@ -186,17 +186,28 @@ pub(crate) async fn install_sidecar_genesis(
         &sidecar.controller_account_id,
     )
     .await?;
-    let creation=sql_query("SELECT e.envelope->'payload' AS payload FROM sidecar_current_states s
-        JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.stream_ref=s.source_stream_ref AND c.stream_position=0
-        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
-        WHERE s.sidecar_id=$1").bind::<Text,_>(sidecar.id.as_str()).get_result::<crate::query_rows::JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
-    let upgrade = sidecar.encryption_mode
-        == arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed;
-    if payload.encryption_backup_strategy.is_some() != upgrade
-        || creation.payload.get("encryption_backup_strategy").is_some() == upgrade
+    // The Sidecar's signed Realm creation fixes the strategy even when
+    // activation follows a plaintext period. MLS Genesis cannot replace it.
+    let creation = crate::committed_disclosure::accepted_full_event_in_connection(
+        conn,
+        &sidecar.id.event_id(),
+    )
+    .await?
+    .ok_or_else(|| failed_precondition("missing original Sidecar creation"))?;
+    let original = creation
+        .event
+        .as_realm_create()
+        .map_err(PersistenceError::wire_validation)?;
+    if !creation.event.is_sidecar_genesis()
+        || creation.event.scope_ref != ScopeRef::RealmGenesis
+        || creation.event.actor_id.as_account_id() != Some(&sidecar.controller_account_id)
+        || creation.commit.stream_position != 0
+        || creation.commit.stream_ref.scope_ref() != event.scope_ref
+        || creation.commit.event_ref != sidecar.id.event_id()
+        || original.object.source_realm_id.as_ref() != Some(&sidecar.source_realm_id)
     {
         return Err(failed_precondition(
-            "only a plaintext upgrade declares a backup strategy at Genesis",
+            "private MLS activation differs from its Realm creation",
         ));
     }
     let next = MlsGroupValue {
@@ -513,13 +524,9 @@ async fn qualify_mls_group<'a>(
     if installation.recovery_source.is_some() {
         return Err(failed_precondition("unexpected recovery source"));
     }
-    if matches!(
-        event.scope_ref,
-        ScopeRef::Call { .. }
-    ) || !matches!(
-        &event.scope_ref,
-        ScopeRef::Realm { .. }
-    ) {
+    if matches!(event.scope_ref, ScopeRef::Call { .. })
+        || !matches!(&event.scope_ref, ScopeRef::Realm { .. })
+    {
         return Err(PersistenceError::Internal(
             "the MLS effective scope has no supported authority cut".to_owned(),
         ));
@@ -708,7 +715,9 @@ async fn install_authorized_mls_group(
             "the installed public state is not at the Commit's epoch",
         ));
     }
-    if let Some(ref sidecar_id) = crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await? {
+    if let Some(ref sidecar_id) =
+        crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?
+    {
         let source_realm = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
         let controller = crate::sidecar_membership_provenance::controller_in_connection(
             conn,
@@ -2022,13 +2031,14 @@ pub(crate) async fn require_mls_send_gate_in_connection(
         let removal = event
             .as_reaction_remove()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        if removal.reaction_actor_id.is_some() {
+        if removal.expected_reaction_event_id.is_some() {
             removal
                 .validate()
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             // This exact-source control carries no MLS application plaintext
             // or ciphertext. Its writer still checks the current scope,
-            // visibility, independent moderation grant and active Add atomically.
+            // visibility, independent moderation grant (when reaction_actor_id
+            // is present) and active Add atomically.
             return Ok(());
         }
     }

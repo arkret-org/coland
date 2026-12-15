@@ -1,5 +1,5 @@
 use arkret_models_collaboration::agent_operations::{
-    AgentKeyPairActivationState, AgentKeyPairRequestBody, AgentRuntimeApprovalStatusRequestBody,
+    AgentKeyPairActivationState, AgentKeyPairRequestBody,
 };
 use arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody;
 
@@ -921,110 +921,6 @@ fn agent_key_state_projects_control_commit_id() {
     assert_eq!(key_state.control_commit_id, control_commit_id);
 }
 
-fn status_request_body(
-    pairing_code: &str,
-    agent_id: &str,
-) -> AgentRuntimeApprovalStatusRequestBody {
-    AgentRuntimeApprovalStatusRequestBody {
-        pairing_request_id: arkret_wire::OpaqueLocalId::new(
-            "agent_pairing_request:01999999-0000-7000-8000-00000000feed",
-        )
-        .unwrap(),
-        pairing_code: arkret_wire::NonEmptyString::new(pairing_code).unwrap(),
-        agent_id: DidCoreId::new(agent_id.to_owned()).unwrap(),
-    }
-}
-
-fn status_now() -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::parse_from_rfc3339("2026-07-10T00:00:00.000Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc)
-}
-
-#[test]
-fn runtime_approval_status_reports_pending_request() {
-    let mut record = pending_pairing_record(
-        AGENT_CORE,
-        CONTROLLER_CORE,
-        requested_agent_scope(),
-        "01234567",
-        "2999-01-01T00:00:00.000Z",
-    );
-    record.approval_request_id =
-        Some(arkret_wire::OpaqueLocalId::new("agent_runtime_approval:01999999").unwrap());
-
-    let outcome = agent_runtime_key_request_status_outcome(
-        &record,
-        &status_request_body("01234567", AGENT_CORE),
-        status_now(),
-    )
-    .expect("pending status must resolve");
-
-    assert_eq!(outcome.lifecycle, AgentLifecycleState::Active);
-    assert_eq!(outcome.runtime_state, AgentRuntimeState::PendingRuntimeKey);
-    assert_eq!(
-        outcome.approval_request_id.as_deref(),
-        Some("agent_runtime_approval:01999999")
-    );
-    assert!(outcome.authorized_event_ref.is_none());
-    assert!(outcome.authorized_public_key_digest.is_none());
-}
-
-#[test]
-fn runtime_without_authorization_is_pending_when_the_handle_expires() {
-    let mut record = pending_pairing_record(
-        AGENT_CORE,
-        CONTROLLER_CORE,
-        requested_agent_scope(),
-        "01234567",
-        "2026-07-09T00:00:00.000Z",
-    );
-    record.approval_request_id =
-        Some(arkret_wire::OpaqueLocalId::new("agent_runtime_approval:01999999").unwrap());
-
-    let outcome = agent_runtime_key_request_status_outcome(
-        &record,
-        &status_request_body("01234567", AGENT_CORE),
-        status_now(),
-    )
-    .expect("expired status must resolve");
-
-    assert_eq!(outcome.lifecycle, AgentLifecycleState::Active);
-    assert_eq!(outcome.runtime_state, AgentRuntimeState::PendingRuntimeKey);
-    assert!(outcome.approval_request_id.is_none());
-    assert!(outcome.authorized_event_ref.is_none());
-}
-
-#[test]
-fn runtime_approval_status_mismatch_is_indistinguishable_from_missing_record() {
-    let record = pending_pairing_record(
-        AGENT_CORE,
-        CONTROLLER_CORE,
-        requested_agent_scope(),
-        "01234567",
-        "2999-01-01T00:00:00.000Z",
-    );
-    let missing = agent_pairing_not_found();
-
-    let wrong_code = agent_runtime_key_request_status_outcome(
-        &record,
-        &status_request_body("00000000", AGENT_CORE),
-        status_now(),
-    )
-    .expect_err("wrong pairing code must fail closed");
-    let wrong_principal = agent_runtime_key_request_status_outcome(
-        &record,
-        &status_request_body("01234567", "ak:did_core:web:intruder.example"),
-        status_now(),
-    )
-    .expect_err("wrong principal must fail closed");
-
-    assert_eq!(wrong_code.wire_code(), missing.wire_code());
-    assert_eq!(wrong_principal.wire_code(), missing.wire_code());
-    assert_eq!(wrong_code.to_string(), missing.to_string());
-    assert_eq!(wrong_principal.to_string(), missing.to_string());
-}
-
 #[test]
 fn key_pair_rejects_wrong_pairing_request_id() {
     let record = pending_pairing_record(
@@ -1508,7 +1404,7 @@ impl QualifiedAgentHistoryFixture {
             &self.initial,
             self.controller.as_str(),
             &self.realm,
-            &arkret_wire::DidUrl::new(format!("{}#managed-controller",self.did)).unwrap(),
+            &arkret_wire::DidUrl::new(format!("{}#managed-controller", self.did)).unwrap(),
             &self.digest,
             at.parse().unwrap(),
         )

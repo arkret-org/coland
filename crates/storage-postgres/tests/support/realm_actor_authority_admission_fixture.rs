@@ -6,7 +6,7 @@ async fn authority_admission_candidate(
     fixture: &Fixture,
     registration: &EventId,
     grant: &arkret_wire::GrantId,
-    bot: bool,
+    _bot: bool,
     manager_archive: &FixtureManagerArchive,
 ) -> (RealmActorCreatePayload, Ed25519PayloadSigner) {
     let (mut candidate, signer) = realm_candidate(
@@ -19,13 +19,7 @@ async fn authority_admission_candidate(
     candidate.request_id = arkret_wire::new_prefixed_uuid7("ak:request:")
         .parse()
         .unwrap();
-    if bot {
-        candidate.actor_role = RealmActorCreatePayloadActorRole::Bot;
-        candidate.external_ref = None;
-    } else {
-        candidate.external_ref.as_mut().unwrap().external_id =
-            format!("authority-boundary-{}", uuid::Uuid::now_v7());
-    }
+    candidate.actor_role = RealmActorCreatePayloadActorRole::Bot;
     candidate.control_signature = sign_detached_object(
         &candidate.creation_transcript(),
         DetachedSignatureContext::RealmActorCreation,
@@ -47,8 +41,7 @@ async fn retain_candidate_preview(
     candidate: &RealmActorCreatePayload,
 ) {
     use arkret_models_integration::{
-        AppletBotAuthoringRequestBasis as Bot, AppletGhostAuthoringRequestBasis as Ghost,
-        AppletManagedActorAuthoringRequest as Preview,
+        AppletBotAuthoringRequestBasis as Bot, AppletManagedActorAuthoringRequest as Preview,
     };
     use coland_storage::{AppletAuthoringPreviewRecord, AppletStore};
     let governor = fixture.state.service_core_id();
@@ -61,50 +54,33 @@ async fn retain_candidate_preview(
             .service_verification_method("station-signing")
             .unwrap(),
     );
-    let mut basis = json!({"target_station_id":governor, "applet_id":candidate.applet_id, "service_id":candidate.service_id,
-        "effective_scope":candidate.creation_scope, "registration_event_ref":candidate.registration_ref, "authorization_ref":candidate.creation_authorization_ref,
-        "registration_epoch_evidence":applet_registration_epoch_evidence(package), "package_digest":package.package_digest});
-    let (subject_key, preview) = if let Some(external) = &candidate.external_ref {
-        basis["purpose"] = json!("provision_ghost");
-        basis["schema"] = json!(Ghost::SCHEMA);
-        basis["external_ref"] = json!(external);
-        (
-            coland_storage::ghost_preview_subject_key(
-                &candidate.applet_id,
-                &candidate.creation_scope,
-                external,
-            )
-            .unwrap(),
-            Preview::sign_ghost(
-                serde_json::from_value(basis).unwrap(),
-                governor,
-                issued_at,
-                candidate.expires_at,
-                &signer,
-            )
-            .unwrap(),
-        )
-    } else {
-        basis["purpose"] = json!("provision_bot");
-        basis["schema"] = json!(Bot::SCHEMA);
-        basis["request_id"] = json!(candidate.request_id);
-        (
-            coland_storage::bot_preview_subject_key(
-                &candidate.applet_id,
-                &candidate.creation_scope,
-                &candidate.request_id,
-            )
-            .unwrap(),
-            Preview::sign_bot(
-                serde_json::from_value(basis).unwrap(),
-                governor,
-                issued_at,
-                candidate.expires_at,
-                &signer,
-            )
-            .unwrap(),
-        )
-    };
+    let basis = json!({
+        "purpose": "provision_bot",
+        "schema": Bot::SCHEMA,
+        "target_station_id": governor,
+        "applet_id": candidate.applet_id,
+        "service_id": candidate.service_id,
+        "effective_scope": candidate.creation_scope,
+        "registration_event_ref": candidate.registration_ref,
+        "authorization_ref": candidate.creation_authorization_ref,
+        "registration_epoch_evidence": applet_registration_epoch_evidence(package),
+        "package_digest": package.package_digest,
+        "request_id": candidate.request_id,
+    });
+    let subject_key = coland_storage::bot_preview_subject_key(
+        &candidate.applet_id,
+        &candidate.creation_scope,
+        &candidate.request_id,
+    )
+    .unwrap();
+    let preview = Preview::sign_bot(
+        serde_json::from_value(basis).unwrap(),
+        governor,
+        issued_at,
+        candidate.expires_at,
+        &signer,
+    )
+    .unwrap();
     let record = AppletAuthoringPreviewRecord {
         subject_key,
         basis_digest: arkret_canonical::canonical_sha256(&json!({"schema":preview.schema,"purpose":preview.purpose,"basis":preview.basis,"governance_station_id":preview.governance_station_id})).unwrap(),
@@ -196,7 +172,6 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         arkret_wire::GrantId::from_event_id(&event.event_id)
     };
     let bot_grant = grant_for("ak.applet.bot.provision");
-    let ghost_grant = grant_for("ak.realm.ghost.create");
     let mut actors = Vec::new();
     let mut originals = Vec::new();
     for _ in 0..2 {
@@ -263,8 +238,8 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         &foreign_namespace,
         &factory.fixture,
         registration,
-        &ghost_grant,
-        false,
+        &bot_grant,
+        true,
         &native.archive,
     )
     .await;
@@ -323,8 +298,8 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         package,
         &factory.fixture,
         registration,
-        &ghost_grant,
-        false,
+        &bot_grant,
+        true,
         &native.archive,
     )
     .await;
@@ -340,8 +315,8 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         package,
         &factory.fixture,
         registration,
-        &ghost_grant,
-        false,
+        &bot_grant,
+        true,
         &native.archive,
     )
     .await;
@@ -354,11 +329,11 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         .snapshot_for_realm(&factory.fixture.realm)
         .await
         .unwrap();
-    let current = rows.iter().find(|row| row.grant_id == ghost_grant).unwrap();
+    let current = rows.iter().find(|row| row.grant_id == bot_grant).unwrap();
     let close = factory.fixture.admin_event(
         EventKind::CapabilityRevoke,
         ScopeRef::Realm { realm_id: factory.fixture.realm.clone() },
-        json!({"grant_id":ghost_grant,"expected_commit_id":current.revision.commit_id,"reason":"creation source closed after candidate signing"}),
+        json!({"grant_id":bot_grant,"expected_commit_id":current.revision.commit_id,"reason":"creation source closed after candidate signing"}),
     );
     let (status, value) = factory
         .fixture

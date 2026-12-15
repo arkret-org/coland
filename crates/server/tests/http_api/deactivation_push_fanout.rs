@@ -535,7 +535,7 @@ async fn opaque_deactivation_recovery_body() {
     let admin = dev_token(state.clone()).await;
     let mut response=TestClient::post("http://server/_arkret/edge/push/register-device")
         .add_header("authorization",format!("Bearer {token}"),true)
-        .json(&serde_json::json!({"device_id":device,"push_gateway_url":base,"push_key":"provider-private-token",
+        .json(&serde_json::json!({"device_id":device,"request_id": "ak:request:01964137-0000-7000-8000-000000000001","push_gateway_url":base,"push_key":"provider-private-token",
             "platform":"desktop","app_id":"inkson"})).send(&app_from_state(state.clone())).await;
     assert_eq!(
         response.status_code,
@@ -605,10 +605,7 @@ async fn opaque_deactivation_recovery_body() {
         &base,
         &gateway_key,
     )));
-    assert_eq!(
-        cold.account_lifecycle_state(&account),
-        "deactivated"
-    );
+    assert_eq!(cold.account_lifecycle_state(&account), "deactivated");
     gateway.mode.store(2, Ordering::SeqCst);
     assert_eq!(Worker::new(cold.clone()).run_once().await, 0);
     assert!(

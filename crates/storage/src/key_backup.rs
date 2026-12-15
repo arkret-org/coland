@@ -201,10 +201,6 @@ pub struct KeyBackupDeleteGate {
 /// delete-challenge ledger the high-risk DELETE path consumes.
 pub enum AgentRootBackupWriter<'a> {
     Runtime(&'a crate::AccountContentDeliveryInput),
-    Controller {
-        account: &'a arkret_wire::AccountId,
-        device: &'a arkret_wire::DeviceId,
-    },
 }
 
 #[async_trait]
@@ -381,10 +377,18 @@ pub trait KeyBackupStore: Send + Sync {
             "same-cut KeyBackup device authority is unavailable".to_owned(),
         ))
     }
-    /// Account-level metadata cut for a verified recovery authorization.
-    /// The HTTP boundary validates the recovery grant; this read preserves
-    /// the pointer and page in one database snapshot without requiring the
-    /// replacement device to have already been authorized.
+    /// A verified recovery's immutable membership, with the current active pointers.
+    async fn recovery_list_page(
+        &self,
+        _account_id: &arkret_wire::AccountId,
+        _session_id: &str,
+        _query: &KeyBackupListQuery,
+    ) -> PersistenceResult<ConfirmedKeyBackupListPage> {
+        Err(crate::PersistenceError::SchemaViolation(
+            "recovery backup snapshot unavailable".to_owned(),
+        ))
+    }
+    /// Current account metadata for internal reads only.
     async fn confirmed_list_page_for_account(
         &self,
         _account_id: &arkret_wire::AccountId,
@@ -465,7 +469,7 @@ pub trait KeyBackupStore: Send + Sync {
     /// §7.8.1 requires re-issuing the *same* challenge while it is valid, so a
     /// client retrying the issue call does not invalidate the challenge it is
     /// already signing. "Still valid" is unconsumed and unexpired; a consumed or
-    /// expired row is replaced.
+    /// expired row permanently closes that request ID.
     async fn issue_delete_challenge(
         &self,
         record: KeyBackupDeleteChallengeRecord,
@@ -492,7 +496,7 @@ pub trait KeyBackupStore: Send + Sync {
         now: chrono::DateTime<Utc>,
     ) -> PersistenceResult<bool>;
 
-    /// TTL sweep for challenges at or past `now`.
+    /// Prune expired challenge bodies while preserving their issuance identities.
     async fn prune_expired_delete_challenges(
         &self,
         now: chrono::DateTime<Utc>,

@@ -19,19 +19,6 @@ pub fn bot_preview_subject_key(
     .map_err(|e| super::PersistenceError::Internal(e.to_string()))
 }
 
-/// An external tuple retains its Realm identity across governor handoff.
-pub fn ghost_preview_subject_key(
-    applet: &arkret_wire::AppletId,
-    scope: &arkret_wire::ScopeRef,
-    external: &arkret_models_integration::GhostExternalTuple,
-) -> PersistenceResult<String> {
-    let realm = preview_realm(scope)?;
-    arkret_canonical::canonical_sha256(&serde_json::json!({
-        "purpose": "provision_ghost", "external_ref": external, "realm_id": realm, "applet_id": applet,
-    }))
-    .map_err(|e| super::PersistenceError::Internal(e.to_string()))
-}
-
 #[async_trait]
 #[allow(
     clippy::too_many_arguments,

@@ -191,7 +191,7 @@ async fn validate_result(
         };
         let issuer = signer(&consume.signature)?;
         if !recipient
-            || consume.claim_id.as_str() != claim.claim_id
+            || consume.recipient_durable_receipt.claim_id.as_str() != claim.claim_id
             || durable.recipient_id != outcome.claim_receipt.destination_id
             || durable.keypackage_ref.as_str() != claim.keypackage_ref
             || *durable

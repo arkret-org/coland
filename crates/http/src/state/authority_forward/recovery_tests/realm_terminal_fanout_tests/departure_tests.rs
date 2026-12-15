@@ -264,8 +264,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
             .as_array()
             .unwrap()
             .iter()
-            .all(|row| row["state_family"] != "realm_tombstone"
-                && row["state_family"] != "realm_destroy")
+            .all(|row| row["state_family"] != "realm_tombstone")
     );
 
     let fresh = historical_human::signed_ordinary_event(

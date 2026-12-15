@@ -502,7 +502,6 @@ pub async fn prepare(
             .unwrap(),
             series_sequence: 0,
             supersedes: None,
-            custody: None,
         }
         .seal(roots, &recovery.backup_hpke_public_key, |bytes| {
             Ok(key.sign(bytes).to_bytes().to_vec())

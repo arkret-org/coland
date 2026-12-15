@@ -5,8 +5,8 @@ use arkret_models_collaboration::governance::grant_constraint::{
 };
 use arkret_models_discovery::ServiceDescribe;
 use arkret_models_integration::{
-    AppletCapabilityRevokeIntent, AppletInstallPreviewRequestBody,
-    AppletInstallPreviewResponseBody, AppletInstallRequestBody, AppletInstallResponseBody,
+    AppletCapabilityRevokeIntent, AppletInstallPrepareRequestBody,
+    AppletInstallPrepareResponseBody, AppletInstallRequestBody, AppletInstallResponseBody,
     AppletManagedActorAuthoringRequest, AppletManagedMembershipRemoval,
     AppletMembershipRemoveIntent, AppletPingResponseBody, AppletRevokeCommittedEventStatus,
     AppletRevokeCommittedEventStep, AppletRevokeEffectRef, AppletRevokeEventEffectKind,
@@ -209,10 +209,10 @@ async fn protocol_describe_endpoint(depot: &mut Depot) -> JsonResult<ServiceDesc
 #[tracing::instrument(skip_all, fields(op = "ak.self.applet.install.command.prepare.v1"))]
 async fn install_preview_endpoint(
     aa: AuthArgs,
-    body: JsonBody<AppletInstallPreviewRequestBody>,
+    body: JsonBody<AppletInstallPrepareRequestBody>,
     depot: &mut Depot,
     req: &mut Request,
-) -> JsonResult<AppletInstallPreviewResponseBody> {
+) -> JsonResult<AppletInstallPrepareResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let preview = body.into_inner();
@@ -257,7 +257,7 @@ async fn install_preview_endpoint(
     )
     .await?;
     require_realm_admin(state, &session, &basis.effective_scope).await?;
-    json_ok(AppletInstallPreviewResponseBody { plan })
+    json_ok(AppletInstallPrepareResponseBody { plan })
 }
 
 #[cfg_attr(
@@ -400,13 +400,6 @@ pub(super) fn applet_authoring_preview_subject_key(
     match &request.basis {
         arkret_models_integration::AppletManagedActorAuthoringBasis::ProvisionBot(b) => {
             coland_storage::bot_preview_subject_key(&b.applet_id, &b.effective_scope, &b.request_id)
-        }
-        arkret_models_integration::AppletManagedActorAuthoringBasis::ProvisionGhost(b) => {
-            coland_storage::ghost_preview_subject_key(
-                &b.applet_id,
-                &b.effective_scope,
-                &b.external_ref,
-            )
         }
     }
     .map_err(|e| AppError::internal(e.to_string()))

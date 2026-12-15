@@ -61,10 +61,7 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
     );
     let persistence = PgPersistenceStore::new(pool.clone());
     let store = persistence.security_transactions();
-    assert_eq!(
-        store.prepare_content_recoveries(&home, None).await.unwrap(),
-        1
-    );
+    assert_eq!(store.prepare_content_recoveries(&home).await.unwrap(), 1);
     let HumanPcrHistoryRead::Ready { value, guard } = store
         .human_content_recovery_preparation(&reader, &auth)
         .await
@@ -179,7 +176,6 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
     let governor = RecoveryScopeCleanupGovernor {
-        material: None,
         service: &home,
         generation: persistence
             .authority_commits()

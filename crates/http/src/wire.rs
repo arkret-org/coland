@@ -615,7 +615,6 @@ pub fn describe(
             arkret_wire::OperationBundleDescriptor::STATION_AGENT_RUNTIME_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_MANAGEMENT_REVIEW_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_APPLET_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_APPLET_GHOST_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_APPLET_INSTALL_V1.to_owned(),
             // service-surface.md 2.7: the client-visible stage/resolve/status
             // origin is the Station, which forwards the exact DTO to its

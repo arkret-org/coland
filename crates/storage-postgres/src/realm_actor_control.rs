@@ -329,10 +329,9 @@ pub(crate) async fn admit_creation(
         return Ok(());
     };
     // The parent Realm lock serializes the empty-stream case and all uniqueness keys.
-    let occupied = sql_query("SELECT to_jsonb(applet_id=$3 AND request_id=$4) AS value FROM realm_actor_creations c WHERE realm_id=$1 AND (actor_id=$2 OR (applet_id=$3 AND request_id=$4) OR ($5::jsonb IS NOT NULL AND applet_id=$3 AND external_ref=$5)) ORDER BY (applet_id=$3 AND request_id=$4) DESC LIMIT 1")
+    let occupied = sql_query("SELECT to_jsonb(applet_id=$3 AND request_id=$4) AS value FROM realm_actor_creations c WHERE realm_id=$1 AND (actor_id=$2 OR (applet_id=$3 AND request_id=$4)) ORDER BY (applet_id=$3 AND request_id=$4) DESC LIMIT 1")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
         .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.request_id.as_str())
-        .bind::<Nullable<Jsonb>,_>(candidate.external_ref.as_ref().map(|value| json!(value)))
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(row) = occupied {
         if row.value == true {
@@ -340,9 +339,7 @@ pub(crate) async fn admit_creation(
                 "duplicate_conflict: Realm actor request is bound to another candidate".into(),
             ));
         }
-        return Err(denied(
-            "Realm actor identity or external mapping is already occupied",
-        ));
+        return Err(denied("Realm actor identity is already occupied"));
     }
     if commit.committed_at >= candidate.expires_at
         && !review.is_some_and(|approval| approval.applies_to(event))
@@ -351,7 +348,7 @@ pub(crate) async fn admit_creation(
             "Realm actor candidate expired before acceptance or review registration",
         ));
     }
-    if candidate.external_ref.is_none() && review.is_none() {
+    if review.is_none() {
         crate::agent_management_review::applet::require_creation_preview(
             conn,
             &candidate,
@@ -404,7 +401,7 @@ pub(crate) async fn commit_creation(
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
         .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.request_id.as_str())
         .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(&candidate).map_err(denied)?)
-        .bind::<Nullable<Jsonb>,_>(candidate.external_ref.as_ref().map(|value| json!(value)))
+        .bind::<Nullable<Jsonb>,_>(None::<Value>)
         .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     crate::realm_actor_content_backup::initialize_namespace(conn, &candidate.actor_id).await?;

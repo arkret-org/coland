@@ -2516,6 +2516,13 @@ CREATE TABLE public.key_backup_delete_challenges (
 CREATE INDEX key_backup_delete_challenges_expiry_idx
     ON public.key_backup_delete_challenges (expires_at);
 
+CREATE TABLE public.mls_keypackage_revocations (
+    holder text NOT NULL,
+    request_digest text NOT NULL,
+    outcome jsonb NOT NULL,
+    PRIMARY KEY (holder, request_digest)
+);
+
 CREATE TABLE public.mls_key_packages (
     id text PRIMARY KEY,
     keypackage_ref text NOT NULL,
@@ -3180,6 +3187,16 @@ CREATE TABLE public.push_devices (
 CREATE UNIQUE INDEX push_devices_account_device_route_idx ON public.push_devices ((payload->'account_id'), device_id, (payload->>'push_route_id'));
 CREATE INDEX push_devices_source_target_idx ON public.push_devices ((payload->'account_id'->>'station_id'), (payload->>'push_target_id'), device_id);
 
+-- Minimal high-water for superseded installations. No route, target, provider
+-- material or successor lookup is retained here.
+CREATE TABLE public.push_superseded_installations (
+    source_station_id text NOT NULL,
+    registration_id text NOT NULL,
+    client_input_digest text NOT NULL,
+    receipt_digest text NOT NULL,
+    PRIMARY KEY (source_station_id, registration_id)
+);
+
 CREATE TABLE public.push_registration_handoff_intents (
     source_station_id text NOT NULL,
     local_account_id jsonb NOT NULL,
@@ -3196,6 +3213,9 @@ CREATE TABLE public.push_registration_handoff_intents (
     receipt jsonb,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL,
+    pending_active_request bytea,
+    CHECK (pending_active_request IS NULL OR
+        (desired_state = 'revoked' AND status = 'awaiting_receipt')),
     PRIMARY KEY (source_station_id, registration_id),
     CHECK (updated_at >= created_at),
     CHECK (

@@ -128,7 +128,6 @@ fn root_packet(fixture: &OriginFixture) -> KeyBackup {
             .unwrap(),
         series_sequence: 0,
         supersedes: None,
-        custody: None,
     }
     .seal(
         vec![arkret_models_crypto::ContentRootBackupEntry {

@@ -1430,6 +1430,18 @@ impl PersistenceHandle {
             .await?)
     }
 
+    pub async fn push_registration_by_id(
+        &self,
+        source: &arkret_wire::DidCoreId,
+        id: &arkret_models_integration::PushRegistrationId,
+    ) -> crate::ServiceResult<Option<coland_storage::PushRegistrationHandoffIntentRecord>> {
+        Ok(self
+            .persistence
+            .push_registration_handoffs()
+            .get_intent(source, id)
+            .await?)
+    }
+
     pub async fn push_registration_handoff_for_local_route(
         &self,
         source_station_id: &arkret_wire::DidCoreId,
@@ -1532,14 +1544,14 @@ impl PersistenceHandle {
         &self,
         account_id: &arkret_wire::AccountId,
         device_id: &arkret_wire::DeviceId,
-        push_key: Option<&str>,
-        app_id: Option<&str>,
+        installation: Option<&str>,
+        cutoff: Option<chrono::DateTime<chrono::Utc>>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> crate::ServiceResult<Vec<coland_storage::PushRegistrationHandoffIntentRecord>> {
         Ok(self
             .persistence
             .push_registration_handoffs()
-            .begin_public_push_unregistration(account_id, device_id, push_key, app_id, now)
+            .begin_public_push_unregistration(account_id, device_id, installation, cutoff, now)
             .await?)
     }
 

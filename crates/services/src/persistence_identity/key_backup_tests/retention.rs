@@ -433,8 +433,6 @@ fn unlock_issuance(
             .unwrap(),
         issued_at: at,
         expires_at: at + chrono::Duration::seconds(300),
-        subject_actor_id: None,
-        custody_authorization_ref: None,
         content_history: history,
     };
     challenge
@@ -496,14 +494,6 @@ async fn unlock_issuance_freezes_complete_request_across_retry_and_reopen() {
     let mut source = replay.clone();
     source["content_history"]["source"]["stream_position"] = json!(1);
     changed.push(source);
-    let mut custody = replay;
-    custody["subject_actor_id"] =
-        json!(arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-            arkret_wire::DidCoreId::new("ak:did_core:web:another-subject.example").unwrap(),
-            fixture.pcr.history.account.station_id.clone(),
-        )));
-    custody["custody_authorization_ref"] = json!(fixture.pcr.history.events[0].event_id);
-    changed.push(custody);
     for changed in changed {
         let error = reopened
             .issue_unlock_challenge(changed, at)

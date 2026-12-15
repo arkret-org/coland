@@ -101,7 +101,28 @@ pub(super) async fn issue_key_backup_delete_challenge(
     let session = aa.authenticated_session(state, req).await?;
     let backup_id = backup_id.into_inner();
     let request_id = body.into_inner().request_id;
-    require_owned_backup(state, &backup_id, &session.actor).await?;
+    if let Err(error) = require_owned_backup(state, &backup_id, &session.actor).await {
+        // A successful delete removed the object. Consult only this caller's
+        // existing outcome, without minting a second challenge or exposing
+        // another account's object or request identity.
+        if error.code == crate::error::ErrorCode::NotFound {
+            let actor = local_backup_actor(state, &session.actor)?;
+            let key = format!(
+                "{KEY_BACKUP_DELETE_OPERATION}:{backup_id}:{}",
+                request_id.as_str()
+            );
+            if state
+                .jobs()
+                .scoped_idempotency_record(&actor, "ak.self.keys.backups.command.delete", &key)
+                .await
+                .map_err(|e| AppError::internal(format!("delete outcome lookup failed: {e}")))?
+                .is_some()
+            {
+                return Err(AppError::conflict("delete challenge already consumed"));
+            }
+        }
+        return Err(error);
+    }
 
     let principal_id =
         arkret_identifiers::DidCoreId::new(session.actor.clone()).map_err(|error| {
@@ -149,6 +170,9 @@ pub(super) async fn issue_key_backup_delete_challenge(
         .issue_delete_challenge(record, issued_at)
         .await
         .map_err(|error| {
+            if error.conflict_code() == Some(coland_storage::ConflictCode::DuplicateConflict) {
+                return AppError::conflict("delete challenge is terminal; use a new request_id");
+            }
             AppError::internal(format!("delete challenge could not be issued: {error}"))
         })?;
     // The store returns the *held* challenge when one is still valid for this

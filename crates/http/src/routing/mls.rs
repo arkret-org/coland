@@ -866,7 +866,7 @@ async fn upload_keypackage(
         publish_trust_anchor,
         native,
     } = mls_keypackage_upload::resolve(state, &aa, req, &body, verified).await?;
-    let principal_id = body.principal_id.clone();
+    let principal_id = body.actor_id.signing_principal_id().clone();
     let actor_id = principal_id.to_string();
     let endpoint_device_id = device_id.as_deref();
     let mut accepted = 0_u32;
@@ -2526,7 +2526,10 @@ fn build_peer_claim_terminal_receipt(
     destination_id: arkret_wire::DidCoreId,
     terminal_at: DateTime<Utc>,
 ) -> Result<KeyPackageClaimTerminalReceipt, AppError> {
-    let verification_method = format!("{}#station-signing", state.service_resolution_commitment().did);
+    let verification_method = format!(
+        "{}#station-signing",
+        state.service_resolution_commitment().did
+    );
     let mut receipt = KeyPackageClaimTerminalReceipt {
         domain: arkret_wire::NonEmptyString::new(
             arkret_wire::DomainSeparationId::KEYPACKAGE_CLAIM_TERMINAL_RECEIPT_V1,
@@ -2798,7 +2801,12 @@ async fn claim_keypackage_session(
             return claim_keypackage_at_destination(state, &peer_body, authorization, None).await;
         }
     }
-    validate_peer_claim_time_window(&peer_body)?;
+    // A remote original may outlive its allocation window after a lost
+    // response. The home journal below permits only an exact retained replay.
+    // The destination independently refuses fresh execution after expiry.
+    if body.service_binding.destination_id.as_str() == local_service_id || body.expires_at > now() {
+        validate_peer_claim_time_window(&peer_body)?;
+    }
     let personal = state
         .authority_commits()
         .personal_keypackage_claim_allowed(&body)
@@ -3384,7 +3392,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
         if consume.recipient_durable_receipt.claim_request_id != request.claim_request_id
             || consume.recipient_durable_receipt.recipient_id
                 != outcome.claim_receipt.destination_id
-            || consume.claim_id.as_str() != claim.claim_id
+            || consume.recipient_durable_receipt.claim_id.as_str() != claim.claim_id
             || consume.recipient_durable_receipt.keypackage_ref.as_str() != claim.keypackage_ref
             || !recipient_matches
             || durable.effective_scope != request.intended_scope
@@ -3747,7 +3755,7 @@ async fn consume_keypackages(
         return crate::boxed_future(|| mls_keypackage_native::consume(state, native, &body)).await;
     }
     let session = aa.authenticated_session(state, req).await?;
-    let durable_receipt = &body.recipient_durable_receipt;
+    let durable_receipt = &body;
     let recipient_principal_id = durable_receipt
         .recipient_principal_id()
         .ok_or_else(|| AppError::param_invalid("durable recipient identity is incomplete"))?;
@@ -3756,31 +3764,13 @@ async fn consume_keypackages(
             "durable recipient principal must match the calling principal",
         ));
     }
-    let consume_signing_input =
-        arkret_models_crypto::http_bodies::keypackages_consume_signing_input(&body.unsigned())
-            .map_err(|error| {
-                AppError::param_invalid(format!(
-                    "KeyPackage consume canonical input failed: {error}"
-                ))
-            })?;
-    let keypackage_refs = [durable_receipt.keypackage_ref.to_string()];
-    let cached_keypackage = verify_keypackage_consumer_signature(
-        state,
-        &session,
-        &recipient_principal_id,
-        &durable_receipt.recipient,
-        &keypackage_refs,
-        &body.signature,
-        &consume_signing_input,
-        None,
-    )
-    .await?;
-    validate_recipient_durable_receipt(state, &session, &body, cached_keypackage.as_ref()).await?;
+    if let Some(consume_receipt) =
+        validate_recipient_durable_receipt(state, &session, &body).await?
+    {
+        return json_ok(KeyPackagesConsumeResponseBody { consume_receipt });
+    }
     let group_id = consume_group_ref(&body);
-    // Signature verification may reuse immutable KeyPackage authoring bytes,
-    // but lifecycle admission deliberately reloads the row here. Claim state
-    // can change while Welcome and durable-receipt evidence is being checked;
-    // the consume CAS must start from the freshest durable lifecycle snapshot.
+    // Only a new consumption needs the current publication and lifecycle CAS.
     let record = state
         .mls_key_packages()
         .key_package_by_ref(durable_receipt.keypackage_ref.as_str())
@@ -3793,58 +3783,22 @@ async fn consume_keypackages(
         ));
     }
     let lifecycle = record.lifecycle().map_err(AppError::internal)?;
-    if matches!(
+    let reusable = matches!(
         lifecycle.reuse_policy,
         PersistedKeyPackageReusePolicy::LastResort { .. }
-    ) {
-        return Err(crate::app_error!(
-            FailedPrecondition,
-            "last-resort consume requires the formal Welcome delivery current result",
-        ));
-    }
-    if let PersistedKeyPackageClaimState::Consumed { mls_group_id, .. } = &lifecycle.claim_state {
-        if mls_group_id.as_str() != group_id.as_str() {
-            return Err(AppError::conflict(
-                "KeyPackage was consumed by another MLS group",
-            ));
-        }
-        let ledger = state
-            .mls_key_packages()
-            .peer_claim_by_keypackage_id(&record.id)
-            .await
-            .map_err(|error| {
-                AppError::internal(format!("peer claim replay lookup failed: {error}"))
-            })?
-            .ok_or_else(|| {
-                AppError::internal("consumed KeyPackage is missing its durable claim ledger")
-            })?;
-        if !matches!(
-            ledger.state.as_str(),
-            "consumed" | "closed_consumed" | "closed_mixed"
-        ) {
-            return Err(AppError::internal(
-                "consumed KeyPackage ledger is not terminal",
-            ));
-        }
-        let stored_receipt = ledger
-            .consume_receipt
-            .map(serde_json::from_value::<KeyPackageConsumeReceipt>)
-            .transpose()
-            .map_err(|error| {
-                AppError::internal(format!("stored consume receipt invalid: {error}"))
-            })?
-            .ok_or_else(|| {
-                AppError::internal("consumed KeyPackage ledger has no durable receipt")
-            })?;
-        validate_consume_receipt_replay(state, &body, &stored_receipt)?;
-        return json_ok(KeyPackagesConsumeResponseBody {
-            consume_receipt: stored_receipt,
-        });
-    }
+    );
+    // A concurrent consumer can win between the Welcome lookup and this
+    // read. The CAS below then recovers and compares its exact receipt.
     if !matches!(
         lifecycle.claim_state,
         PersistedKeyPackageClaimState::Claimed { .. }
-    ) {
+            | PersistedKeyPackageClaimState::Consumed { .. }
+    ) && !(reusable
+        && matches!(
+            lifecycle.claim_state,
+            PersistedKeyPackageClaimState::Available
+        ))
+    {
         return Err(AppError::conflict(
             "KeyPackage has no active claim to consume",
         ));
@@ -3869,12 +3823,17 @@ async fn consume_keypackages(
     else {
         let winner = state
             .mls_key_packages()
-            .peer_claim_by_keypackage_id(&record.id)
+            .peer_claim_by_claim_id(body.claim_id.as_str())
             .await
             .map_err(|error| {
                 AppError::internal(format!("concurrent consume winner lookup failed: {error}"))
             })?
-            .filter(|ledger| ledger.state == "consumed")
+            .filter(|ledger| {
+                matches!(
+                    ledger.state.as_str(),
+                    "consumed" | "closed_consumed" | "closed_mixed"
+                )
+            })
             .and_then(|ledger| ledger.consume_receipt)
             .map(serde_json::from_value::<KeyPackageConsumeReceipt>)
             .transpose()
@@ -3887,9 +3846,11 @@ async fn consume_keypackages(
             consume_receipt: winner,
         });
     };
-    state
-        .projections()
-        .mark_key_package_consumed(&consumed.id, consumed_at_unix_ms.div_euclid(1000));
+    if !reusable {
+        state
+            .projections()
+            .mark_key_package_consumed(&consumed.id, consumed_at_unix_ms.div_euclid(1000));
+    }
     json_ok(KeyPackagesConsumeResponseBody {
         consume_receipt: prepared_consume_receipt,
     })
@@ -3899,9 +3860,8 @@ async fn validate_recipient_durable_receipt(
     state: &AppState,
     session: &SessionRecord,
     body: &KeyPackagesConsumeRequestBody,
-    cached_keypackage: Option<&MlsKeyPackageRow>,
-) -> Result<(), AppError> {
-    let receipt = &body.recipient_durable_receipt;
+) -> Result<Option<KeyPackageConsumeReceipt>, AppError> {
+    let receipt = body;
     let recipient_principal_id = receipt
         .recipient_principal_id()
         .ok_or_else(|| AppError::param_invalid("durable recipient identity is incomplete"))?;
@@ -3922,10 +3882,8 @@ async fn validate_recipient_durable_receipt(
         session,
         &recipient_principal_id,
         &receipt.recipient,
-        std::slice::from_ref(&receipt.keypackage_ref.to_string()),
         &receipt.signature,
         &signing_input,
-        cached_keypackage,
     )
     .await?;
     receipt_matches_welcome_binding(state, body).await
@@ -3939,8 +3897,8 @@ async fn validate_recipient_durable_receipt(
 async fn receipt_matches_welcome_binding(
     state: &AppState,
     body: &KeyPackagesConsumeRequestBody,
-) -> Result<(), AppError> {
-    let receipt = &body.recipient_durable_receipt;
+) -> Result<Option<KeyPackageConsumeReceipt>, AppError> {
+    let receipt = body;
     let mismatch = |detail: &str| AppError::conflict(format!("KeyPackage consume: {detail}"));
     let claim_id = body.claim_id.as_str();
     let binding = state
@@ -3981,14 +3939,18 @@ async fn receipt_matches_welcome_binding(
         .await
         .map_err(|error| AppError::internal(format!("consume claim ledger: {error}")))?
         .ok_or_else(|| AppError::internal("the bound claim has no ledger row"))?;
-    if matches!(ledger.state.as_str(), "closed_consumed" | "closed_mixed") {
+    if matches!(
+        ledger.state.as_str(),
+        "consumed" | "closed_consumed" | "closed_mixed"
+    ) {
         let stored = serde_json::from_value(
             ledger
                 .consume_receipt
                 .ok_or_else(|| mismatch("no retained consume receipt for this claim"))?,
         )
         .map_err(|e| AppError::internal(format!("retained consume receipt: {e}")))?;
-        return validate_consume_receipt_replay(state, body, &stored);
+        validate_consume_receipt_replay(state, body, &stored)?;
+        return Ok(Some(stored));
     }
     let outcome = ledger
         .outcome
@@ -4044,7 +4006,7 @@ async fn receipt_matches_welcome_binding(
     {
         return Err(mismatch("the receipt differs from the exact claim record"));
     }
-    Ok(())
+    Ok(None)
 }
 
 async fn verify_keypackage_consumer_signature(
@@ -4052,11 +4014,9 @@ async fn verify_keypackage_consumer_signature(
     session: &SessionRecord,
     owner: &arkret_wire::DidCoreId,
     consumer: &arkret_models_crypto::RecipientMlsDurableSigner,
-    keypackage_refs: &[String],
     signature: &KeyOperationSignature,
     signing_input: &[u8],
-    cached_keypackage: Option<&MlsKeyPackageRow>,
-) -> Result<Option<MlsKeyPackageRow>, AppError> {
+) -> Result<(), AppError> {
     let recipient_is_agent = matches!(
         consumer,
         arkret_models_crypto::RecipientMlsDurableSigner::Agent { .. }
@@ -4079,13 +4039,12 @@ async fn verify_keypackage_consumer_signature(
                     "durable recipient device must match the calling session",
                 ));
             }
-            verify_session_keypackage_write_signature(
+            verify_device_keypackage_signature(
                 state,
-                session,
-                keypackage_refs,
+                owner,
+                recipient_device_id.as_str(),
                 signature,
                 signing_input,
-                cached_keypackage,
             )
             .await
         }
@@ -4119,7 +4078,7 @@ async fn verify_keypackage_consumer_signature(
             .map_err(|error| {
                 AppError::capability_denied(format!("Agent consume signature rejected: {error}"))
             })?;
-            Ok(cached_keypackage.cloned())
+            Ok(())
         }
     }
 }
@@ -4129,7 +4088,7 @@ fn keypackage_record_matches_consumer(
     body: &KeyPackagesConsumeRequestBody,
     session: &SessionRecord,
 ) -> bool {
-    let receipt = &body.recipient_durable_receipt;
+    let receipt = body;
     match &receipt.recipient {
         arkret_models_crypto::RecipientMlsDurableSigner::RealmDevice { .. } => false,
         arkret_models_crypto::RecipientMlsDurableSigner::Device {
@@ -4164,15 +4123,17 @@ fn build_keypackage_consume_receipt(
     body: &KeyPackagesConsumeRequestBody,
     consumed_at: DateTime<Utc>,
 ) -> Result<KeyPackageConsumeReceipt, AppError> {
-    let verification_method = format!("{}#station-signing", state.service_resolution_commitment().did);
+    let verification_method = format!(
+        "{}#station-signing",
+        state.service_resolution_commitment().did
+    );
     let mut receipt = KeyPackageConsumeReceipt {
         domain: arkret_wire::NonEmptyString::new(
             arkret_wire::DomainSeparationId::KEYPACKAGE_CONSUME_RECEIPT_V1,
         )
         .expect("receipt domain is non-empty"),
         request_digest: consume_request_digest(body)?,
-        claim_id: body.claim_id.clone(),
-        recipient_durable_receipt: body.recipient_durable_receipt.clone(),
+        recipient_durable_receipt: body.clone(),
         consumed_at,
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(verification_method)
@@ -4215,10 +4176,9 @@ fn validate_consume_receipt_replay(
         .map_err(|error| AppError::internal(format!("stored consume receipt shape: {error}")))?;
     if receipt.recipient_durable_receipt.recipient_id.as_str() != state.service_id()
         || receipt.request_digest != consume_request_digest(body)?
-        || receipt.claim_id != body.claim_id
         || serde_json::to_value(&receipt.recipient_durable_receipt).map_err(|error| {
             AppError::internal(format!("stored durable receipt serialize: {error}"))
-        })? != serde_json::to_value(&body.recipient_durable_receipt).map_err(|error| {
+        })? != serde_json::to_value(body).map_err(|error| {
             AppError::internal(format!("request durable receipt serialize: {error}"))
         })?
     {
@@ -4226,7 +4186,10 @@ fn validate_consume_receipt_replay(
             "consume replay differs from the durably accepted request",
         ));
     }
-    let expected_method = format!("{}#station-signing", state.service_resolution_commitment().did);
+    let expected_method = format!(
+        "{}#station-signing",
+        state.service_resolution_commitment().did
+    );
     if receipt.signature.kid.as_str() != expected_method
         || receipt
             .signature
@@ -4293,11 +4256,13 @@ async fn revoke_keypackages(
         }
         let result = state
             .mls_key_packages()
-            .revoke_for_applet_device(
+            .revoke_for_device(
                 &body,
-                &native.authority,
-                &native.metadata.effective_scope,
-                native.transport_expires_at,
+                coland_storage::MlsKeyPackageRevokeSigner::Managed {
+                    authority: &native.authority,
+                    scope: &native.metadata.effective_scope,
+                    expires_at: native.transport_expires_at,
+                },
             )
             .await
             .map_err(mls_keypackage_upload::service_error)?;
@@ -4322,7 +4287,21 @@ async fn revoke_keypackages(
             "device_id must match the calling session",
         ));
     }
-    let refs = non_empty_keypackage_refs(&body.keypackage_refs)?;
+    let selector =
+        crate::routing::identity::device_generation::active_device_revocation_gate_selector(
+            state,
+            &session.actor,
+            &device_id,
+        )
+        .await
+        .map_err(|_| AppError::capability_denied("KeyPackage Device is unavailable"))?;
+    if selector.principal_id != session_owner_account_id.principal_id
+        || selector.station_id != session_owner_account_id.station_id
+    {
+        return Err(AppError::capability_denied(
+            "KeyPackage Device belongs to another account",
+        ));
+    }
     let revoke_signing_input =
         arkret_models_crypto::http_bodies::keypackages_revoke_signing_input(&body.unsigned())
             .map_err(|error| {
@@ -4337,82 +4316,21 @@ async fn revoke_keypackages(
         &revoke_signing_input,
     )
     .await?;
-    let revoked_at = now().timestamp();
-    let mut revoked = Vec::new();
-    let mut failures = Vec::new();
-    for keypackage_ref in refs {
-        match state
-            .mls_key_packages()
-            .key_package_by_ref(&keypackage_ref)
-            .await
-        {
-            Ok(Some(record))
-                if record.owner_actor_id
-                    != arkret_wire::ActorId::account(session_owner_account_id.clone())
-                    || record.actor_id != session.actor
-                    || record.device_id.as_deref() != Some(device_id.as_str())
-                    || record.agent_key_authorize_event_id.is_some() =>
-            {
-                failures.push(keypackage_ref_failure(keypackage_ref, "not_owner"));
-            }
-            Ok(Some(record))
-                if record.lifecycle().is_ok_and(|lifecycle| {
-                    matches!(
-                        lifecycle.claim_state,
-                        PersistedKeyPackageClaimState::Consumed { .. }
-                    )
-                }) =>
-            {
-                failures.push(keypackage_ref_failure(
-                    keypackage_ref,
-                    arkret_wire::ErrorCode::KEYPACKAGE_ALREADY_CONSUMED,
-                ));
-            }
-            Ok(Some(record)) => {
-                match state
-                    .mls_key_packages()
-                    .claim_key_package(coland_services::events::ClaimMlsKeyPackageCommand {
-                        applet_device_scope_guard: None,
-                        id: &record.id,
-                        target: coland_services::events::ClaimMlsKeyPackageTarget::Revoke,
-                        intended_realm_id: None,
-                        device_authorize_event_id: None,
-                        agent_key_authorize_event_id: None,
-                        device_revocation_gate: None,
-                        claimed_at: revoked_at,
-                        claim_expires_at_unix_ms: None,
-                    })
-                    .await
-                {
-                    Ok(Some(_)) => {
-                        state
-                            .projections()
-                            .mark_key_packages_revoked(std::slice::from_ref(&record.id));
-                        revoked.push(keypackage_ref);
-                    }
-                    Ok(None) => {
-                        failures.push(keypackage_ref_failure(
-                            keypackage_ref,
-                            arkret_wire::ErrorCode::KEYPACKAGE_ALREADY_CONSUMED,
-                        ));
-                    }
-                    Err(error) => {
-                        failures.push(keypackage_ref_failure(keypackage_ref, error.to_string()));
-                    }
-                }
-            }
-            Ok(None) => {
-                failures.push(keypackage_ref_failure(
-                    keypackage_ref,
-                    arkret_wire::ErrorCode::KEYPACKAGE_UNKNOWN,
-                ));
-            }
-            Err(error) => {
-                failures.push(keypackage_ref_failure(keypackage_ref, error.to_string()));
-            }
-        }
-    }
-    json_ok(KeyPackagesRevokeResponseBody { revoked, failures })
+    let result = state
+        .mls_key_packages()
+        .revoke_for_device(
+            &body,
+            coland_storage::MlsKeyPackageRevokeSigner::Session(&selector),
+        )
+        .await
+        .map_err(mls_keypackage_upload::service_error)?;
+    let ids = result
+        .records
+        .into_iter()
+        .map(|row| row.id)
+        .collect::<Vec<_>>();
+    state.projections().mark_key_packages_revoked(&ids);
+    json_ok(result.outcome)
 }
 
 /// The governance binding of the Event that made `current` the scope's
@@ -4510,25 +4428,6 @@ fn decode_key_package(encoded: &str) -> Result<Vec<u8>, String> {
                 Ok(bytes)
             }
         })
-}
-
-async fn validate_agent_keypackage_upload(
-    state: &AppState,
-    principal: &arkret_wire::DidCoreId,
-    authorize_event_id: &str,
-    key_package_bytes: &[u8],
-    signature: &KeyOperationSignature,
-    signing_input: &[u8],
-) -> Result<(), String> {
-    verify_agent_keypackage_batch(
-        state,
-        principal,
-        authorize_event_id,
-        signature,
-        signing_input,
-    )
-    .await?;
-    validate_agent_keypackage_leaf(state, principal, authorize_event_id, key_package_bytes).await
 }
 
 async fn verify_agent_keypackage_batch(
@@ -4737,77 +4636,6 @@ async fn verify_device_keypackage_signature(
         signature,
     )
     .map_err(|_| AppError::param_invalid("device_signature_invalid"))
-}
-
-async fn verify_session_keypackage_write_signature(
-    state: &AppState,
-    session: &SessionRecord,
-    keypackage_refs: &[String],
-    signature: &KeyOperationSignature,
-    signing_input: &[u8],
-    cached_keypackage: Option<&MlsKeyPackageRow>,
-) -> Result<Option<MlsKeyPackageRow>, AppError> {
-    let principal = arkret_wire::DidCoreId::new(session.actor.clone())
-        .map_err(|error| AppError::param_invalid(format!("invalid session principal: {error}")))?;
-    if session.agent_session().is_some() {
-        let binding = current_agent_keypackage_trust_binding(state, &principal)
-            .await?
-            .ok_or_else(|| AppError::capability_denied("Agent key authorization is unavailable"))?;
-        let authorize_event_id = binding
-            .agent_key_authorize_event_id
-            .as_deref()
-            .expect("Agent trust binding always carries authorization Event");
-        let mut resolved_single = None;
-        for keypackage_ref in keypackage_refs {
-            let record = if let Some(record) = cached_keypackage
-                .filter(|record| record.keypackage_ref.as_str() == keypackage_ref.as_str())
-            {
-                record.clone()
-            } else {
-                state
-                    .mls_key_packages()
-                    .key_package_by_ref(keypackage_ref)
-                    .await
-                    .map_err(|error| AppError::internal(error.to_string()))?
-                    .ok_or_else(|| {
-                        AppError::param_invalid("KeyPackage signature target is missing")
-                    })?
-            };
-            if record.actor_id != session.actor
-                || record.device_id.is_some()
-                || record.agent_key_authorize_event_id.as_deref() != Some(authorize_event_id)
-            {
-                return Err(crate::app_error!(
-                    FailedPrecondition,
-                    "Agent KeyPackage write binding differs from current authorization",
-                )
-                .with_internal_reason("claim_generation_mismatch"));
-            }
-            validate_agent_keypackage_upload(
-                state,
-                &principal,
-                authorize_event_id,
-                &record.key_package_bytes,
-                signature,
-                signing_input,
-            )
-            .await
-            .map_err(AppError::param_invalid)?;
-            if keypackage_refs.len() == 1 {
-                resolved_single = Some(record);
-            }
-        }
-        return Ok(resolved_single);
-    }
-    verify_device_keypackage_signature(
-        state,
-        &principal,
-        session.require_human_device_id(),
-        signature,
-        signing_input,
-    )
-    .await?;
-    Ok(cached_keypackage.cloned())
 }
 
 async fn verify_session_keypackage_revoke_signature(
@@ -5094,18 +4922,6 @@ fn keypackage_failure(
     }
 }
 
-fn keypackage_ref_failure(
-    keypackage_ref: String,
-    reason_code: impl AsRef<str>,
-) -> KeypackageFailure {
-    KeypackageFailure {
-        keypackage_ref: Some(keypackage_ref),
-        device_id: None,
-        reason_code: keypackage_reason_code(reason_code.as_ref()),
-        retry_after_ms: None,
-    }
-}
-
 fn keypackage_reason_code(reason_code: &str) -> arkret_wire::ReasonCode {
     if arkret_wire::ReasonCode::is_valid_wire(reason_code) {
         arkret_wire::ReasonCode::from_wire(reason_code)
@@ -5117,15 +4933,8 @@ fn keypackage_reason_code(reason_code: &str) -> arkret_wire::ReasonCode {
     }
 }
 
-fn non_empty_keypackage_refs(refs: &[String]) -> Result<Vec<String>, AppError> {
-    if refs.is_empty() {
-        return Err(AppError::param_missing("keypackage_refs is required"));
-    }
-    Ok(refs.to_vec())
-}
-
 fn consume_group_ref(body: &KeyPackagesConsumeRequestBody) -> String {
-    body.recipient_durable_receipt.mls_group_id.to_string()
+    body.mls_group_id.to_string()
 }
 
 /// Whether `actor_id` currently has a KeyPackage that the canonical Realm

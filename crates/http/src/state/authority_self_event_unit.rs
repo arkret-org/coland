@@ -1342,7 +1342,6 @@ mod claim_privacy_tests {
             .unwrap()
             .with_timezone(&chrono::Utc);
         let payload = MlsGenesisPayload {
-            encryption_backup_strategy: None,
             cipher_suite: NonEmptyString::new("MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519")
                 .unwrap(),
             group_info_ref: BlobRef::new(format!("ak:blob:sha256:{}", "1".repeat(64))).unwrap(),

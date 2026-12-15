@@ -954,6 +954,16 @@ diesel::table! {
         receipt -> Nullable<Jsonb>,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        pending_active_request -> Nullable<Bytea>,
+    }
+}
+
+diesel::table! {
+    push_superseded_installations (source_station_id, registration_id) {
+        source_station_id -> Text,
+        registration_id -> Text,
+        client_input_digest -> Text,
+        receipt_digest -> Text,
     }
 }
 
@@ -1366,6 +1376,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     push_devices,
     push_hard_logout_journal,
     push_registration_handoff_intents,
+    push_superseded_installations,
     realm_meta,
     realm_organizations,
     realm_owning_organizations,

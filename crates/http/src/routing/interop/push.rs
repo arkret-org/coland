@@ -4,8 +4,7 @@
 //! - `POST /_arkret/edge/push/register-device` — register a device token + push gateway
 //! - `POST /_arkret/edge/push/unregister-device` — remove an authenticated actor's device token
 //!
-//! Device registration authenticates with an ordinary bearer session; there is
-//! no header-carried alternative.
+//! Both operations require a DPoP-bound account device grant.
 //! Spec rule: no DID in push payload / TURN username.
 
 use base64::Engine as _;
@@ -79,8 +78,10 @@ pub(super) async fn push_register(
             ));
         }
     };
-    if body.device_id.as_str().trim().is_empty() {
-        return Err(AppError::param_invalid("invalid device_id"));
+    if session.human_device_id().map(String::as_str) != Some(body.device_id.as_str()) {
+        return Err(AppError::capability_denied(
+            "push device does not match holder",
+        ));
     }
     let account_id = crate::routing::identity::auth_grant_dpop::authenticated_session_account_id(
         state, &session,
@@ -174,9 +175,29 @@ pub(super) async fn push_unregister(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();
-    if body.device_id.as_str().trim().is_empty() {
-        return Err(AppError::param_invalid("invalid device_id"));
+    match session.session_grant.as_ref() {
+        Some(grant)
+            if grant.credential_class
+                == arkret_models_identity::SessionGrantCredentialClass::Standard
+                && matches!(
+                    &grant.holder_binding,
+                    arkret_models_identity::SessionGrantHolderBinding::HumanDevice { .. }
+                ) => {}
+        #[cfg(any(test, feature = "conformance-harness"))]
+        None if state.config().development_harness_enabled() => {}
+        _ => {
+            return Err(AppError::unauthenticated(
+                "push requires a standard human grant",
+            ));
+        }
     }
+    let device_id = arkret_wire::DeviceId::new(
+        session
+            .human_device_id()
+            .ok_or_else(|| AppError::unauthenticated("push requires a device"))?
+            .clone(),
+    )
+    .map_err(|_| AppError::unauthenticated("invalid holder device"))?;
     let account_id = crate::routing::identity::auth_grant_dpop::authenticated_session_account_id(
         state, &session,
     )
@@ -186,39 +207,30 @@ pub(super) async fn push_unregister(
             "registration account must belong to this Station",
         ));
     }
+    crate::routing::identity::device_generation::active_device_revocation_gate_selector(
+        state,
+        account_id.principal_id.as_str(),
+        device_id.as_str(),
+    )
+    .await
+    .map_err(|error| AppError::capability_denied(error.to_string()))?;
     let public_confirmed = super::push_handoff::unregister(
         state,
         &account_id,
-        &body.device_id,
-        body.push_key.as_deref(),
-        body.app_id.as_deref(),
+        &device_id,
+        Some(body.registration_id.as_str()),
+        None,
     )
     .await?;
-    let removed = state
-        .deliveries()
-        .unregister_push_device(
-            &account_id,
-            body.device_id.as_str(),
-            body.push_key.as_deref(),
-            body.app_id.as_deref(),
-        )
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
     append_audit_log(
         state,
         Some(&session.actor),
         "push.unregister_device",
         json!({
-            "device_id": body.device_id,
-            "app_id": body.app_id,
-            "removed_count": removed,
+            "device_id": device_id,
             "public_handoffs_confirmed": public_confirmed,
         }),
-        if removed == 0 && public_confirmed == 0 {
-            "no_match"
-        } else {
-            "accepted"
-        },
+        "accepted",
     )
     .await;
     res.status_code(StatusCode::NO_CONTENT);
@@ -232,6 +244,7 @@ mod tests {
     fn registration() -> PushRegisterDeviceRequestBody {
         serde_json::from_value(json!({
             "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
+            "request_id": "ak:request:01964137-0000-7000-8000-000000000001",
             "push_gateway_url": "https://push.example/",
             "push_key": "provider-token",
             "platform": "ios",

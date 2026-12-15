@@ -72,7 +72,7 @@ pub(crate) async fn load_agent_participation_outcome(
         let selection = participation_from_value(row);
         let version = row.get("version").and_then(Value::as_u64).unwrap_or(0);
         if version == 0
-            || version > MAX_PARTICIPATION_REPLACE_EXPECTED_VERSION
+            || version > (i64::MAX as u64)
             || row.get("agent_id").and_then(Value::as_str) != Some(agent_id.as_str())
             || row.get("scope_key").and_then(Value::as_str) != Some(scope.scope_key().as_str())
             || row.get("realm_id").and_then(Value::as_str) != Some(scope.realm_id().as_str())

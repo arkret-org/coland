@@ -743,20 +743,6 @@ impl crate::identity::AgentPairingPort for PersistenceAgentPairing {
         Ok(())
     }
 
-    async fn put_pairing_renewal(
-        &self,
-        expected: crate::identity::AgentPairingState,
-        replacement: crate::identity::AgentPairingState,
-        outcome: &coland_storage::IdempotencyRecord,
-        notice: Option<coland_storage::AccountNotificationDeltaWrite>,
-    ) -> crate::ServiceResult<coland_storage::IdempotencyRecord> {
-        Ok(self
-            .0
-            .agents()
-            .put_pairing_renewal(expected, replacement, outcome, notice)
-            .await?)
-    }
-
     async fn save_accepted_agent_projection(
         &self,
         agent: crate::identity::AgentPairingState,
@@ -964,15 +950,16 @@ impl crate::identity::AgentParticipationPort for PersistenceAgentParticipation {
 
 #[async_trait::async_trait]
 impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
-    async fn confirmed_list_page_for_account(
+    async fn recovery_list_page(
         &self,
         account_id: &arkret_wire::AccountId,
+        session_id: &str,
         query: &crate::identity::KeyBackupListQuery,
     ) -> crate::ServiceResult<coland_storage::ConfirmedKeyBackupListPage> {
         Ok(self
             .0
             .key_backups()
-            .confirmed_list_page_for_account(account_id, query)
+            .recovery_list_page(account_id, session_id, query)
             .await?)
     }
 
@@ -1451,12 +1438,11 @@ impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransaction
     async fn prepare_content_recoveries(
         &self,
         service: &arkret_wire::DidCoreId,
-        materials: Option<&dyn coland_storage::RecoveryInventoryPublicMaterial>,
     ) -> crate::ServiceResult<usize> {
         Ok(self
             .0
             .security_transactions()
-            .prepare_content_recoveries(service, materials)
+            .prepare_content_recoveries(service)
             .await?)
     }
 

@@ -53,8 +53,6 @@ fn proof(challenge: &KeysBackupsUnlockChallenge, fixture: &RootFixture) -> KeyBa
             signature_algorithm: KeyBackupSignatureAlgorithm::Ed25519,
             signature: arkret_wire::Base64UrlString::new("A".repeat(86)).unwrap(),
         },
-        subject_actor_id: challenge.subject_actor_id.clone(),
-        custody_authorization_ref: challenge.custody_authorization_ref.clone(),
         content_history: challenge.content_history.clone(),
     };
     sign(&mut proof);
@@ -140,8 +138,6 @@ pub(super) async fn exercise(
             .unwrap(),
         issued_at: now,
         expires_at: now + chrono::Duration::seconds(300),
-        subject_actor_id: None,
-        custody_authorization_ref: None,
         content_history: Some(ContentHistoryBackupAccess {
             source: CommittedEventRef {
                 event_id: original.event.event_id.clone(),
@@ -209,7 +205,7 @@ pub(super) async fn exercise(
             .await
             .is_err()
     );
-    for mutation in ["source", "root", "challenge", "subject", "signature"] {
+    for mutation in ["source", "root", "challenge", "signature"] {
         let mut bad = valid.clone();
         match mutation {
             "source" => bad.content_history.as_mut().unwrap().source.stream_position += 1,
@@ -218,12 +214,6 @@ pub(super) async fn exercise(
                     arkret_wire::Hash::new(format!("sha256:{}", "ab".repeat(32))).unwrap()
             }
             "challenge" => bad.challenge = random(),
-            "subject" => {
-                bad.subject_actor_id =
-                    Some(arkret_wire::ActorId::account(reader.account_id.clone()));
-                bad.custody_authorization_ref =
-                    Some(fixture.pcr.history.events[0].event_id.clone());
-            }
             "signature" => (),
             _ => unreachable!(),
         }
@@ -398,10 +388,7 @@ pub(super) async fn exercise(
     let episodes = persistence.security_transactions();
     let service = &reader.account_id.station_id;
     assert_eq!(
-        episodes
-            .prepare_content_recoveries(service, None)
-            .await
-            .unwrap(),
+        episodes.prepare_content_recoveries(service).await.unwrap(),
         usize::from(!unresolved_claim)
     );
     let HumanPcrHistoryRead::Ready {
@@ -422,10 +409,7 @@ pub(super) async fn exercise(
         let reference = preparation.inventory_blob_ref.as_ref().unwrap();
         assert_eq!(preparation.state, ContentRecoveryPreparationState::Prepared);
         assert_eq!(
-            episodes
-                .prepare_content_recoveries(service, None)
-                .await
-                .unwrap(),
+            episodes.prepare_content_recoveries(service).await.unwrap(),
             0
         );
         assert!(matches!(

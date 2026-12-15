@@ -241,39 +241,14 @@ pub(super) async fn put_key_backup(
     // OpenAPI request contract is strong rather than `Value`.
     let backup = backup.into_inner();
     let account_actor = local_backup_actor(state, &session.actor)?;
-    if session.agent_session().is_some() || backup.custodian_actor_id.is_some() {
+    if session.agent_session().is_some() {
         if backup.backup_id != typed_backup_id {
             return Err(AppError::capability_denied("Agent backup path differs"));
         }
-        let input;
-        let controller_device;
-        let writer = if session.agent_session().is_some() {
-            // The Agent signs a private deposit for its controller. The locked
-            // writer cut binds both accounts and the exact Sidecar series.
-            if backup.custodian_actor_id.is_some() && backup.actor_id != account_actor {
-                return Err(AppError::capability_denied("Agent backup subject differs"));
-            }
-            input = super::sidecar::writer(state, &session).await?;
-            coland_storage::AgentRootBackupWriter::Runtime(&input)
-        } else {
-            if backup.actor_id == account_actor
-                || backup.custodian_actor_id.as_ref() != Some(&account_actor)
-            {
-                return Err(AppError::capability_denied(
-                    "Agent backup custodian differs",
-                ));
-            }
-            controller_device =
-                arkret_wire::DeviceId::new(session.require_human_device_id().clone()).map_err(
-                    |_| AppError::capability_denied("Agent custodian requires a current Device"),
-                )?;
-            coland_storage::AgentRootBackupWriter::Controller {
-                account: account_actor.as_account_id().ok_or_else(|| {
-                    AppError::capability_denied("Agent custodian requires an Account")
-                })?,
-                device: &controller_device,
-            }
-        };
+        // The Agent signs a private deposit for its controller. The locked
+        // writer cut binds both accounts and the exact Sidecar series.
+        let input = super::sidecar::writer(state, &session).await?;
+        let writer = coland_storage::AgentRootBackupWriter::Runtime(&input);
         let result = state
             .persistence()
             .put_agent_root_backup(writer, &backup, &idempotency_key)
@@ -588,13 +563,7 @@ pub(super) async fn unlock_key_backup(
     else {
         return Err(AppError::not_found("key backup not found"));
     };
-    if !allows_history_subject(
-        &backup,
-        &local_backup_actor(state, &session.actor)?,
-        body.proof.content_history.as_ref(),
-        body.proof.subject_actor_id.as_ref(),
-        body.proof.custody_authorization_ref.as_ref(),
-    ) {
+    if !backup_actor_matches(&backup, &local_backup_actor(state, &session.actor)?) {
         return Err(AppError::not_found("key backup not found"));
     }
     // The path `backup_id` and `proof.backup_id` MUST match: the envelope is
@@ -606,8 +575,7 @@ pub(super) async fn unlock_key_backup(
     }
     let deposit = backup
         .pointer("/signature_proof/agent_authorization_event_ref")
-        .is_some()
-        && backup.get("custodian_actor_id").is_none();
+        .is_some();
     if deposit
         && !matches!(
             body.proof.authority,
@@ -738,7 +706,7 @@ pub(super) async fn delete_key_backup(
     super::delete::require_high_risk_delete_proof(&body)?;
 
     // key-management.md §7.8.1 step 4. The ledger is keyed on
-    // `(principal_id, backup_id, request_id)`, so an identical network retry
+    // `(account_id, backup_id, request_id)`, so an identical network retry
     // replays the stored terminal outcome instead of re-verifying an already
     // consumed challenge, and the same `request_id` with a different body is a
     // duplicate conflict. This is what lets "single-use challenge" coexist with

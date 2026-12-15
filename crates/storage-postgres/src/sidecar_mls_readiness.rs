@@ -595,7 +595,7 @@ pub(crate) async fn consumed_endpoint_in_connection(
         if delivery.effective_scope == *scope
             && delivery.recipient_actor_id == *actor
             && delivery.recipient_endpoint == *endpoint
-            && receipt.claim_id == delivery.keypackage_claim_ref
+            && receipt.recipient_durable_receipt.claim_id == delivery.keypackage_claim_ref
             && durable.welcome_ref == delivery.welcome_id
             && durable.welcome_digest
                 == delivery

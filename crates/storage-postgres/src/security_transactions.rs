@@ -664,9 +664,8 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
     async fn prepare_content_recoveries(
         &self,
         service: &arkret_wire::DidCoreId,
-        materials: Option<&dyn coland_storage::RecoveryInventoryPublicMaterial>,
     ) -> PersistenceResult<usize> {
-        recovery_inventory::sweep(&self.pool, service, materials).await
+        recovery_inventory::sweep(&self.pool, service).await
     }
 
     async fn read_content_inventory(

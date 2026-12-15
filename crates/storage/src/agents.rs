@@ -388,15 +388,6 @@ pub trait AgentStore: Send + Sync {
         record: AgentPrincipalRecord,
         primary: &crate::IdempotencyRecord,
     ) -> PersistenceResult<crate::IdempotencyRecord>;
-    /// Complete an already accepted public projection or clear expired private
-    /// adjuncts. Terminal controllers retain only minimum accepted public facts.
-    async fn put_pairing_renewal(
-        &self,
-        expected: AgentPrincipalRecord,
-        replacement: AgentPrincipalRecord,
-        outcome: &IdempotencyRecord,
-        notice: Option<AccountNotificationDeltaWrite>,
-    ) -> PersistenceResult<IdempotencyRecord>;
     async fn put_accepted_projection(&self, record: AgentPrincipalRecord) -> PersistenceResult<()>;
     /// Complete controller identity from the original accepted provision.
     /// This public-source read does not grant current private-write permission.

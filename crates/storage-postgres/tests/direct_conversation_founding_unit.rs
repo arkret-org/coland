@@ -2200,8 +2200,11 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     genesis_raw
         .refresh_content_bound_identity_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
         .unwrap();
-    let genesis =
-        device_authorization_history::sign_event(genesis_raw, controller_method.clone(), controller_seed);
+    let genesis = device_authorization_history::sign_event(
+        genesis_raw,
+        controller_method.clone(),
+        controller_seed,
+    );
     let agent_pcr = RealmId::from_event_id(&genesis.event_id);
     let mut provision = agent_provision_event(
         &controller,
@@ -6847,6 +6850,7 @@ async fn consume_owned_agent_welcome(
     let durable = recipient_group
         .identity()
         .sign_recipient_mls_durable_receipt(RecipientMlsDurableReceipt {
+            claim_id: fact.claim_id.clone(),
             domain: arkret_wire::NonEmptyString::new(
                 arkret_wire::DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1,
             )
@@ -6868,10 +6872,7 @@ async fn consume_owned_agent_welcome(
             signature: signature(pair.peer_method.to_string()),
         })
         .unwrap();
-    let consume = recipient_group
-        .identity()
-        .signed_key_packages_consume_request(fact.claim_id.clone(), durable.clone())
-        .unwrap();
+    let consume = durable.clone();
     let station_method = format!("{}#authority", pair.station_did);
     let mut receipt = KeyPackageConsumeReceipt {
         domain: arkret_wire::NonEmptyString::new(
@@ -6882,7 +6883,6 @@ async fn consume_owned_agent_welcome(
             arkret_models_crypto::keypackages_consume_request_digest(&consume).unwrap(),
         )
         .unwrap(),
-        claim_id: fact.claim_id.clone(),
         recipient_durable_receipt: durable,
         consumed_at: now,
         signature: signature(station_method.clone()),

@@ -283,7 +283,6 @@ pub(super) async fn recover(
         proof_summary: RecoveryProofSummary {
             kind: transcript.kind,
             proof_digest: hash(&transcript),
-            quorum_participant_count: None,
         },
         recovery_unit,
         unlocked_backups: Vec::new(),

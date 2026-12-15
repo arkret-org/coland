@@ -119,7 +119,6 @@ impl MlsFixture {
         assert_eq!(leaves[0].actor_id, self.actor);
         let blobs = public_blobs(&info, &tree);
         let payload = MlsGenesisPayload {
-            encryption_backup_strategy: None,
             cipher_suite: arkret_wire::NonEmptyString::new(
                 tracker.ciphersuite_canonical_id().unwrap(),
             )

@@ -234,6 +234,28 @@ mod tests {
     use super::*;
 
     fn create(event_suffix: &str) -> Operation {
+        let owner = arkret_wire::AccountId::new(
+            arkret_identifiers::DidCoreId::new("ak:did_core:web:example.com:users:alice").unwrap(),
+            arkret_identifiers::DidCoreId::new("ak:did_core:web:example.com").unwrap(),
+        );
+        let genesis = arkret_models_collaboration::events_payloads::RealmGenesis::sidecar(
+            arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned())
+                .unwrap(),
+            arkret_identifiers::TrustDomainId::new("ak:trust_domain:sidecar-test".to_owned())
+                .unwrap(),
+            arkret_wire::SecurityClass::Standard,
+            &owner,
+            arkret_identifiers::RealmId::new(
+                "ak:realm:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw",
+            )
+            .unwrap(),
+            arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed,
+        )
+        .unwrap();
+        let payload =
+            arkret_models_collaboration::events_payloads::RealmCreatePayload::new(genesis)
+                .to_value()
+                .unwrap();
         let mut op = arkret_event_draft::test_support::raw_projected_operation(
             arkret_identifiers::OperationId::new(
                 "ak:operation:01964137-0000-7000-8000-000000000040",
@@ -244,12 +266,11 @@ mod tests {
             )
             .unwrap(),
             arkret_wire::EventKind::RealmCreate.as_str(),
-            serde_json::json!({
-                "event_id": format!("ak:event:{event_suffix}"),
-                "sender": "ak:did_core:web:example.com:users:alice",
-                "encryption_mode":"plaintext_allowed", "source_realm_id": "ak:realm:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw"
-            }),
+            payload,
         );
+        op.context.accepted_event_id =
+            arkret_identifiers::EventId::new(format!("ak:event:{event_suffix}")).unwrap();
+        op.context.sender = arkret_wire::ActorId::account(owner);
         op.context.accepted_scope_ref = arkret_wire::ScopeRef::RealmGenesis;
         op
     }

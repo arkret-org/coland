@@ -118,11 +118,17 @@ pub(super) async fn require_current(
     let group = crate::mls_group_current_states::locked_group(conn, &scope_key)
         .await?
         .ok_or_else(|| refused("has no accepted current MLS group"))?;
-    if group.value.effective_scope != scope
-        || group.value.current_key_access_revision != group.value.covered_key_access_revision
-        || selected != group.value.current_mls_commit_event_ref
+    if group.value.effective_scope != scope || selected != group.value.current_mls_commit_event_ref
     {
         return Err(refused("is not this scope's exact accepted winning state"));
+    }
+    if group.value.current_key_access_revision != group.value.covered_key_access_revision {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: Call MLS group covered_key_access_revision {} lags current_key_access_revision {}",
+            arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE,
+            group.value.covered_key_access_revision,
+            group.value.current_key_access_revision,
+        )));
     }
     if let super::CaptureProducer::ParticipantEndpoint { actor_id, endpoint } =
         &opening.capture_producer

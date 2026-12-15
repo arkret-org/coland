@@ -16,9 +16,9 @@ use super::*;
 /// Termination is two-sided and ordered:
 ///  - **Auth-side (first):** call the Account Authority process S2S `auth-sessions/logout`
 ///    sub-operation so the grant rotation chain + browser session are terminated (§4.1 step 2).
-///  - **Principal-side (after Auth-side success):** revoke the principal's local bearer sessions
-///    for the grant's device, remove push registrations, and drop queued to-device messages. It
-///    does NOT issue an AccountStatusRecord, emit `ak.device.revoke`, or mark the durable device
+///  - **Principal-side (after Auth-side success):** invalidate cached grant
+///    state and retire exact pre-logout registrations. Unacknowledged messages
+///    remain durable. This does not revoke device authorization or mark the
 ///    inventory record revoked; a later login restores a session for the same authorized device.
 #[cfg_attr(
     feature = "openapi",
@@ -170,19 +170,15 @@ pub(super) async fn logout(
 
     let actor = journal.account_id.principal_id.as_str();
     let device_id = journal.device_id.as_str();
-    let revoked_count =
-        revoke_sessions_for_account_device(state, &journal.account_id, device_id).await?;
+    // Standard sessions are held by the authority. Never sweep later logins on
+    // the same device while retrying this original chain's local cleanup.
     crate::routing::interop::unregister_public_push_for_hard_logout(
         state,
         &journal.account_id,
         &journal.device_id,
+        journal.created_at,
     )
     .await?;
-    let delivery_purge = state
-        .deliveries()
-        .purge_device_delivery(&journal.account_id, device_id)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
     state
         .persistence()
         .mark_push_hard_logout_completed(&digest, now())
@@ -191,7 +187,7 @@ pub(super) async fn logout(
     // The durable journal and the verified DPoP holder bind this completion
     // to the exact principal/device even when introspection now says NotFound.
     // In the direct session-grant model there is no second Principal-local
-    // bearer row, so `revoked_count == 0` does not undo the logical logout.
+    // bearer row to sweep after the authority has terminated the chain.
     let revoked = true;
     append_audit_log(
         state,
@@ -199,9 +195,7 @@ pub(super) async fn logout(
         "auth.logout",
         json!({
             "device_id": device_id,
-            "principal_side_sessions_revoked": revoked_count,
-            "to_device_messages_dropped": delivery_purge.to_device_messages_dropped,
-            "push_registrations_removed": delivery_purge.push_registrations_removed,
+            "cleanup_cutoff": journal.created_at,
         }),
         "accepted",
     )
@@ -379,22 +373,6 @@ fn confirm_auth_side_logout(
         TemporarilyUnavailable,
         "Auth-side session logout did not confirm grant-chain termination",
     ))
-}
-
-/// Revoke every active coland bearer session for a specific (actor, device).
-/// Used by the single hard logout so only the logging-out device's local
-/// sessions are terminated (other devices stay logged in).
-pub(crate) async fn revoke_sessions_for_account_device(
-    state: &AppState,
-    account: &arkret_wire::AccountId,
-    device_id: &str,
-) -> Result<usize, AppError> {
-    let revoked_at = now();
-    state
-        .sessions()
-        .revoke_account_device_sessions(account, device_id, revoked_at)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))
 }
 
 #[cfg(test)]

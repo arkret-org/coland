@@ -37,6 +37,7 @@ async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() 
             .add_header("authorization", format!("Bearer {token}"), true)
             .json(&serde_json::json!({
                 "device_id": device_id,
+                "request_id": "ak:request:01964137-0000-7000-8000-000000000001",
                 "push_gateway_url": "https://push.example",
                 "push_key": "opaque-provider-token",
                 "platform": "desktop",
@@ -73,8 +74,7 @@ async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() 
         let unregistered = TestClient::post("http://server/_arkret/edge/push/unregister-device")
             .add_header("authorization", format!("Bearer {token}"), true)
             .json(&serde_json::json!({
-                "device_id": device_id,
-                "app_id": "inkson",
+                "registration_id": "registration-never-installed",
             }))
             .send(&service)
             .await;

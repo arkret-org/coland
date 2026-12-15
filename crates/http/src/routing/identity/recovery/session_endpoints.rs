@@ -52,7 +52,7 @@ fn verify_recovery_device_possession(
     Ok(())
 }
 
-const RECOVERY_SESSION_TTL_SECS: i64 = 900;
+const RECOVERY_SESSION_TTL_SECS: i64 = arkret_models_crypto::RECOVERY_SESSION_DEFAULT_TTL_SECONDS;
 
 fn recovery_method(
     policy: &RecoveryPolicy,
@@ -121,6 +121,17 @@ mod possession_tests {
                 method.as_ref().map(DidUrl::as_str),
                 case["source_proof"]["verification_method"].as_str()
             );
+            // A delete signature must use the original unlock proof's method.
+            // A root or service proof with its own valid DID URL is insufficient.
+            let original_method = method.as_ref().map_or("", DidUrl::as_str);
+            assert_eq!(
+                authorizes_recovery_unlock_method(&proof, original_method),
+                proof.proof_kind() == RecoveryProofKind::RecoveryUnlock,
+            );
+            assert!(!authorizes_recovery_unlock_method(
+                &proof,
+                "did:web:unrelated.example#key"
+            ));
             let bytes = match body {
                 Some(body) => {
                     let mut transcript: GenericRecoveryTranscript =
@@ -236,21 +247,38 @@ fn constant_time_str_eq(left: &str, right: &str) -> bool {
 // Completion is exclusively owned by the bound RecoveryTransaction. There is
 // no second public recovery-session completion command.
 
-/// Derive the `proof_summary{kind, proof_digest, verification_method}` from a
-/// session that has a recorded proof. `proof_digest` is the SHA-256 of the
-/// canonical recovery-proof transcript, deterministically recomputed from the
-/// stored session fields (no separate column needed).
+/// The full signed request and its verified summary share one durable transition.
+/// Older sessions have only the request and use the same transcript projection.
+pub(super) fn verified_recovery_evidence(
+    record: &RecoverySessionServiceState,
+) -> Option<(RecoverySessionProof, ProofSummary)> {
+    let payload = record.proof_payload.as_ref()?;
+    let proof = serde_json::from_value(payload.get("proof")?.clone()).ok()?;
+    let summary = summarize_recovery_proof(record, &proof)?;
+    if let Some(stored) = payload.get("proof_summary") {
+        let saved: ProofSummary = serde_json::from_value(stored.clone()).ok()?;
+        return (saved == summary).then_some((proof, saved));
+    }
+    Some((proof, summary))
+}
+
 pub(super) fn recovery_proof_summary(record: &RecoverySessionServiceState) -> Option<ProofSummary> {
-    let payload: RecoverySessionProofSubmitRequestBody =
-        serde_json::from_value(record.proof_payload.as_ref()?.clone()).ok()?;
-    summarize_recovery_proof(record, &payload.proof)
+    verified_recovery_evidence(record).map(|(_, summary)| summary)
+}
+
+pub(super) fn authorizes_recovery_unlock_method(
+    proof: &RecoverySessionProof,
+    method: &str,
+) -> bool {
+    matches!(proof, RecoverySessionProof::RecoveryUnlock(unlock)
+        if unlock.verification_method.as_str() == method)
 }
 
 fn summarize_recovery_proof(
     record: &RecoverySessionServiceState,
     proof: &RecoverySessionProof,
 ) -> Option<ProofSummary> {
-    let (verification_method, transcript_body) = recovery_summary_fields(proof);
+    let (_, transcript_body) = recovery_summary_fields(proof);
     let transcript_bytes = match transcript_body {
         Some(body) => arkret_canonical::canonical_json_bytes(
             &generic_recovery_proof_transcript(record, body).ok()?,
@@ -264,7 +292,6 @@ fn summarize_recovery_proof(
     Some(ProofSummary {
         kind: proof.proof_kind(),
         proof_digest,
-        verification_method,
     })
 }
 
@@ -388,7 +415,6 @@ pub(super) fn typed_recovery_session_state(
         expires_at: record.expires_at,
         created_at: record.created_at,
         updated_at: record.updated_at,
-        frozen_core_backups: Vec::new(),
     };
     state
         .validate_shape()
@@ -790,14 +816,12 @@ pub(crate) async fn validate_frozen_session_policy(
         stored_proof = record
             .proof_payload
             .as_ref()
-            .map(|value| {
-                serde_json::from_value::<RecoverySessionProofSubmitRequestBody>(value.clone())
-            })
+            .map(|value| serde_json::from_value::<RecoverySessionProof>(value["proof"].clone()))
             .transpose()
             .map_err(|error| {
                 recovery_proof_authority_error(format!("bound proof invalid: {error}"))
             })?;
-        stored_proof.as_ref().map(|request| &request.proof)
+        stored_proof.as_ref()
     };
     if updates.first() != Some(&frozen) {
         return Err(recovery_proof_authority_error(
@@ -1155,6 +1179,7 @@ pub(super) async fn recovery_session_create(
             .min(session.expires_at)
             .min(active_policy.expires_at.unwrap_or(session.expires_at)),
     };
+    require_recovery_window(&active_policy, now, record.expires_at)?;
     if let Err(error) = state
         .recovery_sessions()
         .create_session(record.clone())
@@ -1258,6 +1283,24 @@ pub(super) async fn recovery_session_proof_submit(
     let session_id = recovery_session_id.into_inner();
     let record = load_owned_recovery_session(&aa, state, req, &session_id).await?;
     let record = expire_if_elapsed(state, record).await?;
+    let payload = body.into_inner();
+    let mut signed_request =
+        serde_json::to_value(&payload).map_err(|e| AppError::internal(e.to_string()))?;
+    if record.state == SessionState::Verified {
+        let mut stored = record.proof_payload.clone().unwrap_or_default();
+        if let Some(object) = stored.as_object_mut() {
+            object.remove("proof_summary");
+        }
+        if stored == signed_request {
+            validate_frozen_session_policy(state, &record, None).await?;
+            return json_ok(RecoverySessionProofSubmitResponseBody {
+                recovery_session_id: RecoverySessionId::new(record.recovery_session_id.clone())
+                    .map_err(|error| stored_recovery_type_error("recovery_session_id", error))?,
+                proof_summary: recovery_proof_summary(&record)
+                    .ok_or_else(|| AppError::conflict("verified proof summary unavailable"))?,
+            });
+        }
+    }
     if record.state != SessionState::Pending {
         return Err(AppError::conflict(format!(
             "recovery session is `{}`, proofs accepted only while `pending`",
@@ -1266,7 +1309,6 @@ pub(super) async fn recovery_session_proof_submit(
         .with_wire_code("recovery_session_not_pending"));
     }
 
-    let payload = body.into_inner();
     let proof = &payload.proof;
     let proof_kind = proof.proof_kind();
     let bound_policy: RecoveryPolicy = serde_json::from_value(record.policy_payload.clone())
@@ -1313,11 +1355,12 @@ pub(super) async fn recovery_session_proof_submit(
     // Proof verified — advance `pending -> verified` and record the proof. The
     // server only reaches this point after a real cryptographic check.
     let now = chrono::Utc::now();
+    let proof_summary = summarize_recovery_proof(&record, proof)
+        .ok_or_else(|| AppError::internal("verified proof summary unavailable"))?;
+    signed_request["proof_summary"] = json!(proof_summary);
     let updated = RecoverySessionServiceState {
         state: SessionState::Verified,
-        proof_payload: Some(serde_json::to_value(&payload).map_err(|error| {
-            AppError::internal(format!("recovery proof submit serialize: {error}"))
-        })?),
+        proof_payload: Some(signed_request),
         updated_at: now,
         ..record
     };
@@ -1332,7 +1375,6 @@ pub(super) async fn recovery_session_proof_submit(
         .await
         .map_err(recovery_session_store_error)?;
 
-    let proof_summary = summarize_recovery_proof(&updated, proof);
     append_audit_log(
         state,
         Some(updated.principal_id.as_str()),
@@ -1343,7 +1385,7 @@ pub(super) async fn recovery_session_proof_submit(
             "policy_id": updated.policy_id.clone(),
             "trust_domain": updated.trust_domain.clone(),
             "proof_kind": proof_kind,
-            "verification_method": proof_summary.as_ref().and_then(|summary| summary.verification_method.as_ref()),
+            "verification_method": recovery_summary_fields(proof).0,
             "service_id": match proof {
                 RecoverySessionProof::TrustedRecoveryService(body) => Some(&body.service_id),
                 _ => None,

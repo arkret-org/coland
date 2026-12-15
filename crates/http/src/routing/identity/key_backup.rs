@@ -134,7 +134,12 @@ pub(crate) async fn recovery_unlock_manifest(
         let pointer = match typed.backup_kind {
             BackupKind::SecretStorage => &pointers.secret_storage,
         };
+        // Controller deposits require the independent current-device
+        // history gate and cannot be unlocked by a replacement candidate.
         if pointer.series_id() == Some(&typed.series_id)
+            && backup
+                .pointer("/signature_proof/agent_authorization_event_ref")
+                .is_none()
             && backup
                 .get("expires_at")
                 .and_then(Value::as_str)

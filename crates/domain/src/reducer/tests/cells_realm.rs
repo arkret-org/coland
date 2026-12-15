@@ -858,6 +858,7 @@ fn public_entry_skips_c_axis_but_still_enforces_cooldown() {
         arkret_wire::EventKind::MemberState,
         realm_id,
         serde_json::json!({
+            "realm_id": realm_id,
             "member_id": account_actor(member),
             "sender": member,
             "membership": "join",
@@ -905,6 +906,7 @@ fn parent_membership_is_deferred_to_the_durable_admission_cut() {
         arkret_wire::EventKind::MemberState,
         realm_id,
         serde_json::json!({
+            "realm_id": realm_id,
             "member_id": account_actor(member),
             "sender": member,
             "membership": "join"
@@ -933,6 +935,7 @@ fn closed_entry_rejects_self_join_but_allows_authorized_writer_path() {
         arkret_wire::EventKind::MemberState,
         realm_id,
         serde_json::json!({
+            "realm_id": realm_id,
             "member_id": account_actor(member),
             "sender": member,
             "membership": "join",
@@ -946,6 +949,7 @@ fn closed_entry_rejects_self_join_but_allows_authorized_writer_path() {
         arkret_wire::EventKind::MemberState,
         realm_id,
         serde_json::json!({
+            "realm_id": realm_id,
             "member_id": account_actor(member),
             "sender": "ak:did_core:web:admin.example",
             "membership": "join"

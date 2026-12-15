@@ -134,7 +134,9 @@ pub(crate) async fn prepare(
         .map_err(coland_storage::PersistenceError::wire_validation)?
         .clone();
     request.validate_shape().map_err(denied)?;
-    require_window(request, transport_expires_at)?;
+    if chrono::Utc::now() >= transport_expires_at {
+        return Err(denied("transport window ended"));
+    }
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async |conn| {
         let local = sql_query("SELECT to_jsonb(station_id) AS payload FROM device_inventory_station WHERE singleton")
@@ -161,10 +163,27 @@ pub(crate) async fn prepare(
         }
         crate::boxed_future(|| endpoint.require_current(conn)).await?;
         crate::mls_keypackage_claim_endpoints::require_local_requester_signature(conn, request).await?;
-        require_window(request, transport_expires_at)?;
         let digest = arkret_canonical::canonical_sha256(request).map_err(denied)?;
         let body = serde_json::to_value(request).map_err(denied)?;
         let actor = serde_json::to_value(actor).map_err(denied)?;
+        // Only the authenticated original may be relayed after its execution
+        // window. The destination then returns its ledger or refuses allocation.
+        let original = sql_query("SELECT s.actor_id,s.request_digest,s.request_body,e.envelope->>'event_id' AS authorization_event_ref,s.authorization_commit_id FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk WHERE s.source_id=$1 AND s.claim_request_id=$2 FOR SHARE OF s,e")
+            .bind::<Text, _>(station.as_str()).bind::<Text, _>(request.claim_request_id.as_str())
+            .get_result::<Source>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+        if let Some(original) = original {
+            if original.actor_id != actor || original.request_digest != digest || original.request_body != body
+                || original.authorization_event_ref != authorization.event_id.as_str()
+                || original.authorization_commit_id != authorization.commit_id.as_str()
+            {
+                return Err(PersistenceError::Conflict("duplicate_conflict: ordinary claim source identity already has another intent".into()).into());
+            }
+            if chrono::Utc::now() >= transport_expires_at {
+                return Err(denied("transport window ended").into());
+            }
+            return Ok(false);
+        }
+        require_window(request, transport_expires_at)?;
         if let Some(receipt) = &request.mls_join_admission_receipt {
             let r = &receipt.commitment.reservation;
             let registered = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM mls_join_receipt_attempts a
@@ -188,17 +207,12 @@ pub(crate) async fn prepare(
             .bind::<Text, _>(authorization.commit_id.as_str())
             .bind::<diesel::sql_types::Nullable<Text>, _>(slot)
             .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-        let original = sql_query("SELECT s.actor_id,s.request_digest,s.request_body,e.envelope->>'event_id' AS authorization_event_ref,s.authorization_commit_id FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk WHERE s.source_id=$1 AND s.claim_request_id=$2 FOR SHARE OF s,e")
-            .bind::<Text, _>(station.as_str()).bind::<Text, _>(request.claim_request_id.as_str())
-            .get_result::<Source>(&mut *conn).await.optional().map_err(PersistenceError::database)?
-            .ok_or_else(|| denied("original authorization disappeared"))?;
-        if original.actor_id != actor || original.request_digest != digest || original.request_body != body
-            || original.authorization_event_ref != authorization.event_id.as_str()
-            || original.authorization_commit_id != authorization.commit_id.as_str()
-        {
-            return Err(PersistenceError::Conflict("duplicate_conflict: ordinary claim source identity already has another intent".into()).into());
+        if inserted != 1 {
+            // A concurrent writer or a missing authorization must never
+            // authorize a dispatch with unverified source bytes.
+            return Err(PersistenceError::Conflict("temporarily_unavailable: retry original claim source".into()).into());
         }
-        if inserted == 1 && let Some(receipt) = &request.mls_join_admission_receipt {
+        if let Some(receipt) = &request.mls_join_admission_receipt {
             let r = &receipt.commitment.reservation;
             let join = request.target_membership_commit_id.as_ref().ok_or_else(|| denied("missing membership commit"))?;
             crate::mls_keypackage_claim_admission::require_current_generation(
@@ -219,6 +233,6 @@ pub(crate) async fn prepare(
         // All writer waits happened under the same PCR fence as recovery.
         crate::boxed_future(|| endpoint.require_current(conn)).await?;
         require_window(request, transport_expires_at)?;
-        Ok(inserted == 1)
+        Ok(true)
     }).await.map_err(PgTransactionError::into_persistence)
 }

@@ -643,6 +643,7 @@ pub(super) async fn frame(
                 return Err(Box::new(continuation_unavailable()));
             }
             let entry = SidecarSyncEntry {
+                audience_state: None,
                 window: windows.remove(0),
                 committed_events: detail.committed_events.take().unwrap_or_default(),
                 event_states: detail.event_states.take(),

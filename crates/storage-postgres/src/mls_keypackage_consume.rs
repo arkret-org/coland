@@ -1,6 +1,6 @@
 //! Original native receipt cleanup under one current Realm control and claim transaction.
 use arkret_models_crypto::{
-    KeyPackageConsumeReceipt, KeyPackagesConsumeResponseBody, RecipientMlsDurableSigner,
+    KeyPackageConsumeReceipt, RecipientMlsDurableSigner,
 };
 use coland_storage::{AppletDeviceKeyPackageConsume, MlsKeyPackageConsumption};
 use diesel_async::AsyncConnection;
@@ -52,7 +52,7 @@ struct Binding {
 pub(super) async fn ordinary_winner(
     conn: &mut AsyncPgConnection,
     package_id: &str,
-    command: &arkret_models_crypto::KeyPackagesConsumeRequestBody,
+    command: &arkret_models_crypto::RecipientMlsDurableReceipt,
 ) -> PersistenceResult<bool> {
     let receipt = command;
     let row = sql_query(
@@ -341,7 +341,7 @@ pub(crate) async fn consume(
                 || (!reusable && (package.consumed_at.is_none() || package.claimed_by_mls_group_id.as_deref()!=Some(receipt.mls_group_id.as_str()))) {
                 return Err(conflict("consume retry differs from the first accepted signed command").into());
             }
-            return Ok(MlsKeyPackageConsumption {outcome:KeyPackagesConsumeResponseBody {consume_receipt:stored},record:package});
+            return Ok(MlsKeyPackageConsumption {consume_receipt:stored,record:package});
         }
         let late_eligible = !reusable && claim.claim_attestation.target_membership_commit_id.is_some();
         if late_eligible {
@@ -393,6 +393,6 @@ pub(crate) async fn consume(
         if final_at>=transport_expires_at || (!late_eligible && ledger.claim_expires_at_unix_ms.is_none_or(|end|final_at.timestamp_millis()>=end)) {
             return Err(denied("consume authority expired before finalization").into());
         }
-        Ok(MlsKeyPackageConsumption {outcome:KeyPackagesConsumeResponseBody {consume_receipt:signed},record:package})
+        Ok(MlsKeyPackageConsumption {consume_receipt:signed,record:package})
     }).await.map_err(PgTransactionError::into_persistence)
 }

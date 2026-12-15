@@ -607,7 +607,6 @@ pub(super) async fn agent_controller_view_from_record(
         key_state.authorized_event_ref = None;
         key_state.authorized_verification_method = None;
         key_state.authorized_public_key_digest = None;
-        key_state.signer_resolution_evidence_ref = None;
         key_state.current_signer_evidence = None;
     } else {
         let reference = key_state.authorized_event_ref.as_ref().ok_or_else(|| {
@@ -649,7 +648,7 @@ pub(super) async fn agent_controller_view_from_record(
             projection_kind: AgentControllerProjectionKind::Controller,
             agent,
             grants: Vec::new(),
-            key_state,
+            key_state: Box::new(key_state),
         },
         projected_record.state,
     ))
@@ -688,10 +687,6 @@ pub(super) fn agent_key_state_from_record(
         .active_binding
         .as_ref()
         .map(|binding| binding.public_key_digest.clone());
-    let signer_resolution_evidence_ref = runtime_bindings
-        .active_binding
-        .as_ref()
-        .map(|binding| binding.signer_resolution_evidence_ref.clone());
     let current_signer_evidence = runtime_bindings.active_binding.as_ref().map(|binding| {
         arkret_models_collaboration::agent_operations::KeyStateCurrentSignerEvidence {
             signer_resolution_evidence_ref: binding.signer_resolution_evidence_ref.clone(),
@@ -717,7 +712,6 @@ pub(super) fn agent_key_state_from_record(
         authorized_verification_method,
         authorized_public_key_digest,
         active_authorizations,
-        signer_resolution_evidence_ref,
         current_signer_evidence,
         current_key_authorization: None,
         control_commit_id,

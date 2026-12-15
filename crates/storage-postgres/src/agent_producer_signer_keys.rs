@@ -214,10 +214,9 @@ pub(crate) async fn retain_in_connection(
         sender: HistoricalSignerKeyQuerySender::Agent {
             actor: actor.clone(),
             verification_method: verification_method.clone(),
-            committed_event_ref: arkret_wire::CommittedEventRef {
+            committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                 event_id: event.event_id.clone(),
                 commit_id: commit.commit_id.clone(),
-                stream_ref: commit.stream_ref.clone(),
                 stream_position: commit.stream_position,
             },
         },
@@ -265,10 +264,9 @@ pub(crate) async fn retain_self_outcome_in_connection(
     let account = event.actual_signer().as_account_id().ok_or_else(|| {
         PersistenceError::Conflict("self historical producer is not an Account".into())
     })?;
-    let target = arkret_wire::CommittedEventRef {
+    let target = arkret_models_identity::HistoricalTargetRef {
         event_id: event.event_id.clone(),
         commit_id: commit.commit_id.clone(),
-        stream_ref: commit.stream_ref.clone(),
         stream_position: commit.stream_position,
     };
     if prepared.outcome.selector().actor().as_account_id() != Some(account)
@@ -438,10 +436,9 @@ fn human_fact_outcome(
                 actor: fact.actor.clone(),
                 device_id: fact.device_id.clone(),
                 verification_method: fact.verification_method.clone(),
-                committed_event_ref: arkret_wire::CommittedEventRef {
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                     event_id: fact.event_id.clone(),
                     commit_id: commit.commit_id.clone(),
-                    stream_ref: commit.stream_ref.clone(),
                     stream_position: commit.stream_position,
                 },
             },
@@ -1001,10 +998,9 @@ fn service_fact_outcome(
             sender: HistoricalSignerKeyQuerySender::Service {
                 actor: fact.actor.clone(),
                 verification_method: fact.verification_method.clone(),
-                committed_event_ref: arkret_wire::CommittedEventRef {
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                     event_id: fact.event_id.clone(),
                     commit_id: commit.commit_id.clone(),
-                    stream_ref: commit.stream_ref.clone(),
                     stream_position: commit.stream_position,
                 },
             },
@@ -1023,10 +1019,9 @@ fn producer_fact_outcome(
         Fact::MembershipCompensation(f) => {
             use arkret_models_collaboration::authority_commit::CompensationExecutorSignerFact;
             let basis = f.compensation_basis_digest.clone();
-            let reference = arkret_wire::CommittedEventRef {
+            let reference = arkret_models_identity::HistoricalTargetRef {
                 event_id: commit.event_ref.clone(),
                 commit_id: commit.commit_id.clone(),
-                stream_ref: commit.stream_ref.clone(),
                 stream_position: commit.stream_position,
             };
             Ok(match &f.executor_signer_fact {
@@ -1070,10 +1065,9 @@ fn producer_fact_outcome(
                 sender: HistoricalSignerKeyQuerySender::Service {
                     actor: fact.actor.clone(),
                     verification_method: fact.verification_method.clone(),
-                    committed_event_ref: arkret_wire::CommittedEventRef {
+                    committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                         event_id: fact.event_id.clone(),
                         commit_id: commit.commit_id.clone(),
-                        stream_ref: commit.stream_ref.clone(),
                         stream_position: commit.stream_position,
                     },
                 },
@@ -1087,10 +1081,9 @@ fn producer_fact_outcome(
                 actor_id: fact.actor_id.clone(),
                 device_id: fact.device_id.clone(),
                 verification_method: fact.verification_method.clone(),
-                committed_event_ref: arkret_wire::CommittedEventRef {
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                     event_id: fact.event_id.clone(),
                     commit_id: commit.commit_id.clone(),
-                    stream_ref: commit.stream_ref.clone(),
                     stream_position: commit.stream_position,
                 },
             },
@@ -1332,17 +1325,15 @@ pub(crate) async fn read_in_connection(
     realm_id: &arkret_wire::RealmId,
     selector: &SignerKeyQuerySelector,
 ) -> PersistenceResult<Option<SignerKeyResolution>> {
-    if !selector
-        .committed_event_ref()
-        .is_some_and(|r| r.stream_ref.realm_id() == Some(realm_id))
-    {
-        return Ok(None);
-    }
-    read_original_in_connection(conn, selector).await
+    let stream_ref = arkret_wire::StreamRef::Realm {
+        realm_id: realm_id.clone(),
+    };
+    read_original_in_connection(conn, &stream_ref, selector).await
 }
 
 pub(crate) async fn read_original_in_connection(
     conn: &mut AsyncPgConnection,
+    stream_ref: &arkret_wire::StreamRef,
     selector: &SignerKeyQuerySelector,
 ) -> PersistenceResult<Option<SignerKeyResolution>> {
     let Some(target) = selector.committed_event_ref() else {
@@ -1363,9 +1354,9 @@ pub(crate) async fn read_original_in_connection(
     let row =
         sql_query("SELECT k.outcome AS payload,e.envelope,c.commit_json,k.producer_source_fact FROM agent_producer_signer_keys k JOIN stream_commits c ON c.commit_id=k.commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.commit_id=$1 AND c.realm_id IS NOT DISTINCT FROM $2 AND e.state='committed' AND e.envelope->>'event_id'=$3 AND c.stream_ref=$4 AND c.stream_position=$5")
             .bind::<Text, _>(target.commit_id.as_str())
-            .bind::<Nullable<Text>, _>(target.stream_ref.realm_id().map(|id|id.as_str()))
+            .bind::<Nullable<Text>, _>(stream_ref.realm_id().map(|id|id.as_str()))
             .bind::<Text, _>(target.event_id.as_str())
-            .bind::<Jsonb, _>(serde_json::to_value(&target.stream_ref).map_err(PersistenceError::database)?)
+            .bind::<Jsonb, _>(serde_json::to_value(stream_ref).map_err(PersistenceError::database)?)
             .bind::<BigInt, _>(i64::try_from(target.stream_position).map_err(PersistenceError::database)?)
             .get_result::<HistoricalRow>(&mut *conn)
             .await
@@ -1383,7 +1374,7 @@ pub(crate) async fn read_original_in_connection(
         PersistenceError::database(error)
     })?;
     outcome
-        .validate_for_stream(&target.stream_ref)
+        .validate_for_stream(stream_ref)
         .map_err(|error| {
             historical_fact_diagnostic("ordinary_read", "fact_validation_failed");
             PersistenceError::Internal(error.to_string())
@@ -1522,11 +1513,14 @@ pub(crate) async fn read_self_pcr_in_connection(
         #[diesel(sql_type = Jsonb)]
         self_admission_provenance: Value,
     }
+    let expected_stream_ref = arkret_wire::StreamRef::Realm {
+        realm_id: realm_id.clone(),
+    };
     let row = sql_query("SELECT e.envelope,c.commit_json,k.outcome,k.self_admission_kind,k.self_admission_provenance FROM agent_producer_signer_keys k JOIN stream_commits c ON c.commit_id=k.commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE k.commit_id=$1 AND c.realm_id=$2 AND e.state='committed' AND e.envelope->>'event_id'=$3 AND c.stream_ref=$4 AND c.stream_position=$5 AND k.self_admission_account=$6 AND k.self_admission_kind IN ('own_pcr','agent_pcr_genesis','agent_pcr_controller')")
         .bind::<Text,_>(target.commit_id.as_str())
         .bind::<Text,_>(realm_id.as_str())
         .bind::<Text,_>(target.event_id.as_str())
-        .bind::<Jsonb,_>(serde_json::to_value(&target.stream_ref).map_err(|error| {
+        .bind::<Jsonb,_>(serde_json::to_value(&expected_stream_ref).map_err(|error| {
             historical_fact_diagnostic("restricted_self_pcr_read", "fact_or_selector_decode_failed");
             PersistenceError::database(error)
         })?)
@@ -1597,7 +1591,7 @@ pub(crate) async fn read_self_pcr_in_connection(
             != *realm_id
         || commit.event_ref != event.event_id
         || commit.commit_id != target.commit_id
-        || commit.stream_ref != target.stream_ref
+        || commit.stream_ref != expected_stream_ref
         || commit.stream_position != target.stream_position
     {
         historical_fact_diagnostic(
@@ -1984,9 +1978,9 @@ pub(crate) async fn retain_prepared_producer_in_connection(
                     sender: HistoricalSignerKeyQuerySender::Agent {
                         actor: runtime.actor_id.clone(),
                         verification_method: runtime.verification_method.clone(),
-                        committed_event_ref: arkret_wire::CommittedEventRef {
+                        committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                             event_id: event.event_id.clone(), commit_id: commit.commit_id.clone(),
-                            stream_ref: commit.stream_ref.clone(), stream_position: commit.stream_position,
+                            stream_position: commit.stream_position,
                         },
                     },
                 },

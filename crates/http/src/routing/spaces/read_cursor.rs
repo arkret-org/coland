@@ -80,7 +80,7 @@ pub(super) async fn submit_read_cursor(
     };
     Ok(ActorPrivateEventSubmitResponseBody::ReadCursorAdvance {
         accepted_event_id,
-        marker,
+        marker: Box::new(marker),
     })
 }
 

@@ -389,7 +389,7 @@ pub(super) async fn issue_unlock(
     result
         .validate_for_native_request(&body, &id)
         .map_err(|error| super::schema_error(error.to_string()))?;
-    json_ok(arkret_models_crypto::KeysBackupsIssueUnlockChallengeResponseBody::Native(result))
+    json_ok(arkret_models_crypto::KeysBackupsIssueUnlockChallengeResponseBody::Native(Box::new(result)))
 }
 
 pub(super) async fn unlock(

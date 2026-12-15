@@ -797,7 +797,7 @@ pub struct MlsKeyPackageRevocation {
 
 pub type MlsKeyPackageConsumeReceiptIssuer = std::sync::Arc<
     dyn Fn(
-            &arkret_models_crypto::KeyPackagesConsumeRequestBody,
+            &arkret_models_crypto::RecipientMlsDurableReceipt,
             chrono::DateTime<chrono::Utc>,
         ) -> PersistenceResult<arkret_models_crypto::KeyPackageConsumeReceipt>
         + Send
@@ -807,7 +807,7 @@ pub type MlsKeyPackageConsumeReceiptIssuer = std::sync::Arc<
 /// Complete original command and trusted ingress evidence for narrow cleanup.
 /// The issuer runs only inside the same accepting transaction as the claim.
 pub struct AppletDeviceKeyPackageConsume<'a> {
-    pub body: &'a arkret_models_crypto::KeyPackagesConsumeRequestBody,
+    pub body: &'a arkret_models_crypto::RecipientMlsDurableReceipt,
     pub authority: &'a crate::AppletManagedDeviceAuthority,
     pub effective_scope: &'a ScopeRef,
     pub transport_expires_at: chrono::DateTime<chrono::Utc>,
@@ -815,7 +815,7 @@ pub struct AppletDeviceKeyPackageConsume<'a> {
 }
 
 pub struct MlsKeyPackageConsumption {
-    pub outcome: arkret_models_crypto::KeyPackagesConsumeResponseBody,
+    pub consume_receipt: arkret_models_crypto::KeyPackageConsumeReceipt,
     pub record: MlsKeyPackageRow,
 }
 
@@ -823,7 +823,7 @@ pub struct MlsKeyPackageConsumption {
 /// The destination retains their exact digest in the consuming transaction.
 #[derive(Clone, Copy)]
 pub struct MlsKeyPackageConsumeEvidence<'a> {
-    pub request: &'a arkret_models_crypto::KeyPackagesConsumeRequestBody,
+    pub request: &'a arkret_models_crypto::RecipientMlsDurableReceipt,
     pub receipt: &'a arkret_models_crypto::KeyPackageConsumeReceipt,
 }
 

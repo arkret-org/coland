@@ -701,7 +701,10 @@ pub(super) async fn consume(
             .projections()
             .mark_key_package_consumed(&consumed.record.id, at);
     }
-    json_ok(consumed.outcome)
+    json_ok(super::build_keypackage_consume_response(
+        state,
+        consumed.consume_receipt,
+    )?)
 }
 
 /// Preserve current Device authorization refusal separately from a changed

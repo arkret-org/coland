@@ -109,10 +109,13 @@ pub(crate) async fn check_origin_cut(
         }
     }
     for original in [
-        &state.pcr_genesis_event,
-        &state.key_authorization_event,
-        &state.agent_lifecycle_witness.accepted_status_event,
-    ] {
+        Some(&state.pcr_genesis_event),
+        Some(&state.key_authorization_event),
+        state.agent_lifecycle_witness.accepted_status_event.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
         let row = sql_query("SELECT envelope AS value FROM canonical_events WHERE id=$1 AND state='committed' FOR SHARE")
             .bind::<Binary,_>(original.event_id.token_bytes().to_vec()).get_result::<JsonRow>(&mut *conn).await.optional()
             .map_err(PersistenceError::database)?.ok_or_else(|| missing("Origin accepted Event unavailable"))?;
@@ -783,26 +786,10 @@ pub(crate) async fn assemble_state_in_connection(
     if commits.iter().any(|c| c.governance_generation != 0) {
         return Err(missing("Origin PCR authority transitions are not retained"));
     }
-    let mut lineages = Vec::new();
-    for witness in [key_witness, &lifecycle.1] {
-        if lineages
-            .iter()
-            .any(|l: &AgentCommitLineage| l.witness_commit_id == witness.commit_id)
-        {
-            continue;
-        }
-        let start = commits
-            .iter()
-            .position(|c| c.commit_id == witness.commit_id)
-            .unwrap();
-        lineages.push(AgentCommitLineage {
-            witness_commit_id: witness.commit_id.clone(),
-            predecessor_commit_ids: commits[start..]
-                .iter()
-                .map(|c| c.commit_id.clone())
-                .collect(),
-        });
-    }
+    let accepted_status_event = match provenance {
+        AgentLifecycleProvenance::Genesis { .. } => None,
+        _ => Some(lifecycle.0.clone()),
+    };
     let state = AgentAuthorityState {
         authority_id: account.station_id.clone(),
         agent_id: account.principal_id.clone(),
@@ -829,24 +816,19 @@ pub(crate) async fn assemble_state_in_connection(
         },
         key_state_witness: AgentKeyStateWitness {
             commit_id: key_witness.commit_id.clone(),
-            commit: key_witness.clone(),
             current_state: key_result,
         },
         agent_lifecycle_witness: AgentLifecycleWitness {
             commit_id: lifecycle.1.commit_id.clone(),
-            commit: lifecycle.1.clone(),
             current_state: status_result,
-            accepted_status_event: lifecycle.0.clone(),
+            accepted_status_event,
             provenance,
         },
         authority_bundle: AgentAcceptedAuthorityBundle {
             realm_id: realm,
-            genesis_event: genesis.0.clone(),
-            genesis_commit: genesis.1.clone(),
             signer_histories: vec![history],
         },
         commits,
-        commit_lineages: lineages,
         signer_dependencies: dependencies.into_values().collect(),
         producer_bindings: bindings,
     };

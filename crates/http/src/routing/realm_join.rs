@@ -192,7 +192,6 @@ async fn prepare(
     let bundle = located.bundle;
     let outcome = SelfRealmJoinPrepareResponseBody {
         request_id: body.request_id,
-        realm_stream_head: bundle.realm_stream_head.clone(),
         authority_bundle: bundle,
     };
     json_ok(outcome)

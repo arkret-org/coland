@@ -315,10 +315,9 @@ async fn verify_uninventoried_producer(
     let key_bytes = if let Some(key) = native_key {
         key
     } else if event.actual_signer().as_account_id().is_some() {
-        let target = arkret_wire::CommittedEventRef {
+        let target = arkret_models_identity::HistoricalTargetRef {
             event_id: event.event_id.clone(),
             commit_id: full.commit.commit_id.clone(),
-            stream_ref: full.commit.stream_ref.clone(),
             stream_position: full.commit.stream_position,
         };
         let sender = match event.account_device_producer().map_err(refused)? {

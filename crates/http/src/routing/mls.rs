@@ -34,7 +34,8 @@ use arkret_models_crypto::{
     Failure as KeypackageFailure, KeyOperationSignature, KeyPackageClaimRecord,
     KeyPackageClaimTerminalReceipt, KeyPackageClaimTerminalState, KeyPackageConsumeReceipt,
     KeyPackageUploadEntry, KeyPackagesClaimQueryRequestBody, KeyPackagesClaimRequestBody,
-    KeyPackagesClaimResponseBody, KeyPackagesConsumeRequestBody, KeyPackagesConsumeResponseBody,
+    KeyPackagesClaimResponseBody, KeyPackagesConsumeResponseBody,
+    RecipientMlsDurableReceipt as KeyPackagesConsumeRequestBody,
     KeyPackagesRevokeRequestBody, KeyPackagesRevokeResponseBody, KeyPackagesUploadRequestBody,
     KeyPackagesUploadResponseBody, PeerKeyPackageClaimErrorCode, PeerKeyPackageClaimPurpose,
     PeerKeyPackageClaimReceipt, PeerKeyPackageRequesterAuthorization,
@@ -872,6 +873,20 @@ async fn upload_keypackage(
     let mut accepted = 0_u32;
     let mut keypackage_refs = Vec::new();
     let mut rejected = Vec::new();
+    // Ruling 1430: enforce keypackage_ref == sha256(decoded(keypackage)) across
+    // the entire batch before any storage write so a mismatch rejects with
+    // param_invalid and zero writes.
+    for entry in &body.keypackages {
+        if let Ok(key_package_bytes) = decode_key_package(&entry.keypackage.to_string()) {
+            let keypackage_digest = arkret_canonical::sha256_digest(&key_package_bytes);
+            if entry.keypackage_ref.as_str() != keypackage_digest {
+                return Err(AppError::param_invalid(
+                    "keypackage_ref must equal sha256(decoded(keypackage))",
+                ));
+            }
+        }
+    }
+
     for entry in &body.keypackages {
         if entry.keypackage_id.is_empty() {
             rejected.push(keypackage_failure(
@@ -3767,7 +3782,7 @@ async fn consume_keypackages(
     if let Some(consume_receipt) =
         validate_recipient_durable_receipt(state, &session, &body).await?
     {
-        return json_ok(KeyPackagesConsumeResponseBody { consume_receipt });
+        return json_ok(build_keypackage_consume_response(state, consume_receipt)?);
     }
     let group_id = consume_group_ref(&body);
     // Only a new consumption needs the current publication and lifecycle CAS.
@@ -3842,18 +3857,17 @@ async fn consume_keypackages(
             })?
             .ok_or_else(|| AppError::conflict("KeyPackage claim changed before consume"))?;
         validate_consume_receipt_replay(state, &body, &winner)?;
-        return json_ok(KeyPackagesConsumeResponseBody {
-            consume_receipt: winner,
-        });
+        return json_ok(build_keypackage_consume_response(state, winner)?);
     };
     if !reusable {
         state
             .projections()
             .mark_key_package_consumed(&consumed.id, consumed_at_unix_ms.div_euclid(1000));
     }
-    json_ok(KeyPackagesConsumeResponseBody {
-        consume_receipt: prepared_consume_receipt,
-    })
+    json_ok(build_keypackage_consume_response(
+        state,
+        prepared_consume_receipt,
+    )?)
 }
 
 async fn validate_recipient_durable_receipt(
@@ -4116,6 +4130,36 @@ fn keypackage_record_matches_consumer(
                     == Some(agent_key_authorize_event_id.as_str())
         }
     }
+}
+
+pub(super) fn build_keypackage_consume_response(
+    state: &AppState,
+    receipt: KeyPackageConsumeReceipt,
+) -> Result<KeyPackagesConsumeResponseBody, AppError> {
+    let verification_method = arkret_wire::DidUrl::new(receipt.signature.kid.as_str().to_owned())
+        .map_err(|error| AppError::internal(format!("consume receipt kid invalid: {error}")))?;
+    let expected_method = format!(
+        "{}#station-signing",
+        state.service_resolution_commitment().did
+    );
+    if verification_method.as_str() != expected_method {
+        return Err(AppError::internal(
+            "consume receipt signing key is not the current Station signing key",
+        ));
+    }
+    let public_key_base64url = arkret_wire::Base64UrlString::new(
+        URL_SAFE_NO_PAD.encode(state.station_verifying_key().to_bytes()),
+    )
+    .map_err(|error| AppError::internal(format!("consume signing key encoding invalid: {error}")))?;
+    Ok(KeyPackagesConsumeResponseBody {
+        consume_receipt: arkret_models_crypto::KeyPackageConsumeReceiptProjection::from_receipt(
+            &receipt,
+        ),
+        consume_signing_key: arkret_models_crypto::KeyPackageConsumeSigningKey {
+            verification_method,
+            public_key_base64url,
+        },
+    })
 }
 
 fn build_keypackage_consume_receipt(

@@ -90,10 +90,7 @@ async fn self_query(
         let selectors: Vec<_> = body
             .queries
             .iter()
-            .filter(|q| {
-                q.committed_event_ref()
-                    .is_some_and(|r| r.stream_ref == body.stream_ref)
-            })
+            .filter(|q| q.committed_event_ref().is_some())
             .cloned()
             .collect();
         let events: Vec<_> = selectors
@@ -181,7 +178,6 @@ async fn native_self_query(
                 && commit.stream_ref == body.stream_ref
                 && commit.event_ref == reference.event_id
                 && commit.commit_id == reference.commit_id
-                && commit.stream_ref == reference.stream_ref
                 && commit.stream_position == reference.stream_position
             {
                 // Signed metadata cannot substitute for the original
@@ -328,7 +324,13 @@ pub(crate) async fn resolve_self_signer_keys(
         signer_query_diagnostic("selector_classification", category);
         let visible = ordinary
             && if let Some(reference) = selector.committed_event_ref() {
-                exact_visible_committed_event(state, session, realm, reference).await
+                exact_visible_committed_event(
+                    state,
+                    session,
+                    realm,
+                    &reference.with_stream(body.stream_ref.clone()),
+                )
+                .await
             } else {
                 requester_is_member
                     && state
@@ -338,10 +340,10 @@ pub(crate) async fn resolve_self_signer_keys(
                         .ok()
                         .unwrap_or(false)
             };
-        let selector_is_sidecar = if let Some(r) = selector.committed_event_ref() {
+        let selector_is_sidecar = if selector.committed_event_ref().is_some() {
             state
                 .authority_commits()
-                .sidecar_private_realm_id(&r.stream_ref.scope_ref())
+                .sidecar_private_realm_id(&body.stream_ref.scope_ref())
                 .await
                 .ok()
                 .flatten()

@@ -155,7 +155,7 @@ pub(super) async fn security_transaction_create(
     depot: &mut Depot,
     res: &mut Response,
     req: &mut Request,
-) -> JsonResult<SecurityTransaction> {
+) -> JsonResult<arkret_models_crypto::SecurityTransactionCreateResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let request = body.into_inner();
@@ -213,7 +213,19 @@ pub(super) async fn security_transaction_create(
         .map_err(recovery_service_error)?
         .map_or(stored.resource, |record| record.resource);
     res.status_code(StatusCode::OK);
-    json_ok(resource)
+    let response = match resource {
+        SecurityTransaction::Recovery(completion) => {
+            arkret_models_crypto::SecurityTransactionCreateResponseBody::Recovery(Box::new(
+                arkret_models_crypto::RecoveryCreateResponseBody::from_completion(&completion),
+            ))
+        }
+        SecurityTransaction::SecurityRotation(rotation) => {
+            arkret_models_crypto::SecurityTransactionCreateResponseBody::SecurityRotation(Box::new(
+                rotation,
+            ))
+        }
+    };
+    json_ok(response)
 }
 
 #[cfg_attr(
@@ -1696,7 +1708,7 @@ async fn submit_recovery_unit(
     session: &SessionRecord,
     request: RecoveryTransactionCreateRequestBody,
     res: &mut Response,
-) -> JsonResult<SecurityTransaction> {
+) -> JsonResult<arkret_models_crypto::SecurityTransactionCreateResponseBody> {
     request
         .validate()
         .map_err(recovery_receipt_validation_error)?;
@@ -1725,11 +1737,15 @@ async fn submit_recovery_unit(
             )
             .with_wire_code("duplicate_conflict"));
         }
-        existing
+        let completion = existing
             .recovery()
             .map_err(|e| AppError::conflict(e.to_string()))?;
         res.status_code(StatusCode::OK);
-        return json_ok(existing.resource);
+        return json_ok(
+            arkret_models_crypto::SecurityTransactionCreateResponseBody::Recovery(Box::new(
+                arkret_models_crypto::RecoveryCreateResponseBody::from_completion(completion),
+            )),
+        );
     }
     let grant = session
         .session_grant
@@ -1906,8 +1922,15 @@ async fn submit_recovery_unit(
         })
         .await
         .map_err(recovery_service_error)?;
+    let completion = accepted
+        .recovery()
+        .map_err(|e| AppError::internal(e.to_string()))?;
     res.status_code(StatusCode::OK);
-    json_ok(accepted.resource)
+    json_ok(
+        arkret_models_crypto::SecurityTransactionCreateResponseBody::Recovery(Box::new(
+            arkret_models_crypto::RecoveryCreateResponseBody::from_completion(completion),
+        )),
+    )
 }
 
 /// The accepted Account DID identifies the candidate method; the session's

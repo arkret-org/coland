@@ -477,7 +477,9 @@ pub(super) async fn issue_key_backup_unlock_challenge(
             .await
             .map_err(history_unlock_error)?;
         return json_ok(
-            arkret_models_crypto::KeysBackupsIssueUnlockChallengeResponseBody::Account(stored),
+            arkret_models_crypto::KeysBackupsIssueUnlockChallengeResponseBody::Account(Box::new(
+                stored,
+            )),
         );
     }
     let stored = state

@@ -176,7 +176,7 @@ async fn product(
     {
         return Ok(None);
     }
-    Ok(Some(Box::new(SignalProductAuthority::Sidecar(material))))
+    Ok(Some(Box::new(SignalProductAuthority::Sidecar(Box::new(material)))))
 }
 
 pub(super) async fn read(

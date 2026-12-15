@@ -54,10 +54,9 @@ async fn verify_native_genesis_producer(
         sender: HistoricalSignerKeyQuerySender::Agent {
             actor: event.actual_signer().clone(),
             verification_method: proof.verification_method.clone(),
-            committed_event_ref: arkret_wire::CommittedEventRef {
+            committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                 event_id: event.event_id.clone(),
                 commit_id: original.commit.commit_id.clone(),
-                stream_ref: original.commit.stream_ref.clone(),
                 stream_position: original.commit.stream_position,
             },
         },
@@ -1045,16 +1044,20 @@ pub(crate) async fn account_continuation_recoverable(
             if page.committed_events.is_empty() {
                 return Err("the governor did not supply the recoverable tail".into());
             }
+            let mut facts = page.producer_signer_facts.iter();
             for item in &page.committed_events {
                 let commit = item.commit();
                 if commit.stream_position > remote.stream_position {
                     break;
                 }
-                let fact = page
-                    .producer_signer_facts
-                    .iter()
-                    .find(|entry| entry.target.commit_id == commit.commit_id)
-                    .map(|entry| &entry.producer_signer_fact);
+                let fact = match item {
+                    CommittedEventView::Full(full)
+                        if full.commit.producer_signer_fact_digest.is_some() =>
+                    {
+                        facts.next()
+                    }
+                    _ => None,
+                };
                 ensure_historical_method_key(state, &mut located, &commit.signature).await?;
                 match item {
                     CommittedEventView::Full(view) => {
@@ -1939,10 +1942,18 @@ async fn fill_to_head(
         verify_scanned_page(state, realm_id, located, &held, &page).await?;
         require_scanned_snapshot_target(&page, target)?;
         let mut index = 0;
+        let mut facts = page.producer_signer_facts.iter();
         while index < page.committed_events.len() {
             let item = &page.committed_events[index];
 
-            let fact = scan_fact(&page, item.commit());
+            let fact = match item {
+                CommittedEventView::Full(full)
+                    if full.commit.producer_signer_fact_digest.is_some() =>
+                {
+                    facts.next()
+                }
+                _ => None,
+            };
             store_scanned(
                 state,
                 realm_id,
@@ -2164,16 +2175,20 @@ pub(crate) async fn ensure_forwarded_target(
         for item in &page.committed_events {
             validate_forward_scan_target(item, event, expected)?;
         }
+        let mut facts = page.producer_signer_facts.iter();
         for item in &page.committed_events {
             let commit = item.commit();
             if expected.is_some_and(|target| commit.stream_position > target.stream_position) {
                 return Err("forward target is absent from the authorized prefix".into());
             }
-            let fact = page
-                .producer_signer_facts
-                .iter()
-                .find(|entry| entry.target.commit_id == commit.commit_id)
-                .map(|entry| &entry.producer_signer_fact);
+            let fact = match item {
+                CommittedEventView::Full(full)
+                    if full.commit.producer_signer_fact_digest.is_some() =>
+                {
+                    facts.next()
+                }
+                _ => None,
+            };
             let is_target = validate_forward_scan_target(item, event, expected)?;
             if is_target {
                 let CommittedEventView::Full(full) = item else {
@@ -2356,7 +2371,16 @@ async fn open_forwarded_join(
             let page: arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody =
                 serde_json::from_slice(&body).map_err(temporary)?;
             page.validate_for_request(&request).map_err(temporary)?;
+            let mut facts = page.producer_signer_facts.iter();
             for item in &page.committed_events {
+                let fact = match item {
+                    CommittedEventView::Full(full)
+                        if full.commit.producer_signer_fact_digest.is_some() =>
+                    {
+                        facts.next().cloned()
+                    }
+                    _ => None,
+                };
                 if item.commit().stream_position > commit.stream_position {
                     return Err("opening target is absent from the authorized page".into());
                 }
@@ -2364,11 +2388,6 @@ async fn open_forwarded_join(
                     let CommittedEventView::Full(full) = item else {
                         unreachable!("exact target must be Full");
                     };
-                    let fact = page
-                        .producer_signer_facts
-                        .iter()
-                        .find(|entry| entry.target.commit_id == commit.commit_id)
-                        .map(|entry| entry.producer_signer_fact.clone());
                     ensure_historical_method_key(state, located, &commit.signature).await?;
                     require_forward_source(state, session, event, located).await?;
                     verify_committed_event_receipt_with_source(
@@ -2668,16 +2687,6 @@ async fn require_forward_visibility(
     }
 }
 
-fn scan_fact<'a>(
-    page: &'a arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody,
-    commit: &StreamCommit,
-) -> Option<&'a arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact> {
-    page.producer_signer_facts
-        .iter()
-        .find(|entry| entry.target.commit_id == commit.commit_id)
-        .map(|entry| &entry.producer_signer_fact)
-}
-
 struct ScannedItemEvidence<'a> {
     producer_signer_fact:
         Option<&'a arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
@@ -2695,11 +2704,17 @@ fn verify_scanned_page<'a>(
 ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
         let mut previous = held;
+        let mut facts = page.producer_signer_facts.iter();
         for item in &page.committed_events {
             let commit = item.commit();
             ensure_historical_method_key(state, located, &commit.signature).await?;
             match item {
                 CommittedEventView::Full(full) => {
+                    let fact = if full.commit.producer_signer_fact_digest.is_some() {
+                        facts.next()
+                    } else {
+                        None
+                    };
                     verify_committed_event_receipt_with_source(
                         state.persistence(),
                         &full.event,
@@ -2709,7 +2724,7 @@ fn verify_scanned_page<'a>(
                         &located.keys,
                         &state.service_core_id(),
                         state.projections().realm_digest_suite(realm_id.as_str()),
-                        scan_fact(page, commit),
+                        fact,
                     )
                     .await
                     .map_err(temporary)?;

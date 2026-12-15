@@ -359,16 +359,19 @@ pub(crate) async fn creation_signer(
             actor: create.event.actor_id.clone(),
             device_id: device.device_id.clone(),
             verification_method: proof.verification_method.clone(),
-            committed_event_ref: arkret_wire::CommittedEventRef {
+            committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                 event_id: create.event.event_id.clone(),
                 commit_id: create.commit.commit_id.clone(),
-                stream_ref: create.commit.stream_ref.clone(),
                 stream_position: create.commit.stream_position,
             },
         },
     };
-    let resolved =
-        crate::agent_producer_signer_keys::read_original_in_connection(conn, &selector).await?;
+    let resolved = crate::agent_producer_signer_keys::read_original_in_connection(
+        conn,
+        &create.commit.stream_ref,
+        &selector,
+    )
+    .await?;
     if let Some(arkret_models_identity::SignerKeyResolution::HistoricalResolved {
         key,
         accepted_at,
@@ -594,17 +597,6 @@ pub(crate) async fn originals(
         let Some(target) = selector.committed_event_ref() else {
             continue;
         };
-        if crate::sidecar_authority_cut::private_id(
-            held.connection(),
-            &target.stream_ref.scope_ref(),
-        )
-        .await?
-        .is_none()
-            || (reader.agent_credentials().is_some()
-                && !agent_effective(held.connection(), reader, &target.stream_ref).await?)
-        {
-            continue;
-        }
         let live = crate::account_stream_scan::committed_event_for_member_in_connection(
             held.connection(),
             &target.event_id,
@@ -619,8 +611,7 @@ pub(crate) async fn originals(
         let arkret_wire::CommittedEventView::Full(full) = *view else {
             continue;
         };
-        if full.commit.stream_ref != target.stream_ref
-            || full.commit.commit_id != target.commit_id
+        if full.commit.commit_id != target.commit_id
             || full.commit.stream_position != target.stream_position
             || full.commit.event_ref != target.event_id
             || full.event.event_id != target.event_id
@@ -628,12 +619,24 @@ pub(crate) async fn originals(
                 .event
                 .stream_ref()
                 .map_err(PersistenceError::wire_validation)?
-                != target.stream_ref
+                != full.commit.stream_ref
+        {
+            continue;
+        }
+        if crate::sidecar_authority_cut::private_id(
+            held.connection(),
+            &full.commit.stream_ref.scope_ref(),
+        )
+        .await?
+        .is_none()
+            || (reader.agent_credentials().is_some()
+                && !agent_effective(held.connection(), reader, &full.commit.stream_ref).await?)
         {
             continue;
         }
         if let Some(key) = crate::agent_producer_signer_keys::read_original_in_connection(
             held.connection(),
+            &full.commit.stream_ref,
             selector,
         )
         .await?

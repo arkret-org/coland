@@ -163,10 +163,9 @@ impl HumanFixture {
                 actor: transaction.event.actual_signer().clone(),
                 device_id: self.pcr.history.founding_device_id.clone(),
                 verification_method: self.pcr.history.device_verification_method.clone(),
-                committed_event_ref: CommittedEventRef {
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                     event_id: transaction.event.event_id.clone(),
                     commit_id: transaction.commit.commit_id.clone(),
-                    stream_ref: transaction.commit.stream_ref.clone(),
                     stream_position: transaction.commit.stream_position,
                 },
             },

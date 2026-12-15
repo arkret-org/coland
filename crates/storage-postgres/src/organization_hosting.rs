@@ -603,7 +603,7 @@ impl PgAuthorityCommitStore {
             let key = crate::authority_commit::stream_key(&commit.stream_ref)?;
             crate::authority_commit::replica::store_replica_rows(conn, event, commit, &key, chrono::Utc::now()).await?;
             let verification_method = event.producer_proof.as_ref().ok_or_else(|| invalid("producer proof absent"))?.verification_method.clone();
-            let committed_event_ref = arkret_wire::CommittedEventRef { event_id: event.event_id.clone(), commit_id: commit.commit_id.clone(), stream_ref: commit.stream_ref.clone(), stream_position: commit.stream_position };
+            let committed_event_ref = arkret_models_identity::HistoricalTargetRef { event_id: event.event_id.clone(), commit_id: commit.commit_id.clone(), stream_position: commit.stream_position };
             let sender = if let Some(producer) = event.account_device_producer().map_err(invalid)? {
                 HistoricalSignerKeyQuerySender::AccountDevice { actor: event.actual_signer().clone(), device_id: producer.device_id, verification_method, committed_event_ref }
             } else {

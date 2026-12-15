@@ -2081,7 +2081,7 @@ pub(crate) async fn require_mls_send_gate_in_connection(
             }
             EventKind::PollClose => match event.as_poll_close().map_err(|error| PersistenceError::SchemaViolation(error.to_string()))? {
                 arkret_models_collaboration::events_payloads::poll::PollClosePayload::Plaintext { .. } => None,
-                arkret_models_collaboration::events_payloads::poll::PollClosePayload::Encrypted { encrypted_content, .. } => Some(vec![encrypted_content]),
+                arkret_models_collaboration::events_payloads::poll::PollClosePayload::Encrypted { encrypted_content, .. } => Some(vec![*encrypted_content]),
             },
             EventKind::ReactionAdd => event
                 .as_reaction_add()

@@ -730,7 +730,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                                     "Applet registration current",
                                 )?,
                             },
-                            value: payload,
+                            value: Box::new(payload),
                         },
                     ),
                 }

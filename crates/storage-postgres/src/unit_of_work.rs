@@ -1397,11 +1397,9 @@ pub(crate) async fn commit_parent_membership_current_states(
                             .to_owned(),
                     ));
                 }
-                let bound_media = crate::call_state_current_states::media_in_connection(
-                    conn,
-                    &event_realm_id,
-                )
-                .await?;
+                let bound_media =
+                    crate::call_state_current_states::media_in_connection(conn, &event_realm_id)
+                        .await?;
                 let authorized =
                     crate::call_state_current_states::media_plaintext_service_authorized_in_connection(
                         conn,

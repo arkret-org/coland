@@ -35,9 +35,10 @@ async fn health_and_describe_work_body() {
     assert_eq!(readyz["checks"]["database"]["ok"], true);
     assert_eq!(readyz["checks"]["pq_hybrid_tls"]["ok"], true);
 
-    let mut describe_response = TestClient::get("http://server/_arkret/describe?service_kind=station")
-        .send(&app())
-        .await;
+    let mut describe_response =
+        TestClient::get("http://server/_arkret/describe?service_kind=station")
+            .send(&app())
+            .await;
     assert_eq!(describe_response.status_code, Some(StatusCode::OK));
     assert!(!describe_response.headers().contains_key("Arkret-Operation"));
     let describe: Value = describe_response.take_json().await.unwrap();
@@ -491,12 +492,13 @@ async fn describe_returns_development_mode_field_body() {
     assert_eq!(prod_health["proof_verifier_mode"], "production");
     assert_eq!(prod_health["admin_auth_mode"], "principal_id_allowlist");
 
-    let prod_describe: Value = TestClient::get("http://server/_arkret/describe?service_kind=station")
-        .send(&prod_app)
-        .await
-        .take_json()
-        .await
-        .unwrap();
+    let prod_describe: Value =
+        TestClient::get("http://server/_arkret/describe?service_kind=station")
+            .send(&prod_app)
+            .await
+            .take_json()
+            .await
+            .unwrap();
     assert_eq!(
         prod_describe["development_mode"], false,
         "production describe: {prod_describe}"

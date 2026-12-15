@@ -185,7 +185,8 @@ async fn read_source(
             if let Some(ref sidecar_id) =
                 crate::sidecar_authority_cut::private_id(conn, &target.scope).await?
             {
-                let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+                let realm_id =
+                    &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
                 let Some(cut) =
                     crate::sidecar_access::cut_in_connection(conn, realm_id, sidecar_id).await?
                 else {
@@ -194,11 +195,9 @@ async fn read_source(
                 cut.controller_account_id == request.controller_account_id
                     && crate::sidecar_access::desired_participant(&cut, &actor)
             } else {
-                crate::account_stream_scan::caller_realm_floor_in_connection(
-                    conn, realm_id, &actor,
-                )
-                .await?
-                .is_some()
+                crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm_id, &actor)
+                    .await?
+                    .is_some()
             }
         }
         _ => false,

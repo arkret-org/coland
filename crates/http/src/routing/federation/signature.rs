@@ -745,8 +745,18 @@ mod tests {
     fn inbound_signature_input_derives_replay_token_and_rejects_malformed_nonce() {
         let raw = r#"sig1=("@method");created=1700000000;expires=1700000300;keyid="did:web:a.example#k";alg="ed25519""#;
         assert!(arkret_signatures::http_signature::parse_signature_input(raw).is_err());
-        assert!(arkret_signatures::http_signature::parse_signature_input(&format!(r#"{raw};nonce="short""#)).is_err());
+        assert!(
+            arkret_signatures::http_signature::parse_signature_input(&format!(
+                r#"{raw};nonce="short""#
+            ))
+            .is_err()
+        );
         let valid = format!(r#"{raw};nonce="AAECAwQFBgcICQoLDA0ODw""#);
-        assert_eq!(arkret_signatures::http_signature::parse_signature_input(&valid).unwrap().nonce, "AAECAwQFBgcICQoLDA0ODw");
+        assert_eq!(
+            arkret_signatures::http_signature::parse_signature_input(&valid)
+                .unwrap()
+                .nonce,
+            "AAECAwQFBgcICQoLDA0ODw"
+        );
     }
 }

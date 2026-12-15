@@ -9,7 +9,6 @@ use arkret_identity::service_identity::DidCoreIdentityState;
 use arkret_identity::service_identity::{DidCoreIdentityKeyRef, LocalDidCoreIdentity};
 use arkret_models_collaboration::objects::account_status::AccountStatus;
 use arkret_models_identity::ResolutionCommitment;
-use super::account_registration_policy::AccountRegistrationPolicy;
 #[cfg(test)]
 use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
 #[cfg(test)]
@@ -45,6 +44,7 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::account_registration_policy::AccountRegistrationPolicy;
 use super::member_identity::MemberIdentityRegistry;
 use super::notification::{EventBroadcast, EventNotification, Mutex};
 use super::{
@@ -210,8 +210,8 @@ pub struct AppState {
     /// frames. This prevents a faulty or overloaded client from immediately
     /// re-opening the same subscribe scope after `dropped` /
     /// `resync_required`.
-    /// Persistent Ed25519 signing key for the StationSigningAuthority and service-owned signing paths.
-    /// Production construction receives the exact seed resolved and
+    /// Persistent Ed25519 signing key for the StationSigningAuthority and service-owned signing
+    /// paths. Production construction receives the exact seed resolved and
     /// key-bound by service-identity bootstrap; AppState never re-resolves or
     /// independently mints this signer.
     ///

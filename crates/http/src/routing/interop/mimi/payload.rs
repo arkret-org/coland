@@ -222,9 +222,11 @@ pub(super) fn mimi_provider_directory_value(
     let binding = directory
         .proof_binding_bytes()
         .map_err(|error| AppError::internal(format!("directory proof binding: {error}")))?;
-    directory.proof.0.jws =
-        arkret_signatures::sign_ed25519_detached_jws(state.station_signing_key().as_ref(), &binding)
-            .map_err(|error| AppError::internal(format!("directory signing: {error}")))?;
+    directory.proof.0.jws = arkret_signatures::sign_ed25519_detached_jws(
+        state.station_signing_key().as_ref(),
+        &binding,
+    )
+    .map_err(|error| AppError::internal(format!("directory signing: {error}")))?;
     directory.validate().map_err(|error| {
         AppError::internal(format!("directory capability declaration: {error}"))
     })?;

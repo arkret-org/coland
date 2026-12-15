@@ -96,11 +96,7 @@ pub(crate) async fn apply_cross_object_redaction(
     .map_err(PersistenceError::database)?
     .unwrap_or_else(|| ObjectRedactionCurrentValue { assertions: vec![] });
     let tag_id = CanonicalEventDot::new(event.event_id.clone(), 0).map_err(schema_violation)?;
-    if !value
-        .assertions
-        .iter()
-        .any(|entry| entry.tag_id == tag_id)
-    {
+    if !value.assertions.iter().any(|entry| entry.tag_id == tag_id) {
         value.assertions.push(ObjectRedactionEntry {
             tag_id,
             value: ObjectRedactionAssertionValue::CrossObject(payload),
@@ -130,20 +126,28 @@ pub(crate) async fn apply_cross_object_redaction(
     .await
     .map_err(PersistenceError::database)?;
     if target.starts_with("ak:strand:") {
-        if commit.stream_ref != (arkret_wire::StreamRef::Realm { realm_id: event_realm_id.clone() }) {
+        if commit.stream_ref
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: event_realm_id.clone(),
+            })
+        {
             return Err(schema_violation("Strand redaction requires Realm stream"));
         }
         // Shared by the governing transaction and verified replica replay.
-        diesel::sql_query("UPDATE realm_set_default_strand_current_states
+        diesel::sql_query(
+            "UPDATE realm_set_default_strand_current_states
             SET value=jsonb_build_object('default_strand_id',NULL),current_commit_id=$3,
                 current_stream_position=$4,updated_at=$5
-            WHERE realm_id=$1 AND value->>'default_strand_id'=$2 AND current_stream_position<$4")
-            .bind::<Text,_>(event_realm_id.as_str())
-            .bind::<Text,_>(&target)
-            .bind::<Text,_>(commit.commit_id.as_str())
-            .bind::<BigInt,_>(before)
-            .bind::<Timestamptz,_>(commit.committed_at)
-            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+            WHERE realm_id=$1 AND value->>'default_strand_id'=$2 AND current_stream_position<$4",
+        )
+        .bind::<Text, _>(event_realm_id.as_str())
+        .bind::<Text, _>(&target)
+        .bind::<Text, _>(commit.commit_id.as_str())
+        .bind::<BigInt, _>(before)
+        .bind::<Timestamptz, _>(commit.committed_at)
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
     }
     if arkret_wire::BlobRef::new(&target).is_ok() {
         diesel::sql_query("UPDATE blobs SET redacted=true WHERE id=$1 AND realm_id=$2")

@@ -222,9 +222,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         vec![&agent]
     );
     let stale = arkret_wire::StreamScanRequestBody {
-        stream_ref: arkret_wire::StreamRef::Realm {
-            realm_id: sidecar,
-        },
+        stream_ref: arkret_wire::StreamRef::Realm { realm_id: sidecar },
         direction: arkret_wire::StreamScanDirection::After(None),
         limit: 10,
     };

@@ -93,12 +93,10 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
         } = &mut candidates[1];
         if source_conflict {
             *source_stream_ref = StreamRef::Realm {
-                realm_id: arkret_wire::RealmId::from_event_id(
-                    &arkret_wire::EventId::from_digest(
-                        arkret_canonical::DigestSuite::Sha256,
-                        [33; 32],
-                    ),
-                ),
+                realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+                    arkret_canonical::DigestSuite::Sha256,
+                    [33; 32],
+                )),
             };
         } else {
             *value = serde_json::json!("all_history_for_current_members");

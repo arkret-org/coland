@@ -6033,8 +6033,7 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
         });
         let birth_jcs = arkret_canonical::canonical_json_bytes(&birth_transcript).unwrap();
         let birth_domain = arkret_wire::DomainSeparationId::AGENT_BIRTH_ANCHOR_BINDING_V1;
-        let mut birth_signing_bytes =
-            Vec::with_capacity(birth_domain.len() + 1 + birth_jcs.len());
+        let mut birth_signing_bytes = Vec::with_capacity(birth_domain.len() + 1 + birth_jcs.len());
         birth_signing_bytes.extend_from_slice(birth_domain.as_bytes());
         birth_signing_bytes.push(b'\n');
         birth_signing_bytes.extend_from_slice(&birth_jcs);

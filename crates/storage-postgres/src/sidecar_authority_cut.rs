@@ -1,9 +1,7 @@
 //! H-owned participant inputs from native state and its accepted Realm member view.
 
 pub use arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut;
-use arkret_wire::{
-    AccountId, ActorId, CommitStreamHead, DidCoreId, EventId, RealmId, StreamRef,
-};
+use arkret_wire::{AccountId, ActorId, CommitStreamHead, DidCoreId, EventId, RealmId, StreamRef};
 use serde_json::Value;
 
 use super::{

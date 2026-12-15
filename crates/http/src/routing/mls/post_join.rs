@@ -108,7 +108,10 @@ pub(crate) async fn device_check(
         )
         .await
         .map_err(|_| hidden())?;
-    let kid = format!("{}#station-signing", state.service_resolution_commitment().did);
+    let kid = format!(
+        "{}#station-signing",
+        state.service_resolution_commitment().did
+    );
     let signing_key = state.station_signing_key();
     let mut check = arkret_wire::MlsJoinDeviceCheck {
         issuer_station_id: state.service_core_id(),
@@ -257,7 +260,10 @@ pub(super) async fn issue_receipt(
             let key = state.station_signing_key();
             receipt.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
                 &key.to_bytes(),
-                &format!("{}#station-signing", state.service_resolution_commitment().did),
+                &format!(
+                    "{}#station-signing",
+                    state.service_resolution_commitment().did
+                ),
                 &receipt.signing_bytes().map_err(|_| denied())?,
             )
             .map_err(|err| AppError::internal(err.to_string()))?;

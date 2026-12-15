@@ -1473,9 +1473,7 @@ async fn postgres_agent_table_rejects_non_key_agent_ids() {
     .await
     .expect_err("database must reject an Agent without a did:key birth anchor");
     assert!(
-        error
-            .to_string()
-            .contains("agent_principals_id_check"),
+        error.to_string().contains("agent_principals_id_check"),
         "{error}"
     );
 }

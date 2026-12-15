@@ -1152,7 +1152,9 @@ impl CommittedRealm {
                 &event,
                 authority,
                 head.as_ref(),
-                state.service_verification_method("station-signing").unwrap(),
+                state
+                    .service_verification_method("station-signing")
+                    .unwrap(),
                 state.station_signing_key().as_ref(),
                 at,
                 fact.as_ref(),

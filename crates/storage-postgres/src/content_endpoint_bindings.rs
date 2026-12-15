@@ -814,11 +814,10 @@ async fn require_home_device_scope(
     {
         let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
         let group = group.ok_or_else(|| unavailable("private Sidecar group is unavailable"))?;
-        let cut = crate::sidecar_authority_cut::locked_in_connection(
-            conn, realm_id, sidecar_id, account,
-        )
-        .await?
-        .ok_or_else(|| unavailable("private Sidecar owner is unavailable"))?;
+        let cut =
+            crate::sidecar_authority_cut::locked_in_connection(conn, realm_id, sidecar_id, account)
+                .await?
+                .ok_or_else(|| unavailable("private Sidecar owner is unavailable"))?;
         if !crate::sidecar_mls_readiness::controller_device_ready_in_connection(
             conn, &cut, group, device,
         )

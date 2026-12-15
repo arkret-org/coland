@@ -2396,20 +2396,21 @@ async fn commit_transaction_with_device_guard_inner(
             present: bool,
         }
         let stream = &transaction.commit.stream_ref;
-        let sidecar_handshake = matches!(
-            transaction.event.kind,
-            arkret_wire::EventKind::MlsGenesis | arkret_wire::EventKind::MlsCommit
-        ) && crate::sidecar_authority_cut::private_id(&mut *conn, &transaction.event.scope_ref)
-            .await?
-            .is_some()
-            && stream
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?
-                == &transaction
-                    .event
+        let sidecar_handshake =
+            matches!(
+                transaction.event.kind,
+                arkret_wire::EventKind::MlsGenesis | arkret_wire::EventKind::MlsCommit
+            ) && crate::sidecar_authority_cut::private_id(&mut *conn, &transaction.event.scope_ref)
+                .await?
+                .is_some()
+                && stream
                     .require_realm_id()
                     .map_err(coland_storage::PersistenceError::wire_validation)?
-            && stream.scope_ref() == transaction.event.scope_ref;
+                    == &transaction
+                        .event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
+                && stream.scope_ref() == transaction.event.scope_ref;
         let forbidden_pcr = sql_query(
             "SELECT EXISTS(SELECT 1 FROM realm_bootstrap_current_states
              WHERE realm_id=$1 AND state_family='realm_genesis'
@@ -3441,7 +3442,10 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     ) -> PersistenceResult<bool> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            Ok(crate::call_state_current_states::lease::record_handoff_in_connection(conn, frame).await?)
+            Ok(
+                crate::call_state_current_states::lease::record_handoff_in_connection(conn, frame)
+                    .await?,
+            )
         })
         .await
         .map_err(PgTransactionError::into_persistence)
@@ -4821,7 +4825,10 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         replica: &coland_storage::CommittedReplica,
     ) -> PersistenceResult<coland_storage::CommittedReplicaOutcome> {
-        if self.is_stream_quarantined(&replica.commit.stream_ref).await? {
+        if self
+            .is_stream_quarantined(&replica.commit.stream_ref)
+            .await?
+        {
             return Err(PersistenceError::Conflict(format!(
                 "{}: stream is frozen due to persisted federation equivocation evidence",
                 coland_storage::ConflictCode::ForkQuarantine
@@ -4845,7 +4852,10 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         replica: &coland_storage::CommittedReplica,
         receipt: Option<&coland_storage::IdempotencyRecord>,
     ) -> PersistenceResult<(coland_storage::CommittedReplicaOutcome, bool)> {
-        if self.is_stream_quarantined(&replica.commit.stream_ref).await? {
+        if self
+            .is_stream_quarantined(&replica.commit.stream_ref)
+            .await?
+        {
             return Err(PersistenceError::Conflict(format!(
                 "{}: stream is frozen due to persisted federation equivocation evidence",
                 coland_storage::ConflictCode::ForkQuarantine
@@ -6267,7 +6277,8 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn stream_head_with_committed_at(
         &self,
         stream_ref: &arkret_wire::StreamRef,
-    ) -> PersistenceResult<Option<(arkret_wire::CommitStreamHead, chrono::DateTime<chrono::Utc>)>> {
+    ) -> PersistenceResult<Option<(arkret_wire::CommitStreamHead, chrono::DateTime<chrono::Utc>)>>
+    {
         let key = stream_key(stream_ref)?;
         let mut conn = crate::pg_db(&self.pool);
         let row = sql_query(

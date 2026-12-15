@@ -87,7 +87,9 @@ async fn deactivate_actor_checkpoint(factory: &AppletAuthoringFactory) {
                 issued_at: at,
                 expires_at: None,
             },
-            state.service_verification_method("station-signing").unwrap(),
+            state
+                .service_verification_method("station-signing")
+                .unwrap(),
             state.station_signing_key().as_ref(),
         )
         .unwrap();
@@ -105,7 +107,9 @@ async fn deactivate_actor_checkpoint(factory: &AppletAuthoringFactory) {
                 status_sequence: record.status_sequence,
                 receiver_id: state.service_core_id(),
                 accepted_at: at,
-                verification_method: state.service_verification_method("station-signing").unwrap(),
+                verification_method: state
+                    .service_verification_method("station-signing")
+                    .unwrap(),
             },
             state.station_signing_key().as_ref(),
         )

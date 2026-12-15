@@ -334,14 +334,12 @@ async fn server_describe(
         return json_ok(build_server_description_resolved(state).await?);
     }
     if service_kind == arkret_wire::ServiceKind::DirectoryService.as_str() {
-        return json_ok(
-            crate::routing::spaces::directory::build_directory_description(state)?,
-        );
+        return json_ok(crate::routing::spaces::directory::build_directory_description(state)?);
     }
     if service_kind == arkret_wire::ServiceKind::IdentityRegistry.as_str() {
-        return json_ok(
-            crate::routing::identity::did::build_identity_description(state)?,
-        );
+        return json_ok(crate::routing::identity::did::build_identity_description(
+            state,
+        )?);
     }
     Err(coland_http::error::AppError::param_invalid(format!(
         "service_kind {service_kind:?} is not available on this binding"

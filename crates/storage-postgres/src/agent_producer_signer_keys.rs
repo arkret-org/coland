@@ -1661,7 +1661,10 @@ pub(crate) async fn read_self_pcr_in_connection(
                 );
                 PersistenceError::database(error)
             })?;
-        let genesis_id = event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.event_id();
+        let genesis_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .event_id();
         if &controller != recipient
             || provision_ref
                 .stream_ref
@@ -1679,7 +1682,12 @@ pub(crate) async fn read_self_pcr_in_connection(
                 .as_ref()
                 .and_then(|actor| actor.as_account_id())
                 != Some(&controller)
-            || event.authorization_ref.as_deref() != Some(if event.kind == arkret_wire::EventKind::RealmCreate { arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF } else { genesis_id.as_str() })
+            || event.authorization_ref.as_deref()
+                != Some(if event.kind == arkret_wire::EventKind::RealmCreate {
+                    arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF
+                } else {
+                    genesis_id.as_str()
+                })
         {
             historical_fact_diagnostic(
                 "restricted_self_pcr_read",
@@ -1869,7 +1877,8 @@ pub(crate) async fn prepare_agent_genesis_outcome_in_connection(
             .as_ref()
             .and_then(|actor| actor.as_account_id())
             != Some(controller)
-        || event.authorization_ref.as_deref() != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+        || event.authorization_ref.as_deref()
+            != Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
     {
         return Err(PersistenceError::Conflict(
             "Agent genesis original controller source differs".into(),

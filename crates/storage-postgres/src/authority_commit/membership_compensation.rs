@@ -256,10 +256,8 @@ pub(super) async fn commit(
         stream_position: to_u64(head_row.stream_position, "membership head")?,
         commit_id: decode_text(head_row.commit_id, "membership head id")?,
     };
-    let at = coland_storage::clamp_monotonic_committed_at(
-        chrono::Utc::now(),
-        Some(head_committed_at),
-    )?;
+    let at =
+        coland_storage::clamp_monotonic_committed_at(chrono::Utc::now(), Some(head_committed_at))?;
     if evidence.delegation != activation.delegation
         || cert.certified_at > at
         || event

@@ -200,8 +200,10 @@ pub(super) fn blob_upload_response_body(
         AppError::internal(format!("upload receipt canonicalization failed: {error}"))
     })?;
     let signature = state.station_signing_key().sign(&canonical_bytes);
-    let signature_kid = arkret_wire::DidUrl::new(format!("{}#station-signing", state.service_did()))
-        .map_err(|error| AppError::internal(format!("notary key DID URL is invalid: {error}")))?;
+    let signature_kid =
+        arkret_wire::DidUrl::new(format!("{}#station-signing", state.service_did())).map_err(
+            |error| AppError::internal(format!("notary key DID URL is invalid: {error}")),
+        )?;
     let upload_receipt = UploadReceipt {
         blob_ref: blob_ref.clone(),
         size_bytes,

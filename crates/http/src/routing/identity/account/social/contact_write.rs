@@ -2845,7 +2845,8 @@ mod device_authorization_account_tests {
             coland_storage_postgres::Db { pool: None },
         );
         let source = "ak:did_core:web:contact-peer.example";
-        let method = DidUrl::new("did:web:contact-peer.example#station-signing".to_owned()).unwrap();
+        let method =
+            DidUrl::new("did:web:contact-peer.example#station-signing".to_owned()).unwrap();
         let old_at = chrono::Utc.with_ymd_and_hms(2026, 9, 10, 0, 0, 0).unwrap();
         let new_at = chrono::Utc.with_ymd_and_hms(2026, 9, 11, 0, 0, 0).unwrap();
         let old_key = ed25519_dalek::SigningKey::from_bytes(&[23; 32]);

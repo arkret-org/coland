@@ -98,10 +98,7 @@ fn scope_key(cursor: &ReadCursor) -> PersistenceResult<String> {
     .map_err(|error| PersistenceError::Internal(error.to_string()))
 }
 
-fn marker(
-    cursor: &ReadCursor,
-    updated_at: chrono::DateTime<chrono::Utc>,
-) -> ReadCursorMarker {
+fn marker(cursor: &ReadCursor, updated_at: chrono::DateTime<chrono::Utc>) -> ReadCursorMarker {
     ReadCursorMarker {
         realm_id: cursor.realm_id.clone(),
         actor_id: cursor.actor_id.clone(),
@@ -193,8 +190,10 @@ async fn prove_position(
             sql_query("SELECT 1 FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_history_access' FOR SHARE")
                 .bind::<Text, _>(realm_id.as_str()).execute(&mut *conn).await?;
             if is_governing_station {
-                crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm_id, &caller)
-                    .await?
+                crate::account_stream_scan::caller_realm_floor_in_connection(
+                    conn, realm_id, &caller,
+                )
+                .await?
             } else {
                 let anchor_state = sql_query(
                     "SELECT anchor_commit_id FROM replica_stream_anchors \
@@ -219,9 +218,7 @@ async fn prove_position(
                     Some(_) => {}
                 }
                 crate::account_stream_scan::snapshot_realm_floor_in_connection(
-                    conn,
-                    realm_id,
-                    &caller,
+                    conn, realm_id, &caller,
                 )
                 .await?
             }

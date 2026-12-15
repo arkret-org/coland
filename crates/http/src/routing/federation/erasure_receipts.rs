@@ -388,8 +388,9 @@ async fn signed_acceptance(
     let input = acceptance
         .signing_input_bytes()
         .map_err(|error| AppError::internal(error.to_string()))?;
-    let jws = arkret_signatures::jws::sign_jws_ed25519(&input, state.station_signing_key().as_ref())
-        .map_err(AppError::internal)?;
+    let jws =
+        arkret_signatures::jws::sign_jws_ed25519(&input, state.station_signing_key().as_ref())
+            .map_err(AppError::internal)?;
     acceptance.proof.jws = jws;
     Ok(acceptance)
 }

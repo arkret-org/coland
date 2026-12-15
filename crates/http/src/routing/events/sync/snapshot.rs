@@ -42,7 +42,12 @@ pub(crate) async fn build_publishable_sync_snapshot(
         })?;
         if current_details::sidecar_selection(state, body)
             .await
-            .map_err(|_| Box::new(arkret_wire::Problem::from_code("temporarily_unavailable", "failed to inspect selected streams")))?
+            .map_err(|_| {
+                Box::new(arkret_wire::Problem::from_code(
+                    "temporarily_unavailable",
+                    "failed to inspect selected streams",
+                ))
+            })?
             && let Some(frame) =
                 current_details::frame(state, Some(session), body, after_cursor, owner_publication)
                     .await?

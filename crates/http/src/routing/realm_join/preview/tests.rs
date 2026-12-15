@@ -537,7 +537,9 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
     let mut realm = GovernedRealm::admit(
         store.as_ref(),
         &local,
-        state.service_verification_method("station-signing").unwrap(),
+        state
+            .service_verification_method("station-signing")
+            .unwrap(),
     )
     .await;
     let bob = account("preview-bob", &local);

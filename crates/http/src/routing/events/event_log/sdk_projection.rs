@@ -113,11 +113,6 @@ pub(in crate::routing) fn event_canonical_bytes(
     })
 }
 
-#[cfg(test)]
-pub(crate) fn is_valid_event_id(value: &str) -> bool {
-    EventId::new(value.to_owned()).is_ok()
-}
-
 /// The single Event -> `Operation` mapper.
 ///
 /// It is deliberately a function of the accepted wire envelope alone. The

@@ -258,11 +258,9 @@ pub(crate) async fn accept_signed(
             crate::sidecar_authority_cut::private_id(conn, &event.scope_ref).await?
         {
             let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
-            if crate::sidecar_access::controller_account_in_connection(
-                conn, &project, sidecar_id,
-            )
-            .await?
-            .as_ref()
+            if crate::sidecar_access::controller_account_in_connection(conn, &project, sidecar_id)
+                .await?
+                .as_ref()
                 != Some(account)
             {
                 return Err(invalid(

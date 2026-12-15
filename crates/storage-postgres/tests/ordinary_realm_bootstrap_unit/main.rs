@@ -2495,7 +2495,8 @@ async fn snapshot_issuance_racing_a_handoff_is_retryable_unavailability() {
         async move {
             let store = PgAuthorityCommitStore { pool };
             let key = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
-            let method = arkret_wire::DidUrl::new("did:web:station.example#station-signing").unwrap();
+            let method =
+                arkret_wire::DidUrl::new("did:web:station.example#station-signing").unwrap();
             let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
                 coland_services::authority_commit::build_signed_realm_state_snapshot(
                     material,

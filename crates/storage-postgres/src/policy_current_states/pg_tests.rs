@@ -485,9 +485,7 @@ async fn management_non_realm_policy_source_is_unresolved_not_absent() {
     let payload = management_policy(None, "deny");
     let accepted = event(EventKind::PolicySet, json!(payload), 1);
     let mut basis = commit(&accepted, 1);
-    basis.stream_ref = StreamRef::RealmControl {
-        realm_id: realm(),
-    };
+    basis.stream_ref = StreamRef::RealmControl { realm_id: realm() };
     basis.stream_position = 0;
     basis.previous_commit_ref = None;
     insert_history(&mut conn, &accepted, &basis).await;

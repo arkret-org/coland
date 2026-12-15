@@ -122,7 +122,12 @@ pub(crate) async fn verify(
         &policy,
     )
     .map_err(http_signature::transport_error)?;
-    http_signature::claim_transport_nonce(state, &metadata.actor_id.to_string(), &verified.signature_input).await?;
+    http_signature::claim_transport_nonce(
+        state,
+        &metadata.actor_id.to_string(),
+        &verified.signature_input,
+    )
+    .await?;
     let expires_at = chrono::DateTime::from_timestamp(verified.signature_input.expires, 0)
         .ok_or_else(|| refused("invalid signature expiry"))?;
     state

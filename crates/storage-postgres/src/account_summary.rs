@@ -133,7 +133,9 @@ async fn realm_default_strand_id(
     match row {
         None => Ok(None),
         Some(row) => {
-            let value = row.value.get("default_strand_id")
+            let value = row
+                .value
+                .get("default_strand_id")
                 .ok_or_else(|| malformed("realm_set_default_strand"))?;
             serde_json::from_value::<Option<arkret_wire::StrandId>>(value.clone())
                 .map(|pointer| pointer.map(|id| id.to_string()))

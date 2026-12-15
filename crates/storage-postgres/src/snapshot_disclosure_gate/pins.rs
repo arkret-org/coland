@@ -34,8 +34,12 @@ pub(super) async fn readable_notes(
             .validate_at(source_stream_ref, revision)
             .map_err(PersistenceError::database)?;
         let floor = match source_stream_ref {
-            StreamRef::Realm { realm_id: source_realm } if source_realm == realm_id => realm_floor,
-            StreamRef::Realm { realm_id: source_realm } => sidecar_floors.get(source_realm),
+            StreamRef::Realm {
+                realm_id: source_realm,
+            } if source_realm == realm_id => realm_floor,
+            StreamRef::Realm {
+                realm_id: source_realm,
+            } => sidecar_floors.get(source_realm),
             _ => None,
         };
         let Some(floor) = floor else { continue };

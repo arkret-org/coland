@@ -107,14 +107,10 @@ pub(super) async fn require_source(
     if floor.oldest_position > original.commit.stream_position {
         return Err(denied());
     }
-    let cut = crate::sidecar_authority_cut::locked_in_connection(
-        conn,
-        project,
-        &query.realm_id,
-        owner,
-    )
-    .await?
-    .ok_or_else(denied)?;
+    let cut =
+        crate::sidecar_authority_cut::locked_in_connection(conn, project, &query.realm_id, owner)
+            .await?
+            .ok_or_else(denied)?;
     if !crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
         conn,
         &cut,

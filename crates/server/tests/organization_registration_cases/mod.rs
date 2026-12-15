@@ -227,8 +227,11 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
             coland_test_support::fixture_signing_seed(session.state.config(), &identity),
             format!("{}#station-signing", session.state.service_did()),
         ),
-        method: arkret_wire::DidUrl::new(format!("{}#station-signing", session.state.service_did()))
-            .unwrap(),
+        method: arkret_wire::DidUrl::new(format!(
+            "{}#station-signing",
+            session.state.service_did()
+        ))
+        .unwrap(),
     };
     assert!(
         registrations

@@ -120,10 +120,11 @@ fn allowlisted_browser_metadata_does_not_bypass_self_authentication() {
     run(|| async {
         let app = app(Some(ALLOWED));
         for origin in [ALLOWED, DENIED] {
-            let mut response = TestClient::get("http://server/_arkret/describe?service_kind=station")
-                .add_header("Origin", origin, true)
-                .send(&app)
-                .await;
+            let mut response =
+                TestClient::get("http://server/_arkret/describe?service_kind=station")
+                    .add_header("Origin", origin, true)
+                    .send(&app)
+                    .await;
             assert_eq!(response.status_code, Some(StatusCode::OK));
             if origin == ALLOWED {
                 assert_eq!(response.headers()["access-control-allow-origin"], ALLOWED);

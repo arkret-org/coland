@@ -1520,7 +1520,9 @@ fn seal_service_commit(commit: &mut arkret_wire::StreamCommit, governor: &AppSta
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
         arkret_wire::DetachedSignatureContext::StreamCommit,
-        governor.service_verification_method("station-signing").unwrap(),
+        governor
+            .service_verification_method("station-signing")
+            .unwrap(),
         commit.committed_at,
         &ed25519_dalek::SigningKey::from_bytes(&historical_human::station_authority_seed()),
     )

@@ -193,9 +193,11 @@ pub(super) async fn acquire(
         verification_method: endpoint.verification_method.clone(),
     };
     for (request, page) in &input.stream_scans {
-        let sidecar_id =
-            crate::sidecar_authority_cut::private_id(guard.connection(), &request.stream_ref.scope_ref())
-                .await?;
+        let sidecar_id = crate::sidecar_authority_cut::private_id(
+            guard.connection(),
+            &request.stream_ref.scope_ref(),
+        )
+        .await?;
         if !sidecar_id.as_ref().is_some_and(|id| ready.contains(id)) {
             return Err(denied());
         }

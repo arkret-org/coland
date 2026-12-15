@@ -152,7 +152,10 @@ pub(crate) async fn read(
             .collect::<std::collections::BTreeSet<_>>()
             .len()
             != request.grant_ids.len()
-        || matches!(&request.effective_scope, arkret_wire::ScopeRef::RealmGenesis)
+        || matches!(
+            &request.effective_scope,
+            arkret_wire::ScopeRef::RealmGenesis
+        )
         || crate::sidecar_authority_cut::private_id(conn, &request.effective_scope)
             .await?
             .is_some()

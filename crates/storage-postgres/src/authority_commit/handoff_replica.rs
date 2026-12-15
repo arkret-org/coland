@@ -74,9 +74,10 @@ pub(super) fn retain_outgoing_cut<'a>(
                         .await?
                         .is_some()
                     {
-                        return Err(
-                            invalid("personal Sidecar is outside project handoff authority").into(),
-                        );
+                        return Err(invalid(
+                            "personal Sidecar is outside project handoff authority",
+                        )
+                        .into());
                     }
                     super::replica::bootstrap_readers_in_connection(
                         conn,

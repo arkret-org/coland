@@ -1663,9 +1663,7 @@ async fn revalidate_committed_events_in_connection(
                     }
                     None
                 }
-                (arkret_wire::StreamRef::Realm { .. }, None)
-                    if recovery_policies.is_some() =>
-                {
+                (arkret_wire::StreamRef::Realm { .. }, None) if recovery_policies.is_some() => {
                     crate::account_stream_scan::hosted_project_member_floor(conn, realm, recipient)
                         .await?
                 }

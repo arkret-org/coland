@@ -61,7 +61,8 @@ fn local_admin_account_lifecycle_write_routes_are_retired_and_locked_preserves_d
     );
 }
 
-async fn local_admin_account_lifecycle_write_routes_are_retired_and_locked_preserves_devices_body() {
+async fn local_admin_account_lifecycle_write_routes_are_retired_and_locked_preserves_devices_body()
+{
     let state =
         coland_test_support::app_state(coland_test_support::with_account_projection_channel(
             test_config(),
@@ -77,7 +78,14 @@ async fn local_admin_account_lifecycle_write_routes_are_retired_and_locked_prese
     .await;
     let bob = fixture_actor_core_id("did:web:bob.example");
 
-    for action in ["status", "lock", "unlock", "suspend", "unsuspend", "deactivate"] {
+    for action in [
+        "status",
+        "lock",
+        "unlock",
+        "suspend",
+        "unsuspend",
+        "deactivate",
+    ] {
         let response = TestClient::post(format!(
             "http://server/_coland/admin/accounts/{}/{action}",
             bob.as_str()
@@ -114,10 +122,7 @@ async fn local_admin_account_lifecycle_write_routes_are_retired_and_locked_prese
         )),
         "locked"
     );
-    let devices = state
-        .test_devices_for_actor(bob.as_str())
-        .await
-        .unwrap();
+    let devices = state.test_devices_for_actor(bob.as_str()).await.unwrap();
     assert!(
         devices.iter().any(|d| d.revoked_at.is_none()),
         "device must remain active after account lock"

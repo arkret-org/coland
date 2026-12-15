@@ -462,11 +462,8 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         request
             .validate()
             .map_err(PersistenceError::wire_validation)?;
-        let Some(ref sidecar_id) = crate::sidecar_authority_cut::private_id(
-            conn,
-            &request.stream_ref.scope_ref(),
-        )
-        .await?
+        let Some(ref sidecar_id) =
+            crate::sidecar_authority_cut::private_id(conn, &request.stream_ref.scope_ref()).await?
         else {
             return Ok(SelfExactCurrentRead::NotFound);
         };

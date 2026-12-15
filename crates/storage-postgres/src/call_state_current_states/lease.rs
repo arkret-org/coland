@@ -196,7 +196,8 @@ impl Leg<'_> {
                         return Ok(None);
                     };
                     until = until.min(
-                        serde_json::from_value(window.payload).map_err(PersistenceError::database)?,
+                        serde_json::from_value(window.payload)
+                            .map_err(PersistenceError::database)?,
                     );
                     realm
                 } else {
@@ -212,15 +213,17 @@ impl Leg<'_> {
                                 && j.commit_id == self.join.commit_id
                         })
                         || cut.moderation.iter().any(|r| {
-                            r.actor_id == *self.actor && r.action == CallParticipantRemovalAction::Ban
+                            r.actor_id == *self.actor
+                                && r.action == CallParticipantRemovalAction::Ban
                         })
                     {
                         return Ok(None);
                     }
-                    let auth = crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
-                        conn, realm_id, self.actor,
-                    )
-                    .await?;
+                    let auth =
+                        crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
+                            conn, realm_id, self.actor,
+                        )
+                        .await?;
                     let actor = auth
                         .bounded_actor_authorization_in_connection(conn, self.issued_at)
                         .await?;
@@ -322,8 +325,9 @@ pub(crate) async fn record_handoff_in_connection(
     let Some(lease) = coland_storage::call_lease::validate_lease_handoff(frame, now) else {
         return Ok(false);
     };
-    let revision = i64::try_from(lease.call_key_access_revision)
-        .map_err(|_| PersistenceError::SchemaViolation("call_key_access_revision exceeds BIGINT".to_owned()))?;
+    let revision = i64::try_from(lease.call_key_access_revision).map_err(|_| {
+        PersistenceError::SchemaViolation("call_key_access_revision exceeds BIGINT".to_owned())
+    })?;
     sql_query("DELETE FROM public.call_leases WHERE expires_at <= $1")
         .bind::<Timestamptz, _>(now)
         .execute(&mut *conn)

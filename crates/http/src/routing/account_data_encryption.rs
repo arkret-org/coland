@@ -433,8 +433,7 @@ mod tests {
         .unwrap();
     }
 
-    const NOTIFICATION_INBOX_KEY: &str =
-        "ak.notifications.inbox.ak:notification_projection:ARb9hm0FB-v02RhQsGoivvsiaqDpxXbN1LK_Z7FZ1Kya";
+    const NOTIFICATION_INBOX_KEY: &str = "ak.notifications.inbox.ak:notification_projection:ARb9hm0FB-v02RhQsGoivvsiaqDpxXbN1LK_Z7FZ1Kya";
 
     #[test]
     fn notification_inbox_requires_encrypted_envelope() {

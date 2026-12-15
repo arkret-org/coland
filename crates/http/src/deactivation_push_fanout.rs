@@ -53,7 +53,9 @@ impl Worker {
                 continue;
             }
             if FANOUT_LIFECYCLE_STATES.contains(&lifecycle.state.as_str()) {
-                let was_partial = self.state.deactivation_push_partial(account.principal_id.as_str());
+                let was_partial = self
+                    .state
+                    .deactivation_push_partial(account.principal_id.as_str());
                 if reconcile_account(&self.state, &account).await && was_partial {
                     completed += 1;
                 }

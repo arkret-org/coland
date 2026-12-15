@@ -304,7 +304,11 @@ pub(crate) async fn admit_forwarded_event(
     require_native_origin(state, peer, event).await?;
     request.validate().map_err(wire_refusal)?;
     let stream = event.stream_ref().map_err(wire_refusal)?;
-    if state.authority_commits().is_stream_quarantined(&stream).await? {
+    if state
+        .authority_commits()
+        .is_stream_quarantined(&stream)
+        .await?
+    {
         return Err(ServiceError::Conflict(format!(
             "{}: stream is frozen due to persisted federation equivocation evidence",
             coland_storage::ConflictCode::ForkQuarantine
@@ -1056,7 +1060,11 @@ async fn require_live_forward(
         return Ok(());
     }
     let stream = event.stream_ref().map_err(wire_refusal)?;
-    if state.authority_commits().is_stream_quarantined(&stream).await? {
+    if state
+        .authority_commits()
+        .is_stream_quarantined(&stream)
+        .await?
+    {
         return Err(ServiceError::Conflict(format!(
             "{}: stream is frozen due to persisted federation equivocation evidence",
             coland_storage::ConflictCode::ForkQuarantine
@@ -1066,7 +1074,10 @@ async fn require_live_forward(
         realm_id: event_realm_id.clone(),
     };
     if stream != parent
-        && state.authority_commits().is_stream_quarantined(&parent).await?
+        && state
+            .authority_commits()
+            .is_stream_quarantined(&parent)
+            .await?
     {
         return Err(ServiceError::Conflict(format!(
             "{}: stream is frozen due to persisted federation equivocation evidence",

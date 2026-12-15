@@ -9,7 +9,11 @@ use arkret_wire::PlaintextDataClassKind;
 pub(super) fn plaintext_services_from_operation(operation: &Operation) -> Vec<String> {
     plaintext_service_grants_from_operation(operation)
         .into_iter()
-        .filter(|service| service.expires_at.is_none_or(|expires| expires > operation.created_at))
+        .filter(|service| {
+            service
+                .expires_at
+                .is_none_or(|expires| expires > operation.created_at)
+        })
         .map(|service| service.service_id.as_str().to_owned())
         .collect()
 }

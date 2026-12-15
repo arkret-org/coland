@@ -2983,7 +2983,8 @@ fn snapshot_signer() -> impl Fn(
     &coland_storage::RealmStateSnapshotMaterial,
 ) -> coland_storage::PersistenceResult<arkret_wire::RealmStateSnapshot> {
     let key = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
-    let method = arkret_wire::DidUrl::new("did:web:ordinary-station.example#station-signing").unwrap();
+    let method =
+        arkret_wire::DidUrl::new("did:web:ordinary-station.example#station-signing").unwrap();
     move |material| {
         coland_services::authority_commit::build_signed_realm_state_snapshot(
             material,

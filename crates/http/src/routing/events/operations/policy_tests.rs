@@ -1204,7 +1204,9 @@ async fn admit_agent_action_approval(
         .admit_event_for_test(
             event,
             &state.service_core_id(),
-            state.service_verification_method("station-signing").unwrap(),
+            state
+                .service_verification_method("station-signing")
+                .unwrap(),
             state.station_signing_key().as_ref(),
             committed_at,
         )

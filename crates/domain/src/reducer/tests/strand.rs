@@ -536,10 +536,19 @@ fn redaction_with_strand_target_ref_flips_to_redacted() {
     );
     assert_eq!(state.strands[strand_id].state, ObjectLifecycleState::Active);
 
-    let select = make_operation(arkret_wire::EventKind::RealmSetDefaultStrand, realm_id,
-        serde_json::json!({"realm_id":realm_id,"strand_id":strand_id}));
-    assert!(matches!(state.apply(&select,&hlc), ProjectionEffect::RealmDefaultStrandSet { .. }));
-    assert_eq!(state.realm_states[realm_id].default_strand_id.as_deref(), Some(strand_id));
+    let select = make_operation(
+        arkret_wire::EventKind::RealmSetDefaultStrand,
+        realm_id,
+        serde_json::json!({"realm_id":realm_id,"strand_id":strand_id}),
+    );
+    assert!(matches!(
+        state.apply(&select, &hlc),
+        ProjectionEffect::RealmDefaultStrandSet { .. }
+    ));
+    assert_eq!(
+        state.realm_states[realm_id].default_strand_id.as_deref(),
+        Some(strand_id)
+    );
     let effect = state.apply(
         &make_operation(
             arkret_wire::EventKind::Redaction,

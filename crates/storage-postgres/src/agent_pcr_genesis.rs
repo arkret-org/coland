@@ -63,7 +63,9 @@ pub(crate) fn verify_owned_agent_did_key_birth_anchor(
     agent: &arkret_wire::AccountId,
     controller: &arkret_wire::AccountId,
     genesis: &arkret_models_collaboration::events_payloads::RealmGenesis,
-    birth_anchor_assertion: Option<&arkret_models_collaboration::events_payloads::BirthAnchorAssertion>,
+    birth_anchor_assertion: Option<
+        &arkret_models_collaboration::events_payloads::BirthAnchorAssertion,
+    >,
     requested_scope_digest: &arkret_wire::Hash,
 ) -> Result<(), PgTransactionError> {
     if event.authorization_ref.as_deref()
@@ -93,11 +95,12 @@ pub(crate) fn verify_owned_agent_did_key_birth_anchor(
             "owned Agent did:key initial_resolution does not match canonical derivation",
         ));
     }
-    let assertion = birth_anchor_assertion.ok_or_else(|| {
-        schema("owned Agent did:key PCR genesis requires birth_anchor_assertion")
-    })?;
+    let assertion = birth_anchor_assertion
+        .ok_or_else(|| schema("owned Agent did:key PCR genesis requires birth_anchor_assertion"))?;
     if assertion.signature_algorithm != "Ed25519" {
-        return Err(schema("owned Agent birth_anchor_assertion must use Ed25519"));
+        return Err(schema(
+            "owned Agent birth_anchor_assertion must use Ed25519",
+        ));
     }
     let transcript = serde_json::json!({
         "signature_algorithm": assertion.signature_algorithm,
@@ -107,8 +110,11 @@ pub(crate) fn verify_owned_agent_did_key_birth_anchor(
         "genesis_salt": genesis.genesis_salt,
         "requested_scope_digest": requested_scope_digest,
     });
-    let jcs = arkret_canonical::canonical_json_bytes(&transcript)
-        .map_err(|error| schema(&format!("birth_anchor_assertion transcript encode failed: {error}")))?;
+    let jcs = arkret_canonical::canonical_json_bytes(&transcript).map_err(|error| {
+        schema(&format!(
+            "birth_anchor_assertion transcript encode failed: {error}"
+        ))
+    })?;
     let domain = arkret_wire::DomainSeparationId::AGENT_BIRTH_ANCHOR_BINDING_V1;
     let mut signing_bytes = Vec::with_capacity(domain.len() + 1 + jcs.len());
     signing_bytes.extend_from_slice(domain.as_bytes());

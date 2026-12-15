@@ -1392,7 +1392,8 @@ pub async fn hydrate_projections_from_persistence(
                 || strand.state == coland_domain::reducer::ObjectLifecycleState::Redacted
             {
                 return Err(coland_storage::PersistenceError::Internal(
-                    "default Strand current pointer targets a redacted or foreign Strand".to_owned(),
+                    "default Strand current pointer targets a redacted or foreign Strand"
+                        .to_owned(),
                 ));
             }
         }

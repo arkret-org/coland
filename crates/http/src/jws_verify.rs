@@ -1259,7 +1259,9 @@ mod did_binding_tests {
     #[tokio::test]
     async fn async_ed25519_resolver_uses_the_local_station_signing_document() {
         let state = state_without_any_resolver();
-        let method = state.service_verification_method("station-signing").unwrap();
+        let method = state
+            .service_verification_method("station-signing")
+            .unwrap();
         let resolved = resolve_ed25519_pubkey_async(&state, method.as_str())
             .await
             .expect("the local service notary must not depend on the external DID allowlist");

@@ -129,7 +129,8 @@ async fn publish_fixture_status(session: &GrantSession, fixture: &PcrGenesisFixt
         &identity,
     ));
     let method =
-        arkret_wire::DidUrl::new(format!("{}#station-signing", session.state.service_did())).unwrap();
+        arkret_wire::DidUrl::new(format!("{}#station-signing", session.state.service_did()))
+            .unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let record = sign_account_status_record(
         UnsignedAccountStatusRecord {

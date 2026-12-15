@@ -471,7 +471,8 @@ pub(super) async fn provision_agent(
                     &provision_event.event,
                 )
                 .map_err(|error| AppError::param_invalid(error.to_string()))?;
-            provision_payload.validate_envelope(&provision_event.event)
+            provision_payload
+                .validate_envelope(&provision_event.event)
                 .map_err(|error| AppError::param_invalid(error.to_string()))?;
             let controller_core_id = &prepared.controller_authority.principal_id;
             if provision_event.event.actor_id
@@ -649,7 +650,9 @@ pub(super) async fn provision_agent(
             )
             .await?
             {
-                return Err(AppError::internal("accepted Agent genesis has no verified birth binding"));
+                return Err(AppError::internal(
+                    "accepted Agent genesis has no verified birth binding",
+                ));
             }
             let controller_account = state
                 .identities()
@@ -687,11 +690,15 @@ pub(super) async fn provision_agent(
                 initial_resolution: initial_resolution.clone(),
                 principal_control_realm_id: principal_control_realm_id.clone(),
                 agent_account_id: arkret_wire::AccountId::new(
-                    agent_id.clone(), prepared.controller_authority.station_id.clone(),
+                    agent_id.clone(),
+                    prepared.controller_authority.station_id.clone(),
                 ),
                 controller_account_id: prepared.controller_authority.clone(),
                 station_base_url: state.config().public_base_url.clone(),
-                auth_base_url: state.config().account_authority_url.clone()
+                auth_base_url: state
+                    .config()
+                    .account_authority_url
+                    .clone()
                     .unwrap_or_else(|| state.config().public_base_url.clone()),
             });
             let first_outcome = coland_services::jobs::IdempotencyState {

@@ -104,9 +104,7 @@ async fn every_stream_checks_genesis_successors_and_cross_stream_predecessors() 
             true,
         ),
         (
-            arkret_wire::ScopeRef::Realm {
-                realm_id: sidecar,
-            },
+            arkret_wire::ScopeRef::Realm { realm_id: sidecar },
             realm_tail.clone(),
             false,
         ),

@@ -41,7 +41,6 @@ use arkret_models_identity::account::{
     AccountDeviceSummary, AccountRegistrationAudit, AccountRegistrationAuditOutcome,
     AccountRegistrationEvidenceSummary, AccountRegistrationPolicyEvidence,
 };
-use crate::state::{AccountRegistrationPolicy, AccountRegistrationRateLimitPolicy};
 use arkret_models_identity::actor_profile::{AccountMaterializedProfile, ActorProfile};
 use arkret_models_identity::actor_profile_operations::{
     ActorProfileResolveFailure, ActorProfileResolveFailureReason, ActorProfileResolveRequestBody,
@@ -71,7 +70,7 @@ use super::auth::{
 use super::{AuthArgs, append_audit_log, now, validate_did};
 use crate::routing::events::peer::authenticate_account_authority_private_request;
 use crate::routing::validate_device_id;
-use crate::state::AppState;
+use crate::state::{AccountRegistrationPolicy, AccountRegistrationRateLimitPolicy, AppState};
 use crate::wire::LocalAccountView;
 
 /// Deployment-local Station projection result. The Account
@@ -1680,9 +1679,9 @@ async fn resolve_direct_peer(
         }
         if state.local_account_lifecycle_state(&session.actor) != "active"
             || (agent_basis.is_none()
-                && peer
-                    .as_account_id()
-                    .is_some_and(|peer_account| state.account_lifecycle_state(peer_account) != "active"))
+                && peer.as_account_id().is_some_and(|peer_account| {
+                    state.account_lifecycle_state(peer_account) != "active"
+                }))
         {
             return json_ok(DirectConversationResolveResponseBody::Suspended {
                 coordinates,
@@ -1757,9 +1756,9 @@ async fn resolve_direct_peer(
         }
         if state.local_account_lifecycle_state(&session.actor) != "active"
             || (agent_basis.is_none()
-                && peer
-                    .as_account_id()
-                    .is_some_and(|peer_account| state.account_lifecycle_state(peer_account) != "active"))
+                && peer.as_account_id().is_some_and(|peer_account| {
+                    state.account_lifecycle_state(peer_account) != "active"
+                }))
         {
             return json_ok(DirectConversationResolveResponseBody::Suspended {
                 coordinates,

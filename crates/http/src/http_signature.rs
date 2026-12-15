@@ -229,11 +229,18 @@ pub(crate) async fn claim_transport_nonce(
 ) -> Result<(), AppError> {
     let expiry = chrono::DateTime::from_timestamp(input.expires, 0)
         .ok_or_else(|| crate::app_error!(SignatureWindowInvalid, "invalid signature expiry"))?;
-    let fresh = state.persistence().record_federation_signature_nonce(
-        signer, &input.key_id, &input.nonce, expiry,
-    ).await.map_err(|_| crate::app_error!(TemporarilyUnavailable, "transport replay store unavailable"))?;
+    let fresh = state
+        .persistence()
+        .record_federation_signature_nonce(signer, &input.key_id, &input.nonce, expiry)
+        .await
+        .map_err(|_| {
+            crate::app_error!(TemporarilyUnavailable, "transport replay store unavailable")
+        })?;
     if !fresh {
-        return Err(crate::app_error!(HttpSignatureInvalid, "transport nonce already consumed"));
+        return Err(crate::app_error!(
+            HttpSignatureInvalid,
+            "transport nonce already consumed"
+        ));
     }
     Ok(())
 }

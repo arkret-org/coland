@@ -780,20 +780,21 @@ async fn resolve_invite_locator(
         display_hint,
         proofs: Vec::new(),
     };
-    let mut proof =
-        DetachedPayloadProof {
-            kind: "detached_jws".to_owned(),
-            verification_method: state.service_verification_method("station-signing").map_err(
-                |error| AppError::internal(format!("principal locator signing method: {error}")),
-            )?,
-            payload_digest: locator.payload_digest().map_err(|error| {
-                AppError::internal(format!("principal locator digest: {error}"))
+    let mut proof = DetachedPayloadProof {
+        kind: "detached_jws".to_owned(),
+        verification_method: state
+            .service_verification_method("station-signing")
+            .map_err(|error| {
+                AppError::internal(format!("principal locator signing method: {error}"))
             })?,
-            created_at: now(),
-            domain: None,
-            audience: None,
-            jws: String::new(),
-        };
+        payload_digest: locator
+            .payload_digest()
+            .map_err(|error| AppError::internal(format!("principal locator digest: {error}")))?,
+        created_at: now(),
+        domain: None,
+        audience: None,
+        jws: String::new(),
+    };
     let signing_bytes = locator
         .proof_signing_bytes(&proof)
         .map_err(|error| AppError::internal(format!("principal locator transcript: {error}")))?;
@@ -1261,7 +1262,9 @@ mod invite_locator_security_tests {
         };
         let mut proof = DetachedPayloadProof {
             kind: "detached_jws".to_owned(),
-            verification_method: state.service_verification_method("station-signing").unwrap(),
+            verification_method: state
+                .service_verification_method("station-signing")
+                .unwrap(),
             payload_digest: locator.payload_digest().unwrap(),
             created_at: at,
             domain: None,
@@ -1468,7 +1471,9 @@ mod invite_locator_security_tests {
             signature: arkret_wire::DetachedObjectSignature {
                 context: arkret_wire::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
-                verification_method: state.service_verification_method("station-signing").unwrap(),
+                verification_method: state
+                    .service_verification_method("station-signing")
+                    .unwrap(),
                 signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
                     .unwrap(),
                 created_at: now(),

@@ -38,9 +38,8 @@ use arkret_models_collaboration::agent_operations::{
 use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
 use arkret_models_collaboration::governance::agent_artifacts::{AgentGrantView, PublicKey};
 use arkret_models_collaboration::governance::agent_participation::{
-    AgentParticipationResponseBody, AgentParticipationView,
-    MAX_PARTICIPATION_REPLACE_EXPECTED_VERSION, ParticipationBits, ParticipationNextReplaceInput,
-    ParticipationScope,
+    AgentParticipationResponseBody, AgentParticipationView, ParticipationBits,
+    ParticipationNextReplaceInput, ParticipationScope,
 };
 use arkret_models_identity::validate_agent_slug;
 use base64::Engine as _;
@@ -57,7 +56,6 @@ use salvo::prelude::*;
 use serde_json::{Value, json};
 
 use super::{AuthArgs, append_audit_log, now};
-use crate::ids;
 use crate::state::AppState;
 
 mod dev_fanout;

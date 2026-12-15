@@ -152,19 +152,24 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
     let private = ScopeRef::Realm {
         realm_id: id.clone(),
     };
-    let message = |body: &str| {
-        h.admin_event(
-            EventKind::MessageCreate,
-            private.clone(),
-            json!({"content":{"kind":"ak.content.text","body":body,"format":"plain"}}),
-        )
-    };
+    let message =
+        |body: &str, audience: &arkret_models_collaboration::sidecar::SidecarAudienceState| {
+            h.admin_event(
+                EventKind::MessageCreate,
+                private.clone(),
+                json!({
+                    "participant_authority_digest":audience.participant_authority_digest,
+                    "audience_revision":audience.audience_revision.to_string(),
+                    "content":{"kind":"ak.content.text","body":body,"format":"plain"}
+                }),
+            )
+        };
     let post = |event: Event| {
         json!(SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(event)
         ))
     };
-    let event = message("retained at home");
+    let event = message("retained at home", &view.audience_state);
     let op = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
     let (status, response) = h
         .admin_post("/_arkret/self/events", op, &post(event.clone()), None)
@@ -267,11 +272,22 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
         held.participant_authority_digest,
         restored.participant_authority_digest
     );
+    let current = store
+        .sidecar_views_for_controller(owner, Some(project), device, &sign)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|view| view.sidecar.id == id)
+        .unwrap();
+    assert_eq!(
+        current.audience_state.participant_authority_digest,
+        restored.participant_authority_digest
+    );
     let (status, response) = h
         .admin_post(
             "/_arkret/self/events",
             op,
-            &post(message("new private work")),
+            &post(message("new private work", &current.audience_state)),
             None,
         )
         .await;

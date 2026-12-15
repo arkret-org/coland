@@ -466,7 +466,7 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|action| action == "ak.realm.ghost.create")
+                .any(|action| action == "ak.applet.bot.provision")
         })
         .unwrap();
     let (candidate, signer) = authority_admission_candidate(
@@ -474,7 +474,6 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
         &factory.fixture,
         &first_registration.event_id,
         &arkret_wire::GrantId::from_event_id(&provision.event_id),
-        false,
         &service.archive,
     )
     .await;
@@ -598,7 +597,7 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
         first_registration
     );
     // A separate, real installation grants business and Bot operations but
-    // intentionally withholds Ghost provision. It cannot create a fresh Ghost.
+    // intentionally withholds Bot provision. It cannot create a fresh Bot.
     let id = AppletId::new(format!("ak:applet:{}", uuid::Uuid::now_v7())).unwrap();
     let service = NativeService::new(&id, &factory.fixture.state.service_core_id());
     factory
@@ -606,12 +605,8 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
         .lock()
         .await
         .insert(id.to_string(), service.package.clone());
-    let unit = boxed_step(|| async {
-        factory
-            .prepare_install(&id, "no-ghost-creation-action")
-            .await
-    })
-    .await;
+    let unit =
+        boxed_step(|| async { factory.prepare_install(&id, "no-bot-creation-action").await }).await;
     let coland_storage::AppletAdmissionRequest::Install(body) = unit.input.candidate.request;
     let mut body = *body;
     body.authoring_request_basis
@@ -621,12 +616,12 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|action| action == "ak.realm.ghost.create")
+                .any(|action| action == "ak.applet.bot.provision")
         });
     body.authoring_request_basis
         .approval_request
         .approve_actions
-        .retain(|action| action != "ak.realm.ghost.create");
+        .retain(|action| action != "ak.applet.bot.provision");
     install_admission_repreview(&factory.fixture, &mut body).await;
     let (status, installed) = boxed_step(|| async {
         factory
@@ -635,7 +630,7 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
                 "/_arkret/self/applets/install",
                 arkret_wire::ServiceOperationId::SelfAppletCommandInstallV1.as_str(),
                 &json!(body),
-                Some("actual-install-no-ghost"),
+                Some("actual-install-no-bot"),
             )
             .await
     })
@@ -643,7 +638,7 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
     assert_eq!(
         status,
         StatusCode::CREATED,
-        "actual partial installation without Ghost creation: {installed}"
+        "actual partial installation without Bot creation: {installed}"
     );
     let wrong_source = &body.authoring_request_basis.capability_grant_events[0];
     let (candidate, signer) = authority_admission_candidate(
@@ -651,7 +646,6 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
         &factory.fixture,
         &body.authoring_request_basis.registration_event.event_id,
         &arkret_wire::GrantId::from_event_id(&wrong_source.event_id),
-        false,
         &service.archive,
     )
     .await;
@@ -675,7 +669,7 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
                 "/_arkret/self/events",
                 arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1.as_str(),
                 &json!(request),
-                "no-ghost-grant-fresh-create",
+                "no-bot-grant-fresh-create",
             )
             .await
     })

@@ -131,7 +131,6 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
         fixture,
         &second_outcome.registration_event_ref,
         &provision,
-        true,
         &native.archive,
     )
     .await;

@@ -567,6 +567,37 @@ pub(crate) async fn refresh_account_snapshot(
     Ok(issued)
 }
 
+/// A replica may have accepted a successor which invalidates the authorization
+/// cut. Reacquire a signed baseline for this hosted reader before repeating
+/// the ordinary disclosure check. The held Commit itself grants no access.
+pub(crate) async fn recover_member_read_cut(
+    state: &AppState,
+    commit: &arkret_wire::StreamCommit,
+    account: &arkret_wire::AccountId,
+) -> Result<(), String> {
+    if account.station_id != state.service_core_id() {
+        return Err("reader is not hosted here".into());
+    }
+    let commits = state.authority_commits();
+    let held = commits
+        .held_stream_head_commit(&commit.stream_ref)
+        .await
+        .map_err(temporary)?
+        .ok_or("missing held stream head")?;
+    let cut = commits
+        .replica_authorization_head(&commit.stream_ref)
+        .await
+        .map_err(temporary)?;
+    if !cut.is_some_and(|cut| {
+        cut.stream_ref == held.stream_ref
+            && cut.stream_position == held.stream_position
+            && cut.commit_id == held.commit_id
+    }) {
+        crate::boxed_future(|| refresh_current_baseline(state, commit, Some(account))).await?;
+    }
+    Ok(())
+}
+
 /// Install the governing Snapshot for a current hosted opening join and check
 /// that it covers the required original before using its authorization rows.
 pub(crate) async fn refresh_current_baseline(
@@ -2646,24 +2677,9 @@ async fn require_forward_visibility(
             if error.conflict_code()
                 == Some(coland_storage::ConflictCode::TemporarilyUnavailable) =>
         {
-            let unavailable = temporary(error);
-            let held = commits
-                .held_stream_head_commit(&commit.stream_ref)
+            recover_member_read_cut(state, commit, account)
                 .await
-                .map_err(temporary)?
-                .ok_or(unavailable)?;
-            let cut = commits
-                .replica_authorization_head(&commit.stream_ref)
-                .await
-                .map_err(temporary)?;
-            if !cut.is_some_and(|cut| {
-                cut.stream_ref == held.stream_ref
-                    && cut.stream_position == held.stream_position
-                    && cut.commit_id == held.commit_id
-            }) {
-                crate::boxed_future(|| refresh_current_baseline(state, commit, Some(account)))
-                    .await?;
-            }
+                .map_err(|_| temporary(error))?;
             // A concurrent installer may already have completed the cut after
             // the first read. Recheck exactly once even when no fetch was needed.
             commits

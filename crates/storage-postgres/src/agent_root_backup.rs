@@ -32,7 +32,6 @@ fn denied() -> PersistenceError {
 struct WriterCut {
     series_id: arkret_wire::BackupSeriesId,
     private: bool,
-    custody_ref: arkret_wire::EventId,
     policy_ref: arkret_models_crypto::RecoveryPolicyRef,
     recipient: arkret_models_crypto::RecoveryKeyAgreementEntry,
     actor: ActorId,
@@ -351,7 +350,6 @@ async fn current(
     Ok(WriterCut {
         private: sidecar.is_some(),
         series_id,
-        custody_ref: reference.event_id,
         policy_ref,
         recipient: recipient.backup_hpke.clone(),
         actor,

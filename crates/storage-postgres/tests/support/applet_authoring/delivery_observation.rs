@@ -66,7 +66,7 @@ pub(super) async fn send_human_signal(
     let sent = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let actor = arkret_wire::ActorId::account(history.account.clone());
     let mut envelope: arkret_wire::SignalEnvelope = serde_json::from_value(json!({
-        "realm_id": fixture.realm, "scope_ref": scope, "sender_actor_id": actor,
+        "scope_ref": scope, "sender_actor_id": actor,
         "sender_device_id": history.founding_device_id, "authority_commit_id": before.commit_id,
         "signal_class": "session", "sent_at": arkret_canonical::format_timestamp_canonical(sent),
         "expires_at": arkret_canonical::format_timestamp_canonical(sent + chrono::TimeDelta::seconds(25)),
@@ -79,7 +79,7 @@ pub(super) async fn send_human_signal(
             "envelope_digest": arkret_canonical::sha256_digest(b"placeholder"), "jws":""}
     })).unwrap();
     let plaintext = arkret_canonical::canonical_json_bytes(&json!({
-        "kind":"ak.typing", "strand_id":strand, "typing":true, "payload_sequence":"1", "ttl_ms":25000
+        "kind":"ak.typing", "target_ref":{"kind":"strand","strand_id":strand}, "typing":true, "payload_sequence":"1", "ttl_ms":25000
     })).unwrap();
     let opened = arkret::open_signal_plaintext(&plaintext).unwrap();
     opened
@@ -100,11 +100,17 @@ pub(super) async fn send_human_signal(
         .unwrap()
         .jws;
     envelope.validate_structural().unwrap();
+    use arkret_models_collaboration::signal_operations::{
+        SignalBatchItemOutcome, SignalBatchSubmitRequestBody, SignalBatchSubmitResponseBody,
+    };
+    let request = SignalBatchSubmitRequestBody {
+        signals: vec![envelope.clone()],
+    };
     let (status, received) = fixture
         .admin_post_network(
             "/_arkret/self/signal",
             arkret_wire::ServiceOperationId::SELF_SIGNAL_COMMAND_SEND_V1,
-            &serde_json::to_value(&envelope).unwrap(),
+            &serde_json::to_value(&request).unwrap(),
             &uuid::Uuid::now_v7().to_string(),
         )
         .await;
@@ -113,7 +119,21 @@ pub(super) async fn send_human_signal(
         salvo::http::StatusCode::OK,
         "real ordinary Device Signal: {received}"
     );
-    assert_eq!(received["accepted"], true);
+    let batch: SignalBatchSubmitResponseBody = serde_json::from_value(received).unwrap();
+    let [
+        SignalBatchItemOutcome::Accepted {
+            accepted,
+            scope_ref,
+            envelope_digest,
+            ..
+        },
+    ] = batch.results.as_slice()
+    else {
+        panic!("expected one accepted Signal: {:?}", batch.results);
+    };
+    assert!(*accepted);
+    assert_eq!(scope_ref, scope);
+    assert_eq!(envelope_digest, &envelope.proof.envelope_digest);
     assert_eq!(
         source.stream_head(&stream).await.unwrap().unwrap(),
         before,
@@ -121,5 +141,5 @@ pub(super) async fn send_human_signal(
     );
     json!({"operation":"ak.self.signal.command.send.v1", "sender_actor_id":actor,
         "sender_device_id":history.founding_device_id, "envelope_digest":envelope.proof.envelope_digest,
-        "accepted":received["accepted"], "durable_head":before})
+        "accepted":accepted, "durable_head":before})
 }

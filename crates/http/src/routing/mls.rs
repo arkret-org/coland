@@ -38,7 +38,7 @@ use arkret_models_crypto::{
     KeyPackagesUploadRequestBody, KeyPackagesUploadResponseBody, PeerKeyPackageClaimErrorCode,
     PeerKeyPackageClaimPurpose, PeerKeyPackageClaimReceipt, PeerKeyPackageRequesterAuthorization,
     PeerKeyPackagesClaimQueryRequestBody, PeerKeyPackagesClaimQueryResponseBody,
-    PeerKeyPackagesClaimQueryState, RecipientMlsDurableReceipt as KeyPackagesConsumeRequestBody,
+    PeerKeyPackagesClaimQueryState, RecipientMlsDurableReceipt,
     keypackage_claim_authorization_signing_bytes,
 };
 use base64::Engine;
@@ -3689,7 +3689,7 @@ fn claim_failed_source_winner_matches(
 #[tracing::instrument(skip_all, fields(op = "ak.self.keys.keypackages.command.consume.v1"))]
 async fn consume_keypackages(
     aa: AuthArgs,
-    body: JsonBody<KeyPackagesConsumeRequestBody>,
+    body: JsonBody<RecipientMlsDurableReceipt>,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<KeyPackagesConsumeResponseBody> {
@@ -3807,7 +3807,7 @@ async fn consume_keypackages(
 async fn validate_recipient_durable_receipt(
     state: &AppState,
     session: &SessionRecord,
-    body: &KeyPackagesConsumeRequestBody,
+    body: &RecipientMlsDurableReceipt,
 ) -> Result<Option<KeyPackagesConsumeResponseBody>, AppError> {
     let receipt = body;
     let recipient_principal_id = receipt
@@ -3844,7 +3844,7 @@ async fn validate_recipient_durable_receipt(
 /// order. No binding or any difference is the universal `conflict`.
 async fn receipt_matches_welcome_binding(
     state: &AppState,
-    body: &KeyPackagesConsumeRequestBody,
+    body: &RecipientMlsDurableReceipt,
 ) -> Result<Option<KeyPackagesConsumeResponseBody>, AppError> {
     let receipt = body;
     let mismatch = |detail: &str| AppError::conflict(format!("KeyPackage consume: {detail}"));
@@ -4034,7 +4034,7 @@ async fn verify_keypackage_consumer_signature(
 
 fn keypackage_record_matches_consumer(
     record: &coland_services::events::MlsKeyPackageState,
-    body: &KeyPackagesConsumeRequestBody,
+    body: &RecipientMlsDurableReceipt,
     session: &SessionRecord,
 ) -> bool {
     let receipt = body;
@@ -4085,7 +4085,7 @@ fn build_keypackage_consume_response(
 
 fn build_keypackage_consume_receipt(
     state: &AppState,
-    body: &KeyPackagesConsumeRequestBody,
+    body: &RecipientMlsDurableReceipt,
     consumed_at: DateTime<Utc>,
 ) -> Result<KeyPackageConsumeReceipt, AppError> {
     let verification_method = format!(
@@ -4123,7 +4123,7 @@ fn build_keypackage_consume_receipt(
 }
 
 fn consume_request_digest(
-    body: &KeyPackagesConsumeRequestBody,
+    body: &RecipientMlsDurableReceipt,
 ) -> Result<arkret_wire::Hash, AppError> {
     let digest = arkret_models_crypto::keypackages_consume_request_digest(body)
         .map_err(|error| AppError::internal(format!("consume request digest failed: {error}")))?;
@@ -4133,7 +4133,7 @@ fn consume_request_digest(
 
 async fn recover_consume_response(
     state: &AppState,
-    body: &KeyPackagesConsumeRequestBody,
+    body: &RecipientMlsDurableReceipt,
     receipt: KeyPackageConsumeReceipt,
     binding: Option<coland_storage::MlsWelcomeClaimBinding>,
 ) -> Result<KeyPackagesConsumeResponseBody, AppError> {
@@ -4868,7 +4868,7 @@ fn device_authorize_trust_binding(
         .map(|event_id| KeyPackageTrustBinding::device_authorize(event_id.to_owned()))
 }
 
-fn consume_group_ref(body: &KeyPackagesConsumeRequestBody) -> String {
+fn consume_group_ref(body: &RecipientMlsDurableReceipt) -> String {
     body.mls_group_id.to_string()
 }
 

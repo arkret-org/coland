@@ -107,10 +107,9 @@ async fn actual_completion_receiver<F>(
 ) where
     F: Fn() -> Arc<arkret_bridge_runtime::ArkretEdge>,
 {
-    let original = completion_journal_rows(path, "managed-authoring/original/");
-    let roots = completion_journal_rows(path, "managed-authoring/original-roots/");
-    assert_eq!(original.len(), 1);
-    assert_eq!(roots.len(), 1);
+    // Only accepted delivery may install the original and its roots.
+    assert!(completion_journal_rows(path, "managed-authoring/original/").is_empty());
+    assert!(completion_journal_rows(path, "managed-authoring/original-roots/").is_empty());
     let task = fixture
         .state
         .test_persistence()
@@ -153,6 +152,10 @@ async fn actual_completion_receiver<F>(
     assert_eq!(status, StatusCode::OK, "real Bridge receiver: {outcome}");
     assert_eq!(outcome, expected);
     assert!(mime.starts_with("application/json"));
+    let original = completion_journal_rows(path, "managed-authoring/original/");
+    let roots = completion_journal_rows(path, "managed-authoring/original-roots/");
+    assert_eq!(original.len(), 1);
+    assert_eq!(roots.len(), 1);
     let first_receipts = completion_journal_rows(path, "managed-authoring/delivery/");
     assert_eq!(
         first_receipts.len(),

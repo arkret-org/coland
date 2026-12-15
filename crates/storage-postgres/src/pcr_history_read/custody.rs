@@ -1,6 +1,4 @@
 //! Subject-specific custody of originals in an Agent's registered control Realm.
-use arkret_models_crypto::key_backup::BackupRecoveryRecipient;
-use arkret_models_crypto::{RecoveryMethod, RecoveryPolicy, RecoveryPolicyRef};
 use arkret_wire::{AccountId, ActorId, EventId, RealmId};
 use chrono::{DateTime, Utc};
 use coland_storage::{PersistenceError, PersistenceResult};
@@ -9,7 +7,7 @@ use diesel::sql_types::Text;
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 
 use super::unavailable;
-use crate::{AsyncPgConnection, JsonPayloadRow, PgTransactionError};
+use crate::{AsyncPgConnection, JsonPayloadRow};
 
 pub(crate) async fn blob(
     pool: &crate::PgPool,

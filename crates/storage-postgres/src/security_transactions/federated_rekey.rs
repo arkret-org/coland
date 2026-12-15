@@ -15,11 +15,12 @@ use crate::{AsyncPgConnection, JsonPayloadRow, PgTransactionError};
 fn invalid(message: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("failed_precondition: federated recovery {message}"))
 }
+/// Returns true for an External Commit and false for its Member Remove.
 pub(crate) async fn origin_entry(
     conn: &mut AsyncPgConnection,
     event: &Event,
     r: &ContentRecoveryBinding,
-) -> PersistenceResult<ContentRecoveryInventoryEntry> {
+) -> PersistenceResult<bool> {
     let account = event
         .actor_id
         .as_account_id()
@@ -71,10 +72,19 @@ pub(crate) async fn origin_entry(
     );
     arkret_mls::verify_governance_binding_against_public_state_and_payload(binding, &cut, binding)
         .map_err(|error| invalid(error.code()))?;
-    if r.base_group_state_ref == group.current_mls_commit_event_ref
-        && r.expected_epoch == group.epoch
+    let bytes = arkret_canonical::base64url_decode(payload.commit_base64url()).map_err(invalid)?;
+    if arkret_mls::recovery_commit_is_external(
+        &bytes,
+        event
+            .scope_ref
+            .canonical_mls_group_id()
+            .map_err(invalid)?
+            .as_str(),
+        group.epoch,
+    )
+    .map_err(invalid)?
     {
-        return Ok(entry);
+        return Ok(true);
     }
     let (join, _) = super::content_recovery_source::original_in_scope(
         conn,
@@ -92,13 +102,25 @@ pub(crate) async fn origin_entry(
         .ok_or_else(||invalid("no original accepted external recovery source"))?;
     let source: ContentRecoverySource = serde_json::from_value(frozen.payload).map_err(invalid)?;
     source.validate_submission_binding(&join).map_err(invalid)?;
-    if prev.replacement != r.replacement
+    if join.actor_id != event.actor_id
+        || prev.authorization_event_ref != r.authorization_event_ref
+        || !arkret_mls::recovery_commit_is_external(
+            &arkret_canonical::base64url_decode(prior.commit_base64url()).map_err(invalid)?,
+            event
+                .scope_ref
+                .canonical_mls_group_id()
+                .map_err(invalid)?
+                .as_str(),
+            prev.expected_epoch,
+        )
+        .map_err(invalid)?
+        || prev.replacement != r.replacement
         || prev.inventory_digest != r.inventory_digest
         || prev.expected_epoch.checked_add(1) != Some(r.expected_epoch)
     {
         return Err(invalid("Remove does not follow the inventory winner"));
     }
-    Ok(entry)
+    Ok(false)
 }
 
 pub(crate) async fn freeze_source(
@@ -127,7 +149,7 @@ pub(crate) async fn freeze_source(
     }
     // Agent Runtime pairing is checked against the prepared inventory in origin_entry.
     crate::managed_forward_source::lock_source(conn, event).await?;
-    let entry = origin_entry(conn, event, recovery).await?;
+    let joining = origin_entry(conn, event, recovery).await?;
     let (info, tree) =
         public
             .decode_for_event(event)
@@ -151,7 +173,6 @@ pub(crate) async fn freeze_source(
     published
         .verify_publication(&info, &tree)
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
-    let joining = true;
     // External Commits inherit the base extension and bind the new transition in
     // authenticated_data. The origin replays both before freezing its source.
     if !joining
@@ -227,7 +248,7 @@ pub(super) async fn governor_entry(
     let installed=sql_query("SELECT e.envelope AS payload FROM content_recovery_group_commits c JOIN canonical_events e ON e.envelope->>'event_id'=c.event_ref
         WHERE c.authorization_event_ref=$1 AND c.scope_key=$2 AND c.step='external' AND e.state='committed'")
         .bind::<Text,_>(r.authorization_event_ref.as_str()).bind::<Text,_>(&key).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    let (base, epoch) = if let Some(row) = installed {
+    if let Some(row) = installed {
         let original: Event = serde_json::from_value(row.payload).map_err(invalid)?;
         let payload = original.as_mls_commit().map_err(invalid)?;
         let prior = payload
@@ -239,10 +260,7 @@ pub(super) async fn governor_entry(
         {
             return Err(invalid("different external winner"));
         }
-        (prior.base_group_state_ref.clone(), prior.expected_epoch)
-    } else {
-        (r.base_group_state_ref.clone(), r.expected_epoch)
-    };
+    }
     let tree = arkret_mls::MlsPublicGroupTracker::restore(
         &group.public_state,
         event

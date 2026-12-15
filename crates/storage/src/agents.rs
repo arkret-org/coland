@@ -1,9 +1,6 @@
 use arkret_wire::OpaqueLocalId;
 
-use super::{
-    AccountNotificationDeltaWrite, AccountPk, AgentPrincipalRecord, IdempotencyRecord,
-    PersistenceResult, Value, async_trait,
-};
+use super::{AccountPk, AgentPrincipalRecord, PersistenceResult, Value, async_trait};
 /// Original private receipt identity and canonical plaintext integrity binding.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

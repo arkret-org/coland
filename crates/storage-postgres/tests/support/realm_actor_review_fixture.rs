@@ -160,6 +160,7 @@ async fn realm_review_footprint(fixture: &Fixture) -> Value {
         "applet_installations",
         "capability_grant_current_states",
         "agent_producer_signer_keys",
+        "realm_ghost_current_states",
     ] {
         let row = diesel::sql_query(format!(
             "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) AS value FROM {table} r"
@@ -422,14 +423,12 @@ async fn realm_review_creation_grant(
 async fn realm_review_candidate(
     context: &RealmReviewFixture,
     grant: &arkret_wire::GrantId,
-    bot: bool,
 ) -> (RealmActorCreatePayload, Ed25519PayloadSigner) {
     authority_admission_candidate(
         &context.package,
         &context.factory.fixture,
         &context.registration.event_id,
         grant,
-        bot,
         &context._native.archive,
     )
     .await
@@ -561,28 +560,66 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
         ManagementOperation::MapGhost
     };
     let grant = boxed_step(|| realm_review_creation_grant(&context, action.as_str(), true)).await;
-    let (candidate, signer) = realm_review_candidate(&context, &grant, bot).await;
-    let event = realm_review_create_event(&candidate, &signer);
-    // Keep a genuinely valid Service signature while corrupting only the
-    // candidate's independent control possession. No retired bundle is built.
-    let mut corrupt = event.clone();
-    corrupt.payload.get_mut("control_signature").unwrap()["signature"] =
-        json!(arkret_canonical::base64url_encode([0_u8; 64]));
-    let corrupt = realm_review_resign_service_original(&context, corrupt);
-    let bad_candidate: RealmActorCreatePayload =
-        serde_json::from_value(json!(corrupt.payload)).unwrap();
-    assert!(
-        arkret_identity::verify_realm_actor_initial_resolution(&bad_candidate, corrupt.created_at)
+    let (event, candidate) = if bot {
+        let (candidate, signer) = realm_review_candidate(&context, &grant).await;
+        let event = realm_review_create_event(&candidate, &signer);
+        // Keep a genuinely valid Service signature while corrupting only the
+        // candidate's independent control possession. No retired bundle is built.
+        let mut corrupt = event.clone();
+        corrupt.payload.get_mut("control_signature").unwrap()["signature"] =
+            json!(arkret_canonical::base64url_encode([0_u8; 64]));
+        let corrupt = realm_review_resign_service_original(&context, corrupt);
+        let bad_candidate: RealmActorCreatePayload =
+            serde_json::from_value(json!(corrupt.payload)).unwrap();
+        assert!(
+            arkret_identity::verify_realm_actor_initial_resolution(
+                &bad_candidate,
+                corrupt.created_at
+            )
             .is_err()
-    );
-    let before = boxed_step(|| realm_review_footprint(fixture)).await;
-    let (status, problem) =
-        boxed_step(|| realm_review_service_submit(&context, &corrupt, &[])).await;
-    assert!(
-        status.is_client_error(),
-        "a valid Service signature cannot repair invalid native control possession: {problem}"
-    );
-    assert_eq!(boxed_step(|| realm_review_footprint(fixture)).await, before);
+        );
+        let before = boxed_step(|| realm_review_footprint(fixture)).await;
+        let (status, problem) =
+            boxed_step(|| realm_review_service_submit(&context, &corrupt, &[])).await;
+        assert!(
+            status.is_client_error(),
+            "a valid Service signature cannot repair invalid native control possession: {problem}"
+        );
+        assert_eq!(boxed_step(|| realm_review_footprint(fixture)).await, before);
+        (event, Some((candidate, signer)))
+    } else {
+        use arkret_models_collaboration::events_payloads::realm::{
+            GhostExternalRef, RealmGhostCreatePayload,
+        };
+        let package = &context.package;
+        let signer = Ed25519PayloadSigner::new(
+            applet_service_signing_key(&package.webhook_signature_policy.key_ref),
+            applet_service_did(package),
+            package.webhook_signature_policy.key_ref.clone(),
+        );
+        let event = realm_actor_mls_fixture::signed_event(
+            package,
+            ActorId::service(package.service_id.clone()),
+            ScopeRef::RealmControl {
+                realm_id: fixture.realm.clone(),
+            },
+            EventKind::RealmGhostCreate,
+            json!(RealmGhostCreatePayload {
+                applet_id: package.applet_id.clone(),
+                authorization_ref: grant.clone(),
+                external_ref: GhostExternalRef {
+                    protocol: "fixture".into(),
+                    instance_id: "bridge-native".into(),
+                    external_user_id: format!("review-{}", uuid::Uuid::now_v7()),
+                },
+                display_name: "Reviewed Ghost".into(),
+                avatar_blob_ref: None,
+            }),
+            Some(&grant),
+            &signer,
+        );
+        (event, None)
+    };
     let reviewed_operations = [if bot { "create_bot" } else { "map_ghost" }];
     boxed_step(|| {
         realm_review_policy(
@@ -599,8 +636,7 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
     assert_eq!(boxed_step(|| realm_review_footprint(fixture)).await, before);
     // Keep the original Station preview valid, but let this exact controlled
     // candidate expire after registration and before final approval consumption.
-    let (candidate, event) = if bot {
-        let mut short = candidate;
+    let (expires_at, event) = if let Some((mut short, signer)) = candidate {
         short.expires_at = arkret_canonical::normalize_timestamp_canonical(
             chrono::Utc::now() + chrono::Duration::seconds(15),
         )
@@ -614,26 +650,28 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
         )
         .unwrap();
         let event = realm_review_create_event(&short, &signer);
-        (short, event)
+        (Some(short.expires_at), event)
     } else {
-        (candidate, event)
+        (None, event)
     };
     let (request, management) = boxed_step(|| {
         realm_review_open_and_approve(
             fixture,
             &context.package,
             &event,
-            candidate.creation_scope.clone(),
+            ScopeRef::Realm {
+                realm_id: fixture.realm.clone(),
+            },
             operation,
             action,
         )
     })
     .await;
-    if bot {
-        if let Ok(remaining) = (candidate.expires_at - chrono::Utc::now()).to_std() {
+    if let Some(expires_at) = expires_at {
+        if let Ok(remaining) = (expires_at - chrono::Utc::now()).to_std() {
             tokio::time::sleep(remaining).await;
         }
-        assert!(chrono::Utc::now() >= candidate.expires_at);
+        assert!(chrono::Utc::now() >= expires_at);
     }
     let grant_vote = realm_review_vote(
         fixture,
@@ -678,8 +716,16 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
     let votes = vec![management, grant_vote];
     use diesel_async::SimpleAsyncConnection as _;
     for table in [
-        "realm_actor_private_signer_facts",
-        "applet_authoring_completions",
+        if bot {
+            "realm_actor_private_signer_facts"
+        } else {
+            "realm_ghost_current_states"
+        },
+        if bot {
+            "applet_authoring_completions"
+        } else {
+            "event_approval_private_audit"
+        },
     ] {
         {
             let mut conn = fixture.pool.get().await.unwrap();
@@ -784,7 +830,7 @@ async fn realm_review_governance_only_creation(pool: PgPool) {
     let fixture = &context.factory.fixture;
     let grant =
         boxed_step(|| realm_review_creation_grant(&context, "ak.applet.bot.provision", true)).await;
-    let (candidate, signer) = realm_review_candidate(&context, &grant, true).await;
+    let (candidate, signer) = realm_review_candidate(&context, &grant).await;
     let event = realm_review_create_event(&candidate, &signer);
     boxed_step(|| realm_review_governance(fixture, "ak.applet.bot.provision")).await;
     let governance = realm_review_vote(
@@ -866,7 +912,7 @@ async fn realm_review_governance_only_creation(pool: PgPool) {
     // restoring real RealmAdmin must admit that same original and vote.
     let grant =
         boxed_step(|| realm_review_creation_grant(&context, "ak.applet.bot.provision", true)).await;
-    let (candidate, signer) = realm_review_candidate(&context, &grant, true).await;
+    let (candidate, signer) = realm_review_candidate(&context, &grant).await;
     let fresh = realm_review_create_event(&candidate, &signer);
     assert_ne!(fresh.payload["actor_id"], event.payload["actor_id"]);
     assert_ne!(fresh.payload["request_id"], event.payload["request_id"]);
@@ -925,8 +971,8 @@ async fn realm_review_current_actor(
     DeviceId,
 ) {
     let grant =
-        boxed_step(|| realm_review_creation_grant(context, "ak.realm.ghost.create", false)).await;
-    let (candidate, signer) = realm_review_candidate(context, &grant, false).await;
+        boxed_step(|| realm_review_creation_grant(context, "ak.applet.bot.provision", false)).await;
+    let (candidate, signer) = realm_review_candidate(context, &grant).await;
     let event = realm_review_create_event(&candidate, &signer);
     let (status, outcome) = boxed_step(|| realm_review_service_submit(context, &event, &[])).await;
     assert_eq!(status, StatusCode::OK, "actual review subject: {outcome}");

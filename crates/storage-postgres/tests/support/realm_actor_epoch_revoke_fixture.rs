@@ -314,7 +314,6 @@ pub(super) async fn service_epoch_revoke_and_original_recovery(pool: PgPool) {
         fixture,
         &a_install.registration_event_ref,
         &provision,
-        true,
         &native.archive,
     )
     .await;

@@ -1063,7 +1063,9 @@ async fn product_material(
     {
         return Ok(None);
     }
-    Ok(Some(Box::new(SignalProductAuthority::Realm(Box::new(material)))))
+    Ok(Some(Box::new(SignalProductAuthority::Realm(Box::new(
+        material,
+    )))))
 }
 
 pub(crate) async fn read(

@@ -2,7 +2,7 @@
 use arkret_models_integration::RealmActorCreatePayload;
 use arkret_wire::{ActorId, CurrentState, Event, EventKind, ScopeRef, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
-use diesel::sql_types::{BigInt, Binary, Jsonb, Nullable, Text};
+use diesel::sql_types::{BigInt, Binary, Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension, RunQueryDsl};
@@ -397,11 +397,10 @@ pub(crate) async fn commit_creation(
     };
     let rows = arkret_models_integration::realm_actor_creation_current_rows(event, commit)
         .map_err(denied)?;
-    sql_query("INSERT INTO realm_actor_creations(realm_id,actor_id,applet_id,request_id,candidate_bytes,external_ref,event_id,commit_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+    sql_query("INSERT INTO realm_actor_creations(realm_id,actor_id,applet_id,request_id,candidate_bytes,event_id,commit_id) VALUES($1,$2,$3,$4,$5,$6,$7)")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
         .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.request_id.as_str())
         .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(&candidate).map_err(denied)?)
-        .bind::<Nullable<Jsonb>,_>(None::<Value>)
         .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     crate::realm_actor_content_backup::initialize_namespace(conn, &candidate.actor_id).await?;

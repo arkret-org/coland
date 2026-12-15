@@ -291,7 +291,7 @@ fn bootstrap_unit_with_join_rule_for_station(
         ),
         (
             arkret_wire::EventKind::MemberState,
-            serde_json::json!({"member_id":creator,"membership":"join"}),
+            serde_json::json!({"realm_id":realm_id,"member_id":creator,"membership":"join"}),
         ),
     ];
     for (kind, payload) in kinds {

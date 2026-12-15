@@ -2,7 +2,7 @@ use arkret_identifiers::{Did, Hash, RealmId};
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use arkret_models_collaboration::agent_scope::agent_requested_scope_digest;
 use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
-use arkret_wire::{AccountId, ActorId, DidCoreId, DidUrl};
+use arkret_wire::{AccountId, ActorId, DidCoreId};
 use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
 use coland_services::identity::AgentPairingState as AgentPrincipalRecord;
@@ -61,7 +61,7 @@ pub(crate) fn verify_owned_agent_birth_anchor_assertion(
     requested_scope_digest: &Hash,
 ) -> Result<(), AppError> {
     use arkret_event_draft::EventPayloadExt as _;
-    use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
+    use ed25519_dalek::{Signature, VerifyingKey};
 
     if genesis_event.kind != arkret_wire::EventKind::RealmCreate {
         return Err(schema_error(
@@ -292,7 +292,7 @@ fn validate_agent_binding_document(
     agent_did: &Did,
     controller_core_id: &DidCoreId,
     principal_control_realm_id: &RealmId,
-    authorization_ref: &DidUrl,
+    authorization_ref: &arkret_wire::DidUrl,
     requested_scope_digest: &Hash,
 ) -> Result<(), AppError> {
     validate_agent_inception_document(document, agent_did, controller_core_id.as_str(), true)?;
@@ -344,7 +344,7 @@ pub(crate) fn validate_agent_binding_history_at(
     initial_resolution: &arkret_models_identity::ResolutionCommitment,
     controller_principal_id: &str,
     principal_control_realm_id: &RealmId,
-    authorization_ref: &DidUrl,
+    authorization_ref: &arkret_wire::DidUrl,
     requested_scope_digest: &Hash,
     accepted_at: DateTime<Utc>,
 ) -> Result<(), AppError> {

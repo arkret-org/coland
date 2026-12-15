@@ -158,9 +158,9 @@ async fn provision_companion_bot(
     display_name: &str,
 ) -> RealmActorCreatePayload {
     use arkret_models_integration::{
-        AppletConfigurationAdmissionStatus, AppletConfigurationCommand,
-        AppletConfigurationIntent, AppletConfigurationRequestBody,
-        AppletConfigurationResponseBody, AppletConfigurationSelection,
+        AppletConfigurationAdmissionStatus, AppletConfigurationCommand, AppletConfigurationIntent,
+        AppletConfigurationRequestBody, AppletConfigurationResponseBody,
+        AppletConfigurationSelection,
     };
     let request = AppletConfigurationRequestBody {
         command: AppletConfigurationCommand::Configure,
@@ -289,10 +289,7 @@ async fn run_manager_runtime_transfer(
     .await
     .unwrap();
     assert_eq!(prepared.realm_id, fixture.realm);
-    assert_eq!(
-        prepared.create_event.kind,
-        EventKind::RealmGhostCreate,
-    );
+    assert_eq!(prepared.create_event.kind, EventKind::RealmGhostCreate,);
     let other_candidate = provision_companion_bot(
         fixture,
         previous,
@@ -316,6 +313,11 @@ async fn run_manager_runtime_transfer(
     boxed_step(|| previous_runtime.ensure_realm_membership(&other_device))
         .await
         .unwrap();
+    boxed_step(|| {
+        author.maintain_backup_series(&other_candidate.actor_id, &candidate.creation_scope)
+    })
+    .await
+    .unwrap();
     let other_before = snapshot(fixture, &other_candidate.actor_id).await;
 
     let human_group =
@@ -543,10 +545,7 @@ async fn run_manager_runtime_transfer(
     .await
     .unwrap();
     assert_eq!(prepared.realm_id, fixture.realm);
-    assert_eq!(
-        prepared.create_event.kind,
-        EventKind::RealmGhostCreate,
-    );
+    assert_eq!(prepared.create_event.kind, EventKind::RealmGhostCreate,);
     let receiving_candidate = provision_companion_bot(
         fixture,
         &receiving,
@@ -570,6 +569,13 @@ async fn run_manager_runtime_transfer(
     boxed_step(|| runtime.ensure_realm_membership(&receiving_device))
         .await
         .unwrap();
+    let receiving_manager = fixture_runtime_manager(&receiving, edge.clone());
+    boxed_step(|| {
+        receiving_manager
+            .maintain_backup_series(&receiving_candidate.actor_id, &candidate.creation_scope)
+    })
+    .await
+    .unwrap();
     let receiving_before = snapshot(fixture, &receiving_candidate.actor_id).await;
     let retained_originals = retained_store
         .entries_with_prefix("managed-authoring/original/")
@@ -581,7 +587,6 @@ async fn run_manager_runtime_transfer(
     );
     eprintln!("manager runtime: retained custody and per-actor Service acceptance");
     let previous_manager = fixture_runtime_manager(previous, previous_edge.clone());
-    let receiving_manager = fixture_runtime_manager(&receiving, edge.clone());
     boxed_step(|| previous_manager.prepare_management_transfer_to(&receiving_manager, &plan))
         .await
         .unwrap();
@@ -992,7 +997,21 @@ async fn run_manager_runtime_transfer(
         )
     })
     .await;
-    let _ = edge;
+    {
+        let manager = fixture_runtime_manager(&receiving, edge.clone());
+        let prepared = boxed_step(|| {
+            manager.prepare_ghost_in_scope(
+                &candidate.applet_id,
+                &candidate.creation_scope,
+                &receiving_external,
+                None,
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(prepared.realm_id, fixture.realm);
+        assert_eq!(prepared.create_event.kind, EventKind::RealmGhostCreate,);
+    }
     let old_reader = boxed_step(|| previous_runtime.open_reader(previous_device))
         .await
         .unwrap();

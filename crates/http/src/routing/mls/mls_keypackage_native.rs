@@ -650,7 +650,7 @@ pub(super) fn peer_deadline(req: &Request) -> Result<DateTime<Utc>, AppError> {
 pub(super) async fn consume(
     state: &AppState,
     native: &VerifiedAppletManagedDevice,
-    body: &KeyPackagesConsumeRequestBody,
+    body: &RecipientMlsDurableReceipt,
 ) -> JsonResult<KeyPackagesConsumeResponseBody> {
     body.validate_shape().map_err(AppError::param_invalid)?;
     let receipt = body;

@@ -319,8 +319,10 @@ async fn in_connection_for_state(
         .bind::<Text,_>(controller.principal_id.as_str()).bind::<Text,_>(controller.station_id.as_str())
         .bind::<Text,_>(&controller_pcr.realm_id)
         .load::<AgentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let (policies, history) =
-        crate::policy_current_states::sidecar_policy_history(conn, realm, controller).await?;
+    // A controller may use a Sidecar alone. Agent read/deliver history
+    // applies to eligible Agents, independently of the project head and
+    // controller membership checks. Never substitute an empty policy set.
+    let mut policy_cut = None;
     let mut desired = Vec::new();
     for agent in agents {
         let agent_id = DidCoreId::new(&agent.agent_id).map_err(PersistenceError::database)?;
@@ -432,7 +434,14 @@ async fn in_connection_for_state(
         }
         if status.value.get("state").and_then(Value::as_str) == Some("active") && authorized {
             let agent_account_id = AccountId::new(agent_id, controller.station_id.clone());
-            if !project_management_allows(&policies, realm, controller, &agent_account_id, at)? {
+            let (policies, history) = match &policy_cut {
+                Some(cut) => cut,
+                None => policy_cut.insert(
+                    crate::policy_current_states::sidecar_policy_history(conn, realm, controller)
+                        .await?,
+                ),
+            };
+            if !project_management_allows(policies, realm, controller, &agent_account_id, at)? {
                 continue;
             }
             #[derive(QueryableByName)]
@@ -455,7 +464,7 @@ async fn in_connection_for_state(
                     held.confirmed_project_position.zip(held.confirmed_at)
                 {
                     let losses = policy_interruptions(
-                        &history,
+                        history,
                         realm,
                         controller,
                         &agent_account_id,

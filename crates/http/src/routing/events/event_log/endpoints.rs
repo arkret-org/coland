@@ -87,12 +87,45 @@ async fn get_committed_event(
     // An ordinary Realm's Realm stream is read from this Station's typed
     // current, governing or held as an anchored replica (`federation.md`
     // §4.1.1, `history-visibility.md` §3.1).
-    let view = match state
-        .authority_commits()
-        .committed_event_for_member(&event_id, &caller, &state.service_core_id())
-        .await
-        .map_err(committed_event_read_error)?
-    {
+    let commits = state.authority_commits();
+    let station = state.service_core_id();
+    let read = commits
+        .committed_event_for_member(&event_id, &caller, &station)
+        .await;
+    let read = match read {
+        Err(error)
+            if error.conflict_code()
+                == Some(coland_storage::ConflictCode::TemporarilyUnavailable)
+                && session.agent_session().is_none() =>
+        {
+            let Some(account) = caller.as_account_id() else {
+                return Err(committed_event_read_error(error));
+            };
+            let Some(raw) = state
+                .persistence()
+                .committed_event(&event_id)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?
+            else {
+                return Err(committed_event_read_error(error));
+            };
+            if raw.commit.event_ref != event_id
+                || !matches!(raw.commit.stream_ref, arkret_wire::StreamRef::Realm { .. })
+                || crate::boxed_future(|| {
+                    crate::state::recover_member_read_cut(state, &raw.commit, account)
+                })
+                .await
+                .is_err()
+            {
+                return Err(committed_event_read_error(error));
+            }
+            commits
+                .committed_event_for_member(&event_id, &caller, &station)
+                .await
+        }
+        other => other,
+    };
+    let view = match read.map_err(committed_event_read_error)? {
         MemberCommittedEventRead::Read(view) => *view,
         MemberCommittedEventRead::NotVisible => {
             return Err(AppError::not_found("committed event not found"));

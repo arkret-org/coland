@@ -7729,7 +7729,7 @@ mod realm_native_fixture {
             )
             .unwrap(),
         )));
-        let mut creation_commit = None;
+        let creation_commit;
         let candidate = {
             if !bot {
                 let prepared: PreparedGhost = boxed_step(|| {
@@ -7802,15 +7802,19 @@ mod realm_native_fixture {
                 .into_iter()
                 .find(|item| item.actor_id == candidate.actor_id)
                 .unwrap();
-            let delivery =
-                boxed_step(|| prepare_configuration_completion(&factory.fixture, &completion))
-                    .await
-                    .unwrap();
-            boxed_step(|| {
-                deliver_configuration_completion(&factory.fixture, &completion, &delivery)
-            })
-            .await
-            .unwrap();
+            // The crash/replay case must make its first delivery through the
+            // real receiver while the original completion is still pending.
+            if recipient_mode != 3 {
+                let delivery =
+                    boxed_step(|| prepare_configuration_completion(&factory.fixture, &completion))
+                        .await
+                        .unwrap();
+                boxed_step(|| {
+                    deliver_configuration_completion(&factory.fixture, &completion, &delivery)
+                })
+                .await
+                .unwrap();
+            }
             creation_commit = Some(
                 factory
                     .fixture
@@ -7826,6 +7830,37 @@ mod realm_native_fixture {
             candidate
         };
         let actor = candidate.actor_id.clone();
+        if recipient_mode == 3 {
+            let commit =
+                creation_commit.expect("Gateway completion scenario retains its accepted Commit");
+            drop(author);
+            drop(manager);
+            *native.managed_router.lock().unwrap() = None;
+            drop(edge);
+            boxed_step(|| {
+                actual_completion_receiver(
+                    &factory.fixture,
+                    &native,
+                    &actor,
+                    &commit,
+                    &path,
+                    &make_edge,
+                )
+            })
+            .await;
+            let restored = make_edge();
+            assert!(
+                restored
+                    .installed_managed_authoring(&candidate.creation_scope, &actor)
+                    .unwrap()
+                    .is_some()
+            );
+            boxed_step(|| native_applet_reads(&factory.fixture, &native, &candidate, &restored))
+                .await;
+            drop(restored);
+            std::fs::remove_file(&path).unwrap();
+            return;
+        }
         boxed_step(|| native_applet_reads(&factory.fixture, &native, &candidate, &edge)).await;
         assert!(
             edge.installed_managed_authoring(&candidate.creation_scope, &actor)
@@ -7870,27 +7905,6 @@ mod realm_native_fixture {
                 prepared.create_event.kind,
                 arkret_wire::EventKind::RealmGhostCreate,
             );
-        }
-        if recipient_mode == 3 {
-            let commit =
-                creation_commit.expect("Ghost completion scenario retains its accepted Commit");
-            drop(author);
-            drop(edge);
-            boxed_step(|| {
-                actual_completion_receiver(
-                    &factory.fixture,
-                    &native,
-                    &actor,
-                    &commit,
-                    &path,
-                    &make_edge,
-                )
-            })
-            .await;
-            drop(manager);
-            *native.managed_router.lock().unwrap() = None;
-            std::fs::remove_file(&path).unwrap();
-            return;
         }
         if recipient_mode == 4 {
             // Complete the real initial manager series before measuring the

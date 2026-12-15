@@ -3,8 +3,6 @@
 use arkret_identifiers::EventId;
 use arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_models_crypto::DeviceStatus;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coland_services::identity::{DeviceIdentity, FindDeviceQuery, RecoveryPolicyState};
 use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
 

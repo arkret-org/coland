@@ -6259,14 +6259,12 @@ CREATE TABLE public.realm_actor_creations (
     applet_id text NOT NULL,
     request_id text NOT NULL,
     candidate_bytes bytea NOT NULL,
-    external_ref jsonb,
     event_id text NOT NULL UNIQUE,
     commit_id text NOT NULL REFERENCES public.stream_commits(commit_id),
     PRIMARY KEY (realm_id, actor_id),
     UNIQUE (realm_id, applet_id, request_id),
     CHECK (actor_id->>'kind' = 'realm' AND actor_id#>>'{realm_actor_id,realm_id}' = realm_id)
 );
-CREATE UNIQUE INDEX realm_actor_external_mapping ON public.realm_actor_creations(realm_id,applet_id,external_ref) WHERE external_ref IS NOT NULL;
 CREATE TABLE public.realm_actor_current_states (
     realm_id text NOT NULL,
     actor_id jsonb NOT NULL,

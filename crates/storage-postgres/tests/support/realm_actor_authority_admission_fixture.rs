@@ -6,7 +6,6 @@ async fn authority_admission_candidate(
     fixture: &Fixture,
     registration: &EventId,
     grant: &arkret_wire::GrantId,
-    _bot: bool,
     manager_archive: &FixtureManagerArchive,
 ) -> (RealmActorCreatePayload, Ed25519PayloadSigner) {
     let (mut candidate, signer) = realm_candidate(
@@ -19,7 +18,7 @@ async fn authority_admission_candidate(
     candidate.request_id = arkret_wire::new_prefixed_uuid7("ak:request:")
         .parse()
         .unwrap();
-    candidate.actor_role = RealmActorCreatePayloadActorRole::Bot;
+    assert_eq!(candidate.actor_role, RealmActorCreatePayloadActorRole::Bot);
     candidate.control_signature = sign_detached_object(
         &candidate.creation_transcript(),
         DetachedSignatureContext::RealmActorCreation,
@@ -29,6 +28,15 @@ async fn authority_admission_candidate(
     )
     .unwrap();
     arkret_identity::verify_realm_actor_initial_resolution(&candidate, chrono::Utc::now()).unwrap();
+    // Ghost identifiers are forbidden even on a correctly signed Bot original.
+    let external =
+        json!({"protocol":"fixture","instance_id":"bridge-native","external_id":"other"});
+    let mut payload = json!(candidate);
+    payload["external_ref"] = external.clone();
+    assert!(serde_json::from_value::<RealmActorCreatePayload>(payload).is_err());
+    let mut transcript = json!(candidate.creation_transcript());
+    transcript["external_ref"] = external;
+    assert!(serde_json::from_value::<RealmActorCreationTranscript>(transcript).is_err());
     retain_candidate_preview(fixture, package, &candidate).await;
     (candidate, signer)
 }
@@ -180,7 +188,6 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
             &factory.fixture,
             registration,
             &bot_grant,
-            true,
             &native.archive,
         )
         .await;
@@ -239,7 +246,6 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         &factory.fixture,
         registration,
         &bot_grant,
-        true,
         &native.archive,
     )
     .await;
@@ -249,7 +255,7 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
     assert_eq!(
         status,
         StatusCode::OK,
-        "Ghost DID host is independent of Service host: {value}"
+        "Bot DID host is independent of Service host: {value}"
     );
     let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
         submission,
@@ -276,7 +282,7 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
     assert_eq!(
         status,
         StatusCode::OK,
-        "independently hosted Ghost exact retry: {replay}"
+        "independently hosted Bot exact retry: {replay}"
     );
     let replay: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody =
         serde_json::from_value(replay).unwrap();
@@ -285,7 +291,7 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         arkret_wire::AuthoritySubmitResponseBody::Accepted { commit, .. },
     ) = replay
     else {
-        panic!("independently hosted Ghost retry must recover its original Commit")
+        panic!("independently hosted Bot retry must recover its original Commit")
     };
     assert_eq!(commit, accepted.commit);
     assert_eq!(
@@ -299,7 +305,6 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         &factory.fixture,
         registration,
         &bot_grant,
-        true,
         &native.archive,
     )
     .await;
@@ -316,7 +321,6 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         &factory.fixture,
         registration,
         &bot_grant,
-        true,
         &native.archive,
     )
     .await;

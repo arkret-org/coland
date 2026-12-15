@@ -26,8 +26,6 @@ use super::{
 use crate::PgTransactionError;
 #[derive(QueryableByName, serde::Deserialize)]
 struct NotificationRow {
-    #[diesel(sql_type = sql_types::Uuid)]
-    notification_id: Uuid,
     #[diesel(sql_type = Nullable<Text>)]
     projection_id: Option<String>,
     #[diesel(sql_type = Text)]
@@ -474,7 +472,7 @@ impl NotificationStore for PgNotificationStore {
     ) -> PersistenceResult<Vec<RecipientNotificationRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
-            "SELECT id AS notification_id, projection_id, recipient_actor_id, realm_id, source_event_id, \
+            "SELECT projection_id, recipient_actor_id, realm_id, source_event_id, \
              controller_account_pk, recipient_id, source_account_artifact_kind, \
              source_account_artifact_id, source_ref, \
              strand_id, track_name, notification_kind, event_kind, source_actor_id, priority, \
@@ -501,7 +499,7 @@ impl NotificationStore for PgNotificationStore {
     ) -> PersistenceResult<Vec<StoredAccountNotificationDelta>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
-            "SELECT id AS notification_id, projection_id, recipient_actor_id, realm_id, source_event_id, \
+            "SELECT projection_id, recipient_actor_id, realm_id, source_event_id, \
              controller_account_pk, recipient_id, source_account_artifact_kind, \
              source_account_artifact_id, source_ref, strand_id, track_name, notification_kind, \
              event_kind, source_actor_id, priority, state, preview, projection_action, \
@@ -738,7 +736,6 @@ mod tests {
         };
         let projection_id = content.derive_id(&account).unwrap().to_string();
         NotificationRow {
-            notification_id: Uuid::nil(),
             projection_id: Some(projection_id),
             recipient_actor_id: ActorId::account(account).to_string(),
             realm_id: content.scope_ref.realm_id().map(ToString::to_string),

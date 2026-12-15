@@ -486,6 +486,16 @@ impl ProjectionService {
         );
     }
 
+    pub fn retain_mls_key_package_batch(&self, records: Vec<crate::events::MlsKeyPackageState>) {
+        let mut state = self.write_state();
+        for record in records {
+            state.mls_key_packages.insert(
+                record.id.clone(),
+                key_package_projection_from_record(record),
+            );
+        }
+    }
+
     pub fn mls_key_package_record(
         &self,
         keypackage_id: &str,

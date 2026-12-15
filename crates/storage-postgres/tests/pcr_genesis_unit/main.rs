@@ -2596,10 +2596,9 @@ async fn accepted_device_unit_admits_only_a_current_active_approver() {
             actor: arkret_wire::ActorId::account(account.clone()),
             device_id: device_a.clone(),
             verification_method: method_a.clone(),
-            committed_event_ref: arkret_wire::CommittedEventRef {
+            committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                 event_id: approve_d.event_id.clone(),
                 commit_id: commit_d.commit_id.clone(),
-                stream_ref: commit_d.stream_ref.clone(),
                 stream_position: commit_d.stream_position,
             },
         },
@@ -5994,7 +5993,6 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(birth_key.verifying_key().as_bytes());
     let agent_did = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
     let agent_id = arkret_wire::project_did_to_core_id(&agent_did).unwrap();
-    let delegation = format!("{agent_did}#managed-controller");
     let requested_scope_digest =
         arkret_wire::Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap();
     let genesis_salt =
@@ -6349,7 +6347,6 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     let agent_did = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
     let agent_id = arkret_wire::project_did_to_core_id(&agent_did).unwrap();
     let agent = arkret_wire::AccountId::new(agent_id.clone(), station.clone());
-    let delegation = format!("{agent_did}#managed-controller");
     // The producer retains the exact private scope committed by the public provision.
     let submit = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
     let actions =
@@ -6516,10 +6513,9 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
                 actor: event.actual_signer().clone(),
                 device_id: controller_device.clone(),
                 verification_method: method.clone(),
-                committed_event_ref: arkret_wire::CommittedEventRef {
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                     event_id: event.event_id.clone(),
                     commit_id: commit.commit_id.clone(),
-                    stream_ref: commit.stream_ref.clone(),
                     stream_position: commit.stream_position,
                 },
             },
@@ -6596,8 +6592,8 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         }
         let source: FrozenSource = diesel::sql_query("SELECT self_admission_provenance AS value FROM agent_producer_signer_keys WHERE commit_id=$1").bind::<diesel::sql_types::Text,_>(genesis_commit.commit_id.as_str()).get_result(&mut *conn).await.unwrap();
         let mut wrong_source = source.value.clone();
-        wrong_source["controller_delegation_ref"] =
-            serde_json::json!(format!("{agent_did}#wrong-controller"));
+        wrong_source["provision_ref"]["event_id"] = serde_json::json!(genesis.event_id);
+        assert_ne!(wrong_source, source.value);
         diesel::sql_query(
             "UPDATE agent_producer_signer_keys SET self_admission_provenance=$2 WHERE commit_id=$1",
         )
@@ -6663,7 +6659,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         .unwrap();
         event.executed_by = Some(arkret_wire::ActorId::account(executed_by.clone()));
         event.authorization_ref =
-            Some(arkret_wire::AuthorizationRef::new(delegation.clone()).unwrap());
+            Some(arkret_wire::AuthorizationRef::new(genesis.event_id.to_string()).unwrap());
         device_history_fixture::sign_event(event, signer_method.clone(), signing_seed)
     };
     let admit = async |event: &arkret_wire::Event,

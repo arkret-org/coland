@@ -324,6 +324,9 @@ pub struct MlsWelcomeClaimBinding {
     /// `sha256` of the JCS bytes of the complete delivery, proof included.
     pub welcome_digest: String,
     pub commit_event_ref: String,
+    /// Canonical SHA-256 of the full signed F (not the request digest).
+    pub consume_receipt_digest: Option<arkret_wire::Hash>,
+    pub consume_issuer_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
 }
 
 /// Verified only through the member-authorized read of the serving governor.
@@ -812,9 +815,12 @@ pub struct AppletDeviceKeyPackageConsume<'a> {
     pub effective_scope: &'a ScopeRef,
     pub transport_expires_at: chrono::DateTime<chrono::Utc>,
     pub issue_receipt: &'a MlsKeyPackageConsumeReceiptIssuer,
+    pub issuer_resolution: &'a arkret_models_identity::AuthenticatedServiceResolution,
 }
 
 pub struct MlsKeyPackageConsumption {
+    /// The assertion key which verified the original in this transaction.
+    pub consume_signing_key: arkret_models_crypto::KeyPackageConsumeSigningKey,
     pub consume_receipt: arkret_models_crypto::KeyPackageConsumeReceipt,
     pub record: MlsKeyPackageRow,
 }
@@ -825,6 +831,7 @@ pub struct MlsKeyPackageConsumption {
 pub struct MlsKeyPackageConsumeEvidence<'a> {
     pub request: &'a arkret_models_crypto::RecipientMlsDurableReceipt,
     pub receipt: &'a arkret_models_crypto::KeyPackageConsumeReceipt,
+    pub issuer_resolution: &'a arkret_models_identity::AuthenticatedServiceResolution,
 }
 
 impl MlsKeyPackageConsumeEvidence<'_> {
@@ -856,6 +863,16 @@ pub trait MlsKeyPackageStore: Send + Sync {
         &self,
         command: AppletDeviceKeyPackageConsume<'_>,
     ) -> PersistenceResult<MlsKeyPackageConsumption>;
+    async fn put_batch(
+        &self,
+        records: &[MlsKeyPackageRow],
+        native: Option<(
+            &crate::AppletManagedDeviceScopeGuard,
+            chrono::DateTime<chrono::Utc>,
+        )>,
+        body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
+    ) -> PersistenceResult<Vec<MlsKeyPackageRow>>;
+
     /// Insert a fresh KeyPackage row. Returns `Ok(false)` if the
     /// `id` is already present (re-publishes of the same id are
     /// idempotent — production fixtures sometimes resubmit on retry).

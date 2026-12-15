@@ -651,6 +651,22 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
             .consume_for_applet_device(command)
             .await?)
     }
+    async fn store_key_package_batch(
+        &self,
+        records: &[crate::events::MlsKeyPackageState],
+        native: Option<(
+            &coland_storage::AppletManagedDeviceScopeGuard,
+            chrono::DateTime<chrono::Utc>,
+        )>,
+        body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
+    ) -> crate::ServiceResult<Vec<crate::events::MlsKeyPackageState>> {
+        Ok(self
+            .0
+            .mls_key_packages()
+            .put_batch(records, native, body)
+            .await?)
+    }
+
     async fn store_key_package(
         &self,
         record: &crate::events::MlsKeyPackageState,

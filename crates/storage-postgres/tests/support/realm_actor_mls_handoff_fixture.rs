@@ -307,8 +307,10 @@ async fn admission_native_mls_writer_expiry(
         #[diesel(sql_type=diesel::sql_types::Timestamptz)]
         consumed_at: chrono::DateTime<chrono::Utc>,
     }
+    // Reach device expiry before the pool’s 5 s lock_timeout. The observer
+    // below still requires authentication and a blocked writer before expiry.
     let deadline = arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now() + chrono::Duration::seconds(45),
+        chrono::Utc::now() + chrono::Duration::seconds(4),
     );
     let authority =
         boxed_step(|| admission_authorize_recipient(fixture, candidate, 97, deadline)).await;

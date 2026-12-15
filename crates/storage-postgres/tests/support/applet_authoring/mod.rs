@@ -2904,9 +2904,10 @@ mod realm_native_fixture {
         )
         .unwrap();
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        let payload =
-            serde_json::from_value(json!({"member_id":candidate.actor_id,"membership":"join"}))
-                .unwrap();
+        let payload = arkret_models_collaboration::governance::membership_invite::MembershipPayload::join_realm(
+            fixture.realm.clone(),
+            candidate.actor_id.clone(),
+        );
         let intent =
             arkret_event_draft::TypedEventDraft::<arkret_wire::event_spec::MemberState>::new(
                 candidate.creation_scope.clone(),

@@ -1295,7 +1295,11 @@ async fn assert_recovery_original_has_immutable_signer(slot: usize) {
             actor: target.event.actual_signer().clone(),
             device_id: payload.device_id.clone(),
             verification_method: proof.verification_method.clone(),
-            committed_event_ref: coordinate(target),
+            committed_event_ref: arkret_models_identity::HistoricalTargetRef::for_stream(
+                &coordinate(target),
+                &target.event.stream_ref().unwrap(),
+            )
+            .unwrap(),
         },
     };
     let reader = coland_storage_postgres::PgAuthorityCommitStore {
@@ -1399,10 +1403,9 @@ async fn recovery_policy_retains_its_immutable_historical_signer_after_replaceme
                 .unwrap()
                 .verification_method
                 .clone(),
-            committed_event_ref: CommittedEventRef {
+            committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                 event_id: policy_event.event_id.clone(),
                 commit_id: policy_commit.commit_id.clone(),
-                stream_ref: policy_commit.stream_ref.clone(),
                 stream_position: policy_commit.stream_position,
             },
         },
@@ -1638,10 +1641,9 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
                     .unwrap()
                     .verification_method
                     .clone(),
-                committed_event_ref: CommittedEventRef {
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                     event_id: event.event_id.clone(),
                     commit_id: commit.commit_id.clone(),
-                    stream_ref: commit.stream_ref.clone(),
                     stream_position: commit.stream_position,
                 },
             },

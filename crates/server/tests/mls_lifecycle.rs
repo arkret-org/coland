@@ -594,8 +594,7 @@ fn claim_request(
         "target_account_id": target.account,
         "target_device_ids": [target.device],
         "requester_account_id": requester.account,
-        "intended_realm_id": grant.effective_scope.realm_id(),
-        "effective_scope": grant.effective_scope,
+        "intended_scope": grant.effective_scope,
         "mls_group_id": grant.mls_group_id,
         "target_membership_commit_id": grant.target_membership_commit_id,
         "leaf_allocation": grant,
@@ -837,29 +836,49 @@ async fn mls_lifecycle_body() {
     )
     .await;
 
-    // Publish: two device packages, and one whose outer label names a suite
-    // its bytes do not declare.
+    // Reject the whole batch on a bad second entry, then publish both originals.
     let bob_identity = bob.mls_identity();
     let first = bob_identity.key_package_record().unwrap();
     let second = bob_identity.key_package_record().unwrap();
-    let third = bob_identity.key_package_record().unwrap();
-    let mut unsigned = bob_identity
-        .signed_key_packages_upload_request(
-            &[first.clone(), second.clone(), third],
+    let upload = bob_identity
+        .signed_key_packages_upload_request(&[first.clone(), second.clone()], bob.method.as_str())
+        .unwrap();
+    let before = upload_durable_cut(database.url()).await.unwrap();
+    for cause in ["suite", "capabilities", "digest"] {
+        let mut unsigned = upload.unsigned();
+        let entry = &mut unsigned.keypackages[1];
+        match cause {
+            "suite" => entry.cipher_suites = vec![RESERVED_SUITE.to_owned()],
+            "capabilities" => {
+                assert_ne!(entry.capabilities, ["ak.content.v1"]);
+                entry.capabilities = vec!["ak.content.v1".to_owned()];
+            }
+            _ => entry.keypackage_ref = format!("sha256:{}", "a".repeat(64)),
+        }
+        // Re-sign the complete batch so rejection occurs after signature verification.
+        let input = arkret_models_crypto::keypackages_upload_signing_input(&unsigned).unwrap();
+        let signature = arkret_signatures::keypackages::keypackage_signature_from_bytes(
             bob.method.as_str(),
+            &bob.key.sign(&input).to_bytes(),
         )
-        .unwrap()
-        .unsigned();
-    // Sign the adversarial outer label with the generated SDK preimage so the
-    // HTTP refusal exercises the receiver, not the producer's own validator.
-    unsigned.keypackages[2].cipher_suites = vec![RESERVED_SUITE.to_owned()];
-    let signing_input = arkret_models_crypto::keypackages_upload_signing_input(&unsigned).unwrap();
-    let signature = arkret_signatures::keypackages::keypackage_signature_from_bytes(
-        bob.method.as_str(),
-        &bob.key.sign(&signing_input).to_bytes(),
-    )
-    .unwrap();
-    let upload = unsigned.into_signed(signature);
+        .unwrap();
+        let rejected = bob
+            .post(
+                &state,
+                "/_arkret/self/keys/keypackages/upload",
+                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1,
+                &unsigned.into_signed(signature),
+            )
+            .await;
+        let error = String::from_utf8_lossy(&rejected.bytes);
+        assert_eq!(rejected.status, StatusCode::BAD_REQUEST, "{cause}: {error}");
+        assert!(error.contains("param_invalid"), "{cause}: {error}");
+        assert_eq!(
+            upload_durable_cut(database.url()).await.unwrap(),
+            before,
+            "{cause}"
+        );
+    }
     let upload = assert_closed_upload_boundary(&bob, &state, &upload, &bob.key, database.url())
         .await
         .unwrap();
@@ -879,11 +898,7 @@ async fn mls_lifecycle_body() {
     );
     let uploaded: KeyPackagesUploadResponseBody = serde_json::from_slice(&uploaded.bytes).unwrap();
     assert_eq!(uploaded.accepted_count, 2, "{uploaded:?}");
-    assert_eq!(uploaded.rejections.len(), 1, "{uploaded:?}");
-    assert_eq!(
-        uploaded.rejections[0].reason_code.as_str(),
-        "unsupported_ciphersuite"
-    );
+    assert!(uploaded.rejections.is_empty(), "{uploaded:?}");
 
     // Genesis: Alice's epoch-0 group with herself as the only leaf.
     let alice_identity = alice.mls_identity();
@@ -1368,7 +1383,7 @@ async fn mls_lifecycle_body() {
         "signature": exact.signature,
     });
     assert!(
-        serde_json::from_value::<arkret_models_crypto::KeyPackagesConsumeRequestBody>(legacy)
+        serde_json::from_value::<arkret_models_crypto::RecipientMlsDurableReceipt>(legacy)
             .is_err()
     );
     let mut substituted = exact.clone();
@@ -1403,14 +1418,33 @@ async fn mls_lifecycle_body() {
             .get("claim_id")
             .is_none()
     );
+    assert!(
+        serde_json::to_value(&outcome.consume_receipt)
+            .unwrap()
+            .get("recipient_durable_receipt")
+            .is_none()
+    );
+    let full = outcome.consume_receipt.reconstruct(exact.clone()).unwrap();
     assert_eq!(
-        outcome
-            .consume_receipt
-            .recipient_durable_receipt
-            .claim_id
-            .as_str(),
+        full.recipient_durable_receipt.claim_id.as_str(),
         claim.claim_id.as_str()
     );
+    let key = &outcome.consume_signing_key;
+    assert_eq!(
+        key.verification_method.as_str(),
+        full.signature.kid.as_str()
+    );
+    let public: [u8; 32] = arkret_canonical::base64url_decode(key.public_key_base64url.as_str())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    arkret_signatures::keypackages::verify_keypackage_signing_input(
+        &public,
+        key.verification_method.as_str(),
+        &full.canonical_signing_bytes().unwrap(),
+        &full.signature,
+    )
+    .unwrap();
     // Re-signing a changed durable timestamp under the same claim_id is
     // authenticated but cannot replace the first receipt.
     let mut changed = exact.clone();

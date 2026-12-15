@@ -153,7 +153,6 @@ fn fixture_hash(byte: char) -> Hash {
     Hash::new(format!("sha256:{}", byte.to_string().repeat(64))).unwrap()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn agent_provision_event(
     controller: &AccountId,
     realm_id: &RealmId,
@@ -161,7 +160,6 @@ fn agent_provision_event(
     seed: [u8; 32],
     agent_id: &DidCoreId,
     agent_pcr_id: &RealmId,
-    _legacy_reference: &str,
     created_at: chrono::DateTime<chrono::Utc>,
 ) -> arkret_wire::Event {
     let event = arkret_wire::test_support::raw_event_at(
@@ -1099,10 +1097,9 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
                 actor: pair.founder_actor(),
                 device_id: arkret_wire::DeviceId::new(guard.device_id.clone()).unwrap(),
                 verification_method: pair.founder_method.clone(),
-                committed_event_ref: arkret_wire::CommittedEventRef {
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                     event_id: transaction.event.event_id.clone(),
                     commit_id: transaction.commit.commit_id.clone(),
-                    stream_ref: transaction.commit.stream_ref.clone(),
                     stream_position: transaction.commit.stream_position,
                 },
             },
@@ -1669,10 +1666,9 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
                 .unwrap()
                 .verification_method
                 .clone(),
-            committed_event_ref: arkret_wire::CommittedEventRef {
+            committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                 event_id: founder_join.event.event_id.clone(),
                 commit_id: founder_join.commit.commit_id.clone(),
-                stream_ref: founder_join.commit.stream_ref.clone(),
                 stream_position: founder_join.commit.stream_position,
             },
         },
@@ -2119,7 +2115,6 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     let agent_did = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
     let agent_id = arkret_wire::project_did_to_core_id(&agent_did).unwrap();
     let agent = AccountId::new(agent_id.clone(), station.clone());
-    let delegation = format!("{agent_did}#managed-controller");
     let mut content_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
         serde_json::from_value(serde_json::json!({
             "actions":[arkret_wire::CapabilityActionId::EventRead, arkret_wire::CapabilityActionId::MessageCreate,
@@ -2213,7 +2208,6 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         controller_seed,
         &agent_id,
         &agent_pcr,
-        &delegation,
         controller_head.committed_at,
     );
     provision.payload.insert(
@@ -2359,7 +2353,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         &controller_fixture.history,
         &agent,
         &agent_pcr,
-        &delegation,
+        agent_pcr.event_id().as_str(),
         {
             let mut payload = runtime_key_authorization(
                 &agent_did,
@@ -2591,7 +2585,13 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         )
         .unwrap();
     boxed_source(|| {
-        consume_owned_agent_welcome(&pair, &add.authority_commit, peer_identity, &peer_package)
+        consume_owned_agent_welcome(
+            &pair,
+            &add.authority_commit,
+            peer_identity,
+            &peer_package,
+            &historical_station.history,
+        )
     })
     .await;
     let add_ref = add.authority_commit.event.event_id.clone();
@@ -6805,6 +6805,7 @@ async fn consume_owned_agent_welcome(
     commit: &AuthorityCommitTransaction,
     identity: arkret_mls::ArkretMlsIdentity,
     package: &arkret_models_crypto::MlsKeyPackageRecord,
+    issuer_resolution: &arkret_models_identity::AuthenticatedServiceResolution,
 ) {
     use arkret_models_crypto::{
         KeyOperationSignature, KeyPackageConsumeReceipt, RecipientMlsDurableReceipt,
@@ -6901,6 +6902,7 @@ async fn consume_owned_agent_welcome(
             Some(coland_storage::MlsKeyPackageConsumeEvidence {
                 request: &consume,
                 receipt: &receipt,
+                issuer_resolution,
             }),
         )
         .await

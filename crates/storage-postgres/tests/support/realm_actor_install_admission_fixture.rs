@@ -736,7 +736,7 @@ pub(super) async fn policy_blocks_fresh_native_join(
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|a| a == "ak.realm.ghost.create")
+                .any(|a| a == arkret_wire::CapabilityActionId::APPLET_BOT_PROVISION)
         })
         .unwrap();
     let join = grants
@@ -754,7 +754,7 @@ pub(super) async fn policy_blocks_fresh_native_join(
         fixture,
         &registration.event_id,
         &arkret_wire::GrantId::from_event_id(&creation.event_id),
-        false,
+        true,
         manager_archive,
     )
     .await;
@@ -817,8 +817,10 @@ pub(super) async fn policy_blocks_fresh_native_join(
     let draft = arkret_event_draft::TypedEventDraft::<arkret_wire::event_spec::MemberState>::new(
         scope.clone(),
         candidate.actor_id.clone(),
-        serde_json::from_value(json!({"member_id":candidate.actor_id,"membership":"join"}))
-            .unwrap(),
+        arkret_models_collaboration::governance::membership_invite::MembershipPayload::join_realm(
+            fixture.realm.clone(),
+            candidate.actor_id.clone(),
+        ),
     )
     .unwrap()
     .with_applet_id(package.applet_id.clone())
@@ -942,8 +944,8 @@ pub(super) async fn admission_native_endpoint(
         package,
         fixture,
         &registration.event_id,
-        &arkret_wire::GrantId::from_event_id(&source("ak.realm.ghost.create").event_id),
-        false,
+        &arkret_wire::GrantId::from_event_id(&source(arkret_wire::CapabilityActionId::APPLET_BOT_PROVISION).event_id),
+        true,
         manager_archive,
     )
     .await;
@@ -1007,8 +1009,10 @@ pub(super) async fn admission_native_endpoint(
     let intent = arkret_event_draft::TypedEventDraft::<arkret_wire::event_spec::MemberState>::new(
         scope.clone(),
         candidate.actor_id.clone(),
-        serde_json::from_value(json!({"member_id":candidate.actor_id,"membership":"join"}))
-            .unwrap(),
+        arkret_models_collaboration::governance::membership_invite::MembershipPayload::join_realm(
+            fixture.realm.clone(),
+            candidate.actor_id.clone(),
+        ),
     )
     .unwrap()
     .with_applet_id(package.applet_id.clone())

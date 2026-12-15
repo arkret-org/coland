@@ -7,7 +7,7 @@
 //! * a recipient Account that is not the authenticated session's own Account at this Station
 //!   answers one indistinguishable `404 not_found`;
 //! * schema and count violations (closed selector union, missing or extra members, duplicates, `0`
-//!   or `> 64` selectors, a historical coordinate from another Realm) answer `422
+//!   or `> 64` selectors, a duplicate stream on a historical coordinate) answer `422
 //!   schema_violation`;
 //! * canonical request bytes above 64 KiB answer `413 payload_too_large`;
 //! * hidden, unknown or unverified targets, including an unknown Realm, keep the same per-selector
@@ -91,14 +91,26 @@ fn four_branches(state: &AppState, realm_id: &RealmId) -> [SignerKeyQuerySelecto
                 actor: signer_actor(state, 3),
                 device_id,
                 verification_method: signer_method(3, "device-key"),
-                committed_event_ref: committed_event_ref(realm_id, 3),
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef::for_stream(
+                    &committed_event_ref(realm_id, 3),
+                    &StreamRef::Realm {
+                        realm_id: realm_id.clone(),
+                    },
+                )
+                .unwrap(),
             },
         },
         SignerKeyQuerySelector::HistoricalEvent {
             sender: HistoricalSignerKeyQuerySender::Agent {
                 actor: signer_actor(state, 4),
                 verification_method: signer_method(4, "agent-key"),
-                committed_event_ref: committed_event_ref(realm_id, 4),
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef::for_stream(
+                    &committed_event_ref(realm_id, 4),
+                    &StreamRef::Realm {
+                        realm_id: realm_id.clone(),
+                    },
+                )
+                .unwrap(),
             },
         },
     ]
@@ -280,28 +292,30 @@ async fn realm_body() {
         assert_all_unavailable(&app, &token, &body, case).await;
     }
 
-    // A historical coordinate MUST name the request Realm. Both historical
-    // branches are checked with every other member left valid.
-    for (index, case) in [
-        (2, "historical account-device coordinate from another Realm"),
-        (3, "historical Agent coordinate from another Realm"),
-    ] {
-        let mut body = request(
-            own.clone(),
-            &demo_realm,
-            four_branches(&state, &demo_realm).to_vec(),
-        );
-        body["queries"][index]["committed_event_ref"]["stream_ref"]["realm_id"] =
-            serde_json::to_value(&unknown_realm).unwrap();
-        assert_problem(
-            &app,
-            &token,
-            &body,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "schema_violation",
-            case,
-        )
-        .await;
+    // Neither historical branch may repeat the envelope stream, even
+    // when the duplicate carries precisely the same Realm.
+    for index in [2, 3] {
+        for realm in [&demo_realm, &unknown_realm] {
+            let mut body = request(
+                own.clone(),
+                &demo_realm,
+                four_branches(&state, &demo_realm).to_vec(),
+            );
+            body["queries"][index]["committed_event_ref"]["stream_ref"] =
+                serde_json::to_value(StreamRef::Realm {
+                    realm_id: realm.clone(),
+                })
+                .unwrap();
+            assert_problem(
+                &app,
+                &token,
+                &body,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "schema_violation",
+                "historical selector repeated the envelope stream",
+            )
+            .await;
+        }
     }
 }
 
@@ -455,13 +469,30 @@ async fn selector_union_body() {
         .await;
     }
 
+    let mut without_stream = base(3);
+    without_stream
+        .as_object_mut()
+        .unwrap()
+        .remove("stream_ref")
+        .unwrap();
+    assert_problem(
+        &app,
+        &token,
+        &without_stream,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "schema_violation",
+        "historical request without stream_ref",
+    )
+    .await;
+
     // The historical coordinate is itself closed and complete.
-    for member in ["event_id", "commit_id", "stream_ref", "stream_position"] {
+    for member in ["event_id", "commit_id", "stream_position"] {
         let mut body = base(3);
         body["queries"][0]["committed_event_ref"]
             .as_object_mut()
             .unwrap()
-            .remove(member);
+            .remove(member)
+            .expect("the positive historical selector must contain the mutated field");
         assert_problem(
             &app,
             &token,

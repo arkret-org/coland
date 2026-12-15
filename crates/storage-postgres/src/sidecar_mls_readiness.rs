@@ -17,7 +17,7 @@ struct Evidence {
     #[diesel(sql_type = Text)]
     keypackage_ref: String,
     #[diesel(sql_type = Jsonb)]
-    claim_issuer_resolution: serde_json::Value,
+    consume_issuer_resolution: serde_json::Value,
 }
 
 #[derive(QueryableByName)]
@@ -518,7 +518,7 @@ pub(crate) async fn consumed_endpoint_in_connection(
         } => ("", verification_method.as_str()),
     };
     let evidence = diesel::sql_query("SELECT convert_from(w.delivery_canonical_json,'UTF8')::jsonb AS delivery, \
-        p.consume_receipt AS receipt,p.consume_request_digest,p.claim_request_id,k.keypackage_ref,a_claim.claim_issuer_resolution \
+        p.consume_receipt AS receipt,p.consume_request_digest,p.claim_request_id,k.keypackage_ref,b.consume_issuer_resolution \
         FROM mls_key_packages k JOIN accounts a ON a.principal_id=k.owner_actor_id->'account_id'->>'principal_id' AND a.station_id=k.owner_actor_id->'account_id'->>'station_id' \
         JOIN peer_keypackage_claims p ON p.keypackage_id=k.id \
         JOIN keypackage_claim_welcome_bindings b ON b.source_id=p.source_id AND b.claim_request_id=p.claim_request_id \
@@ -529,7 +529,7 @@ pub(crate) async fn consumed_endpoint_in_connection(
         JOIN stream_commits c ON c.event_pk=e.pk \
         JOIN mls_group_current_states g ON g.scope_key=w.scope_key \
         WHERE k.actor_id=$1 AND a.principal_id=$9 AND a.station_id=$3 AND w.scope_key=$2 AND w.recipient_station_id=$3 \
-        AND p.state='consumed' AND p.consume_receipt IS NOT NULL \
+        AND p.state='consumed' AND b.consume_receipt=p.consume_receipt AND b.consume_issuer_resolution IS NOT NULL \
         AND b.welcome_digest=w.delivery_digest AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$4) \
         AND c.stream_position<=g.current_stream_position \
         AND (($5<>'' AND k.device_id=$5 AND k.device_authorize_event_id=$7) \
@@ -550,13 +550,9 @@ pub(crate) async fn consumed_endpoint_in_connection(
             .map_err(PersistenceError::database)?;
         receipt.validate_shape().map_err(invalid)?;
         let durable = &receipt.recipient_durable_receipt;
-        // The destination recorded this digest from the complete verified
-        // signed request in the same transaction as its terminal receipt.
-        // The signed terminal receipt attests the complete signed command's
-        // digest. Its outer request signature cannot be reconstructed from
-        // the nested receipt. Authenticate the retained issuer at consume
-        // time, then bind the accepted fact to the exact delivery below.
-        let resolution = serde_json::from_value(evidence.claim_issuer_resolution)
+        // Claim and consumption may span a key rotation. Only the matching
+        // terminal binding carries the issuer history frozen at consumption.
+        let resolution = serde_json::from_value(evidence.consume_issuer_resolution)
             .map_err(PersistenceError::database)?;
         if arkret::verify_peer_keypackage_consume_receipt_signature(
             &receipt,

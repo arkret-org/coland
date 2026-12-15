@@ -1,5 +1,18 @@
 use super::*;
 
+/// Compare a confirmed prior pointer against the signed expectation.
+/// Omission is stricter than explicit null. Resolve missing or stale history
+/// before calling this predicate (strand-and-message, default pointer).
+pub fn matches_default_strand_expectation(
+    current: Option<Option<&str>>,
+    expected: Option<Option<&str>>,
+) -> bool {
+    match expected {
+        None => current.is_none(),
+        Some(value) => current.flatten() == value,
+    }
+}
+
 fn principal_genesis_resolution_value(
     operation: &Operation,
     payload_object: Option<&serde_json::Map<String, Value>>,
@@ -561,9 +574,8 @@ impl ProjectionState {
     /// COT-06-004 — apply `ak.realm.set_default_strand`. Points the Realm's
     /// `default_strand_id` at `payload.strand_id`. The named Strand MUST already be
     /// projected in this Realm (else `failed_precondition` — no dangling
-    /// pointer). Optional `expected_default_strand_id` is an optimistic-
-    /// concurrency CAS guard: when present it MUST equal the current
-    /// `default_strand_id` (or both null), else `cas_mismatch`.
+    /// pointer). The signed expectation distinguishes a confirmed first
+    /// write from a caller that observed a null default pointer.
     ///
     /// Authorization (actor holds `ak.realm.set_default_strand` / `ak.realm.admin`
     /// on the Realm, or owns it) is enforced at ingest in
@@ -608,7 +620,7 @@ impl ProjectionState {
                     };
                 }
             };
-        if current_expected != payload_expected {
+        if !matches_default_strand_expectation(current_expected, payload_expected) {
             return ProjectionEffect::Rejected {
                 reason: "failed_precondition".to_owned(),
             };

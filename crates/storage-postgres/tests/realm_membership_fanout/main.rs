@@ -3195,9 +3195,9 @@ async fn member_bootstrap_retains_exact_genesis_without_replaying_history() {
             sender: arkret_models_identity::HistoricalSignerKeyQuerySender::AccountDevice {
                 actor: producer.actor.clone(), device_id:producer.device_id.clone(),
                 verification_method:producer.verification_method.clone(),
-                committed_event_ref:arkret_wire::CommittedEventRef {
+                committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                     event_id:original.event.event_id.clone(),commit_id:original.commit.commit_id.clone(),
-                    stream_ref:original.commit.stream_ref.clone(),stream_position:0,
+                    stream_position: original.commit.stream_position,
                 },
             },
         };

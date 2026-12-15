@@ -74,6 +74,48 @@ impl HistoricalControlStation {
             .insert(station.core.to_string(), station.clone());
         station
     }
+    /// Rotate the assertion key without changing either the Station or its kid.
+    pub fn rotated_authority_history(
+        &self,
+        at: DateTime<Utc>,
+        seed: &[u8; 32],
+    ) -> arkret_models_identity::AuthenticatedServiceResolution {
+        let public = |seed| {
+            arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+                SigningKey::from_bytes(seed).verifying_key().as_bytes(),
+            )
+        };
+        let mut state = self.inception.log_entry["state"].clone();
+        let method = state["verificationMethod"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|m| m["id"] == self.inception.did_key_id)
+            .unwrap();
+        method["publicKeyMultibase"] = serde_json::json!(public(seed));
+        let prior = vec![self.inception.log_entry.clone()];
+        let update = arkret_signatures::webvh::prepare_service_rotation(
+            &arkret_signatures::webvh::ServiceRotationInput {
+                did: self.did.as_str(),
+                previous_entries: &prior,
+                state: &state,
+                current_update_seed: &self.inception.next_update_key_seed,
+                next_update_public_key_multibase: &public(&[85; 32]),
+                version_created_at: at,
+            },
+        )
+        .unwrap();
+        arkret_identity::build_authenticated_webvh_service_resolution(
+            self.core.clone(),
+            "station".into(),
+            serde_json::from_value(state).unwrap(),
+            vec![self.inception.log_entry.clone(), update.log_entry],
+            vec![],
+            at + Duration::seconds(1),
+        )
+        .unwrap()
+    }
+
     /// Install the real signed Station history before issuing fresh Device
     /// evidence. The registration receipt is an explicit historical import,
     /// not a claim that this fixture exercised Provider registration HTTP.

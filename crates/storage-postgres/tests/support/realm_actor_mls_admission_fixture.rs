@@ -892,10 +892,33 @@ async fn admission_native_last_resort(
         "real native last-resort durable consume: {value}"
     );
     let outcome: KeyPackagesConsumeResponseBody = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(outcome.consume_receipt.recipient_durable_receipt.claim_id, command.claim_id);
+    assert!(
+        value["consume_receipt"]
+            .get("recipient_durable_receipt")
+            .is_none()
+    );
+    let full = outcome
+        .consume_receipt
+        .reconstruct(command.clone())
+        .unwrap();
+    let key = &outcome.consume_signing_key;
     assert_eq!(
-        arkret_canonical::canonical_json_bytes(&outcome.consume_receipt.recipient_durable_receipt)
-            .unwrap(),
+        key.verification_method.as_str(),
+        full.signature.kid.as_str()
+    );
+    let public: [u8; 32] = arkret_canonical::base64url_decode(key.public_key_base64url.as_str())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    arkret_signatures::keypackages::verify_keypackage_signing_input(
+        &public,
+        key.verification_method.as_str(),
+        &full.canonical_signing_bytes().unwrap(),
+        &full.signature,
+    )
+    .unwrap();
+    assert_eq!(
+        arkret_canonical::canonical_json_bytes(&full.recipient_durable_receipt).unwrap(),
         arkret_canonical::canonical_json_bytes(&command).unwrap()
     );
     let store = fixture.state.test_persistence();
@@ -906,10 +929,7 @@ async fn admission_native_last_resort(
         .unwrap()
         .unwrap();
     assert_eq!(ledger.state, "consumed");
-    assert_eq!(
-        ledger.consume_receipt,
-        Some(json!(&outcome.consume_receipt))
-    );
+    assert_eq!(ledger.consume_receipt, Some(json!(&full)));
     let row = store
         .mls_key_packages()
         .get_by_ref(&reference)
@@ -919,6 +939,78 @@ async fn admission_native_last_resort(
     assert!(row.last_resort);
     assert!(row.consumed_at.is_none());
     assert!(row.claimed_by_mls_group_id.is_none());
+    // Replay must consult the first consume tenure and assertion history,
+    // independently of the original claim or the current Station key.
+    {
+        use diesel::sql_types::{Jsonb, Text};
+        use diesel::{QueryableByName, sql_query};
+        use diesel_async::RunQueryDsl as _;
+        #[derive(QueryableByName)]
+        struct Original {
+            #[diesel(sql_type = Jsonb)]
+            history: serde_json::Value,
+            #[diesel(sql_type = Jsonb)]
+            tenure: serde_json::Value,
+        }
+        let mut conn = fixture.pool.get().await.unwrap();
+        let original = sql_query("SELECT consume_issuer_resolution AS history,
+                consume_authority_ref AS tenure FROM keypackage_claim_welcome_bindings WHERE claim_id=$1")
+            .bind::<Text,_>(command.claim_id.as_str()).get_result::<Original>(&mut conn).await.unwrap();
+        drop(conn);
+        for (history, tenure) in [
+            (json!({}), original.tenure.clone()),
+            (original.history.clone(), json!(null)),
+            (
+                original.history.clone(),
+                json!(arkret_wire::StreamCommitAuthorityRef::Handoff(
+                    arkret_wire::RealmAuthorityHandoffId::from_digest([91; 32])
+                )),
+            ),
+        ] {
+            let mut conn = fixture.pool.get().await.unwrap();
+            sql_query(
+                "UPDATE keypackage_claim_welcome_bindings SET consume_issuer_resolution=$2,
+                    consume_authority_ref=$3 WHERE claim_id=$1",
+            )
+            .bind::<Text, _>(command.claim_id.as_str())
+            .bind::<Jsonb, _>(history)
+            .bind::<Jsonb, _>(tenure)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            drop(conn);
+            let (status, _) = boxed_step(|| {
+                obligation_recipient_post(
+                    fixture,
+                    &recipient,
+                    seed,
+                    "/_arkret/self/keys/keypackages/consume",
+                    ServiceOperationId::SelfKeysKeypackagesCommandConsumeV1,
+                    json!(command),
+                )
+            })
+            .await;
+            assert!(
+                !status.is_success(),
+                "missing signing evidence or another tenure must block replay"
+            );
+            let mut conn = fixture.pool.get().await.unwrap();
+            assert_eq!(
+                sql_query(
+                    "UPDATE keypackage_claim_welcome_bindings SET consume_issuer_resolution=$2,
+                    consume_authority_ref=$3 WHERE claim_id=$1 AND consume_receipt=$4"
+                )
+                .bind::<Text, _>(command.claim_id.as_str())
+                .bind::<Jsonb, _>(&original.history)
+                .bind::<Jsonb, _>(&original.tenure)
+                .bind::<Jsonb, _>(json!(&full))
+                .execute(&mut conn)
+                .await
+                .unwrap(),
+                1
+            );
+        }
+    }
     let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
     let (status, replay) = boxed_step(|| {
         obligation_recipient_post(
@@ -965,7 +1057,7 @@ async fn admission_native_last_resort(
         .unwrap()
         .unwrap();
     assert_eq!(prior.state, "consumed");
-    assert_eq!(prior.consume_receipt, Some(json!(&outcome.consume_receipt)));
+    assert_eq!(prior.consume_receipt, Some(json!(&full)));
     let next = store
         .mls_key_packages()
         .get_peer_claim_by_claim_id(&second.claims[0].claim_id)
@@ -1617,7 +1709,12 @@ async fn admission_snapshot_response(
         "{snapshot_id}",
         reference.map(|id| id.as_str()).unwrap_or(""),
     );
-    let path = format!("{path}?realm_id={}", fixture.realm);
+    let stream = arkret_wire::StreamRef::Realm { realm_id: fixture.realm.clone() };
+    let canonical = arkret_canonical::canonical::canonical_json_string(&stream).unwrap();
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("stream_ref", &canonical)
+        .finish();
+    let path = format!("{path}?{query}");
     boxed_step(|| {
         boundary_native_response(fixture, &fixture.state, authority, &path, operation, None)
     })

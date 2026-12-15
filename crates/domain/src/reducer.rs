@@ -44,6 +44,7 @@ mod projections;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use apply_objects::DeferredParentMembershipAdmission;
+pub use apply_realm_lifecycle::matches_default_strand_expectation;
 pub use apply_realm_policy::{
     join_policy_declares_an_automatic_gate, join_rule_requires_an_automatic_gate,
 };

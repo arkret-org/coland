@@ -31,16 +31,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use arkret_identifiers::{Hash, RealmId};
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use arkret_models_crypto::{
-    Failure as KeypackageFailure, KeyOperationSignature, KeyPackageClaimRecord,
-    KeyPackageClaimTerminalReceipt, KeyPackageClaimTerminalState, KeyPackageConsumeReceipt,
-    KeyPackageUploadEntry, KeyPackagesClaimQueryRequestBody, KeyPackagesClaimRequestBody,
-    KeyPackagesClaimResponseBody, KeyPackagesConsumeResponseBody,
-    RecipientMlsDurableReceipt as KeyPackagesConsumeRequestBody,
-    KeyPackagesRevokeRequestBody, KeyPackagesRevokeResponseBody, KeyPackagesUploadRequestBody,
-    KeyPackagesUploadResponseBody, PeerKeyPackageClaimErrorCode, PeerKeyPackageClaimPurpose,
-    PeerKeyPackageClaimReceipt, PeerKeyPackageRequesterAuthorization,
+    KeyOperationSignature, KeyPackageClaimRecord, KeyPackageClaimTerminalReceipt,
+    KeyPackageClaimTerminalState, KeyPackageConsumeReceipt, KeyPackageUploadEntry,
+    KeyPackagesClaimQueryRequestBody, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
+    KeyPackagesConsumeResponseBody, KeyPackagesRevokeRequestBody, KeyPackagesRevokeResponseBody,
+    KeyPackagesUploadRequestBody, KeyPackagesUploadResponseBody, PeerKeyPackageClaimErrorCode,
+    PeerKeyPackageClaimPurpose, PeerKeyPackageClaimReceipt, PeerKeyPackageRequesterAuthorization,
     PeerKeyPackagesClaimQueryRequestBody, PeerKeyPackagesClaimQueryResponseBody,
-    PeerKeyPackagesClaimQueryState, keypackage_claim_authorization_signing_bytes,
+    PeerKeyPackagesClaimQueryState, RecipientMlsDurableReceipt as KeyPackagesConsumeRequestBody,
+    keypackage_claim_authorization_signing_bytes,
 };
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -870,72 +869,31 @@ async fn upload_keypackage(
     let principal_id = body.actor_id.signing_principal_id().clone();
     let actor_id = principal_id.to_string();
     let endpoint_device_id = device_id.as_deref();
-    let mut accepted = 0_u32;
-    let mut keypackage_refs = Vec::new();
-    let mut rejected = Vec::new();
-    // Ruling 1430: enforce keypackage_ref == sha256(decoded(keypackage)) across
-    // the entire batch before any storage write so a mismatch rejects with
-    // param_invalid and zero writes.
+    let mut records = Vec::with_capacity(body.keypackages.len());
+    let mut references = std::collections::BTreeSet::new();
+    // Validate the entire signed batch before either durable or in-memory writes.
     for entry in &body.keypackages {
-        if let Ok(key_package_bytes) = decode_key_package(&entry.keypackage.to_string()) {
-            let keypackage_digest = arkret_canonical::sha256_digest(&key_package_bytes);
-            if entry.keypackage_ref.as_str() != keypackage_digest {
-                return Err(AppError::param_invalid(
-                    "keypackage_ref must equal sha256(decoded(keypackage))",
-                ));
-            }
-        }
-    }
-
-    for entry in &body.keypackages {
-        if entry.keypackage_id.is_empty() {
-            rejected.push(keypackage_failure(
-                entry,
-                endpoint_device_id,
-                "keypackage_id_missing",
-            ));
-            continue;
-        }
         let keypackage_id = entry.keypackage_id.clone();
-        if entry.keypackage_ref.is_empty() {
-            rejected.push(keypackage_failure(
-                entry,
-                endpoint_device_id,
-                "keypackage_ref_missing",
-            ));
-            continue;
-        }
         let keypackage_ref = entry.keypackage_ref.clone();
-        let key_package_bytes_b64 = entry.keypackage.to_string();
-        let key_package_bytes = match decode_key_package(&key_package_bytes_b64) {
-            Ok(bytes) => bytes,
-            Err(reason) => {
-                rejected.push(keypackage_failure(entry, endpoint_device_id, reason));
-                continue;
-            }
-        };
-        if let Err(reason) = validate_keypackage_ciphersuite(entry, &key_package_bytes) {
-            rejected.push(keypackage_failure(entry, endpoint_device_id, reason));
-            continue;
-        }
+        let key_package_bytes =
+            decode_key_package(entry.keypackage.as_str()).map_err(AppError::param_invalid)?;
         let keypackage_digest = arkret_canonical::sha256_digest(&key_package_bytes);
-        let capabilities = match validate_capabilities(&entry.capabilities) {
-            Ok(value) => value,
-            Err(reason) => {
-                rejected.push(keypackage_failure(entry, endpoint_device_id, reason));
-                continue;
-            }
-        };
-        if arkret_mls::validate_keypackage_capability_binding(&key_package_bytes, &capabilities)
-            .is_err()
+        if keypackage_id.is_empty()
+            || keypackage_ref != keypackage_digest
+            || !references.insert(keypackage_ref.clone())
         {
-            rejected.push(keypackage_failure(
-                entry,
-                endpoint_device_id,
-                "keypackage_capabilities_signed_binding_invalid",
+            return Err(AppError::param_invalid(
+                "invalid or duplicate KeyPackage reference",
             ));
-            continue;
         }
+        validate_keypackage_ciphersuite(entry, &key_package_bytes)
+            .map_err(AppError::param_invalid)?;
+        let capabilities =
+            validate_capabilities(&entry.capabilities).map_err(AppError::param_invalid)?;
+        arkret_mls::validate_keypackage_capability_binding(&key_package_bytes, &capabilities)
+            .map_err(|_| {
+                AppError::param_invalid("keypackage_capabilities_signed_binding_invalid")
+            })?;
         if let Some(authorize_event_id) = trust_binding
             .as_ref()
             .and_then(|binding| binding.agent_key_authorize_event_id.as_deref())
@@ -947,8 +905,7 @@ async fn upload_keypackage(
             )
             .await
         {
-            rejected.push(keypackage_failure(entry, endpoint_device_id, reason));
-            continue;
+            return Err(AppError::param_invalid(reason));
         }
         if let Some((guard, _)) = &native {
             if let Err(reason) = validate_actor_keypackage_leaf(
@@ -956,8 +913,7 @@ async fn upload_keypackage(
                 &guard.authority.public_key,
                 &key_package_bytes,
             ) {
-                rejected.push(keypackage_failure(entry, endpoint_device_id, reason));
-                continue;
+                return Err(AppError::param_invalid(reason));
             }
         } else if let Some(endpoint_device_id) = endpoint_device_id
             && let Err(reason) = validate_device_keypackage_leaf(
@@ -968,8 +924,7 @@ async fn upload_keypackage(
             )
             .await
         {
-            rejected.push(keypackage_failure(entry, Some(endpoint_device_id), reason));
-            continue;
+            return Err(AppError::param_invalid(reason));
         }
         let created_at = entry.created_at.timestamp();
         let expires_at = entry.expires_at.timestamp();
@@ -977,12 +932,9 @@ async fn upload_keypackage(
         if last_resort
             && expires_at.saturating_sub(created_at) > LAST_RESORT_KEYPACKAGE_MAX_LIFETIME_SECS
         {
-            rejected.push(keypackage_failure(
-                entry,
-                endpoint_device_id,
+            return Err(AppError::param_invalid(
                 "last_resort_keypackage_lifetime_too_long",
             ));
-            continue;
         }
 
         // KeyPackage upload is a local HTTP/storage workflow, not an accepted
@@ -1015,51 +967,30 @@ async fn upload_keypackage(
             ) {
                 Ok(record) => record,
                 Err(reason) => {
-                    rejected.push(keypackage_failure(entry, endpoint_device_id, reason));
-                    continue;
+                    return Err(AppError::param_invalid(reason));
                 }
             };
-        let inserted = if let Some((guard, expires_at)) = &native {
-            state
-                .mls_key_packages()
-                .store_key_package_for_applet_device(&record, guard, *expires_at, &body)
-                .await
-        } else {
-            state.mls_key_packages().store_key_package(&record).await
-        }
-        .map_err(mls_keypackage_upload::service_error)?;
-        let stored = if inserted {
-            record
-        } else {
-            let existing = state
-                .mls_key_packages()
-                .key_package(&record.id)
-                .await
-                .map_err(mls_keypackage_upload::service_error)?
-                .ok_or_else(|| {
-                    crate::app_error!(
-                        TemporarilyUnavailable,
-                        "existing KeyPackage original is unavailable"
-                    )
-                })?;
-            if !existing.same_publication(&record) {
-                return Err(crate::app_error!(
-                    DuplicateConflict,
-                    "KeyPackage id has a different original publication"
-                ));
-            }
-            existing
-        };
-        // No memory mutation precedes the durable write. An exact retry keeps
-        // the stored claim/consume state, never a freshly published projection.
-        state.projections().retain_mls_key_package(stored);
-        accepted += 1;
-        keypackage_refs.push(keypackage_ref);
+        records.push(record);
     }
 
+    let stored = state
+        .mls_key_packages()
+        .store_key_package_batch(
+            &records,
+            native.as_ref().map(|(guard, expires)| (guard, *expires)),
+            &body,
+        )
+        .await
+        .map_err(mls_keypackage_upload::service_error)?;
+    let keypackage_refs = stored
+        .iter()
+        .map(|record| record.keypackage_ref.clone())
+        .collect();
+    let accepted_count = stored.len() as u32;
+    state.projections().retain_mls_key_package_batch(stored);
     json_ok(KeyPackagesUploadResponseBody {
-        accepted_count: accepted,
-        rejections: rejected,
+        accepted_count,
+        rejections: Vec::new(),
         keypackage_refs,
     })
 }
@@ -3782,7 +3713,7 @@ async fn consume_keypackages(
     if let Some(consume_receipt) =
         validate_recipient_durable_receipt(state, &session, &body).await?
     {
-        return json_ok(build_keypackage_consume_response(state, consume_receipt)?);
+        return json_ok(consume_receipt);
     }
     let group_id = consume_group_ref(&body);
     // Only a new consumption needs the current publication and lifecycle CAS.
@@ -3818,6 +3749,9 @@ async fn consume_keypackages(
             "KeyPackage has no active claim to consume",
         ));
     }
+    let issuer_resolution =
+        crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
+            .await?;
     let consumed_at_datetime = now();
     let consumed_at_unix_ms = consumed_at_datetime.timestamp_millis();
     let prepared_consume_receipt =
@@ -3831,6 +3765,7 @@ async fn consume_keypackages(
             Some(coland_storage::MlsKeyPackageConsumeEvidence {
                 request: &body,
                 receipt: &prepared_consume_receipt,
+                issuer_resolution: &issuer_resolution,
             }),
         )
         .await
@@ -3856,8 +3791,7 @@ async fn consume_keypackages(
                 AppError::internal(format!("concurrent consume receipt invalid: {error}"))
             })?
             .ok_or_else(|| AppError::conflict("KeyPackage claim changed before consume"))?;
-        validate_consume_receipt_replay(state, &body, &winner)?;
-        return json_ok(build_keypackage_consume_response(state, winner)?);
+        return json_ok(recover_consume_response(state, &body, winner, None).await?);
     };
     if !reusable {
         state
@@ -3865,7 +3799,7 @@ async fn consume_keypackages(
             .mark_key_package_consumed(&consumed.id, consumed_at_unix_ms.div_euclid(1000));
     }
     json_ok(build_keypackage_consume_response(
-        state,
+        &issuer_resolution,
         prepared_consume_receipt,
     )?)
 }
@@ -3874,7 +3808,7 @@ async fn validate_recipient_durable_receipt(
     state: &AppState,
     session: &SessionRecord,
     body: &KeyPackagesConsumeRequestBody,
-) -> Result<Option<KeyPackageConsumeReceipt>, AppError> {
+) -> Result<Option<KeyPackagesConsumeResponseBody>, AppError> {
     let receipt = body;
     let recipient_principal_id = receipt
         .recipient_principal_id()
@@ -3911,7 +3845,7 @@ async fn validate_recipient_durable_receipt(
 async fn receipt_matches_welcome_binding(
     state: &AppState,
     body: &KeyPackagesConsumeRequestBody,
-) -> Result<Option<KeyPackageConsumeReceipt>, AppError> {
+) -> Result<Option<KeyPackagesConsumeResponseBody>, AppError> {
     let receipt = body;
     let mismatch = |detail: &str| AppError::conflict(format!("KeyPackage consume: {detail}"));
     let claim_id = body.claim_id.as_str();
@@ -3963,8 +3897,9 @@ async fn receipt_matches_welcome_binding(
                 .ok_or_else(|| mismatch("no retained consume receipt for this claim"))?,
         )
         .map_err(|e| AppError::internal(format!("retained consume receipt: {e}")))?;
-        validate_consume_receipt_replay(state, body, &stored)?;
-        return Ok(Some(stored));
+        return recover_consume_response(state, body, stored, Some(binding))
+            .await
+            .map(Some);
     }
     let outcome = ledger
         .outcome
@@ -4132,33 +4067,19 @@ fn keypackage_record_matches_consumer(
     }
 }
 
-pub(super) fn build_keypackage_consume_response(
-    state: &AppState,
+fn build_keypackage_consume_response(
+    history: &arkret_models_identity::AuthenticatedServiceResolution,
     receipt: KeyPackageConsumeReceipt,
 ) -> Result<KeyPackagesConsumeResponseBody, AppError> {
-    let verification_method = arkret_wire::DidUrl::new(receipt.signature.kid.as_str().to_owned())
-        .map_err(|error| AppError::internal(format!("consume receipt kid invalid: {error}")))?;
-    let expected_method = format!(
-        "{}#station-signing",
-        state.service_resolution_commitment().did
-    );
-    if verification_method.as_str() != expected_method {
-        return Err(AppError::internal(
-            "consume receipt signing key is not the current Station signing key",
-        ));
-    }
-    let public_key_base64url = arkret_wire::Base64UrlString::new(
-        URL_SAFE_NO_PAD.encode(state.station_verifying_key().to_bytes()),
-    )
-    .map_err(|error| AppError::internal(format!("consume signing key encoding invalid: {error}")))?;
+    // The projection carries exactly the key used to verify the original.
+    let consume_signing_key =
+        arkret::verified_keypackage_consume_signing_key(&receipt, &history.service_id, history)
+            .map_err(|e| AppError::internal(format!("consume receipt signature: {e}")))?;
     Ok(KeyPackagesConsumeResponseBody {
         consume_receipt: arkret_models_crypto::KeyPackageConsumeReceiptProjection::from_receipt(
             &receipt,
         ),
-        consume_signing_key: arkret_models_crypto::KeyPackageConsumeSigningKey {
-            verification_method,
-            public_key_base64url,
-        },
+        consume_signing_key,
     })
 }
 
@@ -4210,11 +4131,12 @@ fn consume_request_digest(
         .map_err(|error| AppError::internal(format!("consume request digest invalid: {error}")))
 }
 
-fn validate_consume_receipt_replay(
+async fn recover_consume_response(
     state: &AppState,
     body: &KeyPackagesConsumeRequestBody,
-    receipt: &KeyPackageConsumeReceipt,
-) -> Result<(), AppError> {
+    receipt: KeyPackageConsumeReceipt,
+    binding: Option<coland_storage::MlsWelcomeClaimBinding>,
+) -> Result<KeyPackagesConsumeResponseBody, AppError> {
     receipt
         .validate_shape()
         .map_err(|error| AppError::internal(format!("stored consume receipt shape: {error}")))?;
@@ -4230,36 +4152,34 @@ fn validate_consume_receipt_replay(
             "consume replay differs from the durably accepted request",
         ));
     }
-    let expected_method = format!(
-        "{}#station-signing",
-        state.service_resolution_commitment().did
-    );
-    if receipt.signature.kid.as_str() != expected_method
-        || receipt
-            .signature
-            .signature_algorithm
+    // Normal retries already read the paired original and history. Read
+    // again only if the first lookup preceded the concurrent winner.
+    let binding = match binding {
+        Some(row) if row.consume_receipt_digest.is_some() => row,
+        _ => state
+            .mls_key_packages()
+            .claim_welcome_binding(body.claim_id.as_str())
+            .await
+            .map_err(|e| AppError::internal(format!("consume issuer lookup: {e}")))?
+            .ok_or_else(|| AppError::conflict("consume original is missing"))?,
+    };
+    let history = binding
+        .consume_issuer_resolution
+        .ok_or_else(|| AppError::conflict("consume signing history is missing"))?;
+    let digest = arkret_canonical::canonical_sha256(&receipt)
+        .map_err(|e| AppError::internal(format!("consume original: {e}")))?;
+    if history.service_id.as_str() != state.service_id()
+        || binding
+            .consume_receipt_digest
             .as_ref()
-            .is_some_and(|algorithm| algorithm.as_str() != "Ed25519")
+            .map(|hash| hash.as_str())
+            != Some(digest.as_str())
     {
-        return Err(AppError::internal(
-            "stored consume receipt service signer is invalid",
+        return Err(AppError::conflict(
+            "consume original and signing history disagree",
         ));
     }
-    let signing_input = receipt.canonical_signing_bytes().map_err(|error| {
-        AppError::internal(format!(
-            "stored consume receipt transcript invalid: {error}"
-        ))
-    })?;
-    if !crate::routing::identity::device_signing::ed25519_verify(
-        &state.station_verifying_key(),
-        &signing_input,
-        receipt.signature.signature.as_str(),
-    ) {
-        return Err(AppError::internal(
-            "stored consume receipt service signature is invalid",
-        ));
-    }
-    Ok(())
+    build_keypackage_consume_response(&history, receipt)
 }
 
 #[cfg_attr(
@@ -4948,35 +4868,6 @@ fn device_authorize_trust_binding(
         .map(|event_id| KeyPackageTrustBinding::device_authorize(event_id.to_owned()))
 }
 
-fn keypackage_failure(
-    entry: &KeyPackageUploadEntry,
-    device_id: Option<&str>,
-    reason_code: impl AsRef<str>,
-) -> KeypackageFailure {
-    let keypackage_ref = if entry.keypackage_ref.is_empty() {
-        entry.keypackage_id.clone()
-    } else {
-        entry.keypackage_ref.clone()
-    };
-    KeypackageFailure {
-        keypackage_ref: (!keypackage_ref.is_empty()).then_some(keypackage_ref),
-        device_id: device_id.map(str::to_owned),
-        reason_code: keypackage_reason_code(reason_code.as_ref()),
-        retry_after_ms: None,
-    }
-}
-
-fn keypackage_reason_code(reason_code: &str) -> arkret_wire::ReasonCode {
-    if arkret_wire::ReasonCode::is_valid_wire(reason_code) {
-        arkret_wire::ReasonCode::from_wire(reason_code)
-    } else {
-        // The failure DTO has a closed lexical profile. A diagnostic string
-        // must never make the whole batch outcome fail JSON serialization and
-        // turn a per-entry rejection into HTTP 500.
-        arkret_wire::ReasonCode::from_wire("key_package_invalid")
-    }
-}
-
 fn consume_group_ref(body: &KeyPackagesConsumeRequestBody) -> String {
     body.mls_group_id.to_string()
 }
@@ -5440,32 +5331,6 @@ mod trust_binding_tests {
         );
     }
 
-    #[test]
-    fn upload_failure_carries_only_a_real_device_selector() {
-        let entry = KeyPackageUploadEntry {
-            keypackage_id: "kp-fixture".to_owned(),
-            keypackage_ref: format!("sha256:{}", "1".repeat(64)),
-            keypackage: arkret_wire::Base64UrlString::new("AA").unwrap(),
-            cipher_suites: vec!["MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519".to_owned()],
-            capabilities: vec!["ak.content.v1".to_owned()],
-            expires_at: now() + chrono::Duration::minutes(5),
-            created_at: now(),
-            last_resort: None,
-        };
-
-        let pairwise_failure = keypackage_failure(&entry, None, "schema_violation");
-        assert!(pairwise_failure.device_id.is_none());
-        let device_failure = keypackage_failure(
-            &entry,
-            Some("ak:device:01964137-0000-7000-8000-000000000001"),
-            "schema_violation",
-        );
-        assert_eq!(
-            device_failure.device_id.as_deref(),
-            Some("ak:device:01964137-0000-7000-8000-000000000001")
-        );
-    }
-
     fn device_keypackage(
         owner: &arkret_wire::ActorId,
         signing_key: &ed25519_dalek::SigningKey,
@@ -5700,18 +5565,6 @@ mod trust_binding_tests {
             &contradictory,
             &expected
         ));
-    }
-
-    #[test]
-    fn keypackage_failure_reason_never_breaks_the_typed_outcome() {
-        assert_eq!(
-            keypackage_reason_code("claim_generation_mismatch").as_str(),
-            "claim_generation_mismatch"
-        );
-        assert_eq!(
-            keypackage_reason_code("param_invalid: claim generation mismatch").as_str(),
-            "key_package_invalid"
-        );
     }
 
     /// device-lifecycle.md §9 `claims/query`: a claim is read only by its own

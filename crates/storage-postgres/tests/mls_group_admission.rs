@@ -1602,6 +1602,8 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
             .await
             .unwrap(),
         Some(coland_storage::MlsWelcomeClaimBinding {
+            consume_receipt_digest: None,
+            consume_issuer_resolution: None,
             claim_id: first_claim.clone(),
             source_id: first_key.source_id.clone(),
             claim_request_id: first_key.claim_request_id.clone(),

@@ -103,12 +103,19 @@ async fn realm_native_read_boundaries(
         stream_ref: full.commit.stream_ref.clone(),
         stream_position: full.commit.stream_position,
     };
+    let stream = arkret_wire::StreamRef::Realm {
+        realm_id: fixture.realm.clone(),
+    };
+    assert_eq!(full.event.stream_ref().unwrap(), stream);
     let selector = SignerKeyQuerySelector::HistoricalRealmDevice {
         sender_kind: RealmDeviceSignerKind::RealmDevice,
         actor_id: reader.actor_id.clone(),
         device_id: reader.device_id.clone(),
         verification_method: proof.verification_method.clone(),
-        committed_event_ref: reference,
+        committed_event_ref: arkret_models_identity::HistoricalTargetRef::for_stream(
+            &reference, &stream,
+        )
+        .unwrap(),
     };
     let current = SignerKeyQuerySelector::CurrentRealmDevice {
         sender_kind: RealmDeviceSignerKind::RealmDevice,
@@ -128,9 +135,7 @@ async fn realm_native_read_boundaries(
     let query = SignerKeysQueryRequestBody {
         request_id: arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
             .unwrap(),
-        stream_ref: arkret_wire::StreamRef::Realm {
-            realm_id: fixture.realm.clone(),
-        },
+        stream_ref: stream,
         recipient_account_id: None,
         recipient_actor_id: Some(reader.actor_id.clone()),
         queries: vec![selector.clone(), current, wrong_coordinate],

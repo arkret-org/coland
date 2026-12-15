@@ -241,7 +241,7 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
         .expected_default_strand_id
         .as_ref()
         .map(|inner| inner.as_ref().map(arkret_wire::StrandId::as_str));
-    if existing != expected {
+    if !coland_domain::reducer::matches_default_strand_expectation(existing, expected) {
         return Err(conflict("default Strand expected pointer CAS mismatch"));
     }
     if let Some(target_strand_id) = payload.strand_id.as_ref() {

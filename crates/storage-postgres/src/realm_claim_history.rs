@@ -146,7 +146,7 @@ pub(crate) async fn read(
     source_id: &str,
     claim_request_id: &str,
 ) -> PersistenceResult<Option<AuthenticatedServiceResolution>> {
-    let row = sql_query("SELECT h.resolution,c.outcome FROM realm_claim_issuer_histories h JOIN peer_keypackage_claims c ON c.source_id=h.source_id AND c.claim_request_id=h.claim_request_id WHERE h.source_id=$1 AND h.claim_request_id=$2")
+    let row = sql_query("SELECT h.resolution,COALESCE(c.outcome,h.closed_claim_outcome) AS outcome FROM realm_claim_issuer_histories h JOIN peer_keypackage_claims c ON c.source_id=h.source_id AND c.claim_request_id=h.claim_request_id WHERE h.source_id=$1 AND h.claim_request_id=$2")
         .bind::<Text,_>(source_id).bind::<Text,_>(claim_request_id)
         .get_result::<History>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(row) = row else { return Ok(None) };
@@ -162,8 +162,7 @@ pub(crate) async fn read(
     {
         return Err(invalid("frozen history belongs to another claim"));
     }
-    arkret::verify_peer_keypackage_claim_receipt_signature(receipt, &resolution)
-        .map_err(invalid)?;
+    arkret::verify_keypackage_claim_outcome(&outcome, &resolution).map_err(invalid)?;
     crate::realm_management_history::require_issuer(
         conn,
         receipt

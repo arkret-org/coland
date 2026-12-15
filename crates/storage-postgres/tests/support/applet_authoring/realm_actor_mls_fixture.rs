@@ -1372,10 +1372,9 @@ pub(super) async fn verify_runtime_message(
         actor_id: actor.clone(),
         device_id: method.as_str().rsplit_once('#').unwrap().1.parse().unwrap(),
         verification_method: method,
-        committed_event_ref: arkret_wire::CommittedEventRef {
+        committed_event_ref: arkret_models_identity::HistoricalTargetRef {
             event_id: original.event.event_id.clone(),
             commit_id: original.commit.commit_id.clone(),
-            stream_ref: original.commit.stream_ref.clone(),
             stream_position: original.commit.stream_position,
         },
     };

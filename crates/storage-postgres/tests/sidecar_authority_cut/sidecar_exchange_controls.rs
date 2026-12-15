@@ -16,6 +16,7 @@ pub(super) async fn assert_current(
     historical_station: &super::historical_control_source::HistoricalControlStation,
     principal: &pcr_genesis::PcrGenesisFixture,
     sidecar: &RealmId,
+    target_strand: &arkret_wire::StrandId,
     head: &coland_storage::AuthorityCommitTransaction,
     source_project: &arkret_wire::RealmId,
     group: &mut arkret_mls::ArkretMlsGroup,
@@ -236,12 +237,13 @@ pub(super) async fn assert_current(
         let message = diesel::sql_query(
             "SELECT m.value FROM message_revision_current_states m
              JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.stream_position=m.current_stream_position
-             WHERE m.realm_id IS NULL AND m.message_id=$1 AND c.stream_ref=$2 AND c.commit_id=$3 AND c.stream_position=$4",
+             WHERE m.realm_id=$5 AND m.message_id=$1 AND c.stream_ref=$2 AND c.commit_id=$3 AND c.stream_position=$4",
         )
         .bind::<Text,_>(arkret_wire::MessageId::from_event_id(&tx.event.event_id).as_str())
         .bind::<Jsonb,_>(serde_json::json!(stream))
         .bind::<Text,_>(tx.commit.commit_id.as_str())
         .bind::<BigInt,_>(i64::try_from(tx.commit.stream_position).unwrap())
+        .bind::<Text,_>(sidecar.as_str())
         .get_result::<Message>(&mut *conn).await.unwrap();
         assert_eq!(message.value, serde_json::json!(tx.event.payload));
     }
@@ -268,10 +270,8 @@ pub(super) async fn assert_current(
     );
     let payload =
         arkret_models_collaboration::events_payloads::sidecar::SidecarExchangeControlPayload {
-            strand_id: match &context {
-                arkret_wire::SidecarContextRef::Strand { strand_id } => strand_id.clone(),
-                _ => panic!("expected Strand"),
-            },
+            // Source context belongs to the project. Controls belong to the private Strand.
+            strand_id: target_strand.clone(),
             audience_revision: None,
             participant_authority_digest: None,
             encrypted_payload: Some(envelope),
@@ -322,12 +322,6 @@ pub(super) async fn assert_current(
         .owner_sidecar_history_material(&reader, &stream, &controller.station_id)
         .await
         .unwrap();
-    let arkret_models_collaboration::sidecar_operations::SidecarContextRef::Strand {
-        strand_id: target_strand,
-    } = &context
-    else {
-        panic!("expected strand context");
-    };
     let row = material.current_state_entries.iter().find(|row| matches!(row, CurrentState::Value {selector:CurrentSelector::SidecarExchangeControls {realm_id,strand_id},..} if realm_id == sidecar && strand_id == target_strand)).unwrap();
     let CurrentState::Value {
         source_stream_ref,

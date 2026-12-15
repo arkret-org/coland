@@ -1224,6 +1224,16 @@ pub trait MlsKeyPackageMaintenancePort: Send + Sync {
         &self,
         command: coland_storage::AppletDeviceKeyPackageConsume<'_>,
     ) -> ServiceResult<coland_storage::MlsKeyPackageConsumption>;
+    async fn store_key_package_batch(
+        &self,
+        records: &[MlsKeyPackageState],
+        native: Option<(
+            &coland_storage::AppletManagedDeviceScopeGuard,
+            chrono::DateTime<chrono::Utc>,
+        )>,
+        body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
+    ) -> ServiceResult<Vec<MlsKeyPackageState>>;
+
     async fn store_key_package(&self, record: &MlsKeyPackageState) -> ServiceResult<bool>;
     async fn store_key_package_for_applet_device(
         &self,
@@ -1390,6 +1400,20 @@ impl MlsKeyPackageService {
     ) -> ServiceResult<usize> {
         self.key_packages
             .retire_owner_account_keypackages(owner_account_id, retired_at)
+            .await
+    }
+
+    pub async fn store_key_package_batch(
+        &self,
+        records: &[MlsKeyPackageState],
+        native: Option<(
+            &coland_storage::AppletManagedDeviceScopeGuard,
+            chrono::DateTime<chrono::Utc>,
+        )>,
+        body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
+    ) -> ServiceResult<Vec<MlsKeyPackageState>> {
+        self.key_packages
+            .store_key_package_batch(records, native, body)
             .await
     }
 

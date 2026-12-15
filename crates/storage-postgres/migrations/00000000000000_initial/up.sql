@@ -2781,6 +2781,10 @@ CREATE TABLE public.keypackage_claim_welcome_bindings (
     welcome_digest text NOT NULL,
     commit_event_ref text NOT NULL,
     consume_receipt jsonb,
+    consume_issuer_resolution jsonb,
+    consume_authority_ref jsonb,
+    CHECK ((consume_receipt IS NULL) = (consume_issuer_resolution IS NULL)),
+    CHECK (consume_receipt IS NOT NULL OR consume_authority_ref IS NULL),
     FOREIGN KEY (source_id, claim_request_id)
         REFERENCES public.peer_keypackage_claims (source_id, claim_request_id) ON DELETE CASCADE
 );
@@ -6445,6 +6449,7 @@ CREATE TABLE public.realm_claim_issuer_histories (
     source_id text NOT NULL,
     claim_request_id text NOT NULL,
     resolution jsonb NOT NULL,
+    closed_claim_outcome jsonb,
     PRIMARY KEY (source_id, claim_request_id),
     FOREIGN KEY (source_id, claim_request_id) REFERENCES peer_keypackage_claims(source_id,claim_request_id)
 );

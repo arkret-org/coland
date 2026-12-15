@@ -203,10 +203,9 @@ async fn grant_boundary_historical_source(
         sender: arkret_models_identity::HistoricalSignerKeyQuerySender::Service {
             actor: source.actor.clone(),
             verification_method: source.verification_method.clone(),
-            committed_event_ref: arkret_wire::CommittedEventRef {
+            committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                 event_id: event.event_id.clone(),
                 commit_id: original.commit.commit_id,
-                stream_ref: original.commit.stream_ref,
                 stream_position: original.commit.stream_position,
             },
         },

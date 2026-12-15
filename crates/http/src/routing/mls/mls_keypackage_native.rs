@@ -679,6 +679,9 @@ pub(super) async fn consume(
             "native consume differs from its original Device",
         ));
     }
+    let issuer_resolution =
+        crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
+            .await?;
     let issuance_state = state.clone();
     let issuer: coland_storage::MlsKeyPackageConsumeReceiptIssuer =
         std::sync::Arc::new(move |body, at| {
@@ -693,6 +696,7 @@ pub(super) async fn consume(
             effective_scope: &native.metadata.effective_scope,
             transport_expires_at: native.transport_expires_at,
             issue_receipt: &issuer,
+            issuer_resolution: &issuer_resolution,
         })
         .await
         .map_err(consume_error)?;
@@ -701,10 +705,12 @@ pub(super) async fn consume(
             .projections()
             .mark_key_package_consumed(&consumed.record.id, at);
     }
-    json_ok(super::build_keypackage_consume_response(
-        state,
-        consumed.consume_receipt,
-    )?)
+    json_ok(arkret_models_crypto::KeyPackagesConsumeResponseBody {
+        consume_receipt: arkret_models_crypto::KeyPackageConsumeReceiptProjection::from_receipt(
+            &consumed.consume_receipt,
+        ),
+        consume_signing_key: consumed.consume_signing_key,
+    })
 }
 
 /// Preserve current Device authorization refusal separately from a changed

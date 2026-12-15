@@ -211,19 +211,27 @@ pub(crate) async fn project_agent_key_in_connection(
             let payload: AgentKeyAuthorizePayload = serde_json::from_value(json!(event.payload))
                 .map_err(|error| invalid(error.to_string()))?;
             lock_agent_producer_current(conn, &event_realm_id, &payload.agent_id).await?;
-            let all = sql_query(
-                "SELECT value FROM agent_key_current_states WHERE realm_id=$1 AND agent_id=$2 FOR UPDATE",
+            #[derive(QueryableByName)]
+            struct LockedKey {
+                #[diesel(sql_type = Text)]
+                current_key: String,
+                #[diesel(sql_type = Jsonb)]
+                value: Value,
+            }
+            let rows = sql_query(
+                "SELECT current_key,value FROM agent_key_current_states WHERE realm_id=$1 AND agent_id=$2 FOR UPDATE",
             )
             .bind::<Text, _>(event_realm_id.as_str())
             .bind::<Text, _>(payload.agent_id.as_str())
-            .load::<CurrentValueRow>(&mut *conn)
+            .load::<LockedKey>(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
-            let active_count = all
+            let mut current = rows
                 .into_iter()
-                .map(|row| authorization_entries(row.value))
-                .collect::<PersistenceResult<Vec<_>>>()?
-                .into_iter()
+                .map(|row| Ok((row.current_key, authorization_entries(row.value)?)))
+                .collect::<PersistenceResult<std::collections::BTreeMap<_, _>>>()?;
+            let active_count = current
+                .values()
                 .flatten()
                 .filter(|entry| active_event_id(entry).is_some())
                 .count();
@@ -232,24 +240,38 @@ pub(crate) async fn project_agent_key_in_connection(
                     "Agent key supersedes must name the complete active authorization set",
                 ));
             }
+            // Validate every old dot before writing. An authorization spanning
+            // several rows is one Event. A transient empty set would make the
+            // Sidecar trigger count an interruption that never occurred.
+            let mut replaced = std::collections::BTreeMap::new();
             for prior in &payload.supersedes {
                 let key_id = agent_key_id(prior.key_id.as_str())?;
                 let key = arkret_wire::derive_agent_key_current_key(&payload.agent_id, &key_id)
                     .map_err(|error| invalid(error.to_string()))?;
-                let mut entries = load_key(conn, &event_realm_id, &key).await?;
-                if !remove_authorization(&mut entries, &prior.authorized_event_ref) {
+                if !current.get_mut(&key).is_some_and(|entries| {
+                    remove_authorization(entries, &prior.authorized_event_ref)
+                }) {
                     return Err(invalid(
                         "Agent key supersedes names no active authorization dot",
                     ));
                 }
-                write_key(conn, event, commit, &payload.agent_id, &key_id, entries).await?;
+                replaced.insert(key, key_id);
             }
             let key_id = agent_key_id(payload.key_id.as_str())?;
             let key = arkret_wire::derive_agent_key_current_key(&payload.agent_id, &key_id)
                 .map_err(|error| invalid(error.to_string()))?;
-            let mut entries = load_key(conn, &event_realm_id, &key).await?;
+            replaced.remove(&key);
+            let mut entries = current.remove(&key).unwrap_or_default();
             entries.push(json!({"tag_id":format!("{}:1",event.event_id),"value":event.payload}));
+            // A same-key renewal writes one final value. On rotation install
+            // the successor first under the same producer lock and transaction.
             write_key(conn, event, commit, &payload.agent_id, &key_id, entries).await?;
+            for (key, prior_id) in replaced {
+                let entries = current
+                    .remove(&key)
+                    .ok_or_else(|| invalid("missing superseded Agent key"))?;
+                write_key(conn, event, commit, &payload.agent_id, &prior_id, entries).await?;
+            }
             crate::security_transactions::retain_pairing(conn, event, commit).await?;
             if !payload.supersedes.is_empty() {
                 let audit = json!({

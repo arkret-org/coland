@@ -66,7 +66,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     let original_genesis: arkret_models_collaboration::events_payloads::RealmCreatePayload =
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = original_genesis.object.initial_resolution.unwrap().did;
-    let delegation = format!("{agent_did}#managed-controller");
+    let delegation = genesis.event.event_id.to_string();
     let key_at = genesis
         .commit
         .committed_at
@@ -161,6 +161,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         &principal,
         &initial_attach.authority_commit,
         parent,
+        &source_strand,
         &create.authority_commit.event.event_id,
         &agent,
         checks,

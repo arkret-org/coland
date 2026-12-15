@@ -220,8 +220,9 @@ pub(crate) async fn freeze(
                 crate::realm_management_archive::is_frozen(conn, &actor.realm_id).await? {
                 return Ok(());
             }
-            let Some(history) = crate::realm_claim_history::read(conn,source,request).await? else {return Ok(())};
-            arkret::verify_keypackage_claim_outcome(&batch, &history).map_err(PersistenceError::database)?;
+            if crate::realm_claim_history::read(conn,source,request).await?.is_none() {
+                return Ok(());
+            }
         } else if &original.destination_id != issuer {
             return Ok(());
         }
@@ -239,6 +240,21 @@ pub(crate) async fn freeze(
             return Err(PersistenceError::Internal("receipt issuer changed the original closure".into()).into());
         }
         let value=serde_json::to_value(&receipt).map_err(PersistenceError::database)?;
+        // Terminal queries redact the allocation. Exact consume replay still
+        // needs the original claim and its independent issuance history.
+        if original.request.target_actor_id.as_ref().and_then(arkret_wire::ActorId::as_realm_actor_id).is_some() {
+            let moved = sql_query("UPDATE realm_claim_issuer_histories h SET closed_claim_outcome=c.outcome
+                FROM peer_keypackage_claims c WHERE h.source_id=$1 AND h.claim_request_id=$2
+                AND c.source_id=h.source_id AND c.claim_request_id=h.claim_request_id
+                AND c.consume_receipt IS NOT NULL AND h.closed_claim_outcome IS NULL")
+                .bind::<Text,_>(source).bind::<Text,_>(request).execute(&mut *conn).await?;
+            if moved == 0 && sql_query("SELECT EXISTS(SELECT 1 FROM peer_keypackage_claims
+                WHERE source_id=$1 AND claim_request_id=$2 AND consume_receipt IS NOT NULL) AS present")
+                .bind::<Text,_>(source).bind::<Text,_>(request)
+                .get_result::<Presence>(&mut *conn).await?.present {
+                return Err(PersistenceError::Conflict("Realm consume original cannot be archived".into()).into());
+            }
+        }
         sql_query("UPDATE peer_keypackage_claims SET state=$4->>'terminal_state', terminal_receipt=$4,outcome=NULL,updated_at=$5
             WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3")
             .bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(digest).bind::<Jsonb,_>(value)

@@ -1941,10 +1941,9 @@ async fn postgres_historical_agent_key_survives_revocation_at_exact_coordinate()
         sender: arkret_models_identity::HistoricalSignerKeyQuerySender::Agent {
             actor: accepted.authority_commit.event.actor_id.clone(),
             verification_method: agent.verification_method.clone(),
-            committed_event_ref: arkret_wire::CommittedEventRef {
+            committed_event_ref: arkret_models_identity::HistoricalTargetRef {
                 event_id: accepted.authority_commit.event.event_id.clone(),
                 commit_id: accepted.authority_commit.commit.commit_id.clone(),
-                stream_ref: accepted.authority_commit.commit.stream_ref.clone(),
                 stream_position: accepted.authority_commit.commit.stream_position,
             },
         },

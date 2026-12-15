@@ -337,6 +337,7 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
         .map_err(PersistenceError::database)?;
 
     crate::realm_claim_source::validate_archive(conn, realm).await?;
+    crate::mls_keypackage_consume::validate_archive(conn, realm).await?;
     validate_blob_uploads(conn, realm).await?;
     crate::realm_actor_content_backup::validate_archived_namespaces(conn, realm).await?;
     let claims = sql_query("SELECT jsonb_build_object('source_id',c.source_id,'claim_request_id',c.claim_request_id,'has_request',EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.source_id=c.source_id AND s.claim_request_id=c.claim_request_id AND s.request_body#>>'{target_actor_id,realm_actor_id,realm_id}'=$1)) AS value FROM peer_keypackage_claims c WHERE c.outcome#>>'{claim_receipt,request,target_actor_id,realm_actor_id,realm_id}'=$1")

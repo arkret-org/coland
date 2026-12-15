@@ -1,7 +1,5 @@
 //! Original native receipt cleanup under one current Realm control and claim transaction.
-use arkret_models_crypto::{
-    KeyPackageConsumeReceipt, RecipientMlsDurableSigner,
-};
+use arkret_models_crypto::{KeyPackageConsumeReceipt, RecipientMlsDurableSigner};
 use coland_storage::{AppletDeviceKeyPackageConsume, MlsKeyPackageConsumption};
 use diesel_async::AsyncConnection;
 
@@ -187,6 +185,106 @@ async fn require_live_recipient(
     Ok(())
 }
 
+/// A claim may originate at another Station. Only the exact per-entry
+/// terminal ledger determines the issuer and the accepted governance cut.
+async fn verified_original(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    receipt: &KeyPackageConsumeReceipt,
+) -> PersistenceResult<arkret_models_crypto::KeyPackageConsumeSigningKey> {
+    let request = &receipt.recipient_durable_receipt;
+    let RecipientMlsDurableSigner::RealmDevice {
+        recipient_actor_id, ..
+    } = &request.recipient
+    else {
+        return Err(conflict("Realm consume original has another signer branch"));
+    };
+    if recipient_actor_id
+        .as_realm_actor_id()
+        .map(|id| &id.realm_id)
+        != Some(realm)
+        || request.effective_scope.realm_id() != Some(realm)
+    {
+        return Err(conflict("consume original belongs to another Realm"));
+    }
+    let source = sql_query("SELECT jsonb_build_object(
+            'history',b.consume_issuer_resolution,'tenure',b.consume_authority_ref) AS payload
+        FROM keypackage_claim_welcome_bindings b
+        JOIN peer_keypackage_claims c USING(source_id,claim_request_id)
+        JOIN realm_claim_issuer_histories h USING(source_id,claim_request_id)
+        WHERE b.claim_id=$1 AND b.claim_request_id=$2 AND b.welcome_id=$3
+          AND b.welcome_digest=$4 AND b.consume_receipt=$5
+          AND c.consume_receipt=b.consume_receipt AND c.consume_request_digest=$6
+          AND c.state IN ('consumed','closed_consumed','closed_mixed')
+          AND h.realm_id=$7 AND b.consume_authority_ref IS NOT NULL
+          AND COALESCE(c.outcome,h.closed_claim_outcome)#>>'{claim_receipt,destination_id}'=$8
+          AND EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(c.outcome,h.closed_claim_outcome)->'claims') AS entry
+              WHERE entry->>'claim_id'=b.claim_id AND entry->>'keypackage_ref'=$9
+              AND entry->'actor_id'=$10)")
+        .bind::<Text,_>(request.claim_id.as_str())
+        .bind::<Text,_>(request.claim_request_id.as_str())
+        .bind::<Text,_>(request.welcome_ref.as_str())
+        .bind::<Text,_>(request.welcome_digest.as_str())
+        .bind::<Jsonb,_>(serde_json::to_value(receipt).map_err(PersistenceError::database)?)
+        .bind::<Text,_>(receipt.request_digest.as_str())
+        .bind::<Text,_>(realm.as_str())
+        .bind::<Text,_>(request.recipient_id.as_str())
+        .bind::<Text,_>(request.keypackage_ref.as_str())
+        .bind::<Jsonb,_>(serde_json::to_value(recipient_actor_id).map_err(PersistenceError::database)?)
+        .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+        .ok_or_else(||conflict("consume history does not match the original ledger"))?.payload;
+    let history: arkret_models_identity::AuthenticatedServiceResolution =
+        serde_json::from_value(source["history"].clone()).map_err(PersistenceError::database)?;
+    let tenure: arkret_wire::StreamCommitAuthorityRef =
+        serde_json::from_value(source["tenure"].clone()).map_err(PersistenceError::database)?;
+    crate::realm_management_history::require_issuer(
+        conn,
+        realm,
+        &history.service_id,
+        Some(&tenure),
+        receipt.consumed_at,
+    )
+    .await?;
+    arkret::verified_keypackage_consume_signing_key(receipt, &history.service_id, &history)
+        .map_err(PersistenceError::database)
+}
+
+/// Export and import run this same check under the frozen Realm cut. Start
+/// at the ledger so a missing Welcome or missing history cannot hide a row.
+pub(crate) async fn validate_archive(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+) -> PersistenceResult<()> {
+    let rows = sql_query("SELECT jsonb_build_object('receipt',c.consume_receipt,
+            'source',c.source_id,'request',c.claim_request_id) AS payload
+        FROM peer_keypackage_claims c
+        LEFT JOIN keypackage_claim_sources s USING(source_id,claim_request_id)
+        LEFT JOIN realm_claim_issuer_histories h USING(source_id,claim_request_id)
+        LEFT JOIN mls_key_packages k ON k.id=c.keypackage_id
+        WHERE (s.governing_realm_id=$1 OR h.realm_id=$1 OR k.owner_actor_id#>>'{realm_actor_id,realm_id}'=$1)
+        AND (c.consume_receipt IS NOT NULL OR c.state IN ('consumed','closed_consumed','closed_mixed')
+          OR EXISTS(SELECT 1 FROM keypackage_claim_welcome_bindings b WHERE b.source_id=c.source_id
+              AND b.claim_request_id=c.claim_request_id AND b.consume_receipt IS NOT NULL))")
+        .bind::<Text,_>(realm.as_str()).get_results::<JsonPayloadRow>(&mut *conn)
+        .await.map_err(PersistenceError::database)?;
+    for row in rows {
+        let value = row.payload;
+        let receipt: KeyPackageConsumeReceipt =
+            serde_json::from_value(value["receipt"].clone()).map_err(PersistenceError::database)?;
+        let source = value["source"]
+            .as_str()
+            .ok_or_else(|| conflict("missing consume source"))?;
+        let request = value["request"]
+            .as_str()
+            .ok_or_else(|| conflict("missing claim request"))?;
+        crate::realm_claim_history::read(conn, source, request)
+            .await?
+            .ok_or_else(|| conflict("original claim history missing at handoff"))?;
+        verified_original(conn, realm, &receipt).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn consume(
     pool: &PgPool,
     input: AppletDeviceKeyPackageConsume<'_>,
@@ -197,6 +295,7 @@ pub(crate) async fn consume(
         effective_scope: scope,
         transport_expires_at,
         issue_receipt,
+        issuer_resolution,
     } = input;
     body.validate_shape()
         .map_err(|error| PersistenceError::SchemaViolation(error.into()))?;
@@ -275,7 +374,7 @@ pub(crate) async fn consume(
             || package.effective_scope.as_ref()!=Some(scope) {
             return Err(conflict("consume package has another original endpoint or scope").into());
         }
-        let ledger=sql_query("SELECT l.source_id,l.claim_request_id,l.request_digest,l.key_package_use,l.keypackage_id,l.outcome,l.terminal_receipt,l.consume_receipt,l.claim_expires_at_unix_ms,l.expires_at,l.state,l.updated_at FROM peer_keypackage_claims l JOIN keypackage_claim_welcome_bindings b ON b.source_id=l.source_id AND b.claim_request_id=l.claim_request_id WHERE b.claim_id=$1 FOR UPDATE OF l")
+        let ledger=sql_query("SELECT l.source_id,l.claim_request_id,l.request_digest,l.key_package_use,l.keypackage_id,COALESCE(l.outcome,h.closed_claim_outcome) AS outcome,l.terminal_receipt,l.consume_receipt,l.claim_expires_at_unix_ms,l.expires_at,l.state,l.updated_at FROM peer_keypackage_claims l JOIN realm_claim_issuer_histories h USING(source_id,claim_request_id) JOIN keypackage_claim_welcome_bindings b ON b.source_id=l.source_id AND b.claim_request_id=l.claim_request_id WHERE b.claim_id=$1 FOR UPDATE OF l")
             .bind::<Text,_>(body.claim_id.as_str()).get_result::<PeerKeyPackageClaimPgRow>(&mut *conn).await.optional()?
             .map(PeerKeyPackageClaimLedgerRecord::from).ok_or_else(||conflict("consume claim has no accepted Welcome ledger"))?;
         let binding=sql_query("SELECT source_id,claim_request_id,welcome_id,welcome_digest,commit_event_ref FROM keypackage_claim_welcome_bindings WHERE claim_id=$1 AND source_id=$2 AND claim_request_id=$3 FOR SHARE")
@@ -284,15 +383,14 @@ pub(crate) async fn consume(
         let at=clock(conn).await?;
         let current=crate::boxed_future(||crate::realm_actor_device_authority::current_in_connection(conn,&authority.actor_id,&authority.device_id,at)).await?
             .ok_or_else(||denied("consume Device is unavailable"))?;
-        if &current!=authority || at>=transport_expires_at || at>=authority.expires_at {
+        if &current!=authority || at>=transport_expires_at || at>=authority.expires_at
+            || issuer_resolution.service_id != authority.governance_service_id {
             return Err(denied("consume Device instance or credential window changed").into());
         }
         let outcome:arkret_models_crypto::KeyPackagesClaimResponseBody=serde_json::from_value(ledger.outcome.clone().ok_or_else(||conflict("consume has no original claim outcome"))?).map_err(PersistenceError::database)?;
-        outcome.validate_shape().map_err(|_|conflict("original claim outcome is invalid"))?;
-        let original_authority=outcome.claim_receipt.claim_authority_ref.as_ref()
-            .ok_or_else(||conflict("Realm claim has no original authority reference"))?;
-        crate::realm_management_history::require_issuer(conn,&authority.realm_id,
-            &outcome.claim_receipt.destination_id,Some(original_authority),outcome.claim_receipt.claimed_at).await?;
+        // This checks the complete allocation, claim proofs and exact claiming tenure.
+        crate::realm_claim_history::read(conn,&ledger.source_id,&ledger.claim_request_id)
+            .await?.ok_or_else(||conflict("original claim issuer history is absent"))?;
 
         let claim=outcome.claims.iter().find(|claim|claim.claim_id==body.claim_id.as_str()).ok_or_else(||conflict("claim id is not in its original outcome"))?;
         if ledger.keypackage_id.as_deref()!=Some(package.id.as_str())
@@ -334,14 +432,15 @@ pub(crate) async fn consume(
         if ledger.key_package_use!=if reusable {"last_resort"} else {"single_use"} {
             return Err(conflict("consume use class differs from its original package").into());
         }
-        if ledger.state=="consumed" {
+        if matches!(ledger.state.as_str(),"consumed" | "closed_consumed" | "closed_mixed") {
             let stored:KeyPackageConsumeReceipt=serde_json::from_value(ledger.consume_receipt.ok_or_else(||conflict("consumed claim has no receipt"))?).map_err(PersistenceError::database)?;
             stored.validate_shape().map_err(|_|conflict("stored consume receipt is invalid"))?;
             if stored.request_digest.as_str()!=digest || !same(&stored.recipient_durable_receipt,receipt)?
                 || (!reusable && (package.consumed_at.is_none() || package.claimed_by_mls_group_id.as_deref()!=Some(receipt.mls_group_id.as_str()))) {
                 return Err(conflict("consume retry differs from the first accepted signed command").into());
             }
-            return Ok(MlsKeyPackageConsumption {consume_receipt:stored,record:package});
+            let consume_signing_key = verified_original(conn,&authority.realm_id,&stored).await?;
+            return Ok(MlsKeyPackageConsumption {consume_signing_key,consume_receipt:stored,record:package});
         }
         let late_eligible = !reusable && claim.claim_attestation.target_membership_commit_id.is_some();
         if late_eligible {
@@ -372,20 +471,32 @@ pub(crate) async fn consume(
         }
         // Issuance is not observable unless both transitions commit. Replays
         // above return the first receipt without invoking this issuer again.
+        let generation = i64::try_from(authority.governance_generation)
+            .map_err(|_| conflict("governance generation overflow"))?;
+        let tenure = sql_query("SELECT authority_ref AS payload FROM realm_authorities
+            WHERE realm_id=$1 AND generation=$2 AND service_id=$3 FOR SHARE")
+            .bind::<Text,_>(authority.realm_id.as_str()).bind::<BigInt,_>(generation)
+            .bind::<Text,_>(issuer_resolution.service_id.as_str())
+            .get_result::<JsonPayloadRow>(&mut *conn).await.optional()?
+            .ok_or_else(|| denied("no unique active governor for consumption"))?.payload;
         let signed=issue_receipt(body,at)?;
         signed.validate_shape().map_err(|_|conflict("consume issuer returned an invalid receipt"))?;
         if signed.request_digest.as_str()!=digest || signed.consumed_at!=at || !same(&signed.recipient_durable_receipt,receipt)? {
             return Err(conflict("consume issuer changed the original request").into());
         }
         let value=serde_json::to_value(&signed).map_err(PersistenceError::database)?;
-        let recorded = sql_query("UPDATE keypackage_claim_welcome_bindings SET consume_receipt=$2
+        let recorded = sql_query("UPDATE keypackage_claim_welcome_bindings SET consume_receipt=$2,
+            consume_issuer_resolution=$3,consume_authority_ref=$4
             WHERE claim_id=$1 AND consume_receipt IS NULL")
-            .bind::<Text,_>(body.claim_id.as_str()).bind::<Jsonb,_>(&value).execute(&mut *conn).await?;
+            .bind::<Text,_>(body.claim_id.as_str()).bind::<Jsonb,_>(&value)
+            .bind::<Jsonb,_>(serde_json::to_value(issuer_resolution).map_err(PersistenceError::database)?)
+            .bind::<Jsonb,_>(&tenure).execute(&mut *conn).await?;
         if recorded!=1 {return Err(conflict("original per-entry consumption already changed").into());}
         let count=sql_query("UPDATE peer_keypackage_claims SET state='consumed',consume_receipt=$3,consume_request_digest=$7,updated_at=$4 WHERE source_id=$1 AND claim_request_id=$2 AND state=$5 AND ($8 OR claim_expires_at_unix_ms>$6)")
             .bind::<Text,_>(&binding.source_id).bind::<Text,_>(&binding.claim_request_id).bind::<Jsonb,_>(value).bind::<BigInt,_>(at.timestamp())
             .bind::<Text,_>(if reusable {"last_resort_claimed"}else{"claimed"}).bind::<BigInt,_>(at.timestamp_millis()).bind::<Text,_>(&digest).bind::<Bool,_>(late_eligible).execute(&mut *conn).await?;
         if count!=1 {return Err(conflict("consume ledger CAS changed").into());}
+        let consume_signing_key = verified_original(conn,&authority.realm_id,&signed).await?;
         let final_at=clock(conn).await?;
         if final_at>=authority.expires_at {
             return Err(PersistenceError::Conflict(format!("{}: consume Device expired before finalization",coland_storage::ConflictCode::DeviceUnauthorized)).into());
@@ -393,6 +504,6 @@ pub(crate) async fn consume(
         if final_at>=transport_expires_at || (!late_eligible && ledger.claim_expires_at_unix_ms.is_none_or(|end|final_at.timestamp_millis()>=end)) {
             return Err(denied("consume authority expired before finalization").into());
         }
-        Ok(MlsKeyPackageConsumption {consume_receipt:signed,record:package})
+        Ok(MlsKeyPackageConsumption {consume_signing_key,consume_receipt:signed,record:package})
     }).await.map_err(PgTransactionError::into_persistence)
 }

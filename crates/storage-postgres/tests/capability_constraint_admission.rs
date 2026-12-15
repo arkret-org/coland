@@ -1035,7 +1035,7 @@ async fn unproved_parent_session_budget_cannot_authorize_an_unbounded_child() {
         SessionBudgetAdmission {
             operation: operation.clone(),
             observation: Some(std::sync::Arc::new(SessionBudgetCheck::Current {
-                operation,
+                operation: Box::new(operation),
                 started_at: start,
                 checked_at: request.authority_commit.commit.committed_at,
                 expires_at: start + chrono::TimeDelta::hours(3),
@@ -1133,7 +1133,7 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
             event_kind: arkret_wire::EventKind::MessageCreate,
         };
         let observation = Some(std::sync::Arc::new(SessionBudgetCheck::Current {
-            operation: operation.clone(),
+            operation: Box::new(operation.clone()),
             started_at: start,
             checked_at: request.authority_commit.commit.committed_at,
             expires_at: start + chrono::TimeDelta::hours(3),

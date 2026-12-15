@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn default_strand_expectation_distinguishes_omission_from_explicit_null() {
+    let states = [None, Some(None), Some(Some("A")), Some(Some("B"))];
+    let allowed = [
+        [true, true, false, false],
+        [false, true, false, false],
+        [false, false, true, false],
+        [false, false, false, true],
+    ];
+    for (i, current) in states.into_iter().enumerate() {
+        for (j, expected) in states.into_iter().enumerate() {
+            assert_eq!(
+                crate::reducer::matches_default_strand_expectation(current, expected),
+                allowed[i][j],
+                "current {current:?}, expected {expected:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn accepted_topic_set_and_unset_preserve_narrative_and_allow_independent_description_update() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new("topic-narrative");

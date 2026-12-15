@@ -1095,12 +1095,12 @@ async fn accepted_forward_witness_recovery_scenario() {
     let archived_fact = source.producer_signer_fact(event, commit).await.unwrap();
     assert!(archived_fact.is_some());
     assert_eq!(archived_fact, target.authority_commit.producer_signer_fact);
+    let fact_index = page.committed_events.iter()
+        .filter(|row| matches!(row, arkret_wire::CommittedEventView::Full(full) if full.commit.producer_signer_fact_digest.is_some()))
+        .position(|row| row.commit().commit_id == commit.commit_id).unwrap();
     assert_eq!(
-        page.producer_signer_facts
-            .iter()
-            .find(|entry| entry.target.commit_id == commit.commit_id)
-            .map(|entry| &entry.producer_signer_fact),
-        archived_fact.as_ref(),
+        page.producer_signer_facts.get(fact_index),
+        archived_fact.as_ref()
     );
     assert!(target.authority_commit.producer_signer_fact.is_some());
     let before_head = reopened
@@ -1116,34 +1116,19 @@ async fn accepted_forward_witness_recovery_scenario() {
             1 => bad
                 .producer_signer_facts
                 .insert(0, bad.producer_signer_facts[0].clone()),
-            2 => {
-                let mut extra = bad.producer_signer_facts[0].clone();
-                extra.target.event_id = arkret_wire::EventId::from_digest(
-                    arkret_canonical::DigestSuite::Sha256,
-                    [250; 32],
-                );
-                bad.producer_signer_facts.push(extra);
-            }
+            2 => bad
+                .producer_signer_facts
+                .push(bad.producer_signer_facts[0].clone()),
             3 => {
-                bad.producer_signer_facts[0].target.event_id = arkret_wire::EventId::from_digest(
-                    arkret_canonical::DigestSuite::Sha256,
-                    [251; 32],
-                )
-            }
-            9 => {
-                bad.producer_signer_facts[0].target.stream_ref = arkret_wire::StreamRef::Realm {
-                    realm_id: arkret_wire::RealmId::from_event_id(
-                        &arkret_wire::EventId::from_digest(
-                            arkret_canonical::DigestSuite::Sha256,
-                            [249; 32],
-                        ),
-                    ),
-                };
-            }
-            10 => bad.producer_signer_facts[0].target.stream_position += 1,
-            11 => {
-                bad.producer_signer_facts[0].target.commit_id =
-                    arkret_wire::StreamCommitId::from_digest([248; 32])
+                if bad.producer_signer_facts.len() > 1 {
+                    bad.producer_signer_facts.swap(0, 1);
+                } else {
+                    bad.producer_signer_facts[0]
+                        .as_account_device_mut()
+                        .unwrap()
+                        .key
+                        .governance_generation += 1;
+                }
             }
             13 => {
                 let arkret_wire::CommittedEventView::Full(last) =
@@ -1189,6 +1174,23 @@ async fn accepted_forward_witness_recovery_scenario() {
                         )
                     }
                     8 => target.event.producer_proof.as_mut().unwrap().jws.push('A'),
+                    9 => {
+                        target.commit.stream_ref = arkret_wire::StreamRef::Realm {
+                            realm_id: arkret_wire::RealmId::from_event_id(
+                                &arkret_wire::EventId::from_digest(
+                                    arkret_canonical::DigestSuite::Sha256,
+                                    [249; 32],
+                                ),
+                            ),
+                        };
+                    }
+                    10 => target.commit.stream_position += 1,
+                    11 => {
+                        target.commit.event_ref = arkret_wire::EventId::from_digest(
+                            arkret_canonical::DigestSuite::Sha256,
+                            [251; 32],
+                        )
+                    }
                     14 => {
                         let proof = target.event.producer_proof.as_mut().unwrap();
                         let (prefix, signature) = proof.jws.rsplit_once('.').unwrap();
@@ -1256,9 +1258,7 @@ async fn accepted_forward_witness_recovery_scenario() {
                 status: arkret_wire::EventDisclosureStatus::Withheld,
             },
         });
-    withheld_page
-        .producer_signer_facts
-        .retain(|entry| entry.target.commit_id != commit.commit_id);
+    withheld_page.producer_signer_facts.remove(fact_index);
     withheld_page.validate_for_request(&scan).unwrap();
     let fault_server = tokio::spawn(tcp_scan(
         listener.clone(),
@@ -1312,12 +1312,7 @@ async fn accepted_forward_witness_recovery_scenario() {
         Some(commit)
     );
     let mut bad_fact_page = page.clone();
-    bad_fact_page
-        .producer_signer_facts
-        .iter_mut()
-        .find(|entry| entry.target.commit_id == commit.commit_id)
-        .unwrap()
-        .producer_signer_fact
+    bad_fact_page.producer_signer_facts[fact_index]
         .as_account_device_mut()
         .unwrap()
         .key
@@ -1910,11 +1905,9 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
         .unwrap()
         .unwrap();
     assert_eq!(
-        page.producer_signer_facts
-            .iter()
-            .find(|f| f.target.commit_id == commit.commit_id)
-            .unwrap()
-            .producer_signer_fact,
+        page.producer_signer_facts[page.committed_events.iter()
+                .filter(|row| matches!(row, arkret_wire::CommittedEventView::Full(full) if full.commit.producer_signer_fact_digest.is_some()))
+                .position(|row| row.commit().commit_id == commit.commit_id).unwrap()],
         archived
     );
     let mut withheld = page.clone();
@@ -2832,11 +2825,9 @@ fn accepted_own_leave_scenario(
             .unwrap()
             .unwrap();
         assert_eq!(
-            page.producer_signer_facts
-                .iter()
-                .find(|f| f.target.commit_id == commit.commit_id)
-                .unwrap()
-                .producer_signer_fact,
+            page.producer_signer_facts[page.committed_events.iter()
+                .filter(|row| matches!(row, arkret_wire::CommittedEventView::Full(full) if full.commit.producer_signer_fact_digest.is_some()))
+                .position(|row| row.commit().commit_id == commit.commit_id).unwrap()],
             archived
         );
         let mut withheld = page.clone();
@@ -3041,10 +3032,7 @@ fn accepted_own_leave_scenario(
         assert_eq!(full.event, *le);
         assert_eq!(full.commit, *lc);
         assert_eq!(page.producer_signer_facts.len(), 1);
-        assert_eq!(
-            page.producer_signer_facts[0].producer_signer_fact,
-            original_fact
-        );
+        assert_eq!(page.producer_signer_facts[0], original_fact);
         let (rl, rg, rp, ra) = (
             listener.clone(),
             governor_state.clone(),

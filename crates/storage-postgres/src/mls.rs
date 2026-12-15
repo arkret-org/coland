@@ -96,21 +96,36 @@ impl PgMlsKeyPackageStore {
             &arkret_models_crypto::KeyPackagesUploadRequestBody,
         )>,
     ) -> PersistenceResult<bool> {
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            Self::insert_publication(conn, record, native).await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn insert_publication(
+        conn: &mut diesel_async::AsyncPgConnection,
+        record: &MlsKeyPackageRow,
+        native: Option<(
+            &coland_storage::AppletManagedDeviceScopeGuard,
+            chrono::DateTime<chrono::Utc>,
+            &arkret_models_crypto::KeyPackagesUploadRequestBody,
+        )>,
+    ) -> Result<bool, PgTransactionError> {
         match (&record.device_id, &record.device_authorize_event_id, &record.agent_key_authorize_event_id) {
             (Some(_), Some(_), None) | (None, None, Some(_)) | (None, None, None) => {}
             _ => return Err(PersistenceError::SchemaViolation(
                 "KeyPackage producer must bind one Account Device authorization or a non-device endpoint".into(),
-            )),
+            ).into()),
         }
         record.lifecycle().map_err(|error| {
             PersistenceError::SchemaViolation(format!(
                 "invalid MLS KeyPackage lifecycle before insert: {error}"
             ))
         })?;
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        conn.transaction::<_,PgTransactionError,_>(async move |conn| {
         crate::content_recovery_fence::require_unfenced(conn, &record.owner_actor_id).await?;
         if let Some((guard, expires_at, body)) = native {
             crate::mls_keypackage_publication::require_native_publication(conn, record, guard, expires_at, body).await?;
@@ -182,7 +197,6 @@ impl PgMlsKeyPackageStore {
             crate::content_keypackage_history::retain(conn, record).await?;
         }
         Ok(inserted > 0)
-        }).await.map_err(PgTransactionError::into_persistence)
     }
 }
 #[async_trait]
@@ -501,6 +515,62 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         .load::<MlsKeyPackagePgRow>(&mut conn).await.map_err(PersistenceError::database)?
         .into_iter().map(validated_keypackage_row).collect()
     }
+    async fn put_batch(
+        &self,
+        records: &[MlsKeyPackageRow],
+        native: Option<(
+            &coland_storage::AppletManagedDeviceScopeGuard,
+            chrono::DateTime<chrono::Utc>,
+        )>,
+        body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
+    ) -> PersistenceResult<Vec<MlsKeyPackageRow>> {
+        if records.is_empty() || records.len() != body.keypackages.len() {
+            return Err(PersistenceError::SchemaViolation(
+                "incomplete KeyPackage batch".into(),
+            ));
+        }
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            let mut stored = Vec::with_capacity(records.len());
+            for record in records {
+                let binding = native.map(|(guard, expires)| (guard, expires, body));
+                if Self::insert_publication(conn, record, binding).await? {
+                    stored.push(record.clone());
+                    continue;
+                }
+                // Resolve duplicates inside the same transaction so a late
+                // conflict also rolls back all earlier rows and history.
+                let existing = sql_query(
+                     "SELECT id, keypackage_ref, keypackage_digest, owner_actor_id, effective_scope, actor_id, device_id, endpoint_verification_method, \
+                     key_package_bytes, capabilities, capabilities_digest, \
+                     last_resort, last_resort_realm_id, lifetime_not_before, lifetime_not_after, \
+                     claimed_by_mls_group_id, device_authorize_event_id, agent_key_authorize_event_id, claimed_at, \
+                     claim_expires_at_unix_ms, consumed_at, created_at \
+                     FROM mls_key_packages WHERE id = $1 FOR UPDATE",
+                )
+                    .bind::<Text, _>(&record.id)
+                    .get_result::<MlsKeyPackagePgRow>(&mut *conn)
+                    .await
+                    .optional()
+                    .map_err(PersistenceError::database)?
+                    .map(validated_keypackage_row)
+                    .transpose()?
+                    .filter(|stored| stored.same_publication(record))
+                    .ok_or_else(|| {
+                        PersistenceError::Conflict(
+                            "duplicate_conflict: different KeyPackage publication".into(),
+                        )
+                    })?;
+                stored.push(existing);
+            }
+            Ok(stored)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
     async fn put(&self, record: &MlsKeyPackageRow) -> PersistenceResult<bool> {
         self.put_guarded(record, None).await
     }
@@ -716,6 +786,15 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 (None, None) => return Ok(None),
             };
             if let Some(consumption) = consumption {
+                if matches!(&consumption.request.recipient, arkret_models_crypto::RecipientMlsDurableSigner::RealmDevice { .. }) {
+                    return Err(PersistenceError::SchemaViolation("Realm consume requires its native authority".into()).into());
+                }
+                arkret::verify_peer_keypackage_consume_receipt_signature(
+                    consumption.receipt,
+                    &consumption.request.recipient_id,
+                    consumption.issuer_resolution,
+                ).map_err(PersistenceError::database)?;
+                let history = serde_json::to_value(consumption.issuer_resolution).map_err(PersistenceError::database)?;
                 let receipt = serde_json::to_value(consumption.receipt).map_err(PersistenceError::database)?;
                 let updated = sql_query(
                     "UPDATE peer_keypackage_claims p \
@@ -739,10 +818,11 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 if updated == 0 && row.last_resort {
                     return Ok(None);
                 }
-                let recorded = sql_query("UPDATE keypackage_claim_welcome_bindings SET consume_receipt=$2
+                let recorded = sql_query("UPDATE keypackage_claim_welcome_bindings SET consume_receipt=$2, consume_issuer_resolution=$3
                     WHERE claim_id=$1 AND consume_receipt IS NULL")
                     .bind::<Text,_>(consumption.request.claim_id.as_str())
                     .bind::<Jsonb,_>(&receipt)
+                    .bind::<Jsonb,_>(&history)
                     .execute(&mut *conn).await?;
                 if updated != 1 || recorded != 1 {
                     return Err(PersistenceError::Conflict(
@@ -822,12 +902,16 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             welcome_digest: String,
             #[diesel(sql_type = Text)]
             commit_event_ref: String,
+            #[diesel(sql_type = Nullable<Jsonb>)]
+            consume_receipt: Option<Value>,
+            #[diesel(sql_type = Nullable<Jsonb>)]
+            consume_issuer_resolution: Option<Value>,
         }
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
-        Ok(sql_query(
-            "SELECT claim_id,source_id,claim_request_id,welcome_id,welcome_digest,commit_event_ref \
+        let Some(row) = sql_query(
+            "SELECT claim_id,source_id,claim_request_id,welcome_id,welcome_digest,commit_event_ref,consume_receipt,consume_issuer_resolution \
              FROM keypackage_claim_welcome_bindings WHERE claim_id=$1",
         )
         .bind::<Text, _>(claim_id)
@@ -835,7 +919,25 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         .await
         .optional()
         .map_err(PersistenceError::database)?
-        .map(|row| coland_storage::MlsWelcomeClaimBinding {
+        else {
+            return Ok(None);
+        };
+        let consume_receipt_digest = row
+            .consume_receipt
+            .map(|original| {
+                let digest = arkret_canonical::canonical_sha256(&original)
+                    .map_err(PersistenceError::database)?;
+                arkret_wire::Hash::new(digest).map_err(PersistenceError::database)
+            })
+            .transpose()?;
+        let consume_issuer_resolution = row
+            .consume_issuer_resolution
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(PersistenceError::database)?;
+        Ok(Some(coland_storage::MlsWelcomeClaimBinding {
+            consume_receipt_digest,
+            consume_issuer_resolution,
             claim_id: row.claim_id,
             source_id: row.source_id,
             claim_request_id: row.claim_request_id,

@@ -1751,8 +1751,14 @@ async fn boundary_human_pcr_handoff(
     // Both Accounts are hosted by this Station. The ordinary fixture Realm's
     // accepted join rule is public, so use the real Human's self-signed join;
     // recording a "remote" authority at its own Station would be invalid.
-    let join=human.admin_event(EventKind::MemberState,ScopeRef::Realm{realm_id:fixture.realm.clone()},
-        json!({"member_id":ActorId::account(human.pcr.history.account.clone()),"membership":"join"}));
+    let join = human.admin_event(
+        EventKind::MemberState,
+        ScopeRef::Realm { realm_id: fixture.realm.clone() },
+        json!(arkret_models_collaboration::governance::membership_invite::MembershipPayload::join_realm(
+            fixture.realm.clone(),
+            ActorId::account(human.pcr.history.account.clone()),
+        )),
+    );
     let join_body = json!(SelfAuthoritySubmitRequestBody::Event(
         arkret_wire::EventAdmissionSubmission::new(join)
     ));

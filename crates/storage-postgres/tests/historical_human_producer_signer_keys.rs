@@ -423,7 +423,11 @@ async fn peer_full_scan_carries_each_original_fact_and_never_repairs_missing_arc
         .committed_events
         .iter()
         .filter_map(|row| match row {
-            arkret_wire::CommittedEventView::Full(view) => Some(view),
+            arkret_wire::CommittedEventView::Full(view)
+                if view.commit.producer_signer_fact_digest.is_some() =>
+            {
+                Some(view)
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -433,12 +437,10 @@ async fn peer_full_scan_carries_each_original_fact_and_never_repairs_missing_arc
     );
     assert_eq!(page.producer_signer_facts.len(), full.len());
     for (row, entry) in full.iter().zip(&page.producer_signer_facts) {
-        assert_eq!(entry.target.event_id, row.event.event_id);
-        assert_eq!(entry.target.commit_id, row.commit.commit_id);
-        assert_eq!(entry.target.stream_ref, row.commit.stream_ref);
-        assert_eq!(entry.target.stream_position, row.commit.stream_position);
+        assert_eq!(row.event.event_id, row.commit.event_ref);
+        assert_eq!(row.commit.stream_ref, request.stream_ref);
         assert_eq!(
-            entry.producer_signer_fact.as_account_device().cloned(),
+            entry.as_account_device().cloned(),
             store
                 .account_device_signer_fact(&row.event, &row.commit)
                 .await
@@ -446,7 +448,7 @@ async fn peer_full_scan_carries_each_original_fact_and_never_repairs_missing_arc
         );
         arkret_identity::account_device_signer_evidence::verify_historical_account_device_event_signature(
             &row.event,
-            entry.producer_signer_fact.as_account_device().unwrap(),
+            entry.as_account_device().unwrap(),
             arkret_canonical::DigestSuite::Sha256,
         )
         .unwrap();

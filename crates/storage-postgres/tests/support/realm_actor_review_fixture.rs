@@ -1016,7 +1016,10 @@ fn realm_review_join_event(
         Some(device),
         EventKind::MemberState,
         candidate.creation_scope.clone(),
-        json!({"member_id":candidate.actor_id,"membership":"join"}),
+        json!(arkret_models_collaboration::governance::membership_invite::MembershipPayload::join_realm(
+            context.factory.fixture.realm.clone(),
+            candidate.actor_id.clone(),
+        )),
         Some(&grant),
     )
 }

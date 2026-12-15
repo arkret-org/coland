@@ -1691,7 +1691,7 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
         projection_kind: AgentControllerProjectionKind::Controller,
         agent: agent_projection_from_record(&record, AgentRuntimeState::Ready),
         grants: Vec::new(),
-        key_state,
+        key_state: Box::new(key_state),
     });
     let controller_json = serde_json::to_value(&controller_body).unwrap();
     assert_eq!(controller_json["projection_kind"], "controller");
@@ -1729,10 +1729,18 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
         verification_method: method,
         authorized_event_ref: auth_event_ref.clone(),
         current_signer_evidence: compact_evidence.clone(),
-        signer_resolution_evidence_ref: evidence_ref.clone(),
     });
     let runtime_self_json = serde_json::to_value(&runtime_self_body).unwrap();
     assert_eq!(runtime_self_json["projection_kind"], "runtime_self");
+    assert!(
+        runtime_self_json
+            .get("signer_resolution_evidence_ref")
+            .is_none()
+    );
+    assert_eq!(
+        runtime_self_json["current_signer_evidence"]["signer_resolution_evidence_ref"],
+        serde_json::to_value(&evidence_ref).unwrap()
+    );
     assert!(runtime_self_json.get("key_state").is_none());
     assert!(runtime_self_json.get("grants").is_none());
 
@@ -1792,7 +1800,6 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
             },
         )),
         current_signer_evidence: compact_evidence,
-        signer_resolution_evidence_ref: evidence_ref,
         verified_birth: AgentVerifiedBirth {
             provision_event_ref: EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
@@ -1807,6 +1814,11 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
     });
     let issuer_json = serde_json::to_value(&issuer_body).unwrap();
     assert_eq!(issuer_json["projection_kind"], "issuer");
+    assert!(issuer_json.get("signer_resolution_evidence_ref").is_none());
+    assert_eq!(
+        issuer_json["current_signer_evidence"]["signer_resolution_evidence_ref"],
+        serde_json::to_value(&evidence_ref).unwrap()
+    );
     assert!(issuer_json.get("key_state").is_none());
 }
 

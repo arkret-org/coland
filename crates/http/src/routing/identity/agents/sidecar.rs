@@ -9,7 +9,7 @@ use salvo::extract::QueryParam;
 
 use super::*;
 
-fn sign_audience(
+pub(crate) fn sign_audience(
     state: &AppState,
 ) -> impl Fn(
     arkret_models_collaboration::sidecar::SidecarAudienceUnsigned,

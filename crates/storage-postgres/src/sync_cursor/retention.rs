@@ -417,6 +417,8 @@ mod tests {
         ));
         let now = Utc::now().timestamp_millis();
         let progress = coland_storage::AccountDetailProgress {
+            sidecar_audience: None,
+            sidecar_refresh_pending: false,
             window_cursor: arkret_wire::Cursor::new("ak:cursor:window".to_owned()).unwrap(),
             expires_at_ms: now + 3_600_000,
             retained_revision,

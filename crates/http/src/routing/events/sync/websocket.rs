@@ -654,7 +654,20 @@ async fn current_delivery(
                     .next_position
                     .checked_sub(entry.committed_events.len() as u64)
                     .ok_or(ErrorCode::SchemaViolation)?;
+                let audience_state = entry.audience_state.as_ref().map(|s| s.unsigned());
+                if pos.sidecar_audience
+                    != audience_state
+                        .as_ref()
+                        .map(coland_storage::SidecarAudienceCut::from)
+                    || audience_state.as_ref().is_some_and(|a| {
+                        &a.realm_id != sidecar_id
+                            || a.governance_station_id != state.service_core_id()
+                    })
+                {
+                    return Err(ErrorCode::CapabilityDenied);
+                }
                 let publication = coland_storage::OwnerSidecarWindowPublication {
+                    audience_state,
                     account: account.clone(),
                     realm,
                     cursor: pos.window_cursor.as_str().to_owned(),
@@ -803,6 +816,7 @@ impl Drop for Channel {
 }
 
 async fn response_for(
+    opening: bool,
     state: &AppState,
     credential: &Credential,
     parameters: &WebSocketOpenParameters,
@@ -811,6 +825,9 @@ async fn response_for(
     match parameters {
         WebSocketOpenParameters::Account(p) => {
             let mut depot = Depot::new();
+            if opening {
+                depot.insert_typed(super::subscribe::NewAccountChannel);
+            }
             if let Some(wait_for) = p.wait_for.as_ref() {
                 depot.insert_typed(coland_http::route_dispatch::WaitForSyncToken(
                     wait_for.clone(),
@@ -917,7 +934,7 @@ fn start_channel(
             let read_inputs = parameters.clone();
             let mut response = match prepared.take() {
                 Some(response) => response,
-                None => response_for(&state, &credential, &parameters).await,
+                None => response_for(false, &state, &credential, &parameters).await,
             };
             if response.status_code.is_some_and(|s| !s.is_success()) {
                 let _ = failure.send((id.clone(), problem_code(&response))).await;
@@ -1367,7 +1384,7 @@ async fn connection_inner(
                             continue;
                         }
                         if !super::subscribe::stream_session_current(&state,&current.session,Some(current.grant.as_str())).await{return WebSocketCloseCode::PolicyViolation;}
-                        let response=response_for(&state,current,&parameters).await;
+                        let response=response_for(true,&state,current,&parameters).await;
                         if response.status_code.is_some_and(|s|!s.is_success()) {
                             if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_id,problem_code(&response))).await{return code;}
                             if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}

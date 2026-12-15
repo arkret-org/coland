@@ -110,16 +110,29 @@ pub(crate) async fn agent_effective(
     reader: &OwnerSidecarHistoryReader,
     stream: &StreamRef,
 ) -> PersistenceResult<bool> {
+    Ok(agent_cut(conn, reader, stream).await?.is_some())
+}
+
+async fn agent_cut(
+    conn: &mut AsyncPgConnection,
+    reader: &OwnerSidecarHistoryReader,
+    stream: &StreamRef,
+) -> PersistenceResult<
+    Option<(
+        crate::sidecar_authority_cut::SidecarParticipantAuthorityCut,
+        chrono::DateTime<chrono::Utc>,
+    )>,
+> {
     let Some(endpoint) = reader
         .agent_credentials()
         .and_then(|i| i.agent_endpoint.as_ref())
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(ref sidecar_id) =
         crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref()).await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
     if reader
@@ -128,9 +141,9 @@ pub(crate) async fn agent_effective(
         .transpose()?
         != Some(realm_id)
     {
-        return Ok(false);
+        return Ok(None);
     }
-    let Some(cut) = crate::sidecar_authority_cut::locked_in_connection(
+    let (Some(cut), at) = crate::sidecar_authority_cut::locked_cut_with_time(
         conn,
         realm_id,
         sidecar_id,
@@ -138,9 +151,9 @@ pub(crate) async fn agent_effective(
     )
     .await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(cut
+    let effective = cut
         .desired_agents
         .iter()
         .any(|a| a.agent_account_id.principal_id == endpoint.agent_id)
@@ -154,7 +167,71 @@ pub(crate) async fn agent_effective(
             )),
         )
         .await?
-        .contains(&endpoint.agent_id))
+        .contains(&endpoint.agent_id);
+    Ok(effective.then_some((cut, at)))
+}
+
+pub(crate) async fn audience(
+    pool: &PgPool,
+    reader: &OwnerSidecarHistoryReader,
+    stream: &StreamRef,
+    issuer: &DidCoreId,
+) -> PersistenceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>> {
+    let mut conn = pg_conn(pool).await?;
+    conn.transaction::<_, PgTransactionError, _>(async |conn| {
+        sql_query(preparation_isolation(Some(reader)))
+            .execute(&mut *conn)
+            .await?;
+        let pcr =
+            crate::human_account_identity::human_realm_in_connection(conn, reader.controller())
+                .await?;
+        qualify(conn, reader, &pcr, issuer).await?;
+        Ok(audience_in_connection(conn, reader, stream).await?)
+    })
+    .await
+    .map_err(PgTransactionError::into_persistence)
+}
+
+/// Caller has qualified the owner/Agent on this transaction's native PCR cut.
+pub(super) async fn audience_in_connection(
+    conn: &mut AsyncPgConnection,
+    reader: &OwnerSidecarHistoryReader,
+    stream: &StreamRef,
+) -> PersistenceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>> {
+    let rejected = || undisclosable("private audience is not available");
+    let StreamRef::Realm { realm_id } = stream else {
+        return Err(rejected());
+    };
+    let (cut, at) = if reader.agent_credentials().is_some() {
+        agent_cut(conn, reader, stream)
+            .await?
+            .ok_or_else(rejected)?
+    } else {
+        if crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref())
+            .await?
+            .as_ref()
+            != Some(realm_id)
+        {
+            return Err(rejected());
+        }
+        let project = crate::sidecar_authority_cut::source_project(conn, realm_id).await?;
+        match crate::sidecar_authority_cut::locked_cut_with_time(
+            conn,
+            &project,
+            realm_id,
+            reader.controller(),
+        )
+        .await
+        {
+            Ok((Some(cut), at)) => (cut, at),
+            // Historical access survives the loss of current project authority.
+            Ok((None, _)) | Err(PersistenceError::Conflict(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    };
+    crate::sidecar_authority_cut::locked_audience(conn, cut, at)
+        .await
+        .map(Some)
 }
 
 pub(super) fn verify_signed(
@@ -974,6 +1051,41 @@ pub(super) async fn candidate(
     }
 }
 
+/// The DB locks fence writers, but a deadline can pass between frame
+/// validation and the transport's final synchronous handoff.
+async fn audience_deadline(
+    conn: &mut AsyncPgConnection,
+    current: &arkret_models_collaboration::sidecar::SidecarAudienceUnsigned,
+    reader: &OwnerSidecarHistoryReader,
+    expires_at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+    #[derive(QueryableByName)]
+    struct Deadline {
+        #[diesel(sql_type = diesel::sql_types::Timestamptz)]
+        until: chrono::DateTime<chrono::Utc>,
+    }
+    let project = crate::sidecar_authority_cut::source_project(conn, &current.realm_id).await?;
+    let row = sql_query("SELECT LEAST($1,
+        (SELECT min(key_deadline) FROM sidecar_admission_generations WHERE sidecar_id=$2 AND key_deadline>$3),
+        (SELECT h.expires_at FROM project_head_observations h JOIN realm_authorities a USING(realm_id)
+          WHERE h.realm_id=$4 AND a.service_id<>$5)) AS until")
+        .bind::<diesel::sql_types::Timestamptz,_>(expires_at)
+        .bind::<Text,_>(current.realm_id.as_str())
+        .bind::<diesel::sql_types::Timestamptz,_>(current.issued_at)
+        .bind::<Text,_>(project.as_str())
+        .bind::<Text,_>(current.governance_station_id.as_str())
+        .get_result::<Deadline>(conn).await.map_err(PersistenceError::database)?;
+    let (policies, _) =
+        crate::policy_current_states::sidecar_policy_history(conn, &project, reader.controller())
+            .await?;
+    Ok(policies
+        .into_iter()
+        .flat_map(|p| [p.not_before, p.expires_at])
+        .flatten()
+        .filter(|boundary| *boundary > current.issued_at)
+        .fold(row.until, std::cmp::min))
+}
+
 pub(crate) async fn guard_frame(
     pool: &PgPool,
     publication: &coland_storage::OwnerSidecarWindowPublication,
@@ -1011,6 +1123,27 @@ pub(crate) async fn guard_frame(
     {
         return Err(rejected());
     }
+    let mut current = match windows.as_slice() {
+        [window] => {
+            crate::boxed_future(|| {
+                audience_in_connection(held.connection(), reader, &window.stream_ref)
+            })
+            .await?
+        }
+        _ => None,
+    };
+    let expiry = if let Some(cut) = &current {
+        crate::boxed_future(|| audience_deadline(held.connection(), cut, reader, expiry)).await?
+    } else {
+        expiry
+    };
+    // The signature timestamp is frozen at preparation, not a change to access.
+    if let (Some(current), Some(frozen)) = (&mut current, &publication.audience_state) {
+        current.issued_at = frozen.issued_at;
+    }
+    if current != publication.audience_state {
+        return Err(rejected());
+    }
     let mut heads = Vec::new();
     let mut entries = Vec::new();
     for window in windows {
@@ -1037,7 +1170,9 @@ pub(crate) async fn guard_frame(
         };
         // Even an empty or preview window requires the current enrollment's own floor.
         if reader.agent_credentials().is_some() {
-            if !agent_effective(held.connection(), reader, &window.stream_ref).await? {
+            if windows.len() > 1
+                && !agent_effective(held.connection(), reader, &window.stream_ref).await?
+            {
                 return Err(rejected());
             }
             let source_project =

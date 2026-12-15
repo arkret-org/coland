@@ -200,10 +200,19 @@ async fn require_owned_controller_source(
                 .map_err(invalid)?;
         let expected_ref: arkret_wire::CommittedEventRef =
             serde_json::from_value(row.provenance["provision_ref"].clone()).map_err(invalid)?;
+        // Both writers retain the original controller and provision. The
+        // signed event's authority is fixed by its PCR, not a witness field.
+        let genesis = event_realm_id.event_id();
+        let authority = match (kind, &event.kind) {
+            ("agent_pcr_genesis", EventKind::RealmCreate) if event.event_id == genesis => {
+                arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF
+            }
+            ("agent_pcr_controller", kind) if *kind != EventKind::RealmCreate => genesis.as_str(),
+            _ => return Err(denied("owned current original admission kind differs")),
+        };
         if expected_controller != *controller
             || expected_ref != *provision_ref
-            || row.provenance["controller_delegation_ref"].as_str()
-                != event.authorization_ref.as_deref()
+            || event.authorization_ref.as_deref() != Some(authority)
         {
             return Err(denied("owned current original provision witness differs"));
         }

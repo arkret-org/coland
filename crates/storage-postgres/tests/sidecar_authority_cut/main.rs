@@ -737,7 +737,7 @@ async fn case_sidecar_cut_requires_exact_controller_and_survives_source_project_
         last,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":last.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
         last.commit.committed_at + chrono::TimeDelta::milliseconds(1),
     );
     let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
@@ -932,7 +932,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
     let original_genesis: arkret_models_collaboration::events_payloads::RealmCreatePayload =
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = original_genesis.object.initial_resolution.unwrap().did;
-    let delegation = format!("{agent_did}#managed-controller");
+    let delegation = genesis.event.event_id.to_string();
     let key_at = create
         .authority_commit
         .commit
@@ -983,6 +983,39 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
     )
     .await
     .unwrap();
+    // Both admissions must preserve the original provision and full Human
+    // controller. Their different authorization refs belong to the signatures.
+    {
+        use diesel_async::RunQueryDsl;
+        #[derive(diesel::QueryableByName)]
+        struct Witness {
+            #[diesel(sql_type = diesel::sql_types::Jsonb)]
+            source: serde_json::Value,
+        }
+        let mut conn = pool.get().await.unwrap();
+        for (accepted, kind) in [
+            (&genesis.commit, "agent_pcr_genesis"),
+            (&key_commit, "agent_pcr_controller"),
+        ] {
+            let source = diesel::sql_query("SELECT self_admission_provenance AS source FROM agent_producer_signer_keys WHERE commit_id=$1 AND self_admission_kind=$2")
+                .bind::<diesel::sql_types::Text,_>(accepted.commit_id.as_str())
+                .bind::<diesel::sql_types::Text,_>(kind)
+                .get_result::<Witness>(&mut *conn).await.unwrap().source;
+            assert_eq!(source["controller_account"], serde_json::json!(controller));
+            assert_eq!(
+                source["provision_ref"]["event_id"],
+                serde_json::json!(provision_ref)
+            );
+        }
+        assert_eq!(
+            genesis.event.authorization_ref.as_deref(),
+            Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+        );
+        assert_eq!(
+            key_event.authorization_ref.as_deref(),
+            Some(genesis.event.event_id.as_str())
+        );
+    }
     let not_joined = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
@@ -996,7 +1029,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         &project_strand.authority_commit,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
+        serde_json::json!({"realm_id":project_strand.authority_commit.event.require_realm_id().expect("project Realm"),"member_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
             "agent_controller_binding": {"controller_account_id":controller,
                 "controller_membership_generation_ref":parent.event.event_id}}),
         key_commit.committed_at.max(parent.commit.committed_at)
@@ -1138,7 +1171,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         &controller_leave.authority_commit,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":controller_leave.authority_commit.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
         controller_leave.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
     );
     let controller_rejoin = ordinary_realm::source_request(&pool, controller_rejoin).await;
@@ -1212,7 +1245,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         &controller_rejoin.authority_commit,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
+        serde_json::json!({"realm_id":controller_rejoin.authority_commit.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,
                 "controller_membership_generation_ref":controller_rejoin.authority_commit.event.event_id}}),
         controller_rejoin.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
@@ -1347,9 +1380,26 @@ async fn confirm_welcome_audience(
         SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN, SidecarEncryptionMode,
         SidecarParticipantAuthorityPreimage,
     };
+    let expected_audience_revision = {
+        use diesel_async::RunQueryDsl;
+        #[derive(diesel::QueryableByName)]
+        struct Revision {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            revision: String,
+        }
+        let mut conn = pool.get().await.unwrap();
+        diesel::sql_query("SELECT public.sidecar_revision($1,clock_timestamp())::text AS revision")
+            .bind::<diesel::sql_types::Text, _>(cut.realm_id.as_str())
+            .get_result::<Revision>(&mut *conn)
+            .await
+            .unwrap()
+            .revision
+            .parse()
+            .unwrap()
+    };
     let payload = SidecarAudienceConfirmPayload {
         epoch: None,
-        expected_audience_revision: 0,
+        expected_audience_revision,
         participant_authority: SidecarParticipantAuthorityPreimage {
             domain: SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN.to_owned(),
             realm_id: arkret_wire::RealmId::from_event_id(&cut.realm_id.event_id()),
@@ -1963,7 +2013,31 @@ async fn consumed_sidecar_agent_scenario(
         )
         .await
         .unwrap();
-        let not_joined = read(&pool, realm_id, &sidecar, controller)
+        // Both admissions must preserve the original provision and full Human
+    // controller. Their different authorization refs belong to the signatures.
+    {
+        use diesel_async::RunQueryDsl;
+        #[derive(diesel::QueryableByName)]
+        struct Witness {
+            #[diesel(sql_type = diesel::sql_types::Jsonb)]
+            source: serde_json::Value,
+        }
+        let mut conn = pool.get().await.unwrap();
+        for (accepted, kind) in [
+            (&genesis.commit, "agent_pcr_genesis"),
+            (&key_commit, "agent_pcr_controller"),
+        ] {
+            let source = diesel::sql_query("SELECT self_admission_provenance AS source FROM agent_producer_signer_keys WHERE commit_id=$1 AND self_admission_kind=$2")
+                .bind::<diesel::sql_types::Text,_>(accepted.commit_id.as_str())
+                .bind::<diesel::sql_types::Text,_>(kind)
+                .get_result::<Witness>(&mut *conn).await.unwrap().source;
+            assert_eq!(source["controller_account"], serde_json::json!(controller));
+            assert_eq!(source["provision_ref"]["event_id"], serde_json::json!(provision_ref));
+        }
+        assert_eq!(genesis.event.authorization_ref.as_deref(), Some(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF));
+        assert_eq!(key_event.authorization_ref.as_deref(), Some(genesis.event.event_id.as_str()));
+    }
+    let not_joined = read(&pool, realm_id, &sidecar, controller)
             .await
             .unwrap()
             .unwrap();
@@ -2859,6 +2933,17 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
 }
 
 #[tokio::test]
+async fn sidecar_audience_revision_tracks_native_edges_and_time() {
+    use diesel_async::SimpleAsyncConnection;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let mut conn = pool.get().await.unwrap();
+    conn.batch_execute(include_str!("audience_revision.sql"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates() {
     fixture_step(fixture_future(
         case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates,
@@ -2933,7 +3018,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         &strand.authority_commit,
         EventKind::MemberState,
         ActorId::account(foreign.clone()),
-        serde_json::json!({"member_id":ActorId::account(foreign.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":project,"member_id":ActorId::account(foreign.clone()),"membership":"join"}),
         strand.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
     );
     let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
@@ -3343,12 +3428,44 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         assert_eq!(definition.stream_position, create.authority_commit.commit.stream_position);
         let missing=arkret_wire::RealmSnapshotId::from_digest(arkret_canonical::sha256_bytes(b"unissued owner snapshot"));
         assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&stream,&missing,&station).await.unwrap().is_none());
+        // Model a membership ABA between two reads. There is no new private
+        // commit and the final digest is identical, but the old frame is stale.
+        let old = publication.audience_state.as_ref().unwrap();
+        assert_eq!(old.realm_id, sidecar);
+        assert_eq!(old.governance_station_id, station);
+        {
+            use diesel_async::RunQueryDsl;
+            let mut conn = pool.get().await.unwrap();
+            let changed = diesel::sql_query("UPDATE sidecar_current_states SET audience_revision=audience_revision+2 WHERE sidecar_id=$1")
+                .bind::<diesel::sql_types::Text,_>(sidecar.as_str())
+                .execute(&mut *conn).await.unwrap();
+            assert_eq!(changed, 1);
+        }
+        let probe = store.owner_sidecar_audience(&reader, &stream, &station).await.unwrap().unwrap();
+        assert_eq!(probe.audience_revision, old.audience_revision + 2);
+        assert_eq!(probe.participant_authority_digest, old.participant_authority_digest);
+        assert!(store.guard_owner_sidecar_frame(publication,&reader,&realm,&station,&detail).await.is_err());
+        let refresh = coland_storage::AccountRealmWindowRequest {
+            delivered_heads: heads,
+            window_cursor: format!("ak:cursor:{}", uuid::Uuid::now_v7().as_simple()),
+            ..bounded.clone()
+        };
+        let empty = store.freeze_owner_sidecar_window(&reader, &refresh, &sign).await.unwrap().unwrap();
+        assert!(empty.committed_events.is_empty());
+        let fresh = empty.owner_publication.as_ref().unwrap();
+        assert_eq!(fresh.audience_state.as_ref().unwrap().audience_revision, probe.audience_revision);
+        let empty_detail = frame_for(&empty, &refresh.window_cursor);
+        let mut lease = store.guard_owner_sidecar_frame(fresh,&reader,&realm,&station,&empty_detail).await.unwrap();
+        assert!(lease.prepare_handoff().await);
+        lease.finish().await.unwrap();
         let coland_storage::SidecarHistoryHolder::Controller(device)=&reader.holder else {unreachable!()};
         let next_status=management_signed_status(
             &historical_station, controller, &realm, device.account_status_observation.as_ref().map(|o|o.record()),
             arkret_models_collaboration::objects::account_status::AccountStatus::Deactivated);
         management_append_status(&PgPersistenceStore::new(pool.clone()),&historical_station,&next_status).await;
         assert!(store.guard_owner_sidecar_frame(publication,&reader,&realm,&station,&detail).await.is_err());
+        assert!(store.owner_sidecar_audience(&reader, &stream, &station).await.is_err());
+        assert!(store.guard_owner_sidecar_frame(fresh,&reader,&realm,&station,&empty_detail).await.is_err());
         assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&stream,&basis.snapshot_ref,&station).await.is_err(),
             "the same issued original becomes unavailable when the owner's active Account status ends");
         assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&stream,&missing,&station).await.is_err(),
@@ -3366,11 +3483,10 @@ async fn provision_owned_agent(
     coland_storage::AuthorityCommitTransaction,
     arkret_wire::EventId,
 ) {
-    let agent_did = historical_control_source::managed_agent_did(
-        &principal.history.account.principal_id,
-        "sidecar-agent",
-        principal.unit.transactions[1].commit.committed_at,
-    );
+    let key = ed25519_dalek::SigningKey::from_bytes(&[102; 32]);
+    let multibase =
+        arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes());
+    let agent_did = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
     provision_owned_agent_with_did(pool, principal, agent_did).await
 }
 
@@ -3497,37 +3613,43 @@ async fn provision_owned_agent_binding_phase_at_head(
     let agent_id = arkret_wire::project_did_to_core_id(&agent_did).unwrap();
     let agent = AccountId::new(agent_id.clone(), station.clone());
     let delegation = format!("{agent_did}#managed-controller");
-    let scoped_inception = requested_scope.map(|_| {
-        if let Some(prepared) = prepared_inception {
-            assert_eq!(prepared.did, agent_did.as_str());
-            return prepared.clone();
-        }
-        let local_id = agent_did.as_str().rsplit(':').next().unwrap();
-        let endpoint = "https://agent-fixture.example/".parse().unwrap();
-        let next = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-            ed25519_dalek::SigningKey::from_bytes(&[102; 32])
-                .verifying_key()
-                .as_bytes(),
-        );
-        let inception = arkret_signatures::webvh::prepare_agent_inception(
-            &arkret_signatures::webvh::AgentInceptionInput {
-                principal_endpoint: &endpoint,
-                local_id,
-                controller_principal_id: &controller.principal_id,
-                version_created_at: inception_created_at,
-                root_seed: &[101; 32],
-                next_root_public_key_multibase: &next,
-            },
-        )
-        .unwrap();
-        assert_eq!(inception.did, agent_did.as_str());
-        inception
-    });
+    let scoped_inception = requested_scope
+        .filter(|_| agent_did.method() != "key")
+        .map(|_| {
+            if let Some(prepared) = prepared_inception {
+                assert_eq!(prepared.did, agent_did.as_str());
+                return prepared.clone();
+            }
+            let local_id = agent_did.as_str().rsplit(':').next().unwrap();
+            let endpoint = "https://agent-fixture.example/".parse().unwrap();
+            let next = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+                ed25519_dalek::SigningKey::from_bytes(&[102; 32])
+                    .verifying_key()
+                    .as_bytes(),
+            );
+            let inception = arkret_signatures::webvh::prepare_agent_inception(
+                &arkret_signatures::webvh::AgentInceptionInput {
+                    principal_endpoint: &endpoint,
+                    local_id,
+                    controller_principal_id: &controller.principal_id,
+                    version_created_at: inception_created_at,
+                    root_seed: &[101; 32],
+                    next_root_public_key_multibase: &next,
+                },
+            )
+            .unwrap();
+            assert_eq!(inception.did, agent_did.as_str());
+            inception
+        });
     let initial_resolution = scoped_inception.as_ref().map_or_else(
-        || arkret_models_identity::ResolutionCommitment {
-            did: agent_did.clone(),
-            method_history_head: format!("sha256:{}", "c".repeat(64)),
-            version_id: "1-agent".to_owned(),
+        || {
+            let method_history_head =
+                arkret_canonical::sha256_digest(agent_did.as_str().as_bytes());
+            arkret_models_identity::ResolutionCommitment {
+                did: agent_did.clone(),
+                version_id: format!("synthetic-did-{method_history_head}"),
+                method_history_head,
+            }
         },
         |inception| arkret_models_identity::ResolutionCommitment {
             did: agent_did.clone(),
@@ -3535,32 +3657,67 @@ async fn provision_owned_agent_binding_phase_at_head(
             version_id: inception.version_id.clone(),
         },
     );
-    let genesis = device_authorization_history::sign_event(
+    let input = arkret_bootstrap::AgentPcrCreatePayloadInput {
+        agent_id: agent_id.clone(),
+        governance_station_id: station.clone(),
+        initial_resolution: initial_resolution.clone(),
+        genesis_salt: arkret_wire::GenesisSalt::new(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+        )
+        .unwrap(),
+        trust_domain: arkret_wire::TrustDomainId::new(
+            "ak:trust_domain:pcr-contract.example".to_owned(),
+        )
+        .unwrap(),
+        initial_join_rule: arkret_wire::JoinRule::Closed,
+        initial_history_access: arkret_wire::HistoryAccess::SinceJoin,
+        initial_discoverability: arkret_wire::Discoverability::Secret,
+    };
+    let raw = if agent_did.method() == "key" {
+        let scope = arkret_models_collaboration::agent_scope::agent_requested_scope_digest(
+            &agent_id,
+            &controller.principal_id,
+            requested_scope.unwrap(),
+        )
+        .unwrap();
+        let anchor = arkret_signatures::agent::sign_agent_birth_anchor(
+            &ed25519_dalek::SigningKey::from_bytes(current_root_seed),
+            &agent_id,
+            &controller,
+            &input.genesis_salt,
+            &scope,
+        )
+        .unwrap();
+        let mut payload = arkret_bootstrap::build_agent_pcr_create_payload(input).unwrap();
+        payload.birth_anchor_assertion = Some(anchor);
+        let mut event = arkret_wire::test_support::raw_event_for_actor_at(
+            EventKind::RealmCreate.as_str(),
+            arkret_wire::ScopeRef::RealmGenesis,
+            ActorId::account(agent.clone()),
+            serde_json::to_value(payload).unwrap(),
+            controller_head.committed_at,
+        )
+        .unwrap();
+        event.executed_by = Some(ActorId::account(controller.clone()));
+        event.authorization_ref = Some(
+            arkret_wire::AuthorizationRef::new(arkret_wire::OWNED_AGENT_BIRTH_ANCHOR_AUTHORITY_REF)
+                .unwrap(),
+        );
+        event
+            .refresh_content_bound_identity_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
+            .unwrap();
+        event
+    } else {
         arkret_bootstrap::build_agent_pcr_create(arkret_bootstrap::AgentPcrCreateEventInput {
-            payload: arkret_bootstrap::AgentPcrCreatePayloadInput {
-                agent_id: agent_id.clone(),
-                governance_station_id: station.clone(),
-                initial_resolution: initial_resolution.clone(),
-                genesis_salt: arkret_wire::GenesisSalt::new(
-                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
-                )
-                .unwrap(),
-                trust_domain: arkret_wire::TrustDomainId::new(
-                    "ak:trust_domain:pcr-contract.example".to_owned(),
-                )
-                .unwrap(),
-                initial_join_rule: arkret_wire::JoinRule::Closed,
-                initial_history_access: arkret_wire::HistoryAccess::SinceJoin,
-                initial_discoverability: arkret_wire::Discoverability::Secret,
-            },
+            payload: input,
             executed_by: ActorId::account(controller.clone()),
             created_at: controller_head.committed_at,
         })
         .unwrap()
-        .into_event(),
-        controller_method.clone(),
-        controller_seed,
-    );
+        .into_event()
+    };
+    let genesis =
+        device_authorization_history::sign_event(raw, controller_method.clone(), controller_seed);
     let agent_pcr = RealmId::from_event_id(&genesis.event_id);
     let provision = sidecar_agent::agent_provision_event(
         &controller,
@@ -3662,69 +3819,70 @@ async fn provision_owned_agent_binding_phase_at_head(
 
     if let Some(scope) = requested_scope {
         use coland_storage::DeliveryPolicyStoreRegistry as _;
-        let inception = scoped_inception.unwrap();
-        let digest = arkret_models_collaboration::agent_scope::agent_requested_scope_digest(
-            &agent_id,
-            &controller.principal_id,
-            scope,
-        )
-        .unwrap();
-        let next = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-            ed25519_dalek::SigningKey::from_bytes(&[103; 32])
-                .verifying_key()
-                .as_bytes(),
-        );
-        let update = arkret_signatures::webvh::prepare_agent_binding_update(
-            &arkret_signatures::webvh::AgentBindingUpdateInput {
-                did: agent_did.as_str(),
-                local_id: &inception.local_id,
-                previous_entries: std::slice::from_ref(&inception.log_entry),
-                version_created_at: genesis_commit.committed_at,
-                current_root_seed,
-                next_root_public_key_multibase: &next,
-                controller_principal_id: &controller.principal_id,
-                principal_control_realm_id: &agent_pcr,
-                requested_scope_digest: &digest,
-            },
-        )
-        .unwrap();
-        let entries = if publish_binding {
-            vec![inception.log_entry, update.log_entry]
-        } else {
-            vec![inception.log_entry]
-        };
-        arkret_identity::verify_did_webvh_v1_chain(&agent_did, &entries).unwrap();
-        let persistence = PgPersistenceStore::new(pool.clone());
-        for (index, entry) in entries.iter().enumerate() {
+        if let Some(inception) = scoped_inception {
+            let digest = arkret_models_collaboration::agent_scope::agent_requested_scope_digest(
+                &agent_id,
+                &controller.principal_id,
+                scope,
+            )
+            .unwrap();
+            let next = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+                ed25519_dalek::SigningKey::from_bytes(&[103; 32])
+                    .verifying_key()
+                    .as_bytes(),
+            );
+            let update = arkret_signatures::webvh::prepare_agent_binding_update(
+                &arkret_signatures::webvh::AgentBindingUpdateInput {
+                    did: agent_did.as_str(),
+                    local_id: &inception.local_id,
+                    previous_entries: std::slice::from_ref(&inception.log_entry),
+                    version_created_at: genesis_commit.committed_at,
+                    current_root_seed,
+                    next_root_public_key_multibase: &next,
+                    controller_principal_id: &controller.principal_id,
+                    principal_control_realm_id: &agent_pcr,
+                    requested_scope_digest: &digest,
+                },
+            )
+            .unwrap();
+            let entries = if publish_binding {
+                vec![inception.log_entry, update.log_entry]
+            } else {
+                vec![inception.log_entry]
+            };
+            arkret_identity::verify_did_webvh_v1_chain(&agent_did, &entries).unwrap();
+            let persistence = PgPersistenceStore::new(pool.clone());
+            for (index, entry) in entries.iter().enumerate() {
+                persistence
+                    .webvh()
+                    .append_log_event(coland_storage::WebvhLogRecord {
+                        event_digest: arkret_canonical::canonical_sha256(entry).unwrap(),
+                        did: agent_did.to_string(),
+                        sequence: index as u64 + 1,
+                        created_at: entry["versionTime"].as_str().unwrap().parse().unwrap(),
+                        operation: entry.clone(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            let now = chrono::Utc::now();
             persistence
                 .webvh()
-                .append_log_event(coland_storage::WebvhLogRecord {
-                    event_digest: arkret_canonical::canonical_sha256(entry).unwrap(),
+                .put_document(coland_storage::WebvhDocumentRecord {
                     did: agent_did.to_string(),
-                    sequence: index as u64 + 1,
-                    created_at: entry["versionTime"].as_str().unwrap().parse().unwrap(),
-                    operation: entry.clone(),
+                    did_document: entries.last().unwrap()["state"].clone(),
+                    key_log_head: Some(
+                        arkret_canonical::canonical_sha256(entries.last().unwrap()).unwrap(),
+                    ),
+                    sequence: entries.len() as u64,
+                    method_evidence: serde_json::Value::Null,
+                    fetched_at: now,
+                    expires_at: now + chrono::TimeDelta::minutes(15),
+                    updated_at: now,
                 })
                 .await
                 .unwrap();
         }
-        let now = chrono::Utc::now();
-        persistence
-            .webvh()
-            .put_document(coland_storage::WebvhDocumentRecord {
-                did: agent_did.to_string(),
-                did_document: entries.last().unwrap()["state"].clone(),
-                key_log_head: Some(
-                    arkret_canonical::canonical_sha256(entries.last().unwrap()).unwrap(),
-                ),
-                sequence: entries.len() as u64,
-                method_evidence: serde_json::Value::Null,
-                fetched_at: now,
-                expires_at: now + chrono::TimeDelta::minutes(15),
-                updated_at: now,
-            })
-            .await
-            .unwrap();
         let mut record = coland_storage::AgentPrincipalRecord::new(
             agent_id.to_string(),
             controller.principal_id.to_string(),
@@ -3814,7 +3972,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
         parent,
         EventKind::MemberState,
         arkret_wire::ActorId::account(controller.clone()),
-        serde_json::json!({"member_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":parent.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
         parent.commit.committed_at + chrono::TimeDelta::milliseconds(1),
     );
     let member_join = ordinary_realm::source_request(&pool, member_join).await;
@@ -3831,7 +3989,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
         &member_join.authority_commit,
         EventKind::MemberState,
         arkret_wire::ActorId::account(controller.clone()),
-        serde_json::json!({"member_id":arkret_wire::ActorId::account(outsider.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":member_join.authority_commit.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(outsider.clone()),"membership":"join"}),
         member_join.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
     );
     let human_add = ordinary_realm::source_request(&pool, human_add).await;
@@ -3845,7 +4003,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
         &member_join.authority_commit,
         EventKind::MemberState,
         arkret_wire::ActorId::account(controller.clone()),
-        serde_json::json!({"member_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
+        serde_json::json!({"realm_id":member_join.authority_commit.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,
             "controller_membership_generation_ref":member_join.authority_commit.event.event_id}}),
         genesis
@@ -3928,7 +4086,7 @@ async fn ordinary_member_owned_agent_join_scenario() {
             previous,
             EventKind::MemberState,
             arkret_wire::ActorId::account(controller.clone()),
-            serde_json::json!({"member_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
+            serde_json::json!({"realm_id":previous.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
                 "agent_controller_binding":{"controller_account_id":controller,
                 "controller_membership_generation_ref":member_join.authority_commit.event.event_id}}),
             previous.commit.committed_at + chrono::TimeDelta::milliseconds(1),
@@ -4018,7 +4176,7 @@ async fn case_administrator_can_remove_agent_without_controller_join_binding() {
         parent,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_id":arkret_wire::ActorId::account(agent.clone()),
+        serde_json::json!({"realm_id":parent.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(agent.clone()),
             "membership":"join","agent_controller_binding":{
                 "controller_account_id":controller,
                 "controller_membership_generation_ref":parent.event.event_id}}),
@@ -4037,7 +4195,7 @@ async fn case_administrator_can_remove_agent_without_controller_join_binding() {
         &join.authority_commit,
         EventKind::MemberState,
         arkret_wire::ActorId::account(outsider.clone()),
-        serde_json::json!({"member_id":arkret_wire::ActorId::account(outsider.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":join.authority_commit.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(outsider.clone()),"membership":"join"}),
         join.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
     );
     let outsider_join = ordinary_realm::source_request(&pool, outsider_join).await;
@@ -4125,7 +4283,7 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
     let original_genesis: arkret_models_collaboration::events_payloads::RealmCreatePayload =
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = original_genesis.object.initial_resolution.unwrap().did;
-    let delegation = format!("{agent_did}#managed-controller");
+    let delegation = genesis.event.event_id.to_string();
     let key_event = sidecar_agent::agent_control_event(
         &principal.history,
         &agent,
@@ -4238,7 +4396,7 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
         EventKind::MemberState,
         &controller.principal_id,
         serde_json::json!({
-            "member_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
+            "realm_id":group.authority_commit.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,
                 "controller_membership_generation_ref":parent.event.event_id}
         }),
@@ -4695,7 +4853,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         &project_strand.authority_commit,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"member_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
+        serde_json::json!({"realm_id":project_strand.authority_commit.event.require_realm_id().expect("project Realm"),"member_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
             "agent_controller_binding": {"controller_account_id":controller,
                 "controller_membership_generation_ref":parent.event.event_id}}),
         key_commit
@@ -5903,7 +6061,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         parent,
         EventKind::MemberState,
         ActorId::account(controller.clone()),
-        serde_json::json!({"member_id":ActorId::account(controller.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":parent.event.require_realm_id().expect("project Realm"),"member_id":ActorId::account(controller.clone()),"membership":"join"}),
         parent.commit.committed_at + chrono::TimeDelta::milliseconds(1),
     );
     let controller_join = ordinary_realm::source_request(&pool, controller_join).await;
@@ -5998,7 +6156,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         &controller_join.authority_commit,
         EventKind::MemberState,
         ActorId::account(controller.clone()),
-        serde_json::json!({"member_id":ActorId::account(agent.clone()),"membership":"join",
+        serde_json::json!({"realm_id":controller_join.authority_commit.event.require_realm_id().expect("project Realm"),"member_id":ActorId::account(agent.clone()),"membership":"join",
         "agent_controller_binding":{"controller_account_id":controller,"controller_membership_generation_ref":controller_join.authority_commit.event.event_id}}),
         key_commit
             .committed_at
@@ -6552,7 +6710,7 @@ async fn owned_agent_incomplete_binding_scenario() {
         EventKind::MemberState,
         arkret_wire::ActorId::account(controller.clone()),
         serde_json::json!({
-            "member_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
+            "realm_id":parent.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,"controller_membership_generation_ref":joined.event["event_id"]}
         }),
         genesis.commit.committed_at.max(parent.commit.committed_at)
@@ -7042,7 +7200,7 @@ async fn management_review_atomic_join_scenario(
     let parent = bootstrap.transactions.last().unwrap();
     let join=Box::pin(ordinary_realm::source_request(&pool,ordinary_realm::next_request_for_actor(
         parent,EventKind::MemberState,ActorId::account(controller.clone()),
-        serde_json::json!({"member_id":ActorId::account(controller.clone()),"membership":"join"}),
+        serde_json::json!({"realm_id":parent.event.require_realm_id().expect("project Realm"),"member_id":ActorId::account(controller.clone()),"membership":"join"}),
         parent.commit.committed_at+chrono::TimeDelta::milliseconds(1),
     ))).await;
     fixture_commit_step(&pool, join.clone()).await.unwrap();
@@ -7114,7 +7272,7 @@ async fn management_review_atomic_join_scenario(
             &policy.authority_commit,
             EventKind::MemberState,
             ActorId::account(controller.clone()),
-            serde_json::json!({"member_id":ActorId::account(agent.clone()),"membership":"join",
+            serde_json::json!({"realm_id":policy.authority_commit.event.require_realm_id().expect("project Realm"),"member_id":ActorId::account(agent.clone()),"membership":"join",
             "agent_controller_binding":{"controller_account_id":controller,
                 "controller_membership_generation_ref":join.authority_commit.event.event_id}}),
             policy.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1),
@@ -9202,7 +9360,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
         parent,
         EventKind::MemberState,
         controller_actor.clone(),
-        serde_json::json!({"member_id":controller_actor,"membership":"join"}),
+        serde_json::json!({"realm_id":parent.event.require_realm_id().expect("project Realm"),"member_id":controller_actor,"membership":"join"}),
         parent.commit.committed_at + chrono::TimeDelta::milliseconds(1),
     );
     let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
@@ -9308,7 +9466,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
             &head,
             EventKind::MemberState,
             arkret_wire::ActorId::account(controller.history.account.clone()),
-            serde_json::json!({"member_id":arkret_wire::ActorId::account(account.clone()),"membership":"join",
+            serde_json::json!({"realm_id":head.event.require_realm_id().expect("project Realm"),"member_id":arkret_wire::ActorId::account(account.clone()),"membership":"join",
                 "agent_controller_binding":{"controller_account_id":controller.history.account,
                     "controller_membership_generation_ref":join.authority_commit.event.event_id}}),
             head.commit.committed_at.max(committed.committed_at)
@@ -14411,7 +14569,7 @@ async fn agent_content_session_owned_grant_requires_current_source_and_never_rev
         expect_content_session_current_denial(pool, &request).await;
         at += chrono::TimeDelta::milliseconds(1);
         let rejoin = ordinary_realm::next_request_for_actor(&leave.authority_commit, EventKind::MemberState, controller.clone(),
-            serde_json::json!({"member_id":controller,"membership":"join"}), at);
+            serde_json::json!({"realm_id":leave.authority_commit.event.require_realm_id().expect("project Realm"),"member_id":controller,"membership":"join"}), at);
         let rejoin = Box::pin(ordinary_realm::source_request(pool, rejoin)).await;
         fixture_commit_step(pool, rejoin).await.unwrap();
         expect_content_session_current_denial(pool, &request).await;

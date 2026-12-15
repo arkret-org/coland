@@ -7015,6 +7015,16 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .await
     }
 
+    async fn owner_sidecar_audience(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        stream: &arkret_wire::StreamRef,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>>
+    {
+        crate::issued_realm_snapshots::owner::audience(&self.pool, reader, stream, issuer).await
+    }
+
     async fn owner_sidecar_history_material(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,

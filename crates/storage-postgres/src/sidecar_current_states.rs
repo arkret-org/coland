@@ -19,6 +19,8 @@ use crate::PgTransactionError;
 
 #[derive(diesel::QueryableByName)]
 struct SidecarOwner {
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    audience_protection_upgraded: bool,
     #[diesel(sql_type = Jsonb)]
     controller_account_id: Value,
     #[diesel(sql_type = Jsonb)]
@@ -183,7 +185,7 @@ async fn admit_context_attach(
         ));
     };
     let owner = sql_query(
-        "SELECT controller_account_id,value FROM sidecar_current_states WHERE sidecar_id=$1 FOR UPDATE",
+        "SELECT controller_account_id,value,audience_protection_upgraded FROM sidecar_current_states WHERE sidecar_id=$1 FOR UPDATE",
     )
     .bind::<Text, _>(sidecar_id.as_str())
     .get_result::<SidecarOwner>(&mut *conn)
@@ -633,10 +635,13 @@ pub(crate) async fn control(
     }
     c.validate_content_address()
         .map_err(PersistenceError::wire_validation)?;
-    let row=sql_query("SELECT controller_account_id,value FROM sidecar_current_states WHERE sidecar_id=$1 AND value->>'state'='active' FOR UPDATE")
+    let row=sql_query("SELECT controller_account_id,value,audience_protection_upgraded FROM sidecar_current_states WHERE sidecar_id=$1 AND value->>'state'='active' FOR UPDATE")
         .bind::<Text,_>(sidecar_id.as_str()).get_result::<SidecarOwner>(&mut *conn).await.optional()?.ok_or_else(||denied("private stream unavailable"))?;
-    let sidecar: arkret_models_collaboration::sidecar::Sidecar =
+    let mut sidecar: arkret_models_collaboration::sidecar::Sidecar =
         serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+    if row.audience_protection_upgraded {
+        sidecar.encryption_mode = SidecarEncryptionMode::MlsRequired;
+    }
     let owner = &sidecar.controller_account_id;
     if !crate::sidecar_access::is_owning_station_in_connection(conn, owner).await? {
         return Err(denied("private stream belongs to a different home").into());
@@ -725,14 +730,14 @@ pub(crate) async fn control(
         EventKind::CallCreate | EventKind::CallState | EventKind::CallRecordingStart => {}
         EventKind::SidecarContextAttach => admit_context_attach(conn, event, c).await?,
         EventKind::SidecarExchangeControl => {
-            let cut = crate::sidecar_authority_cut::locked_in_connection(
+            let (cut, checked_at) = crate::sidecar_authority_cut::locked_cut_with_time(
                 conn,
                 &sidecar.source_realm_id,
                 sidecar_id,
                 owner,
             )
-            .await?
-            .ok_or_else(|| denied("current private membership unavailable"))?;
+            .await?;
+            let cut = cut.ok_or_else(|| denied("current private membership unavailable"))?;
             let key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
             let control = event
                 .as_sidecar_exchange_control()
@@ -759,17 +764,14 @@ pub(crate) async fn control(
                 }
             } else {
                 require_plaintext(conn, &sidecar, &cut).await?;
-                let revision=sql_query("SELECT to_jsonb(audience_revision::text) AS value FROM sidecar_current_states WHERE sidecar_id=$1 FOR UPDATE")
-                    .bind::<Text,_>(sidecar_id.as_str()).get_result::<SourceValue>(&mut *conn).await?;
-                if control.participant_authority_digest.as_ref()
-                    != Some(&cut.participant_authority_digest)
-                    || control.audience_revision.map(|v| v.to_string()).as_deref()
-                        != revision.value.as_str()
-                {
-                    return Err(
-                        conflict(ConflictCode::CasConflict, "Sidecar audience changed").into(),
-                    );
-                }
+                require_plain_audience(
+                    conn,
+                    &cut,
+                    checked_at,
+                    control.participant_authority_digest.as_ref(),
+                    control.audience_revision,
+                )
+                .await?;
                 if control.plaintext_control.is_none() {
                     return Err(invalid("private control must use plaintext").into());
                 }
@@ -797,7 +799,8 @@ pub(crate) async fn control(
             {
                 active.encryption_mode = SidecarEncryptionMode::MlsRequired;
             }
-            let admissions = validate_control(conn, event, position, &active, &cut).await?;
+            let admissions =
+                validate_control(conn, event, position, &active, &cut, checked_at).await?;
             if !admissions.is_empty() {
                 // Anchor the signed generation to H's verified project cut, not
                 // the producer's clock. Replays return before this transaction.
@@ -825,14 +828,14 @@ pub(crate) async fn control(
                 .actor_id
                 .as_account_id()
                 .ok_or_else(|| denied("direct account required"))?;
-            let cut = crate::sidecar_authority_cut::locked_in_connection(
+            let (cut, checked_at) = crate::sidecar_authority_cut::locked_cut_with_time(
                 conn,
                 &sidecar.source_realm_id,
                 sidecar_id,
                 owner,
             )
-            .await?
-            .ok_or_else(|| denied("current private membership is unavailable"))?;
+            .await?;
+            let cut = cut.ok_or_else(|| denied("current private membership is unavailable"))?;
             let key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
             let group = crate::mls_group_current_states::locked_group(conn, &key).await?;
             let payload = event
@@ -909,6 +912,14 @@ pub(crate) async fn control(
                         invalid("plaintext Sidecar requires clear content and metadata").into(),
                     );
                 }
+                require_plain_audience(
+                    conn,
+                    &cut,
+                    checked_at,
+                    payload.participant_authority_digest.as_ref(),
+                    payload.audience_revision,
+                )
+                .await?;
                 validate_plain_exchange(conn, event, &cut, &payload).await?;
             }
             if let coland_storage::SelfProducerCommitGuard::Agent {
@@ -1094,6 +1105,7 @@ async fn validate_control<'a>(
     position: &PrivatePosition,
     sidecar: &arkret_models_collaboration::sidecar::Sidecar,
     cut: &'a arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
+    checked_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<&'a [arkret_models_collaboration::sidecar::SidecarParticipantAuthorityAgent]>
 {
     use arkret_models_collaboration::sidecar::SidecarEncryptionMode;
@@ -1133,9 +1145,9 @@ async fn validate_control<'a>(
             let audience = event
                 .as_sidecar_audience_confirm()
                 .map_err(PersistenceError::wire_validation)?;
-            let revision = sql_query("SELECT to_jsonb(audience_revision::text) AS value FROM sidecar_current_states WHERE sidecar_id=$1 FOR UPDATE")
-                .bind::<Text,_>(cut.realm_id.as_str()).get_result::<SourceValue>(&mut *conn).await.map_err(PersistenceError::database)?;
-            if revision.value != json!(audience.expected_audience_revision.to_string()) {
+            let revision =
+                crate::sidecar_authority_cut::audience_revision(conn, cut, checked_at).await?;
+            if revision != audience.expected_audience_revision {
                 return Err(conflict(
                     ConflictCode::CasConflict,
                     "Sidecar audience revision changed",
@@ -1253,7 +1265,7 @@ pub(crate) async fn plaintext_confirmed(
     conn: &mut AsyncPgConnection,
     cut: &SidecarParticipantAuthorityCut,
 ) -> PersistenceResult<bool> {
-    let plain=sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_current_states s WHERE s.sidecar_id=$1 AND s.value->>'encryption_mode'='plaintext_allowed'
+    let plain=sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_current_states s WHERE s.sidecar_id=$1 AND NOT s.audience_protection_upgraded AND s.value->>'encryption_mode'='plaintext_allowed'
         AND NOT EXISTS(SELECT 1 FROM mls_group_current_states g WHERE g.value->'effective_scope'=s.source_stream_ref)) AS present")
         .bind::<Text,_>(cut.realm_id.as_str()).get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?.present;
     Ok(plain
@@ -1275,6 +1287,31 @@ async fn require_plaintext(
     require_unencrypted_source(conn, &cut.source_realm_id).await?;
     if !audience_at(conn, cut, None, i64::MAX).await? {
         return Err(denied("private audience confirmation required"));
+    }
+    Ok(())
+}
+
+async fn require_plain_audience(
+    conn: &mut AsyncPgConnection,
+    cut: &arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
+    checked_at: chrono::DateTime<chrono::Utc>,
+    digest: Option<&arkret_wire::Hash>,
+    revision: Option<u64>,
+) -> PersistenceResult<()> {
+    let effective =
+        crate::sidecar_effective_access::effective_agents_in_connection(conn, cut).await?;
+    if cut
+        .desired_agents
+        .iter()
+        .any(|a| !effective.contains(&a.agent_account_id.principal_id))
+        || digest != Some(&cut.participant_authority_digest)
+        || revision
+            != Some(crate::sidecar_authority_cut::audience_revision(conn, cut, checked_at).await?)
+    {
+        return Err(conflict(
+            ConflictCode::CasConflict,
+            "Sidecar audience changed",
+        ));
     }
     Ok(())
 }

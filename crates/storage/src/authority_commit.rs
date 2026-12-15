@@ -369,6 +369,8 @@ pub struct AccountRealmWindowRequest {
 /// Process-local publication coordinates recorded by the owner window producer.
 #[derive(Clone, Debug)]
 pub struct OwnerSidecarWindowPublication {
+    /// Single-stream audience frozen with this window, absent for history-only access.
+    pub audience_state: Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>,
     pub account: arkret_wire::AccountId,
     pub realm: arkret_wire::RealmId,
     pub cursor: String,
@@ -3815,6 +3817,18 @@ pub trait AuthorityCommitStore: Send + Sync {
             "owner Sidecar heads are unavailable".into(),
         ))
     }
+    async fn owner_sidecar_audience(
+        &self,
+        _reader: &OwnerSidecarHistoryReader,
+        _stream: &arkret_wire::StreamRef,
+        _issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>>
+    {
+        Err(crate::PersistenceError::Internal(
+            "owner Sidecar audience is unavailable".into(),
+        ))
+    }
+
     async fn owner_sidecar_history_material(
         &self,
         _reader: &OwnerSidecarHistoryReader,

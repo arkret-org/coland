@@ -3,6 +3,8 @@ DROP TABLE IF EXISTS mls_roster_leaf_origins;
 DROP FUNCTION IF EXISTS member_join_eligible(text,text,text);
 DROP TABLE IF EXISTS member_join_dispositions;
 DROP TABLE IF EXISTS member_join_origins;
+DROP FUNCTION IF EXISTS public.sidecar_revision(text,timestamptz);
+DROP FUNCTION IF EXISTS public.refresh_sidecar_keys(text,boolean);
 DROP FUNCTION IF EXISTS public.advance_sidecar_audience() CASCADE;
 DROP FUNCTION IF EXISTS public.end_sidecar_admission() CASCADE;
 DROP TABLE IF EXISTS sidecar_admission_generations;

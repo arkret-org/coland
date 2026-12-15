@@ -2240,7 +2240,14 @@ pub(crate) async fn freeze_window(
                 .max_window_event_count
                 .min((100 / selected_heads.len()) as u32)
                 .max(1);
+            let audience_state = match (owner, selected_heads.as_slice()) {
+                (Some(reader), [head]) => crate::boxed_future(|| owner::audience_in_connection(
+                    conn, reader, &head.stream_ref,
+                )).await?,
+                _ => None,
+            };
             let mut owner_publication = owner.map(|_| coland_storage::OwnerSidecarWindowPublication {
+                audience_state,
                 account:request.account.clone(), realm:request.realm_id.clone(), cursor:request.window_cursor.clone(),
                 expires_at_ms:request.expires_at_ms, streams:Vec::with_capacity(selected_heads.len()),
             });
@@ -2349,7 +2356,10 @@ pub(crate) async fn freeze_window(
                     }
                     _ => false,
                 };
-                let start = if head_basis_available && !delivered_is_ancestor {
+                // A changed audience or a reconnect may need a new signed cut
+                // without replaying the tail already delivered at this exact head.
+                let start = if (owner.is_some() && delivered_head == Some(head))
+                    || (head_basis_available && !delivered_is_ancestor) {
                     head.stream_position + 1
                 } else {
                     match delivered_head {

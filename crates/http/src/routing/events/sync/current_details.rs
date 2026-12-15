@@ -88,7 +88,7 @@ pub(super) async fn sidecar_selection(
     Ok(false)
 }
 
-async fn private_streams(
+pub(super) async fn private_streams(
     state: &AppState,
     filter: &AccountFilter,
 ) -> coland_services::ServiceResult<Vec<arkret_wire::StreamRef>> {
@@ -302,6 +302,32 @@ fn selected_visible_heads(
     (heads, limited)
 }
 
+fn prioritize_private_refresh(
+    selected: &mut [arkret_wire::StreamRef],
+    positions: &std::collections::BTreeMap<String, AccountDetailProgress>,
+) {
+    selected.sort_by_key(|stream| {
+        // All windows share the same TTL. Probe the least recently frozen
+        // first so a busy stream cannot starve a sibling's revocation.
+        let previous = stream.realm_id().and_then(|id| positions.get(id.as_str()));
+        (
+            previous.is_some_and(|p| !p.sidecar_refresh_pending),
+            previous.map(|p| p.expires_at_ms),
+            stream.clone(),
+        )
+    });
+}
+
+fn audience_changed(
+    previous: Option<&coland_storage::SidecarAudienceCut>,
+    current: Option<&arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>,
+) -> bool {
+    previous
+        != current
+            .map(coland_storage::SidecarAudienceCut::from)
+            .as_ref()
+}
+
 fn needs_new_window(
     progress: Option<&AccountDetailProgress>,
     generation: u64,
@@ -310,7 +336,8 @@ fn needs_new_window(
     now_ms: i64,
 ) -> bool {
     progress.is_none_or(|progress| {
-        progress.expires_at_ms - now_ms < WINDOW_RENEW_BEFORE_MS
+        progress.sidecar_refresh_pending
+            || progress.expires_at_ms - now_ms < WINDOW_RENEW_BEFORE_MS
             || progress.governance_generation != generation
             || progress.streams_limited != streams_limited
             || progress.stream_heads.len() != selected_heads.len()
@@ -498,6 +525,8 @@ async fn freeze(
                 })
                 .collect();
             let progress = AccountDetailProgress {
+                sidecar_audience: None,
+                sidecar_refresh_pending: false,
                 window_cursor: window_cursor.clone(),
                 expires_at_ms,
                 retained_revision,
@@ -609,7 +638,7 @@ pub(super) async fn frame(
                 "private selection is unavailable",
             )));
         }
-        selected.sort();
+        prioritize_private_refresh(&mut selected, &positions);
         for stream in selected {
             let Some(sidecar_id) = stream.realm_id() else {
                 continue;
@@ -622,10 +651,23 @@ pub(super) async fn frame(
                 .cloned()
                 .collect::<Vec<_>>();
             if !needs_new_window(prior, 0, &heads, false, now_ms) {
-                continue;
+                // The business head can stay fixed through a protection change,
+                // loss of eligibility, or a new admission generation.
+                let current = state
+                    .authority_commits()
+                    .owner_sidecar_audience(&reader, &stream, &state.service_core_id())
+                    .await
+                    .map_err(|_| Box::new(continuation_unavailable()))?;
+                if !audience_changed(
+                    prior.and_then(|p| p.sidecar_audience.as_ref()),
+                    current.as_ref(),
+                ) {
+                    continue;
+                }
             }
+
             let delivered = prior.map_or_else(Vec::new, |p| p.stream_heads.clone());
-            let Ok(Freeze::Window(mut detail, progress, Some(publication))) = freeze(
+            let Ok(Freeze::Window(mut detail, mut progress, Some(publication))) = freeze(
                 state,
                 Some(&reader),
                 account,
@@ -642,8 +684,22 @@ pub(super) async fn frame(
             if windows.len() != 1 || windows[0].stream_ref != stream {
                 return Err(Box::new(continuation_unavailable()));
             }
+            let audience = publication.audience_state.as_ref();
+            if audience.is_some_and(|cut| {
+                &cut.realm_id != sidecar_id || cut.governance_station_id != state.service_core_id()
+            }) {
+                return Err(Box::new(continuation_unavailable()));
+            }
+            progress.sidecar_audience = audience.map(coland_storage::SidecarAudienceCut::from);
+            let audience_state = audience
+                .cloned()
+                .map(crate::routing::identity::agents::sidecar::sign_audience(
+                    state,
+                ))
+                .transpose()
+                .map_err(|_| Box::new(continuation_unavailable()))?;
             let entry = SidecarSyncEntry {
-                audience_state: None,
+                audience_state,
                 window: windows.remove(0),
                 committed_events: detail.committed_events.take().unwrap_or_default(),
                 event_states: detail.event_states.take(),
@@ -959,6 +1015,8 @@ mod tests {
         let now = 1_000_000_000;
         let heads = vec![head(&a, 8, 3)];
         let progress = AccountDetailProgress {
+            sidecar_audience: None,
+            sidecar_refresh_pending: false,
             window_cursor: arkret_wire::Cursor::new("ak:cursor:window".to_owned()).unwrap(),
             expires_at_ms: now + WINDOW_TTL_MS,
             retained_revision: 4,
@@ -1032,9 +1090,116 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_pages_all_64_private_streams_without_replaying_heads() {
+        let mut selected = (1..=64)
+            .map(|seed| head(&realm(seed), 8, seed).stream_ref)
+            .collect::<Vec<_>>();
+        let mut positions = std::collections::BTreeMap::new();
+        for seed in 1..=64 {
+            let id = realm(seed);
+            positions.insert(
+                id.to_string(),
+                AccountDetailProgress {
+                    sidecar_audience: None,
+                    sidecar_refresh_pending: true,
+                    window_cursor: arkret_wire::Cursor::new("ak:cursor:window".to_owned()).unwrap(),
+                    expires_at_ms: 1_000_000_000,
+                    retained_revision: 4,
+                    governance_generation: 0,
+                    stream_heads: vec![head(&id, 8, seed)],
+                    streams_limited: false,
+                },
+            );
+        }
+        for _ in 0..64 {
+            prioritize_private_refresh(&mut selected, &positions);
+            let key = selected[0].realm_id().unwrap().as_str();
+            let prior = positions.get_mut(key).unwrap();
+            assert!(needs_new_window(
+                Some(prior),
+                0,
+                &prior.stream_heads,
+                false,
+                1
+            ));
+            prior.sidecar_refresh_pending = false;
+            assert!(!needs_new_window(
+                Some(prior),
+                0,
+                &prior.stream_heads,
+                false,
+                1
+            ));
+            positions = serde_json::from_slice(&serde_json::to_vec(&positions).unwrap()).unwrap();
+        }
+        assert!(positions.values().all(|p| !p.sidecar_refresh_pending));
+        let busy = selected[0].clone();
+        positions
+            .get_mut(busy.realm_id().unwrap().as_str())
+            .unwrap()
+            .expires_at_ms += 1;
+        prioritize_private_refresh(&mut selected, &positions);
+        assert_eq!(selected.last(), Some(&busy));
+    }
+
+    #[test]
+    fn fixed_business_head_tracks_authority_changes_but_ignores_resigning() {
+        use arkret_models_collaboration::sidecar::{
+            SidecarAudienceUnsigned, SidecarEncryptionMode,
+        };
+        let hash = |seed| arkret_wire::Hash::new(arkret_canonical::sha256_digest(&[seed])).unwrap();
+        let mut current = SidecarAudienceUnsigned {
+            realm_id: realm(1),
+            participant_authority_digest: hash(1),
+            audience_revision: 7,
+            encryption_mode: SidecarEncryptionMode::PlaintextAllowed,
+            confirmation_pending: false,
+            governance_station_id: arkret_wire::DidCoreId::new(
+                "ak:did_core:web:station.example".to_owned(),
+            )
+            .unwrap(),
+            issued_at: chrono::Utc::now(),
+        };
+        let cut = coland_storage::SidecarAudienceCut::from(&current);
+        assert!(audience_changed(None, Some(&current)));
+        assert!(audience_changed(Some(&cut), None));
+        assert!(!audience_changed(None, None));
+        current.issued_at += chrono::Duration::seconds(1);
+        assert!(!audience_changed(Some(&cut), Some(&current)));
+        for changed in [
+            SidecarAudienceUnsigned {
+                audience_revision: 8,
+                ..current.clone()
+            },
+            SidecarAudienceUnsigned {
+                participant_authority_digest: hash(2),
+                ..current.clone()
+            },
+            SidecarAudienceUnsigned {
+                confirmation_pending: true,
+                ..current.clone()
+            },
+            SidecarAudienceUnsigned {
+                encryption_mode: SidecarEncryptionMode::MlsRequired,
+                ..current
+            },
+        ] {
+            assert!(audience_changed(Some(&cut), Some(&changed)));
+        }
+        let value = serde_json::to_value(&cut).unwrap();
+        assert_eq!(value["audience_revision"], "7");
+        assert_eq!(
+            serde_json::from_value::<coland_storage::SidecarAudienceCut>(value).unwrap(),
+            cut
+        );
+    }
+
+    #[test]
     fn detail_progress_is_closed_and_carries_the_retention_floor() {
         let a = realm(1);
         let progress = AccountDetailProgress {
+            sidecar_audience: None,
+            sidecar_refresh_pending: false,
             window_cursor: arkret_wire::Cursor::new("ak:cursor:window".to_owned()).unwrap(),
             expires_at_ms: 7,
             retained_revision: 4,

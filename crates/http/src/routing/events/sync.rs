@@ -455,6 +455,9 @@ async fn account_frame_delivery_guard(
             return Err(denied());
         };
         let frozen = publication.ok_or_else(denied)?;
+        if entry.audience_state.as_ref().map(|s| s.unsigned()) != frozen.audience_state {
+            return Err(denied());
+        }
         if frame.realms.is_some()
             || frame.to_device.is_some()
             || frame.device_lists.is_some()

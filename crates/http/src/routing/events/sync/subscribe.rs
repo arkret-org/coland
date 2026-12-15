@@ -84,6 +84,16 @@ pub(super) async fn account_subscribe(depot: &mut Depot, req: &mut Request, res:
     account_response(depot, req, res, state, session, body, grant).await;
 }
 
+/// Present only for a new WebSocket account channel, never for its internal polls.
+pub(super) struct NewAccountChannel;
+
+fn refresh_private_windows(body: &AccountSubscribeParameters, opening: bool) -> bool {
+    opening
+        || body.after.is_none()
+        || body.catchup == Some(true)
+        || body.replace_filter == Some(true)
+}
+
 pub(super) async fn account_response(
     depot: &mut Depot,
     req: &Request,
@@ -386,6 +396,28 @@ pub(super) async fn account_response(
                 return;
             }
         };
+    // One guarded window per page. Preserve delivered heads and mark the
+    // remaining private streams in the opaque continuation, even across nodes.
+    if refresh_private_windows(&body, depot.get_typed::<NewAccountChannel>().is_ok())
+        && let Some(filter) = body.filter.as_ref()
+    {
+        let Ok(streams) = current_details::private_streams(&state, filter).await else {
+            render_error(
+                res,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "failed to resolve private selection",
+            );
+            return;
+        };
+        for stream in streams {
+            if let Some(id) = stream.realm_id()
+                && let Some(position) = after_cursor.detail_positions.get_mut(id.as_str())
+            {
+                position.sidecar_refresh_pending = true;
+            }
+        }
+    }
     let mut publication = None;
     let response = match build_publishable_sync_snapshot(
         &state,
@@ -508,7 +540,14 @@ pub(super) async fn account_response(
                         &mut publication,
                     ).await {
                         Ok(frame) => frame,
-                        Err(_) => break,
+                        Err(problem) => {
+                            if problem.code() == "capability_denied" {
+                                yield Ok::<Bytes, std::io::Error>(ndjson_line(&account_unauthorized_frame()));
+                            } else {
+                                yield Err(std::io::Error::other("account window no longer available"));
+                            }
+                            return;
+                        }
                     };
                     let final_cursor = final_snapshot.cursor.clone();
                     if account_read_inputs_current(&state, &session, &body, wait_for_token.as_deref()).await.is_err() {
@@ -620,7 +659,14 @@ pub(super) async fn account_response(
                             &mut publication,
                         ).await {
                             Ok(frame) => frame,
-                            Err(_) => break,
+                            Err(problem) => {
+                                if problem.code() == "capability_denied" {
+                                    yield Ok::<Bytes, std::io::Error>(ndjson_line(&account_unauthorized_frame()));
+                                } else {
+                                    yield Err(std::io::Error::other("account window no longer available"));
+                                }
+                                return;
+                            }
                         };
                         if delta_is_empty(&delta) {
                             continue;
@@ -1114,6 +1160,21 @@ fn account_subscribe_scope_key(
 #[cfg(test)]
 mod account_query_tests {
     use super::*;
+
+    #[test]
+    fn refresh_on_attach_reconnect_or_filter_replacement_only() {
+        let mut request = AccountSubscribeParameters::default();
+        assert!(refresh_private_windows(&request, false));
+        request.after = Some("cursor".into());
+        assert!(!refresh_private_windows(&request, false));
+        assert!(refresh_private_windows(&request, true));
+        request.catchup = Some(true);
+        assert!(refresh_private_windows(&request, false));
+        request.catchup = Some(false);
+        assert!(!refresh_private_windows(&request, false));
+        request.replace_filter = Some(true);
+        assert!(refresh_private_windows(&request, false));
+    }
 
     #[test]
     fn barrier_refusal_never_supplies_a_cut_or_ack_material() {

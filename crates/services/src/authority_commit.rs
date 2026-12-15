@@ -3261,6 +3261,18 @@ impl AuthorityCommitApplication {
             .guard_owner_sidecar_frame(publication, reader, realm, issuer, entry)
             .await?)
     }
+    pub async fn owner_sidecar_audience(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        stream: &arkret_wire::StreamRef,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>> {
+        Ok(self
+            .store()
+            .owner_sidecar_audience(reader, stream, issuer)
+            .await?)
+    }
+
     pub async fn owner_sidecar_visible_heads(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,

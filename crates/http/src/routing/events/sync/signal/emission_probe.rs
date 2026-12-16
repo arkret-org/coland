@@ -26,9 +26,13 @@ pub(super) async fn pause(
     let selected: Vec<(arkret_wire::AccountId, arkret_wire::Hash)> =
         serde_json::from_slice(&selected)
             .map_err(|_| signal_rail_unavailable("decode emission scheduling probe"))?;
-    let Some(index) = selected.iter().position(|(account, digest)| {
-        account == recipient && digest == &envelope.proof.envelope_digest
-    }) else {
+    let expected = envelope
+        .envelope_digest()
+        .map_err(|_| signal_rail_unavailable("digest envelope"))?;
+    let Some(index) = selected
+        .iter()
+        .position(|(account, digest)| account == recipient && digest == &expected)
+    else {
         return Ok(None);
     };
     let path = path.with_extension(format!("{index}.pause"));
@@ -67,7 +71,7 @@ pub(super) fn record(
 ) -> Result<(), AppError> {
     let Some(path) = path else { return Ok(()) };
     let observed = serde_json::json!({
-        "envelope_digest": envelope.proof.envelope_digest,
+        "envelope_digest": envelope.envelope_digest().map_err(|_|signal_rail_unavailable("digest envelope"))?,
         "admitted": decision.is_ok(),
         "call_invitation": decision.as_ref().is_ok_and(|authority| authority.call_invitation.is_some()),
         "error_code": decision.as_ref().err().map(|error| error.wire_code()),

@@ -73,7 +73,7 @@ pub enum PeerStreamScan {
     Unproved(&'static str),
 }
 
-/// Result of `ak.self.realm.read.streams.v1` for one authenticated Account
+/// Result of `ak.self.realm_stream.read.list.v1` for one authenticated Account
 /// at one governing read cut.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountRealmStreamList {
@@ -303,7 +303,10 @@ impl DirectConversationReplicaCut {
 /// cut, so it must be synchronous and must not read other state.
 pub enum MembershipCompensationExecutorSource {
     Station(Box<arkret_models_identity::AuthenticatedServiceResolution>),
-    ForwardedDevice(Box<arkret_models_identity::ForwardAccountDeviceSignerEvidence>),
+    ForwardedDevice(
+        Box<arkret_models_identity::ForwardAccountDeviceSignerEvidence>,
+        Vec<arkret_models_identity::AuthenticatedServiceResolution>,
+    ),
     LocalDevice(crate::DeviceRevocationGateSelector),
 }
 
@@ -472,6 +475,13 @@ pub fn signed_snapshot_matches_material(
         && snapshot.retention_and_history_floor == material.retention_and_history_floor
 }
 
+/// Retain the original source and the exact evidence dictionary bound to its index.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BoundContentBackupSource {
+    pub source: arkret_models_collaboration::content_history::ContentBackupSource,
+    pub service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
+}
+
 /// One transaction installed after all Event, authority and MLS checks pass.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AuthorityCommitTransaction {
@@ -481,8 +491,7 @@ pub struct AuthorityCommitTransaction {
     pub producer_signer_fact:
         Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
     /// Original keeper source, privately retained with this winning original.
-    pub content_backup_source:
-        Option<arkret_models_collaboration::content_history::ContentBackupSource>,
+    pub content_backup_source: Option<BoundContentBackupSource>,
     pub mls_state: Option<MlsStateInstallation>,
     pub welcomes: Vec<VerifiedMlsWelcome>,
     /// Service-configured maximum outstanding deliveries for each exact
@@ -755,6 +764,26 @@ pub enum OrdinaryRealmBootstrapCommitOutcome {
     Duplicate(Vec<StreamCommit>),
 }
 
+/// The peer and HTTP key form the replay namespace. The digest commits to
+/// the complete, canonical request, including the four dynamic attestations.
+pub struct DirectForwardKey {
+    pub peer: arkret_wire::DidCoreId,
+    pub key: arkret_wire::UuidV7,
+    pub digest: arkret_wire::Hash,
+}
+
+/// Opaque verified producers retained atomically with their exact Commit.
+pub enum DirectForwardProducer {
+    Device(Box<crate::ForwardedProducerDeviceEvidence>),
+    Agent(Box<arkret_identity::agent_authority_evidence::VerifiedAgentProducer>),
+}
+
+pub struct DirectForwardAdmission {
+    pub origin: DirectForwardKey,
+    pub authority: arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence,
+    pub producers: [DirectForwardProducer; 4],
+}
+
 /// The caller-authored four-Event Direct Conversation founding unit with the
 /// four consecutive Commits the founder's current Station prepared for it
 /// (contact-and-direct-conversation.md sections 5.5 and 6.1). Every
@@ -773,8 +802,8 @@ pub struct DirectConversationFoundingFacts {
     pub founder_id: arkret_wire::ActorId,
     pub peer_id: arkret_wire::ActorId,
     pub trust_domain_id: arkret_wire::TrustDomainId,
-    /// The genesis `governance_station_id`, which must be the founder's
-    /// current Station admitting the unit.
+    /// Immutable governance Station from the initial Contact anchor or
+    /// the controller's own Station in the controller-Agent branch.
     pub governance_station_id: arkret_wire::DidCoreId,
     pub pair_key: arkret_wire::Hash,
     pub realm_id: arkret_wire::RealmId,
@@ -821,13 +850,21 @@ impl DirectConversationFoundingCommitUnit {
     /// the fixed section 6.2 baseline. An error here is always
     /// `direct_conversation_founding_unit_invalid`.
     pub fn facts(&self) -> arkret_wire::Result<DirectConversationFoundingFacts> {
+        Self::submission_facts(&self.submission)
+    }
+
+    /// Validate all caller-derived coordinates before deciding whether the
+    /// authenticated home Station can accept the unit or must forward it.
+    pub fn submission_facts(
+        submission: &arkret_models_collaboration::authority_commit::DirectConversationFoundingUnitSubmission,
+    ) -> arkret_wire::Result<DirectConversationFoundingFacts> {
         use arkret_models_collaboration::governance::membership_invite::MembershipPayload;
         use arkret_models_collaboration::objects::direct_conversation::{
             DirectConversationPairKeyParticipant, direct_conversation_pair_key,
         };
 
-        self.submission.validate().map_err(founding_unit_invalid)?;
-        let events = self.submission.events.each_ref().map(|item| &item.event);
+        submission.validate().map_err(founding_unit_invalid)?;
+        let events = submission.events.each_ref().map(|item| &item.event);
         let plan =
             arkret_models_collaboration::direct_conversation::DirectConversationFoundingPlan::from_events(
                 events,
@@ -845,7 +882,7 @@ impl DirectConversationFoundingCommitUnit {
                 "the genesis opens the Realm and the other three Events target its stream",
             ));
         }
-        if self.submission.events.iter().any(|item| {
+        if submission.events.iter().any(|item| {
             item.approval_signatures.is_some()
                 || item.event.executed_by.is_some()
                 || item.event.authorization_ref.is_some()
@@ -1105,11 +1142,11 @@ impl OrdinaryRealmBootstrapCommitUnit {
             ));
         }
         match serde_json::from_slice::<
-            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitHttpBody,
         >(&self.exact_request_body)
         {
-            Ok(arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(parsed))
-                if parsed == self.submission => {}
+            Ok(arkret_models_collaboration::authority_commit::SelfAuthoritySubmitHttpBody::OrdinaryRealmBootstrap(parsed))
+                if *parsed == self.submission.http_body() => {}
             _ => return Err(arkret_wire::WireError::Protocol(
                 "ordinary Realm bootstrap exact body does not match the submitted unit".to_owned(),
             )),
@@ -1279,6 +1316,7 @@ pub struct MlsRosterProjection {
 
 #[derive(Clone, Debug)]
 pub struct MlsRosterAuthorityFacts {
+    pub endpoint_auth_bundles: Vec<arkret_wire::EndpointAuthBundleEntry>,
     pub group_info_ref: arkret_wire::BlobRef,
     pub ratchet_tree_ref: arkret_wire::BlobRef,
     pub authority_head_commit_event_ref: EventId,
@@ -1641,6 +1679,7 @@ pub enum CommittedReplicaRole {
 /// hosted-member basis and visibility under its own locks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommittedReplica {
+    pub endpoint_auth_bundle: Option<arkret_wire::EndpointAuthBundleEntry>,
     pub join_admission_receipt_digest: Option<arkret_wire::Hash>,
     /// This Station's own service id; a replica never names it as governance.
     pub local_service_id: arkret_wire::DidCoreId,
@@ -1966,14 +2005,14 @@ pub struct AccountContentDeliveryInput {
         CurrentRealmAuthority,
     )>,
     pub watch_reads: Vec<(
-        arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentRequestBody,
-        arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody,
+        crate::WatchCellKey,
+        crate::WatchCellRead,
     )>,
     /// Trusted in-process witness from a fresh authenticated governing peer.
     /// It is only consumed by this one response's local delivery guard.
     pub remote_watch_read: Option<(
-        arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentRequestBody,
-        arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody,
+        crate::WatchCellKey,
+        crate::WatchCellRead,
         CurrentRealmAuthority,
     )>,
 
@@ -2259,6 +2298,24 @@ pub trait AuthorityCommitStore: Send + Sync {
             "temporarily_unavailable: media service current is not available".to_owned(),
         ))
     }
+    async fn store_blob_presign_grant(
+        &self,
+        _digest: &[u8; 32],
+        _grant: &BlobPresignGrant,
+        _purge_after: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<()> {
+        Err(PersistenceError::Conflict(
+            "blob presign storage unavailable".into(),
+        ))
+    }
+
+    async fn blob_presign_grant(
+        &self,
+        _digest: &[u8; 32],
+    ) -> PersistenceResult<Option<BlobPresignGrant>> {
+        Ok(None)
+    }
+
     /// Revalidate complete bytes at this Station's current governing cut and
     /// retain all revocable dependency locks through network handoff. A replica
     /// without a registered authenticated governing barrier must fail closed.
@@ -3193,7 +3250,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// Admit the caller-authored Direct Conversation founding unit in one
     /// transaction (contact-and-direct-conversation.md sections 5.5 and 6.1):
     /// an exact retry of the same idempotency key and unit returns the stored
-    /// Commits first; otherwise the founder's unique slot is claimed, the
+    /// Commits first; otherwise the pair's unique slot is claimed, the
     /// founding authority is read from this Station's current state, and the
     /// four Events, their consecutive Commits and current results are written.
     /// Every refusal writes nothing.
@@ -3201,6 +3258,25 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         unit: &DirectConversationFoundingCommitUnit,
         producer_guards: &[SelfProducerCommitGuard; 4],
+        queued_at: DateTime<Utc>,
+    ) -> PersistenceResult<DirectConversationFoundingCommitOutcome>;
+
+    /// Look up or freeze the outbound canonical forward. Never refresh a proof on retry.
+    async fn direct_forward_intent(
+        &self,
+        intent: &DirectForwardKey,
+        candidate: Option<&[u8]>,
+    ) -> PersistenceResult<Option<Vec<u8>>>;
+
+    async fn direct_forward_replay(
+        &self,
+        origin: &DirectForwardKey,
+    ) -> PersistenceResult<Option<[arkret_wire::StreamCommit; 4]>>;
+
+    async fn admit_forwarded_direct_founding(
+        &self,
+        unit: &DirectConversationFoundingCommitUnit,
+        admission: &DirectForwardAdmission,
         queued_at: DateTime<Utc>,
     ) -> PersistenceResult<DirectConversationFoundingCommitOutcome>;
 
@@ -3536,7 +3612,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// None means another create already owns the same controller/project pair.
     async fn commit_sidecar_ensure(
         &self,
-        request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureRequestBody,
+        request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry,
         positions: &[PrivatePosition; 2],
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
@@ -3891,6 +3967,15 @@ pub trait AuthorityCommitStore: Send + Sync {
     ) -> PersistenceResult<PrivateSidecarOriginalDelivery> {
         Ok(None)
     }
+    async fn issued_snapshot_stream(
+        &self,
+        _actor: &arkret_wire::ActorId,
+        _snapshot_id: &arkret_wire::RealmSnapshotId,
+    ) -> PersistenceResult<Option<arkret_wire::StreamRef>> {
+        Err(crate::PersistenceError::Internal(
+            "snapshot lookup unavailable".into(),
+        ))
+    }
     async fn is_private_snapshot_stream(
         &self,
         _stream: &arkret_wire::StreamRef,
@@ -4220,7 +4305,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<MemberCommittedEventRead>;
 
-    /// `ak.self.realm.read.streams.v1` for one authenticated Account. The
+    /// `ak.self.realm_stream.read.list.v1` for one authenticated Account. The
     /// stream set, each head and each readable floor come from one read cut at
     /// which `issuer` holds the Realm's governing tenure; a set or floor this
     /// Station cannot prove fails closed instead of omitting a stream.
@@ -4278,14 +4363,10 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// which is also the request's watcher.
     async fn strand_watch_current_for_account(
         &self,
-        request: &arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentRequestBody,
+        request: &crate::WatchCellKey,
         account: &arkret_wire::AccountId,
         issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<
-        SelfExactCurrentRead<
-            arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody,
-        >,
-    >;
+    ) -> PersistenceResult<SelfExactCurrentRead<crate::WatchCellRead>>;
 
     /// Membership visibility and the accepted media service anchor of one
     /// Realm for `ak.self.media_service_binding.read.resolve.v1`.
@@ -4492,4 +4573,25 @@ pub struct OrganizationPcrGovernanceChangeAdmissionWrite {
     pub organization_log_entries: Vec<serde_json::Value>,
     pub organization_witness_records: Vec<serde_json::Value>,
     pub producer_service_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
+}
+
+/// A Station-private record retrieved by a SHA-256 digest of the random bearer.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlobPresignGrant {
+    pub blob_ref: arkret_wire::BlobRef,
+    pub scope_ref: Option<arkret_wire::ScopeRef>,
+    pub issuer_id: arkret_wire::DidCoreId,
+    pub issued_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub purpose: String,
+    pub nonce: String,
+    pub access_scope: BlobPresignAccess,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlobPresignAccess {
+    pub method: Vec<String>,
+    pub byte_range: Option<[u64; 2]>,
 }

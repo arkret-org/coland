@@ -37,17 +37,17 @@ use validation::*;
 pub(super) fn protocol_router() -> Router {
     Router::new()
         .push(Router::with_path("keys/backups/{backup_id}").put(put_key_backup))
-        .push(Router::with_path("keys/backups/{backup_id}/delete").post(delete_key_backup))
+        .push(Router::with_path("keys/backups/{backup_id}/erase").post(delete_key_backup))
         .push(
             // key-management.md §7.8.1 step 1: the server mints every freshness
             // value for a high-risk delete. Without this endpoint the deletion command
             // below has nothing valid to consume.
-            Router::with_path("keys/backups/{backup_id}/delete-challenge")
+            Router::with_path("keys/backups/{backup_id}/delete-challenges")
                 .post(issue_key_backup_delete_challenge),
         )
         .push(Router::with_path("keys/backups/{backup_id}/unlock").post(unlock_key_backup))
         .push(
-            Router::with_path("keys/backups/{backup_id}/unlock-challenge")
+            Router::with_path("keys/backups/{backup_id}/unlock-challenges")
                 .post(issue_key_backup_unlock_challenge),
         )
         .push(Router::with_path("keys/backups").get(list_key_backups))
@@ -138,7 +138,7 @@ pub(crate) async fn recovery_unlock_manifest(
         // history gate and cannot be unlocked by a replacement candidate.
         if pointer.series_id() == Some(&typed.series_id)
             && backup
-                .pointer("/signature_proof/agent_authorization_event_ref")
+                .pointer("/signature_proof/agent_authorization_event_id")
                 .is_none()
             && backup
                 .get("expires_at")
@@ -222,15 +222,24 @@ mod tests {
         let mut body = key_backup_body("secret_storage", passphrase_encryption());
         let backup = typed_key_backup_body(&body).unwrap();
         validate_key_backup_ciphertext_digest_typed(&backup).unwrap();
+        assert_eq!(
+            backup.ciphertext_digest.as_str(),
+            arkret_canonical::sha256_digest([0, 0, 0])
+        );
         body["ciphertext"] = json!("AAAB");
-        let backup = typed_key_backup_body(&body).unwrap();
-        assert!(validate_key_backup_ciphertext_digest_typed(&backup).is_err());
-        body["ciphertext_digest"] = json!(arkret_canonical::blake3_digest([0, 0, 1]));
-        let backup = typed_key_backup_body(&body).unwrap();
-        assert!(validate_key_backup_ciphertext_digest_typed(&backup).is_err());
-        body["ciphertext_digest"] = json!(arkret_canonical::sha256_digest([0, 0, 1]));
-        let backup = typed_key_backup_body(&body).unwrap();
-        validate_key_backup_ciphertext_digest_typed(&backup).unwrap();
+        let changed = typed_key_backup_body(&body).unwrap();
+        assert_eq!(
+            changed.ciphertext_digest.as_str(),
+            arkret_canonical::sha256_digest([0, 0, 1])
+        );
+        assert_ne!(backup.ciphertext_digest, changed.ciphertext_digest);
+        for supplied in [
+            arkret_canonical::blake3_digest([0, 0, 1]),
+            arkret_canonical::sha256_digest([0, 0, 1]),
+        ] {
+            body["ciphertext_digest"] = json!(supplied);
+            assert!(typed_key_backup_body(&body).is_err());
+        }
     }
 
     #[test]
@@ -252,7 +261,6 @@ mod tests {
             "backup_id": BACKUP_ID,
             "actor_id": backup_account_actor(ACTOR),
             "device_id": DEVICE_ID,
-            "backup_kind": backup_kind,
             "backup_version": "kb_1",
             "created_at": "2026-05-30T00:00:00.000Z",
             "series_id": "ak:backup_series:01964137-0000-7000-8000-000000000001",
@@ -263,10 +271,6 @@ mod tests {
                 "secret_id": "test-secret"
             }],
             "ciphertext": "AAAA",
-            "ciphertext_digest": "sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
-            "domain_separation": {
-                "subdomain": "test"
-            },
             "signature_proof": {
                 "device_id": DEVICE_ID,
                 "verification_method": "did:web:alice.example#device",
@@ -275,11 +279,14 @@ mod tests {
                 "device_authorize_event_id": "ak:event:AcIMom-0qqAXx_hmDJfxxaUJb_oJ64S3ARW1-WKFDCoD"
             }
         });
-        if body["encryption"]["recipient_method"].as_str() == Some("passphrase_kdf") {
+        if backup_kind != "secret_storage" {
+            body["backup_kind"] = json!(backup_kind);
+        }
+        if body["encryption"]["recipient_kind"].as_str() == Some("passphrase_kdf") {
             body["encryption"]["key_commitment"] =
                 json!("sha256:2222222222222222222222222222222222222222222222222222222222222222");
         }
-        if body["encryption"]["recipient_method"].as_str() == Some("recovery_public_key") {
+        if body["encryption"]["recipient_kind"].as_str() == Some("recovery_public_key") {
             body["recovery_policy_ref"] = json!({
                 "policy_id": "ak:policy:01964137-0000-7000-8000-000000000001",
                 "policy_revision": 1
@@ -290,7 +297,7 @@ mod tests {
 
     fn passphrase_encryption() -> Value {
         json!({
-            "recipient_method": "passphrase_kdf",
+            "recipient_kind": "passphrase_kdf",
             "kdf": {
                 "name": "argon2id",
                 "salt": "MDAwMDAwMDAwMDAwMDAwMA",
@@ -311,7 +318,7 @@ mod tests {
 
     fn secret_storage_key_encryption() -> Value {
         json!({
-            "recipient_method": "secret_storage_key",
+            "recipient_kind": "secret_storage_key",
             "recipient_key_ref": "mls_group_secrets_backup_key",
             "aead": {
                 "name": "xchacha20_poly1305",
@@ -323,7 +330,7 @@ mod tests {
 
     fn recovery_public_key_encryption() -> Value {
         json!({
-            "recipient_method": "recovery_public_key",
+            "recipient_kind": "recovery_public_key",
             "recipient_key_ref": "did:web:alice.example#recovery",
             "aead": {
                 // Absent hpke_suite selector denotes the v1 default-MUST HPKE suite
@@ -400,7 +407,7 @@ mod tests {
     #[test]
     fn unsupported_recipient_method_is_rejected() {
         let mut encryption = passphrase_encryption();
-        encryption["recipient_method"] = json!("unknown_magic_key");
+        encryption["recipient_kind"] = json!("unknown_magic_key");
         let body = key_backup_body("secret_storage", encryption);
 
         let err = validate_key_backup_body(BACKUP_ID, ACTOR, &body)
@@ -507,7 +514,7 @@ mod tests {
                 "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio",
             )
             .unwrap(),
-            operation: "ak.self.keys.backups.command.delete.v1".to_owned(),
+            operation: "ak.self.keys.backups.command.erase.v1".to_owned(),
             account_id: arkret_wire::AccountId::new(
                 DidCoreId::new(ACTOR.to_owned()).unwrap(),
                 DidCoreId::new("ak:did_core:web:coland.test".to_owned()).unwrap(),
@@ -592,10 +599,7 @@ mod tests {
             object["context"],
             arkret_wire::ProofContextId::KEY_BACKUP_DELETE_PROOF_V1
         );
-        assert_eq!(
-            object["operation"],
-            "ak.self.keys.backups.command.delete.v1"
-        );
+        assert_eq!(object["operation"], "ak.self.keys.backups.command.erase.v1");
         assert!(
             object["reason"].is_null(),
             "an absent reason MUST be encoded as JSON null, not omitted"

@@ -126,7 +126,7 @@ mod tests {
         serde_json::json!({
             "kind":"realm_root",
             "realm_id":REALM_ID,
-            "authority_event_ref":arkret_wire::EventId::from_digest(
+            "authority_event_id":arkret_wire::EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
                 [0x55; 32],
             ),

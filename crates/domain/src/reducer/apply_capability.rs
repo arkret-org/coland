@@ -47,7 +47,7 @@ impl ProjectionState {
                             reason: "agent_key_supersedes_invalid".to_owned(),
                         };
                     };
-                    let Some(event_ref) = value.get("authorized_event_ref").and_then(Value::as_str)
+                    let Some(event_ref) = value.get("authorized_event_id").and_then(Value::as_str)
                     else {
                         return ProjectionEffect::Rejected {
                             reason: "agent_key_supersedes_invalid".to_owned(),

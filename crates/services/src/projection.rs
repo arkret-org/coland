@@ -409,7 +409,7 @@ impl ProjectionService {
                     let present = match operation.event_kind {
                         arkret_wire::EventKind::MemberState => operation
                             .payload
-                            .get("member_id")
+                            .get("member_actor_id")
                             .and_then(|value| {
                                 serde_json::from_value::<arkret_wire::ActorId>(value.clone()).ok()
                             })
@@ -821,7 +821,7 @@ mod projection_service_tests {
                 realm_id: genesis.require_realm_id().expect("fixture Realm").clone(),
             },
             member.clone(),
-            serde_json::json!({"member_id": member, "membership": "join"}),
+            serde_json::json!({"member_actor_id": member, "membership": "join"}),
             Utc::now(),
         )
         .unwrap();
@@ -956,7 +956,7 @@ mod projection_service_tests {
             arkret_wire::EventKind::MemberState.as_str(),
             ScopeRef::Realm { realm_id: genesis.require_realm_id().expect("fixture Realm").clone() },
             founder.clone(),
-            serde_json::json!({"member_id": founder, "membership": "join", "reason": "direct_conversation_bootstrap"}),
+            serde_json::json!({"member_actor_id": founder, "membership": "join", "reason": "direct_conversation_bootstrap"}),
             Utc::now(),
         )
         .unwrap();

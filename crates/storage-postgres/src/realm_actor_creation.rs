@@ -222,7 +222,7 @@ pub(crate) async fn joined_memberships(
         full.validate_shape().map_err(invalid)?;
         let member_matches = match full.event.kind {
             arkret_wire::EventKind::MemberState => {
-                full.event.payload.get("member_id") == Some(&json!(candidate.actor_id))
+                full.event.payload.get("member_actor_id") == Some(&json!(candidate.actor_id))
                     && full
                         .event
                         .payload

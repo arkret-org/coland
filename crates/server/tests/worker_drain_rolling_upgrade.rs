@@ -719,6 +719,7 @@ fn committed_replication_payload(suffix: &str) -> String {
     };
     let request =
         PeerAuthoritySubmitRequestBody::CommittedReplication(PeerCommittedReplicationRequestBody {
+            endpoint_auth_bundles: Vec::new(),
             branch: CommittedReplicationBranch::CommittedReplication,
             replications: vec![CommittedEventSubmission {
                 join_admission_receipt_digest: None,
@@ -1169,7 +1170,8 @@ async fn long_lived_streams_emit_canonical_drain_frames_on_connection_drain() {
 
     // 1. Obtain an account-subscribe cursor first so the follow-up request enters long-poll.
     let initial_account_resp = http
-        .get(format!("{base}/_arkret/self/account/subscribe"))
+        .post(format!("{base}/_arkret/self/account/subscribe"))
+        .json(&serde_json::json!({}))
         .bearer_auth(token)
         .send()
         .await
@@ -1186,8 +1188,8 @@ async fn long_lived_streams_emit_canonical_drain_frames_on_connection_drain() {
 
     // 2. Open all three NDJSON long-lived subscribe streams.
     let account_stream_resp = http
-        .get(format!("{base}/_arkret/self/account/subscribe"))
-        .query(&[("after", cursor.as_str())])
+        .post(format!("{base}/_arkret/self/account/subscribe"))
+        .json(&serde_json::json!({"after":cursor}))
         .bearer_auth(token)
         .send()
         .await
@@ -1195,8 +1197,8 @@ async fn long_lived_streams_emit_canonical_drain_frames_on_connection_drain() {
     assert_eq!(account_stream_resp.status(), reqwest::StatusCode::OK);
 
     let committed_stream_resp = http
-        .get(format!("{base}/_arkret/self/committed-events/subscribe"))
-        .query(&[("realm_ids", realm_id.as_str())])
+        .post(format!("{base}/_arkret/self/committed-events/subscribe"))
+        .json(&serde_json::json!({"stream_refs":[{"kind":"realm","realm_id":realm_id}]}))
         .bearer_auth(token)
         .send()
         .await
@@ -1204,7 +1206,7 @@ async fn long_lived_streams_emit_canonical_drain_frames_on_connection_drain() {
     assert_eq!(committed_stream_resp.status(), reqwest::StatusCode::OK);
 
     let signal_stream_resp = http
-        .get(format!("{base}/_arkret/self/signal/subscribe"))
+        .get(format!("{base}/_arkret/self/signals/subscribe"))
         .bearer_auth(token)
         .send()
         .await

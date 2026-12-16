@@ -25,14 +25,29 @@ pub fn bot_preview_subject_key(
     reason = "Storage operations bind the complete protocol authoring and authority context."
 )]
 pub trait AppletStore: Send + Sync {
+    async fn applet_install_authority(
+        &self,
+        intent: &arkret_models_integration::AppletInstallIntent,
+    ) -> PersistenceResult<
+        Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
+    >;
     /// Internal exact-candidate lookup for current Account lock planning.
     async fn configuration_review_account(
         &self,
-        _request: &arkret_models_integration::ManagementReviewRequestBody,
+        _request: &crate::management_review::ManagementReviewRequestBody,
     ) -> PersistenceResult<Option<arkret_wire::AccountId>> {
         if _request.configuration_ref.is_none() {
             return Ok(None);
         }
+        Err(super::PersistenceError::Internal(
+            "configuration ledger unavailable".into(),
+        ))
+    }
+
+    async fn configuration_review_id(
+        &self,
+        _intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
+    ) -> PersistenceResult<Option<arkret_wire::RequestId>> {
         Err(super::PersistenceError::Internal(
             "configuration ledger unavailable".into(),
         ))

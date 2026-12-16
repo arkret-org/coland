@@ -64,7 +64,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
         owner.unit.transactions.last().unwrap(),
         EventKind::MemberState,
         serde_json::json!({"realm_id":owner.unit.transactions[0].event.require_realm_id().unwrap(),
-            "member_id":actor,"membership":"join","reason":"departure holder"}),
+            "member_actor_id":actor,"membership":"join","reason":"departure holder"}),
     ))
     .await;
     seal_service_commit(&mut join.authority_commit.commit, &source.state);
@@ -104,7 +104,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
             &owner,
             &previous,
             EventKind::MemberState,
-            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":other_actor,
+            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_actor_id":other_actor,
                 "membership":"join","reason":"independently qualified holder"}),
         ))
         .await;
@@ -150,7 +150,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
             &owner,
             &previous,
             EventKind::MemberState,
-            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,
+            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_actor_id":actor,
                 "membership":membership,"reason":"holder departure"}),
         ))
         .await;
@@ -162,7 +162,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
             &source.state,
             &previous,
             EventKind::MemberState,
-            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,
+            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_actor_id":actor,
                 "membership":membership,"reason":"governing administrator ban"}),
         )
     };
@@ -186,7 +186,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
     let basis = row["realm_fanout"]["authority_witnesses"]
         .as_array()
         .unwrap();
-    assert!(basis.iter().any(|witness| witness["member_id"]
+    assert!(basis.iter().any(|witness| witness["member_actor_id"]
         == serde_json::to_value(&actor).unwrap()
         && witness["membership_event_ref"] == departing.authority_commit.event.event_id.as_str()));
 
@@ -251,7 +251,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
                     .require_realm_id()
                     .expect("Realm fixture")
                     .as_str()
-                && row["member_id"] == actor.to_string()
+                && row["member_actor_id"] == actor.to_string()
         })
         .unwrap();
     assert_eq!(member_row["membership"], membership);
@@ -358,7 +358,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
         assert_eq!(witnesses.len(), 1);
         let other_actor = ActorId::account(other.as_ref().unwrap().pcr.history.account.clone());
         assert_eq!(
-            witnesses[0]["member_id"],
+            witnesses[0]["member_actor_id"],
             serde_json::to_value(other_actor).unwrap()
         );
         Box::pin(dispatch_due(

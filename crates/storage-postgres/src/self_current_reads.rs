@@ -1,5 +1,5 @@
 //! Authenticated, non-enumerating self reads decided at one governing read
-//! cut: `ak.self.realm.read.streams.v1`,
+//! cut: `ak.self.realm_stream.read.list.v1`,
 //! `ak.self.current_state.read.exact.v1`,
 //! `ak.self.strand.watch.read.current.v1` and the anchor half of
 //! `ak.self.media_service_binding.read.resolve.v1`.
@@ -20,14 +20,16 @@ use arkret_models_collaboration::exact_current_state::{
 };
 use arkret_models_collaboration::objects::relation::Relation;
 use arkret_models_collaboration::strand_watch_operations::{
-    CurrentStrandWatch, StrandWatchCurrentRequestBody, StrandWatchCurrentResponseBody,
-    StrandWatchCurrentSelector, StrandWatchSelectorKind,
+    CurrentStrandWatch, StrandWatchCurrentSelector, StrandWatchSelectorKind,
 };
 use arkret_wire::{
     AccountId, ActorId, CommitStreamHead, CurrentRevision, DidCoreId, RealmId, RealmStreamView,
     ScopeRef, StreamRef,
 };
-use coland_storage::{AccountRealmStreamList, MediaServiceAnchorRead, SelfExactCurrentRead};
+use coland_storage::{
+    AccountRealmStreamList, MediaServiceAnchorRead, SelfExactCurrentRead, WatchCellKey,
+    WatchCellRead,
+};
 use diesel_async::AsyncPgConnection;
 
 use super::{
@@ -281,7 +283,7 @@ sql_query(
                 .bind::<Jsonb,_>(serde_json::to_value(&caller).map_err(PersistenceError::database)?)
                 .get_result::<HistoryBindingRow>(&mut *conn).await.optional()? };
             if let Some(policy) = realm_policy {
-                if streams.iter().all(|row|row.stream_ref.realm_id()==Some(realm_id)){
+                if streams.iter().all(|row|row.stream_ref(realm_id).realm_id()==Some(realm_id)){
                     let bindings=vec![policy.value];
                     let bytes = arkret_canonical::canonical_json_bytes(&(realm_id, caller, bindings)).map_err(PersistenceError::database)?;
                     history_digest = Some(arkret_canonical::base64url_encode(arkret_canonical::sha256_bytes(&bytes)));
@@ -320,7 +322,7 @@ pub(crate) async fn list_streams_in_connection(
             ));
         };
         return Ok(AccountRealmStreamList::Listed(vec![RealmStreamView {
-            stream_ref: head.stream_ref,
+            stream_kind: arkret_wire::RealmStreamKind::Realm,
             head_commit_ref: head.commit_id,
             next_position: head.stream_position.checked_add(1).ok_or_else(|| {
                 PersistenceError::Internal("Realm stream position overflows".to_owned())
@@ -333,7 +335,7 @@ pub(crate) async fn list_streams_in_connection(
 pub(crate) async fn list_private_streams(
     conn: &mut AsyncPgConnection,
     reader: &coland_storage::OwnerSidecarHistoryReader,
-) -> Result<AccountRealmStreamList, PgTransactionError> {
+) -> Result<Vec<(StreamRef, RealmStreamView)>, PgTransactionError> {
     let caller = &ActorId::account(reader.account().clone());
     let session_project = reader
         .agent_credentials()
@@ -377,29 +379,34 @@ pub(crate) async fn list_private_streams(
         let Some(floor) = floor else {
             continue;
         };
-        visible.push(RealmStreamView {
-            stream_ref: stream,
-            head_commit_ref: head.commit_id.parse().map_err(PersistenceError::database)?,
-            next_position: to_u64(head.stream_position, "scoped stream position")?
-                .checked_add(1)
-                .ok_or_else(|| corrupt("scoped stream position overflows"))?,
-            readable_floor: Some(floor),
-        });
-    }
-    if visible.is_empty() {
-        return Ok(AccountRealmStreamList::NotVisible);
+        let stream_kind = match &stream {
+            StreamRef::Realm { .. } => arkret_wire::RealmStreamKind::Realm,
+            StreamRef::RealmControl { .. } => arkret_wire::RealmStreamKind::RealmControl,
+            _ => return Err(corrupt("unrecognized realm stream kind").into()),
+        };
+        visible.push((
+            stream,
+            RealmStreamView {
+                stream_kind,
+                head_commit_ref: head.commit_id.parse().map_err(PersistenceError::database)?,
+                next_position: to_u64(head.stream_position, "scoped stream position")?
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt("scoped stream position overflows"))?,
+                readable_floor: Some(floor),
+            },
+        ));
     }
     let mut keyed = visible
         .into_iter()
         .map(|row| {
-            let key = arkret_canonical::canonical_json_bytes(&row.stream_ref)
+            let key = arkret_canonical::canonical_json_bytes(&row.0)
                 .map_err(PersistenceError::database)?;
             Ok((key, row))
         })
         .collect::<PersistenceResult<Vec<_>>>()?;
     keyed.sort_by(|left, right| left.0.cmp(&right.0));
     let visible = keyed.into_iter().map(|(_, row)| row).collect();
-    Ok(AccountRealmStreamList::Listed(visible))
+    Ok(visible)
 }
 
 pub(crate) async fn exact_current_state_for_actor(
@@ -887,6 +894,26 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 .map_err(|error| corrupt(error.to_string()))?;
             return Ok(SelfExactCurrentRead::Answer(outcome));
         }
+        ExactCurrentStateSelector::StrandWatch(selector) => {
+            let Some(account) = actor.as_account_id() else {
+                return Ok(SelfExactCurrentRead::NotFound);
+            };
+            let watch = WatchCellKey {
+                realm_id: request_realm_id.clone(),
+                strand_id: selector.strand_id.clone(),
+                watcher_actor_id: selector.watcher_actor_id.clone(),
+            };
+            let outcome=match strand_watch_observation_in_connection(conn,&watch,account,issuer).await? {
+                SelfExactCurrentRead::NotFound=>return Ok(SelfExactCurrentRead::NotFound),
+                SelfExactCurrentRead::Unresolved(reason)=>return Ok(SelfExactCurrentRead::Unresolved(reason)),
+                SelfExactCurrentRead::Answer(WatchCellRead::NeverWritten{selector,governance_generation,stream_head,..})=>ExactCurrentStateReadResponseBody::NeverWritten{selector:arkret_models_collaboration::exact_current_state::NeverWrittenExactCurrentSelector::StrandWatch(selector),governance_generation,effective_stream_head:stream_head},
+                SelfExactCurrentRead::Answer(WatchCellRead::Current{current_state,governance_generation,stream_head,..})=>ExactCurrentStateReadResponseBody::Present{current_state:ExactCurrentState::StrandWatch(current_state),governance_generation,effective_stream_head:stream_head,attribution:None},
+            };
+            outcome
+                .validate_for_request(request, generation)
+                .map_err(|error| corrupt(error.to_string()))?;
+            return Ok(SelfExactCurrentRead::Answer(outcome));
+        }
         ExactCurrentStateSelector::Relation(selector) => selector,
         ExactCurrentStateSelector::ModerationState(selector) => {
             return moderation_state_read(conn, &request_realm_id, generation, head, selector)
@@ -1013,7 +1040,9 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         current_state: ExactCurrentState::Relation(CurrentRelation {
             selector: selector.clone(),
             revision,
-            value,
+            value: value
+                .current_projection(&request_realm_id, &selector.primary_conflict_domain)
+                .map_err(|err| corrupt(err.to_string()))?,
         }),
     };
     outcome
@@ -1304,10 +1333,10 @@ async fn moderation_state_read(
 
 pub(crate) async fn strand_watch_current_for_account(
     pool: &PgPool,
-    request: &StrandWatchCurrentRequestBody,
+    request: &WatchCellKey,
     account: &AccountId,
     issuer: &DidCoreId,
-) -> PersistenceResult<SelfExactCurrentRead<StrandWatchCurrentResponseBody>> {
+) -> PersistenceResult<SelfExactCurrentRead<WatchCellRead>> {
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         begin_read_cut(conn).await?;
@@ -1319,10 +1348,10 @@ pub(crate) async fn strand_watch_current_for_account(
 
 pub(crate) async fn strand_watch_current_in_connection(
     conn: &mut AsyncPgConnection,
-    request: &StrandWatchCurrentRequestBody,
+    request: &WatchCellKey,
     account: &AccountId,
     issuer: &DidCoreId,
-) -> Result<SelfExactCurrentRead<StrandWatchCurrentResponseBody>, PgTransactionError> {
+) -> Result<SelfExactCurrentRead<WatchCellRead>, PgTransactionError> {
     strand_watch_observation_in_connection(conn, request, account, issuer).await
 }
 
@@ -1400,10 +1429,10 @@ pub(crate) async fn media_service_anchor_for_account(
 
 pub(crate) async fn strand_watch_observation_in_connection(
     conn: &mut AsyncPgConnection,
-    request: &StrandWatchCurrentRequestBody,
+    request: &WatchCellKey,
     account: &AccountId,
     issuer: &DidCoreId,
-) -> Result<SelfExactCurrentRead<StrandWatchCurrentResponseBody>, PgTransactionError> {
+) -> Result<SelfExactCurrentRead<WatchCellRead>, PgTransactionError> {
     let caller = ActorId::account(account.clone());
     if request.watcher_actor_id != caller {
         return Ok(SelfExactCurrentRead::NotFound);
@@ -1559,7 +1588,7 @@ pub(crate) async fn strand_watch_observation_in_connection(
                 "watch current does not belong to the confirmed stream prefix",
             ));
         }
-        StrandWatchCurrentResponseBody::Current {
+        WatchCellRead::Current {
             realm_id: request.realm_id.clone(),
             governance_generation: generation,
             stream_head: head,
@@ -1588,7 +1617,7 @@ pub(crate) async fn strand_watch_observation_in_connection(
                 "written watch current or tenure import is unavailable",
             ));
         }
-        StrandWatchCurrentResponseBody::NeverWritten {
+        WatchCellRead::NeverWritten {
             realm_id: request.realm_id.clone(),
             governance_generation: generation,
             stream_head: head,

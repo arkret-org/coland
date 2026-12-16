@@ -8,8 +8,8 @@ pub(super) async fn grant_boundary_send(
     fixture
         .service_post(
             package,
-            "/_arkret/edge/applet/transactions",
-            ServiceOperationId::EdgeAppletCommandTransactionV1.as_str(),
+            "/_arkret/edge/applets/transactions",
+            ServiceOperationId::EdgeAppletTransactionCommandSubmitV1.as_str(),
             &json!(AppletEventTransactionRequestBody {
                 applet_id: package.applet_id.clone(),
                 source_id: package.service_id.clone(),
@@ -218,6 +218,7 @@ async fn grant_boundary_historical_source(
         .unwrap();
     assert_eq!(expected.service_key(), Some(&source.key));
     let query = arkret_models_identity::SignerKeysQueryRequestBody {
+        known_endpoint_bundle_ids: Vec::new(),
         request_id: arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
             .unwrap(),
         stream_ref: arkret_wire::StreamRef::Realm {
@@ -229,7 +230,7 @@ async fn grant_boundary_historical_source(
     };
     let (status, value) = fixture
         .admin_post(
-            "/_arkret/self/signer-keys/query",
+            "/_arkret/self/signer-keys/resolve",
             ServiceOperationId::SelfSignerKeysReadResolveV1.as_str(),
             &json!(query),
             None,
@@ -240,8 +241,12 @@ async fn grant_boundary_historical_source(
         StatusCode::OK,
         "historical Service signer source: {value}"
     );
-    let result: arkret_models_identity::SignerKeyQueryResponseBody =
-        serde_json::from_value(value).unwrap();
+    let result = serde_json::from_value::<
+        arkret_models_identity::signer_key_operations::SignerKeyQueryResponseWire,
+    >(value)
+    .unwrap()
+    .bind(&query)
+    .unwrap();
     assert_eq!(result.resolutions, vec![expected]);
     fact
 }

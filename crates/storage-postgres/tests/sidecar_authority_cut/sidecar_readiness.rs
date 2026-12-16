@@ -29,7 +29,7 @@ pub(super) fn claim_outcome(
     .unwrap();
     let request: PeerKeyPackagesClaimFields = signed_request.map_or_else(|| serde_json::from_value(serde_json::json!({
         "claim_request_id":request_id,"requester_account_id":controller,"intended_scope":scope,
-        "mls_group_id":scope.canonical_mls_group_id().unwrap(),"claim_purpose":"realm_membership",
+        "mls_group_id":scope.canonical_mls_group_id().unwrap(),"claim_kind":"realm_membership",
         "required_capabilities":package.capabilities,"expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
         "target_agent_id":agent.principal_id,"target_agent_verification_method":method,"target_agent_key_authorize_event_id":authorization,
     })).unwrap(), |request| request.unsigned_request());
@@ -40,6 +40,10 @@ pub(super) fn claim_outcome(
     .unwrap();
     let record = KeyPackageClaimRecord {
         claim_attestation: coland_test_support::signed_claim::issue(
+            arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(
+                &arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
+            )
+            .unwrap(),
             scope,
             &arkret_wire::ActorId::account(controller.clone()),
             &arkret_wire::ActorId::account(agent.clone()),
@@ -85,13 +89,12 @@ pub(super) fn claim_outcome(
         .unwrap(),
         source_id: controller.station_id.clone(),
         destination_id: agent.station_id.clone(),
-        request,
         claim_authority_ref: None,
         claimed_at: at,
         expires_at,
         signature: arkret_models_crypto::KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(kid.clone()).unwrap(),
-            signature_algorithm: Some(arkret_wire::NonEmptyString::new("Ed25519").unwrap()),
+            signature_algorithm: None,
             signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
         },
     };
@@ -102,6 +105,7 @@ pub(super) fn claim_outcome(
     )
     .unwrap();
     let outcome = KeyPackagesClaimResponseBody {
+        endpoint_auth_bundles: Vec::new(),
         claim_request_id: request_id.clone(),
         claims: vec![record],
         claim_receipt: receipt,

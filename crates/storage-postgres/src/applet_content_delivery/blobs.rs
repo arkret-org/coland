@@ -12,7 +12,7 @@ pub(super) async fn commit_upload(
         return Err(refused("native upload has no unique original proof"));
     };
     if proof.operations.len() != 1
-        || proof.operations[0].action != CapabilityActionId::SelfBlobUploadCreateV1
+        || proof.operations[0].action != CapabilityActionId::SelfBlobCommandUploadV1
         || record.realm_id()
             != Some(
                 proof
@@ -139,7 +139,7 @@ pub(super) async fn prepare(
                 "Blob upload metadata does not prove the exact resource scope",
             ));
         }
-        let action = CapabilityActionId::SelfBlobUploadCreateV1;
+        let action = CapabilityActionId::SelfBlobCommandUploadV1;
         let context =
             Arc::new(operation_context(conn, endpoint, current, at, expiry, &[action]).await?);
         context.cut.require_open_business_mutation()?;

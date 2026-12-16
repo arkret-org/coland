@@ -236,7 +236,7 @@ fn agent_membership_cascade_cleanup_transition(operation: &Operation) -> bool {
             == Some("controller_membership_ended")
         && operation
             .payload
-            .pointer("/agent_controller_binding/controller_terminal_event_ref")
+            .pointer("/agent_controller_binding/controller_terminal_event_id")
             .and_then(Value::as_str)
             .is_some()
 }

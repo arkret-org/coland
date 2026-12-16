@@ -78,7 +78,7 @@ async fn welcome_capacity_used(
            CROSS JOIN LATERAL jsonb_array_elements(l.outcome->'claims') c
            WHERE l.state IN ('claimed','last_resort_claimed')
              AND c->'claim_attestation'->'actor_id'=$1 AND c->'claim_attestation'->'endpoint'=$2
-             AND c->'claim_attestation'->>'authorization_event_ref'=$3
+             AND c->'claim_attestation'->>'authorization_event_id'=$3
              AND ($4 IS NULL OR c->>'claim_id'<>$4)
              AND ((c->'claim_attestation'->>'expires_at')::timestamptz>clock_timestamp()
                OR EXISTS(SELECT 1 FROM mls_recipient_claim_winners r WHERE r.claim_id=c->>'claim_id'))
@@ -979,10 +979,10 @@ mod tests {
                 "welcome_id": "ak:mls_welcome_delivery:0199aaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa",
                 "realm_id": "ak:realm:Ac1aCK8aQdnkYImvdH3DFjq4jDCP198pXYWCGzGuVyj5",
                 "effective_scope": {"kind":"realm", "realm_id":"ak:realm:Ac1aCK8aQdnkYImvdH3DFjq4jDCP198pXYWCGzGuVyj5"},
-                "commit_event_ref": "ak:event:AQJmSg1s9QyzppFeJL40dN92YVHZeLdBBt3UWHa9XNOD",
+                "commit_event_id": "ak:event:AQJmSg1s9QyzppFeJL40dN92YVHZeLdBBt3UWHa9XNOD",
                 "recipient_actor_id": {"kind":"service", "service_id":"ak:did_core:webvh:z6mkfixturestationb"},
                 "recipient_endpoint": endpoint,
-                "keypackage_claim_ref": "ak:keypackage_claim:0199cccc-cccc-7ccc-8ccc-cccccccccccc",
+                "keypackage_claim_id": "ak:keypackage_claim:0199cccc-cccc-7ccc-8ccc-cccccccccccc",
                 "ciphertext_base64url": "AQIDBA",
                 "producer_proof": {
                     "context": "ak.mls_welcome_delivery_signature.v1",

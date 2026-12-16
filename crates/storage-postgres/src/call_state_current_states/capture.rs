@@ -1347,11 +1347,16 @@ pub(crate) fn index_for(
         .key_ref
         .as_ref()
         .ok_or_else(|| conflict("missing original capture key source"))?;
-    let item:arkret_models_crypto::SecretStorageContentIndex=serde_json::from_value(json!({
-        "item_kind":"call_capture_segment_key","realm_id":realm_id,"call_id":opening.call_id,
-        "recording_id":opening.recording_id,"capture_kind":opening.capture_kind,"start_event_ref":start.event_id,
-        "call_group_state_ref":key.group_state_ref
-    })).map_err(PersistenceError::database)?;
+    let item = arkret_models_crypto::SecretStorageContentIndex::capture(
+        arkret_models_crypto::CallCaptureSegmentCoordinates {
+            realm_id: realm_id.clone(),
+            call_id: opening.call_id.clone(),
+            recording_id: opening.recording_id.clone(),
+            capture_kind: opening.capture_kind,
+            start_event_ref: start.event_id.clone(),
+            call_group_state_ref: key.group_state_ref.clone(),
+        },
+    );
     item.validate().map_err(PersistenceError::wire_validation)?;
     Ok(json!(item))
 }

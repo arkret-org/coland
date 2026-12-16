@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 
 #[allow(clippy::too_many_arguments)]
 pub fn issue(
+    endpoint_auth_bundle_id: Option<EndpointAuthBundleId>,
     scope: &ScopeRef,
     requester: &ActorId,
     target: &ActorId,
@@ -21,6 +22,7 @@ pub fn issue(
     seed: &[u8; 32],
 ) -> KeyPackageClaimAttestation {
     let mut proof = KeyPackageClaimAttestation {
+        endpoint_auth_bundle_id,
         leaf_allocation_digest: None,
         issuer_station_id: target.as_account_id().unwrap().station_id.clone(),
         source_station_id: requester.as_account_id().unwrap().station_id.clone(),
@@ -41,7 +43,7 @@ pub fn issue(
         expires_at,
         signature: KeyOperationSignature {
             kid: NonEmptyString::new(method).unwrap(),
-            signature_algorithm: Some(NonEmptyString::new("Ed25519").unwrap()),
+            signature_algorithm: None,
             signature: Base64UrlString::new("AA").unwrap(),
         },
     };

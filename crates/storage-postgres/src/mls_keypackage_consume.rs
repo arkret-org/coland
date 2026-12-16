@@ -92,7 +92,11 @@ pub(super) async fn ordinary_winner(
         // exception. Keep the normal live claim deadline on this stream.
         if proof.intended_scope.realm_id() != Some(sidecar_id)
             || proof.intended_scope != receipt.effective_scope
-            || proof.mls_group_id != receipt.mls_group_id
+            || proof.mls_group_id
+                != receipt
+                    .effective_scope
+                    .canonical_mls_group_id()
+                    .map_err(PersistenceError::database)?
             || proof.keypackage_ref != receipt.keypackage_ref
         {
             return Err(conflict("consume differs from the winning Sidecar Add"));
@@ -111,7 +115,11 @@ pub(super) async fn ordinary_winner(
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?
         || source.committed_at >= proof.expires_at
-        || proof.mls_group_id != receipt.mls_group_id
+        || proof.mls_group_id
+            != receipt
+                .effective_scope
+                .canonical_mls_group_id()
+                .map_err(PersistenceError::database)?
         || proof.keypackage_ref != receipt.keypackage_ref
         || !matches!(proof.intended_scope, arkret_wire::ScopeRef::Realm { .. })
     {
@@ -319,7 +327,10 @@ pub(crate) async fn consume(
             != scope
                 .require_realm_id()
                 .map_err(coland_storage::PersistenceError::wire_validation)?
-        || receipt.mls_group_id
+        || receipt
+            .effective_scope
+            .canonical_mls_group_id()
+            .map_err(PersistenceError::database)?
             != scope
                 .canonical_mls_group_id()
                 .map_err(PersistenceError::database)?
@@ -408,8 +419,8 @@ pub(crate) async fn consume(
             || claim.capabilities!=package.capabilities || claim.last_resort.unwrap_or(false)!=package.last_resort
             || arkret_canonical::sha256_digest(&package.key_package_bytes)!=package.keypackage_ref
             || package.keypackage_digest!=package.keypackage_ref
-            || receipt.effective_scope!=outcome.claim_receipt.request.intended_scope
-            || receipt.mls_group_id!=outcome.claim_receipt.request.mls_group_id
+            || receipt.effective_scope!=claim.claim_attestation.intended_scope
+            || receipt.effective_scope.canonical_mls_group_id().ok().as_ref()!=Some(&claim.claim_attestation.mls_group_id)
             || receipt.welcome_ref.as_str()!=binding.welcome_id || receipt.welcome_digest.as_str()!=binding.welcome_digest
             || ledger.claim_expires_at_unix_ms!=Some(outcome.claim_receipt.expires_at.timestamp_millis()) {
             return Err(conflict("consume differs from its exact original claim and delivery").into());
@@ -436,7 +447,7 @@ pub(crate) async fn consume(
             let stored:KeyPackageConsumeReceipt=serde_json::from_value(ledger.consume_receipt.ok_or_else(||conflict("consumed claim has no receipt"))?).map_err(PersistenceError::database)?;
             stored.validate_shape().map_err(|_|conflict("stored consume receipt is invalid"))?;
             if stored.request_digest.as_str()!=digest || !same(&stored.recipient_durable_receipt,receipt)?
-                || (!reusable && (package.consumed_at.is_none() || package.claimed_by_mls_group_id.as_deref()!=Some(receipt.mls_group_id.as_str()))) {
+                || (!reusable && (package.consumed_at.is_none() || package.claimed_by_mls_group_id.as_deref()!=Some(receipt.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?.as_str()))) {
                 return Err(conflict("consume retry differs from the first accepted signed command").into());
             }
             let consume_signing_key = verified_original(conn,&authority.realm_id,&stored).await?;
@@ -457,14 +468,14 @@ pub(crate) async fn consume(
         if ledger.state!=if reusable {"last_resort_claimed"} else {"claimed"}
             || (!late_eligible && (ledger.claim_expires_at_unix_ms.is_none_or(|end|at.timestamp_millis()>=end)
                 || ledger.expires_at<=at.timestamp() || package.lifetime_not_after<=at.timestamp()))
-            || (!reusable && (package.claimed_by_mls_group_id.as_deref()!=Some(receipt.mls_group_id.as_str()) || package.consumed_at.is_some()
+            || (!reusable && (package.claimed_by_mls_group_id.as_deref()!=Some(receipt.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?.as_str()) || package.consumed_at.is_some()
                 || package.claim_expires_at_unix_ms!=ledger.claim_expires_at_unix_ms))
             || (reusable && (package.claimed_by_mls_group_id.is_some() || package.consumed_at.is_some() || package.last_resort_realm_id.as_deref()!=Some(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()))) {
             return Err(conflict("consume has no live original claim").into());
         }
         if !reusable {
             let count=sql_query("UPDATE mls_key_packages SET consumed_at=$2 WHERE id=$1 AND consumed_at IS NULL AND claimed_by_mls_group_id=$3 AND ($5 OR claim_expires_at_unix_ms>$4) AND NOT last_resort")
-                .bind::<Text,_>(&package.id).bind::<BigInt,_>(at.timestamp()).bind::<Text,_>(receipt.mls_group_id.as_str())
+                .bind::<Text,_>(&package.id).bind::<BigInt,_>(at.timestamp()).bind::<Text,_>(receipt.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?.as_str())
                 .bind::<BigInt,_>(at.timestamp_millis()).bind::<Bool,_>(late_eligible).execute(&mut *conn).await?;
             if count!=1 {return Err(conflict("consume package CAS changed").into());}
             package.consumed_at=Some(at.timestamp());

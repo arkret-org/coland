@@ -1,17 +1,10 @@
-//! Real production prepare consumer and finite two-record PG contract.
-//! These are post-authentication handler-port tests with actual accepted
-//! Account/Device/PCR originals, not browser login or Contact acceptance.
-
-use coland_storage::{IdempotencyStore as _, IdentityStoreRegistry as _};
-use coland_storage_postgres::PgIdempotencyStore;
-use diesel::sql_types::{BigInt, Text};
+//! Production prestate and signed Contact commands over accepted Device/PCR histories.
+use coland_storage::IdentityStoreRegistry as _;
 use diesel_async::RunQueryDsl as _;
 use futures_util::FutureExt as _;
 
 use super::*;
 use crate::routing::identity::contact_federation::pg_contracts::{admit_peer, fixture_and_state};
-
-const OPERATION: &str = "org.arkret.coland.contact.prepare.v1";
 
 async fn session(fixture: &coland_test_support::agent_origin::OriginFixture) -> SessionRecord {
     let account = &fixture.controller.history.account;
@@ -33,257 +26,130 @@ async fn session(fixture: &coland_test_support::agent_origin::OriginFixture) -> 
     }
 }
 
-fn command(peer: ContactPeer) -> ContactPrepareRequestBody {
-    ContactPrepareRequestBody {
-        phase: ContactPreparePhase::Prepare,
-        operation_id: ProtocolOperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7()))
-            .unwrap(),
-        idempotency_key: IdempotencyKey::new(format!("contact-prepare-{}", uuid::Uuid::now_v7()))
-            .unwrap(),
-        peer,
-        granted_to_peer_scopes: vec![ContactScope::Presence],
-        introduction_evidence: ContactIntroductionEvidence::SameStation,
-        message: Some("  é  ".into()),
-    }
-}
-
-fn branch(body: &ContactPrepareRequestBody) -> ContactReservationBranch {
-    ContactReservationBranch::Request {
-        peer: body.peer.clone(),
-        granted_to_peer_scopes: body.granted_to_peer_scopes.clone(),
-        initial_contact_round_id: None,
-        introduction_evidence: Box::new(body.introduction_evidence.clone()),
-    }
-}
-
-fn payload(state: &AppState, body: &ContactPrepareRequestBody) -> ContactRequestedPayload {
-    ContactRequestedPayload {
-        trust_domain_id: state.config().trust_domain.clone(),
+async fn command(
+    fixture: &coland_test_support::agent_origin::OriginFixture,
+    state: &AppState,
+    session: &SessionRecord,
+    seed: u8,
+) -> (
+    ContactPrestateRequestBody,
+    ContactOperationRequestBody,
+    IdempotencyKey,
+) {
+    let peer = Box::pin(admit_peer(fixture, seed)).await;
+    let query = ContactPrestateRequestBody {
+        trust_domain: state.config().trust_domain.clone(),
+        peer: ContactPeer::Human {
+            account_id: peer.history.account,
+        },
+    };
+    let initial = Box::pin(prestate(state, session, query.clone()))
+        .await
+        .unwrap();
+    assert_eq!(initial.state, ContactPrestateState::NeverWritten);
+    assert!(initial.own_direction_head.is_none());
+    let history = &fixture.controller.history;
+    let holder = holder_peer(state, session).await.unwrap();
+    let realm_id = contact_authority_realm(state, session, &holder)
+        .await
+        .unwrap();
+    let payload = ContactRequestedPayload {
+        trust_domain_id: query.trust_domain.clone(),
         initial_contact_round_id: None,
         version: 1,
         predecessor_event_ref: None,
-        peer: body.peer.clone(),
-        granted_to_peer_scopes: body.granted_to_peer_scopes.clone(),
+        peer: query.peer.clone(),
+        granted_to_peer_scopes: vec![ContactScope::Presence],
         introduction_evidence_digest: contact_hash(
             "ak.contact.introduction-evidence.v1",
-            &body.introduction_evidence,
+            &ContactIntroductionEvidence::SameStation,
         )
         .unwrap(),
-        message: body.message.clone(),
-    }
-}
-
-async fn context(
-    state: &AppState,
-    session: &SessionRecord,
-    body: &ContactPrepareRequestBody,
-) -> PrepareContext<arkret_wire::event_spec::ContactRequested> {
-    let (context, replay) = prepare_context::<arkret_wire::event_spec::ContactRequested, _>(
-        state,
-        session,
-        body,
-        &body.idempotency_key,
-        &body.peer,
+        message: Some("  é  ".into()),
+    };
+    let event = arkret_wire::test_support::raw_event_at(
+        arkret_wire::EventKind::ContactRequested.as_str(),
+        arkret_wire::ScopeRef::Realm { realm_id },
+        history.account.principal_id.clone(),
+        history.account.station_id.clone(),
+        serde_json::to_value(payload).unwrap(),
+        now(),
     )
-    .await
     .unwrap();
-    assert!(replay.is_none());
-    context
+    let signed_event = coland_test_support::device_authorization_history::sign_event(
+        event,
+        history.device_verification_method.clone(),
+        history.founding_device_signing_seed,
+    );
+    (
+        query,
+        ContactOperationRequestBody {
+            signed_event,
+            introduction_evidence: None,
+        },
+        IdempotencyKey::new(format!("contact-{}", uuid::Uuid::now_v7())).unwrap(),
+    )
 }
 
 #[tokio::test]
-async fn production_contact_prepare_concurrent_new_reservations_return_the_one_durable_original() {
+async fn concurrent_signed_contact_requests_retain_one_durable_original() {
     let (fixture, state) = Box::pin(fixture_and_state()).await;
-    let peer = Box::pin(admit_peer(&fixture, 151)).await;
     let session = session(&fixture).await;
-    let body = command(ContactPeer::Human {
-        account_id: peer.history.account.clone(),
-    });
-    // Both real preflights observe no outcome before either handler authors
-    // its own random reservation. The actual PG port selects the winner.
-    let (left_context, right_context) = tokio::join!(
-        context(&state, &session, &body),
-        context(&state, &session, &body)
-    );
-    let (left, right) = tokio::join!(
-        prepare::<arkret_wire::event_spec::ContactRequested>(
-            &state,
-            &session,
-            left_context,
-            body.operation_id.clone(),
-            body.idempotency_key.clone(),
-            branch(&body),
-            payload(&state, &body)
-        ),
-        prepare::<arkret_wire::event_spec::ContactRequested>(
-            &state,
-            &session,
-            right_context,
-            body.operation_id.clone(),
-            body.idempotency_key.clone(),
-            branch(&body),
-            payload(&state, &body)
-        ),
-    );
-    let left = left.unwrap().0;
-    let right = right.unwrap().0;
+    let (query, body, key) = Box::pin(command(&fixture, &state, &session, 151)).await;
+    let submit = || Box::pin(request(&state, &session, body.clone(), key.clone()));
+    let (left, right) = tokio::join!(submit(), submit());
+    let outcome = left.or(right).unwrap().0;
+    assert!(matches!(
+        outcome,
+        ContactOperationResponseBody::Accepted { .. }
+    ));
+    let replay = submit().await.unwrap().0;
     assert_eq!(
-        arkret_canonical::canonical_json_bytes(&left).unwrap(),
-        arkret_canonical::canonical_json_bytes(&right).unwrap()
+        arkret_canonical::canonical_json_bytes(&outcome).unwrap(),
+        arkret_canonical::canonical_json_bytes(&replay).unwrap()
     );
-    let actor = ActorId::account(fixture.controller.history.account.clone());
-    let store = PgIdempotencyStore {
-        pool: fixture.pool.clone(),
-    };
-    let primary = store
-        .get(
-            &actor,
-            OPERATION,
-            &contact_phase_idempotency_key("prepare", &body.idempotency_key),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(primary.response_body, serde_json::to_value(&left).unwrap());
-    let ContactOperationResponseBody::Prepared {
-        outcome:
-            ContactPreparedResponseBody::Request {
-                reservation_handle,
-                event_draft,
-                ..
-            },
-    } = &left
-    else {
-        panic!("request preparation must retain its typed outcome")
-    };
-    let context = store
-        .get(
-            &actor,
-            OPERATION,
-            &contact_reservation_key(reservation_handle),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let retained: ContactReservation = serde_json::from_value(context.response_body).unwrap();
-    assert_eq!(retained.reservation_handle, *reservation_handle);
-    assert_eq!(
-        serde_json::to_value(prepared_outcome(&retained)).unwrap(),
-        primary.response_body
-    );
-    assert_eq!(retained.branch.peer(), &body.peer);
-    assert_eq!(
-        retained.event_draft.event_id().unwrap(),
-        event_draft.event_id().unwrap()
-    );
-    assert_eq!(
-        retained
-            .event_draft
-            .unsigned_event()
-            .unwrap()
-            .event()
-            .actor_id,
-        actor
-    );
-    assert_eq!(
-        retained
-            .event_draft
-            .unsigned_event()
-            .unwrap()
-            .event()
-            .scope_ref
-            .realm_id(),
-        Some(
-            &fixture.controller.history.events[0]
-                .require_realm_id()
-                .unwrap()
-        )
-    );
-    #[derive(diesel::QueryableByName)]
-    struct Count {
-        #[diesel(sql_type = BigInt)]
-        value: i64,
-    }
-    let mut conn = fixture.pool.get().await.unwrap();
-    let count = diesel::sql_query(
-        "SELECT COUNT(*) AS value FROM idempotency_keys WHERE actor_key=$1 AND operation_id=$2",
-    )
-    .bind::<Text, _>(actor.canonical_key().unwrap())
-    .bind::<Text, _>(OPERATION)
-    .get_result::<Count>(&mut *conn)
-    .await
-    .unwrap();
-    assert_eq!(
-        count.value, 2,
-        "a losing reservation must not create its context row"
-    );
-    drop(conn);
-    let replay = request(
-        &state,
-        &session,
-        ContactOperationRequestBody::Prepare(body.clone()),
-    )
-    .await
-    .unwrap()
-    .0;
-    assert_eq!(serde_json::to_value(replay).unwrap(), primary.response_body);
-    let mut changed = body.clone();
-    changed.message = Some("different private intent under the same wire key".into());
-    let conflict = request(
-        &state,
-        &session,
-        ContactOperationRequestBody::Prepare(changed),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(conflict.code, crate::error::ErrorCode::DuplicateConflict);
-    assert_eq!(conflict.http_status().as_u16(), 409);
-    assert_eq!(
-        store
-            .get(&actor, OPERATION, &primary.idempotency_key)
+    let current = Box::pin(prestate(&state, &session, query)).await.unwrap();
+    assert_eq!(current.state, ContactPrestateState::WrittenPending);
+    let head = current.own_direction_head.unwrap();
+    assert_eq!(head.version, 1);
+    assert_eq!(head.head_event_id, body.signed_event.event_id);
+    let mut conflict = body.clone();
+    conflict.introduction_evidence = Some(ContactIntroductionEvidence::SameStation);
+    assert!(
+        Box::pin(request(&state, &session, conflict, key))
             .await
-            .unwrap()
-            .unwrap(),
-        primary
+            .is_err()
     );
 }
 
 #[tokio::test]
-async fn production_contact_prepare_context_insert_failure_rolls_back_both_rows() {
+async fn completion_failure_rolls_back_signed_command_and_prestate() {
     let (fixture, state) = Box::pin(fixture_and_state()).await;
-    let peer = Box::pin(admit_peer(&fixture, 161)).await;
     let session = session(&fixture).await;
-    let body = command(ContactPeer::Human {
-        account_id: peer.history.account.clone(),
-    });
-    let context = context(&state, &session, &body).await;
-    let actor = ActorId::account(fixture.controller.history.account.clone());
-    let actor_literal = actor.canonical_key().unwrap().replace('\'', "''");
-    let result = std::panic::AssertUnwindSafe(async {
-        let mut conn = fixture.pool.get().await.unwrap();
-        diesel::sql_query(format!("CREATE FUNCTION contact_preparation_owned_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.actor_key='{actor_literal}' AND NEW.operation_id='{OPERATION}' AND starts_with(NEW.idempotency_key,'contact-reservation:') THEN RAISE EXCEPTION 'owned context insert fault' USING ERRCODE='40001'; END IF; RETURN NEW; END; $$"))
-            .execute(&mut *conn).await.unwrap();
-        diesel::sql_query("CREATE TRIGGER contact_preparation_owned_fault BEFORE INSERT ON idempotency_keys FOR EACH ROW EXECUTE FUNCTION contact_preparation_owned_fault()")
-            .execute(&mut *conn).await.unwrap();
-        drop(conn);
-        let error = prepare::<arkret_wire::event_spec::ContactRequested>(&state, &session, context, body.operation_id.clone(), body.idempotency_key.clone(), branch(&body), payload(&state, &body)).await.unwrap_err();
-        assert_eq!(error.code, crate::error::ErrorCode::TemporarilyUnavailable);
-        assert_eq!(error.http_status().as_u16(), 503);
-        let store = PgIdempotencyStore { pool: fixture.pool.clone() };
-        assert!(store.get(&actor, OPERATION, &contact_phase_idempotency_key("prepare", &body.idempotency_key)).await.unwrap().is_none());
-        #[derive(diesel::QueryableByName)]
-        struct Count { #[diesel(sql_type = BigInt)] value: i64 }
-        let mut conn = fixture.pool.get().await.unwrap();
-        let count = diesel::sql_query("SELECT COUNT(*) AS value FROM idempotency_keys WHERE actor_key=$1 AND operation_id=$2")
-            .bind::<Text,_>(actor.canonical_key().unwrap()).bind::<Text,_>(OPERATION).get_result::<Count>(&mut *conn).await.unwrap();
-        assert_eq!(count.value, 0, "the first insert must roll back with the failed context");
-    }).catch_unwind().await;
+    let (query, body, key) = Box::pin(command(&fixture, &state, &session, 152)).await;
+    let id = body.signed_event.event_id.to_string().replace('\'', "''");
+    let trigger = format!("contact_fault_{}", uuid::Uuid::now_v7().simple());
     let mut conn = fixture.pool.get().await.unwrap();
-    diesel::sql_query("DROP TRIGGER IF EXISTS contact_preparation_owned_fault ON idempotency_keys")
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    diesel::sql_query("DROP FUNCTION IF EXISTS contact_preparation_owned_fault()")
+    diesel::sql_query(format!("CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_id='{id}' THEN RAISE EXCEPTION 'owned completion fault' USING ERRCODE='40001'; END IF; RETURN NEW; END; $$")).execute(&mut *conn).await.unwrap();
+    diesel::sql_query(format!("CREATE TRIGGER {trigger} BEFORE INSERT ON contact_completion_intents FOR EACH ROW EXECUTE FUNCTION {trigger}()")).execute(&mut *conn).await.unwrap();
+    drop(conn);
+    let submit = || Box::pin(request(&state, &session, body.clone(), key.clone()));
+    let result = std::panic::AssertUnwindSafe(async {
+        assert!(submit().await.is_err());
+        let current = Box::pin(prestate(&state, &session, query)).await.unwrap();
+        assert_eq!(current.state, ContactPrestateState::NeverWritten);
+        assert!(current.own_direction_head.is_none());
+    })
+    .catch_unwind()
+    .await;
+    let mut conn = fixture.pool.get().await.unwrap();
+    diesel::sql_query(format!(
+        "DROP TRIGGER {trigger} ON contact_completion_intents"
+    ))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    diesel::sql_query(format!("DROP FUNCTION {trigger}()"))
         .execute(&mut *conn)
         .await
         .unwrap();
@@ -291,18 +157,12 @@ async fn production_contact_prepare_context_insert_failure_rolls_back_both_rows(
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }
-    let recovered = request(
-        &state,
-        &session,
-        ContactOperationRequestBody::Prepare(body.clone()),
-    )
-    .await
-    .unwrap()
-    .0;
-    let replay = request(&state, &session, ContactOperationRequestBody::Prepare(body))
-        .await
-        .unwrap()
-        .0;
+    let recovered = submit().await.unwrap().0;
+    let replay = submit().await.unwrap().0;
+    assert!(matches!(
+        recovered,
+        ContactOperationResponseBody::Accepted { .. }
+    ));
     assert_eq!(
         arkret_canonical::canonical_json_bytes(&recovered).unwrap(),
         arkret_canonical::canonical_json_bytes(&replay).unwrap()

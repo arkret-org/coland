@@ -410,6 +410,35 @@ impl IdempotencyStore for PgIdempotencyStore {
         complete_reservation_in_connection(&mut conn, expected, completed).await
     }
 
+    async fn complete_invite_dispatch(
+        &self,
+        expected: &IdempotencyRecord,
+        completed: &IdempotencyRecord,
+        delivery: &coland_storage::FederationOutboxRecord,
+    ) -> PersistenceResult<bool> {
+        use diesel_async::AsyncConnection as _;
+
+        use crate::PgTransactionError;
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        let (expected, completed, delivery) =
+            (expected.clone(), completed.clone(), delivery.clone());
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            if !complete_reservation_in_connection(conn, &expected, &completed).await? {
+                return Ok(false);
+            }
+            if !crate::federation::enqueue_federation_outbox_in_connection(conn, &delivery).await? {
+                return Err(PersistenceError::Conflict(
+                    "Invite dispatch has a conflicting outbox delivery".into(),
+                )
+                .into());
+            }
+            Ok(true)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
     async fn prune_expired(&self, now: chrono::DateTime<Utc>) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query("DELETE FROM idempotency_keys WHERE expires_at <= $1 AND source_event_pk IS NULL")

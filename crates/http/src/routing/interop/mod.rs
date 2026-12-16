@@ -49,8 +49,14 @@ pub fn protocol_router() -> Router {
         .push(
             Router::with_path("edge").push(
                 Router::new()
-                    .push(Router::with_path("push/register-device").post(push::push_register))
-                    .push(Router::with_path("push/unregister-device").post(push::push_unregister)),
+                    .push(
+                        Router::with_path("push/device-registrations/register")
+                            .post(push::push_register),
+                    )
+                    .push(
+                        Router::with_path("push/device-registrations/unregister")
+                            .post(push::push_unregister),
+                    ),
             ),
         )
         // `self` — RTC and blob surfaces.
@@ -62,6 +68,7 @@ pub fn protocol_router() -> Router {
         )
         // `open` — non-Arkret external vendor interop (MIMI).
         .push(Router::with_path("open").push(mimi::router()))
+        .push(Router::with_path("peer").push(mimi::peer_router()))
 }
 
 pub fn local_router() -> Router {

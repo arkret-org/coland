@@ -221,7 +221,8 @@ async fn missing_mls_original_probe_never_admits_an_event_and_preserves_source_b
         let (submission, material) = complete_with_material(&human);
         material.decode_for_event(&submission.commit_event).unwrap();
         let request = PeerAuthorityForwardMlsRequestBody {
-            branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            endpoint_auth_bundles:Vec::new(),
+            service_resolutions:Vec::new(),branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
             mls_submission: submission.clone().for_origin_forward(None),
             mls_group_state_material: material,
             mls_add_claim_sources: None,
@@ -321,7 +322,7 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
                 "issued_at":issued_at,"expires_at":expires_at,
                 "proof":{"kind":"detached_jws","jws":"invalid-negative-fixture"}
             },
-            "authority_resolution":device.service_resolution
+            "authority_resolution":ordinary.service_resolutions[device.service_resolution_index as usize]
         })).unwrap();
         let peer = coland_services::authority_commit::AuthenticatedPeerContext {
             source_service_id: human.pcr.history.account.station_id.clone(), replay_receipt:None,
@@ -329,10 +330,11 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
         let before = probe_write_footprint(&pool).await;
         for include_device in [false,true] {
             let request = PeerAuthorityForwardMlsRequestBody {
-                branch:arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            endpoint_auth_bundles:Vec::new(),
+            branch:arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 mls_submission:submission.clone().for_origin_forward(None),
                 mls_group_state_material:material.clone(),mls_add_claim_sources: None,content_backup_sources:None,
-                producer_device_evidence:include_device.then(||device.clone()),
+                producer_device_evidence:include_device.then(||device.clone()), service_resolutions:if include_device{ordinary.service_resolutions.clone()}else{Vec::new()},
                 producer_agent_evidence:Some(agent.clone()),
             };
             assert!(!request.is_original_result_probe());

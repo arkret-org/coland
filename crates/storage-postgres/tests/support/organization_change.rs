@@ -84,16 +84,18 @@ pub(crate) fn approve_event(
                     nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
                 },
                 proof: ApprovalSignatureProof {
-                    kind: ApprovalSignatureProofKind::DetachedJws,
                     verification_method: method.clone(),
-                    jws: String::new(),
+                    signature: String::new(),
                 },
             };
-            vote.proof.jws = Ed25519DetachedJwsSigner::from_seed([*seed; 32], method.as_str())
-                .sign_detached_jws(
-                    &arkret_signatures::approval_signature::approval_signature_signing_bytes(&vote)
+            vote.proof.signature =
+                Ed25519DetachedJwsSigner::from_seed([*seed; 32], method.as_str())
+                    .sign_raw_base64url(
+                        &arkret_signatures::approval_signature::approval_signature_signing_bytes(
+                            &vote,
+                        )
                         .unwrap(),
-                );
+                    );
             vote
         })
         .collect::<Vec<_>>();
@@ -115,7 +117,9 @@ pub(crate) async fn prepare(
     submission: EventAdmissionSubmission,
     at: DateTime<Utc>,
 ) -> OrganizationPcrGovernanceChangeAdmissionWrite {
-    let request = PeerAuthorityForwardEventRequestBody::new(submission, None, None, None).unwrap();
+    let request =
+        PeerAuthorityForwardEventRequestBody::new(submission, None, None, None, Vec::new())
+            .unwrap();
     let (method, seed) = fixture.governor_signer();
     let key = ed25519_dalek::SigningKey::from_bytes(&seed);
     let transaction = application(pool.clone())

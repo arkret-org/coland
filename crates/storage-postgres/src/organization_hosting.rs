@@ -461,8 +461,9 @@ impl PgAuthorityCommitStore {
             // This is the existing unsigned business-body builder used before
             // issuing evidence, never a transmitted missing-evidence probe.
             let draft = PeerAuthorityForwardEventRequestBody {
-                branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
-                event_submission: original.clone(), mls_group_state_material: None,
+            endpoint_auth_bundles:Vec::new(),
+            branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+                event_submission: original.clone(), mls_group_state_material: None,service_resolutions:Vec::new(),
                 content_backup_sources: None, producer_device_evidence: None,
                 producer_agent_evidence: None, successor_device_evidence: None,
             };

@@ -231,10 +231,10 @@ impl FederationOutboxStore for PgFederationOutboxStore {
             "SELECT response_body->'package' AS package,created_at AS received_at \
             FROM idempotency_keys WHERE operation_id='coland://internal/idempotency' \
             AND idempotency_key LIKE 'erasure-receipt:lookup:%' \
-            AND response_body#>>'{package,receipt,issuer_id}'<>$1 \
-            AND response_body#>'{package,receipt,trigger}'=$2 \
-            AND response_body#>'{package,receipt,subject}'=$3 \
-            AND response_body#>'{package,receipt,scope}'=$4 \
+            AND response_body#>>'{package,issuer_id}'<>$1 \
+            AND response_body#>'{package,trigger}'=$2 \
+            AND response_body#>'{package,subject}'=$3 \
+            AND response_body#>'{package,scope}'=$4 \
             AND authenticated_actor=$5 AND response_body#>>'{acceptance,receiver_id}'=$1",
         )
         .bind::<Text, _>(receipt.issuer_id.as_str())

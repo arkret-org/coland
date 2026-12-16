@@ -17,7 +17,7 @@ pub(crate) async fn require_revoke_member_current_in_connection(
     conn: &mut diesel_async::AsyncPgConnection,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<()> {
-    let Some(target) = event.payload.get("member_id") else {
+    let Some(target) = event.payload.get("member_actor_id") else {
         return Ok(());
     };
     let target: arkret_wire::ActorId = serde_json::from_value(target.clone())
@@ -154,14 +154,68 @@ pub struct PgAppletStore {
 }
 #[async_trait]
 impl AppletStore for PgAppletStore {
+    async fn applet_install_authority(
+        &self,
+        intent: &arkret_models_integration::AppletInstallIntent,
+    ) -> PersistenceResult<
+        Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
+    > {
+        use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
+        let realm = intent
+            .effective_scope
+            .require_realm_id()
+            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+        let actor =
+            serde_json::to_value(&intent.install_actor_id).map_err(PersistenceError::database)?;
+        let grant_id = arkret_wire::GrantId::from_event_id(&intent.authority_ref);
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        // One snapshot binds both the write precondition and the exact authority source.
+        let row=sql_query("SELECT jsonb_build_object(
+        'generation',(SELECT authority_generation FROM realm_authority_root_current_states
+            WHERE realm_id=$1 AND authority_event_ref=$5 AND controller_actor_id=$6),
+        'held',EXISTS(SELECT 1 FROM capability_grant_current_states
+            WHERE realm_id=$1 AND grant_id=$7 AND current_event_id=$5 AND status='active' AND value->'subject'=$6)
+        ) AS record WHERE (SELECT current_commit_id FROM applet_registration_current_states
+            WHERE realm_id=$1 AND applet_id=$2 AND service_id=$3) IS NOT DISTINCT FROM $4::text")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(intent.applet_id.as_str()).bind::<Text,_>(intent.service_id.as_str())
+        .bind::<Nullable<Text>,_>(intent.expected_commit_id.as_ref().map(|id|id.as_str()))
+        .bind::<Text,_>(intent.authority_ref.as_str()).bind::<Jsonb,_>(actor).bind::<Text,_>(grant_id.as_str())
+        .get_result::<AppletRegistrationRow>(&mut conn).await.optional().map_err(PersistenceError::database)?;
+        let Some(row) = row else { return Ok(None) };
+        match (
+            row.record["generation"].as_u64(),
+            row.record["held"].as_bool(),
+        ) {
+            (Some(authority_generation), Some(false)) => Ok(Some(IssuerAuthorityRef::RealmRoot {
+                realm_id: realm.clone(),
+                authority_event_ref: intent.authority_ref.clone(),
+                authority_generation,
+            })),
+            (None, Some(true)) => Ok(Some(IssuerAuthorityRef::Grant { grant_id })),
+            _ => Ok(None),
+        }
+    }
+
     async fn configuration_review_account(
         &self,
-        request: &arkret_models_integration::ManagementReviewRequestBody,
+        request: &coland_storage::management_review::ManagementReviewRequestBody,
     ) -> PersistenceResult<Option<arkret_wire::AccountId>> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
         crate::applet_configuration::review_account(&mut conn, request).await
+    }
+
+    async fn configuration_review_id(
+        &self,
+        intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
+    ) -> PersistenceResult<Option<arkret_wire::RequestId>> {
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        crate::applet_configuration::review_id(&mut conn, intent).await
     }
 
     async fn configuration_candidate_account(
@@ -478,7 +532,7 @@ impl AppletStore for PgAppletStore {
                     if matches!(plan.revoke_mode,arkret_wire::AppletRevokeMode::RevokeAll|arkret_wire::AppletRevokeMode::RevokeWidgetOnly) {
                         let install=coland_storage::AppletWidgetInstallSelector {
                             applet_id:plan.applet_id,effective_scope:plan.effective_scope,registration_epoch:plan.registration_epoch,
-                            registration_event_ref:serde_json::from_value(expected.pointer("/install_response/registration_event_ref").cloned().ok_or_else(||PersistenceError::SchemaViolation("Applet registration Event is absent".into()))?).map_err(PersistenceError::database)?
+                            registration_event_ref:serde_json::from_value(expected.pointer("/install_response/registration_event_id").cloned().ok_or_else(||PersistenceError::SchemaViolation("Applet registration Event is absent".into()))?).map_err(PersistenceError::database)?
                         };
                         let inventory=crate::applet_widget_tokens::inventory(conn,&install,chrono::Utc::now()).await?;
                         let actual=inventory.iter().map(|t|t.token_ref.as_str()).collect::<std::collections::BTreeSet<_>>();
@@ -826,7 +880,8 @@ fn validate_delivery_binding(record: &AppletTransactionReplayRecord) -> Persiste
     if digest.as_str() != record.delivery_authentication_record_digest
         || typed.source_id.as_str() != record.source_id
         || typed.idempotency_key != record.idempotency_key
-        || typed.operation_id != arkret_wire::ServiceOperationId::EdgeAppletCommandTransactionV1
+        || typed.operation_id
+            != arkret_wire::ServiceOperationId::EdgeAppletTransactionCommandSubmitV1
         || typed.direction
             != arkret_models_integration::AppletDeliveryDirection::AppletToArkretInbound
     {
@@ -851,7 +906,7 @@ mod tests {
             .as_nanos();
         let idempotency_key = format!("delivery-record-{nonce}");
         let delivery_authentication_record = serde_json::json!({
-            "operation_id": "ak.edge.applet.command.transaction.v1",
+            "operation_id": "ak.edge.applet.transaction.command.submit.v1",
             "direction": "applet_to_arkret_inbound",
             "source_id": "ak:did_core:web:applet.example",
             "destination_id": "ak:did_core:web:station.example",

@@ -286,7 +286,7 @@ pub(crate) async fn install_sidecar_commit(
     let authorized = sql_query(
         "SELECT EXISTS(SELECT 1 FROM mls_endpoint_current_bindings
         WHERE scope_key=$1 AND actor_id=$2 AND current_event_ref=$3 AND binding->'endpoint'=$4
-          AND binding->>'authorization_event_ref'=$5) AS present",
+          AND binding->>'authorization_event_id'=$5) AS present",
     )
     .bind::<Text, _>(&key)
     .bind::<Jsonb, _>(serde_json::json!(event.actor_id))
@@ -932,6 +932,7 @@ async fn freeze_add_claims(
             ));
         }
         let record = arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Add {
+            committed_at: commit.committed_at,
             commit_event_ref: event.event_id.clone(),
             commit_stream_position: commit.stream_position,
             epoch: installation.epoch,
@@ -1135,8 +1136,7 @@ async fn qualified_pcr_genesis(
     )
     .map_err(PersistenceError::database)?;
     let leaves = tracker.leaves().map_err(PersistenceError::database)?;
-    if payload.created_at != event.created_at
-        || payload.creator_leaf_authority.endpoint != endpoint
+    if payload.creator_leaf_authority.endpoint != endpoint
         || payload.creator_leaf_authority.authorization_event_ref != authorization
         || leaves.len() != 1
         || leaves[0].actor_id != actor
@@ -1327,7 +1327,7 @@ async fn queue_one_replicated_welcome(
     }
     let key = scope_key(&event.scope_ref)?;
     let genesis = sql_query("SELECT to_jsonb(genesis_event_ref) AS payload FROM mls_replica_genesis_provenance
-        WHERE scope_key=$1 UNION SELECT value->'genesis_event_ref' FROM mls_group_current_states WHERE scope_key=$1")
+        WHERE scope_key=$1 UNION SELECT value->'genesis_event_id' FROM mls_group_current_states WHERE scope_key=$1")
         .bind::<Text,_>(&key).get_results::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let [genesis] = genesis.as_slice() else {
         return Err(refused(
@@ -1905,7 +1905,8 @@ async fn checked_claim_deadline(
     if claims.next().is_some() {
         return Err(failed_precondition("Add original claim id is ambiguous"));
     }
-    arkret_models_crypto::validate_target_claim_evidence(record, &outcome.claim_receipt)
+    outcome
+        .validate_for_request(request)
         .map_err(|error| failed_precondition(format!("Add original target differs: {error}")))?;
     let endpoint_matches = match &delivery.recipient_endpoint {
         arkret_wire::EndpointId::Device { device_id } => {
@@ -2403,7 +2404,7 @@ mod tests {
 
         let mut membership = event(EventKind::MemberState);
         membership.payload = serde_json::from_value(serde_json::json!({
-            "realm_id": realm_id(), "member_id": membership.actor_id, "membership": "join"
+            "realm_id": realm_id(), "member_actor_id": membership.actor_id, "membership": "join"
         }))
         .unwrap();
         for kind in [EventKind::InviteAccept, EventKind::RealmInviteLinkAccept] {

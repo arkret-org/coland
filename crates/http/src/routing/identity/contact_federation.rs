@@ -5,19 +5,19 @@ use arkret_models_collaboration::contact_operations::*;
 use arkret_models_collaboration::governance::peer_contact::{
     ContactIntroductionEvidence, PeerContactAddress,
 };
-use arkret_wire::{ActorId, Did, DidUrl, Event, EventId, IdempotencyKey, ProtocolSignature};
+use arkret_wire::{ActorId, DetachedObjectSignature, Did, DidUrl, Event, EventId, IdempotencyKey};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::identity::ContactRecord;
 use salvo::prelude::*;
-use serde_json::{Value, json};
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::now;
 use crate::state::AppState;
 const HEADER_SOURCE_SERVICE_ID: &str = "source-service-id";
 const CONTACT_CONTROL_OPERATION: &str =
-    arkret_wire::ServiceOperationId::PEER_CONTACTS_COMMAND_SUBMIT_V1;
+    arkret_wire::ServiceOperationId::PEER_CONTACT_COMMAND_SUBMIT_V1;
 const CONTACT_CURRENT_MAX_BYTES: usize = 2 * 1024 * 1024;
 fn event_digest_for_frozen_claim(event: &Event, claim: &Hash) -> Result<Hash, AppError> {
     let digest_suite = claim
@@ -126,11 +126,14 @@ pub(crate) fn peer_router() -> Router {
 }
 
 pub(crate) async fn enqueue_peer_contact_carrier(
+    wire_key: &str,
     state: &AppState,
     recipient_id: &str,
     delivery: &PeerContactSubmitRequestBody,
 ) -> Result<bool, AppError> {
-    let Some(prepared) = prepare_peer_contact_carrier(state, recipient_id, delivery).await? else {
+    let Some(prepared) =
+        prepare_peer_contact_carrier(wire_key, state, recipient_id, delivery).await?
+    else {
         return Ok(false);
     };
     state
@@ -144,6 +147,7 @@ pub(crate) async fn enqueue_peer_contact_carrier(
 }
 
 pub(crate) async fn prepare_peer_contact_carrier(
+    wire_key: &str,
     state: &AppState,
     recipient_id: &str,
     delivery: &PeerContactSubmitRequestBody,
@@ -151,7 +155,7 @@ pub(crate) async fn prepare_peer_contact_carrier(
     if recipient_id == state.service_id() {
         return Ok(None);
     }
-    let (_, contact_address) = peer_contact_delivery_address(delivery);
+    let contact_address = peer_contact_delivery_address(delivery);
     contact_address.validate_shape().map_err(|error| {
         AppError::param_invalid(format!("invalid contact delivery address: {error}"))
     })?;
@@ -178,7 +182,6 @@ pub(crate) async fn prepare_peer_contact_carrier(
             )
         })?;
     let peer_url = entry.base_url().to_owned();
-    let (idempotency_key, _) = peer_contact_delivery_address(delivery);
     let payload_bytes = canonical::canonical_json_bytes(&delivery)
         .map_err(|error| AppError::internal(format!("contact delivery canonicalize: {error}")))?;
     let payload_json = String::from_utf8(payload_bytes)
@@ -189,7 +192,7 @@ pub(crate) async fn prepare_peer_contact_carrier(
             peer_id: contact_address.delivery_station_id().clone(),
             peer_url: Some(peer_url.trim_end_matches('/').to_owned()),
             endpoint: "/_arkret/peer/contacts".to_owned(),
-            idempotency_key: idempotency_key.to_owned(),
+            idempotency_key: wire_key.to_owned(),
             payload_json,
             coalescing_key: None,
             coalescing_position: None,
@@ -199,51 +202,35 @@ pub(crate) async fn prepare_peer_contact_carrier(
     ))
 }
 
-fn peer_contact_delivery_address(
-    delivery: &PeerContactSubmitRequestBody,
-) -> (&str, &PeerContactAddress) {
+fn peer_contact_delivery_address(delivery: &PeerContactSubmitRequestBody) -> &PeerContactAddress {
     match delivery {
         PeerContactSubmitRequestBody::Request {
-            idempotency_key,
-            contact_address,
-            ..
+            contact_address, ..
         }
         | PeerContactSubmitRequestBody::Response {
-            idempotency_key,
-            contact_address,
-            ..
+            contact_address, ..
         }
         | PeerContactSubmitRequestBody::Reject {
-            idempotency_key,
-            contact_address,
-            ..
+            contact_address, ..
         }
         | PeerContactSubmitRequestBody::ScopeUpdate {
-            idempotency_key,
-            contact_address,
-            ..
+            contact_address, ..
         }
         | PeerContactSubmitRequestBody::Tombstone {
-            idempotency_key,
-            contact_address,
-            ..
+            contact_address, ..
         }
         | PeerContactSubmitRequestBody::CurrentRefresh {
-            idempotency_key,
-            contact_address,
-            ..
+            contact_address, ..
         }
         | PeerContactSubmitRequestBody::GlareFinalize {
-            idempotency_key,
-            contact_address,
-            ..
-        } => (idempotency_key.as_str(), contact_address),
+            contact_address, ..
+        } => contact_address,
     }
 }
 
 pub(crate) async fn cache_contact_assertion_signatures(
     state: &AppState,
-    signatures: Vec<&ProtocolSignature>,
+    signatures: Vec<&DetachedObjectSignature>,
 ) -> Result<(), AppError> {
     for signature in signatures {
         let method = signature.verification_method.as_str();
@@ -361,31 +348,26 @@ fn sign_contact_mirror_receipt(
         ),
     )
     .map_err(|error| AppError::internal(format!("service verification method invalid: {error}")))?;
-    let signing_bytes = canonical::canonical_json_bytes(&json!({
-            "domain": arkret_wire::DomainSeparationId::PEER_CONTACT_MIRROR_RECEIPT_V1,
-        "request_digest": request_digest,
-        "signed_event_ref": event.event_id,
-        "outcome": outcome,
-        "recipient_id": issuer,
-        "received_at": arkret_canonical::format_timestamp_canonical(received_at),
-        "issuer_id": issuer,
-    }))
-    .map_err(|error| AppError::internal(format!("Contact mirror receipt canonicalize: {error}")))?;
-    let jws = super::account::contact_detached_jws(&state.station_signing_key(), &signing_bytes)?;
-    Ok(PeerContactMirrorReceipt {
-        domain: PeerContactMirrorReceiptDomain::V1,
+    PeerContactMirrorReceipt::sign_with(
         request_digest,
-        signed_event_ref: event.event_id.clone(),
+        event.event_id.clone(),
         outcome,
-        recipient_id: issuer.clone(),
+        issuer.clone(),
         received_at,
-        issuer_id: issuer,
-        signature: ProtocolSignature {
-            verification_method,
-            created_at: received_at,
-            jws,
+        issuer,
+        |bytes| {
+            Ok(DetachedObjectSignature {
+                verification_method,
+                created_at: received_at,
+                signature: super::account::contact_transcript_signature(
+                    &state.station_signing_key(),
+                    bytes,
+                )
+                .map_err(|e| arkret_wire::WireError::Protocol(e.to_string()))?,
+            })
         },
-    })
+    )
+    .map_err(|error| AppError::internal(format!("Contact receipt signing failed: {error}")))
 }
 
 fn contact_control_request_digest(
@@ -419,40 +401,25 @@ fn sign_contact_control_receipt(
         ),
     )
     .map_err(|error| AppError::internal(format!("service verification method invalid: {error}")))?;
-    let mut signing_value = json!({
-            "domain": arkret_wire::DomainSeparationId::PEER_CONTACT_CONTROL_RECEIPT_V1,
-        "request_kind": request_kind,
-        "request_digest": request_digest,
-        "outcome": outcome,
-        "control_material_digest": control_material_digest,
-        "recipient_id": issuer,
-        "received_at": arkret_canonical::format_timestamp_canonical(received_at),
-        "issuer_id": issuer,
-    });
-    if control_material_digest.is_none()
-        && let Value::Object(fields) = &mut signing_value
-    {
-        fields.remove("control_material_digest");
-    }
-    let signing_bytes = canonical::canonical_json_bytes(&signing_value).map_err(|error| {
-        AppError::internal(format!("Contact control receipt canonicalize: {error}"))
-    })?;
-    let jws = super::account::contact_detached_jws(&state.station_signing_key(), &signing_bytes)?;
-    Ok(PeerContactControlReceipt {
-        domain: PeerContactControlReceiptDomain::V1,
+    PeerContactControlReceipt::sign_with(
         request_kind,
         request_digest,
         outcome,
         control_material_digest,
-        recipient_id: issuer.clone(),
-        received_at,
-        issuer_id: issuer,
-        signature: ProtocolSignature {
-            verification_method,
-            created_at: received_at,
-            jws,
+        (issuer.clone(), received_at, issuer),
+        |bytes| {
+            Ok(DetachedObjectSignature {
+                verification_method,
+                created_at: received_at,
+                signature: super::account::contact_transcript_signature(
+                    &state.station_signing_key(),
+                    bytes,
+                )
+                .map_err(|e| arkret_wire::WireError::Protocol(e.to_string()))?,
+            })
         },
-    })
+    )
+    .map_err(|error| AppError::internal(format!("Contact receipt signing failed: {error}")))
 }
 
 fn contact_control_receipt_signing_bytes(
@@ -464,7 +431,7 @@ fn contact_control_receipt_signing_bytes(
 fn verify_contact_evidence_signature(
     state: &AppState,
     service_id: &str,
-    signature: &ProtocolSignature,
+    signature: &DetachedObjectSignature,
     signing_bytes: &[u8],
     field: &str,
 ) -> Result<(), AppError> {
@@ -556,6 +523,7 @@ async fn save_contact_cas(
 }
 
 pub(crate) async fn reenqueue_deferred_contact_control(
+    previous_key: &str,
     state: &AppState,
     request: &PeerContactSubmitRequestBody,
     deferred: &arkret_models_collaboration::contact_operations::PeerContactControlDeferredResponseBody,
@@ -601,24 +569,10 @@ pub(crate) async fn reenqueue_deferred_contact_control(
         "deferred Contact control receipt",
     )?;
 
-    // A semantic response was received, so the next evaluation uses a fresh
-    // key. It is deterministically derived from the previous exact body digest
-    // so response-loss replay enqueues the same successor intent, while a
-    // second deferred response (whose request includes that successor key)
-    // advances to another key.
-    let next_key = IdempotencyKey::new(format!("contact-control-retry:{request_digest}"))
-        .map_err(|error| AppError::internal(format!("Contact retry key invalid: {error}")))?;
-    let mut retry = request.clone();
-    match &mut retry {
-        PeerContactSubmitRequestBody::GlareFinalize {
-            idempotency_key, ..
-        }
-        | PeerContactSubmitRequestBody::CurrentRefresh {
-            idempotency_key, ..
-        } => *idempotency_key = next_key,
-        _ => unreachable!("request branch checked above"),
-    }
-    enqueue_peer_contact_carrier(state, peer_id, &retry).await?;
+    // Include the preceding HTTP key so a later deferred result advances once.
+    let next =
+        canonical::canonical_sha256(&(previous_key, request_digest)).map_err(contact_error)?;
+    enqueue_peer_contact_carrier(&next, state, peer_id, request).await?;
     Ok(())
 }
 
@@ -687,7 +641,7 @@ fn carried_current(delivery: &PeerContactSubmitRequestBody) -> Option<&ContactCu
 }
 pub(crate) async fn cache_assertion_at(
     state: &AppState,
-    signature: &ProtocolSignature,
+    signature: &DetachedObjectSignature,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), AppError> {
     let did = arkret_identity::verification_method_did(signature.verification_method.as_str())
@@ -980,10 +934,10 @@ async fn sign_direction_proof(
         at,
         at + chrono::Duration::minutes(10),
         |bytes| {
-            Ok(ProtocolSignature {
+            Ok(DetachedObjectSignature {
                 verification_method: method,
                 created_at: at,
-                jws: super::account::contact_detached_jws(&key, bytes)
+                signature: super::account::contact_transcript_signature(&key, bytes)
                     .map_err(|e| arkret_wire::WireError::Protocol(e.to_string()))?,
             })
         },
@@ -1077,11 +1031,11 @@ fn contact_control_identity(
 }
 
 async fn read_exact_control(
+    wire_key: &str,
     state: &AppState,
     request: &PeerContactSubmitRequestBody,
     requester: &ContactPeer,
 ) -> Result<Option<PeerContactSubmitResponseBody>, AppError> {
-    let (wire_key, _) = peer_contact_delivery_address(request);
     let (source_actor, key) = contact_control_identity(requester, wire_key)?;
     let digest = contact_control_request_digest(request)?;
     let record = state
@@ -1102,11 +1056,11 @@ async fn read_exact_control(
         .transpose()
 }
 fn frozen_control_record(
+    wire_key: &str,
     request: &PeerContactSubmitRequestBody,
     requester: &ContactPeer,
     outcome: &PeerContactSubmitResponseBody,
 ) -> Result<coland_storage::IdempotencyRecord, AppError> {
-    let (wire_key, _) = peer_contact_delivery_address(request);
     let (source_actor, key) = contact_control_identity(requester, wire_key)?;
     Ok(coland_storage::IdempotencyRecord {
         authenticated_actor: source_actor,
@@ -1161,6 +1115,7 @@ fn deferred_current(
     ))
 }
 async fn handle_current_refresh(
+    wire_key: &str,
     state: &AppState,
     request: &PeerContactSubmitRequestBody,
     source_id: &str,
@@ -1194,7 +1149,7 @@ async fn handle_current_refresh(
             "current_refresh direction/domain/request bounds invalid",
         ));
     }
-    if let Some(result) = Box::pin(read_exact_control(state, request, requester)).await? {
+    if let Some(result) = Box::pin(read_exact_control(wire_key, state, request, requester)).await? {
         return Ok(result);
     }
     let record = state
@@ -1208,10 +1163,12 @@ async fn handle_current_refresh(
             let result = deferred_current(state, request, PeerContactControlKind::CurrentRefresh)?;
             state
                 .jobs()
-                .store_idempotency_record(frozen_control_record(request, requester, &result)?)
+                .store_idempotency_record(frozen_control_record(
+                    wire_key, request, requester, &result,
+                )?)
                 .await
                 .map_err(|e| AppError::internal(e.to_string()))?;
-            return Box::pin(read_exact_control(state, request, requester))
+            return Box::pin(read_exact_control(wire_key, state, request, requester))
                 .await?
                 .ok_or_else(|| AppError::internal("opaque Contact result was not durable"));
         }
@@ -1238,7 +1195,7 @@ async fn handle_current_refresh(
             .save_contact_with_result(
                 expected,
                 record,
-                frozen_control_record(request, requester, &result)?,
+                frozen_control_record(wire_key, request, requester, &result)?,
             )
             .await
             .map_err(|e| AppError::internal(e.to_string()))?
@@ -1275,7 +1232,7 @@ async fn handle_current_refresh(
             .save_contact_with_result(
                 expected,
                 record,
-                frozen_control_record(request, requester, &result)?,
+                frozen_control_record(wire_key, request, requester, &result)?,
             )
             .await
             .map_err(|e| AppError::internal(e.to_string()))?
@@ -1338,7 +1295,7 @@ async fn handle_current_refresh(
         .save_contact_with_result(
             expected,
             record,
-            frozen_control_record(request, requester, &result)?,
+            frozen_control_record(wire_key, request, requester, &result)?,
         )
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
@@ -1644,6 +1601,7 @@ pub(crate) async fn cache_contact_outcome_assertion_history(
     cache_contact_assertion_signatures(state, signatures).await
 }
 pub(crate) async fn accept_outbound_contact_control_outcome(
+    previous_key: &str,
     state: &AppState,
     request: &PeerContactSubmitRequestBody,
     outcome: &PeerContactSubmitResponseBody,
@@ -1790,7 +1748,8 @@ pub(crate) async fn accept_outbound_contact_control_outcome(
             .await
         }
         (_, PeerContactSubmitResponseBody::ControlDeferred(deferred)) => {
-            reenqueue_deferred_contact_control(state, request, deferred, peer_id).await
+            reenqueue_deferred_contact_control(previous_key, state, request, deferred, peer_id)
+                .await
         }
         _ => Err(contact_error(
             "Contact control response branch differs from request",
@@ -1860,10 +1819,10 @@ async fn ensure_local_glare_choice(
         digests,
         at,
         |bytes| {
-            Ok(ProtocolSignature {
+            Ok(DetachedObjectSignature {
                 verification_method: method,
                 created_at: at,
-                jws: super::account::contact_detached_jws(&key, bytes)
+                signature: super::account::contact_transcript_signature(&key, bytes)
                     .map_err(|e| arkret_wire::WireError::Protocol(e.to_string()))?,
             })
         },
@@ -1997,6 +1956,7 @@ async fn establish_glare(
     Ok(proof)
 }
 async fn handle_glare_finalize(
+    wire_key: &str,
     state: &AppState,
     request: &PeerContactSubmitRequestBody,
     source_id: &str,
@@ -2033,7 +1993,7 @@ async fn handle_glare_finalize(
             "glare transport does not bind exact opposite pair",
         ));
     }
-    if let Some(result) = Box::pin(read_exact_control(state, request, requester)).await? {
+    if let Some(result) = Box::pin(read_exact_control(wire_key, state, request, requester)).await? {
         return Ok(result);
     }
     let (round, core, _) = derive_glare_basis(request_receipts)?;
@@ -2109,7 +2069,7 @@ async fn handle_glare_finalize(
         .save_contact_with_result(
             expected,
             record,
-            frozen_control_record(request, requester, &result)?,
+            frozen_control_record(wire_key, request, requester, &result)?,
         )
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
@@ -2205,9 +2165,9 @@ async fn queue_current_refresh(
                 .find(|slot| slot.owner_id == holder.contact_actor_id())
         })
         .map_or(0, |slot| slot.version);
+    let carrier_key = IdempotencyKey::new(format!("contact-current:{}", Uuid::new_v4()))
+        .map_err(contact_error)?;
     let request = PeerContactSubmitRequestBody::CurrentRefresh {
-        idempotency_key: IdempotencyKey::new(format!("contact-current:{}", Uuid::new_v4()))
-            .map_err(contact_error)?,
         requester: requester.clone(),
         trust_domain_id: state.config().trust_domain.clone(),
         initial_contact_round_id: current
@@ -2222,7 +2182,13 @@ async fn queue_current_refresh(
         grant_event_refs: grants,
         contact_address: address,
     };
-    enqueue_peer_contact_carrier(state, holder.delivery_station_id().as_str(), &request).await?;
+    enqueue_peer_contact_carrier(
+        carrier_key.as_str(),
+        state,
+        holder.delivery_station_id().as_str(),
+        &request,
+    )
+    .await?;
     Ok(())
 }
 pub(crate) async fn persist_request_mirror_receipt(
@@ -2358,12 +2324,12 @@ pub(crate) async fn enqueue_glare_finalize_if_ready(
     else {
         return Ok(());
     };
+    let carrier_key = IdempotencyKey::new(format!(
+        "glare-finalize:{round}:{}",
+        own.core.request_event_ref
+    ))
+    .map_err(contact_error)?;
     let request = PeerContactSubmitRequestBody::GlareFinalize {
-        idempotency_key: IdempotencyKey::new(format!(
-            "glare-finalize:{round}:{}",
-            own.core.request_event_ref
-        ))
-        .map_err(contact_error)?,
         contact_round_id: round,
         contact_round: core,
         request_receipts: receipts,
@@ -2372,6 +2338,7 @@ pub(crate) async fn enqueue_glare_finalize_if_ready(
         contact_address: address,
     };
     enqueue_peer_contact_carrier(
+        carrier_key.as_str(),
         state,
         own.core.peer.delivery_station_id().as_str(),
         &request,
@@ -2380,6 +2347,7 @@ pub(crate) async fn enqueue_glare_finalize_if_ready(
     Ok(())
 }
 async fn apply_delivered_operation(
+    wire_key: &str,
     state: &AppState,
     delivery: &PeerContactSubmitRequestBody,
     operation: &ContactOperationEvidence,
@@ -2731,7 +2699,7 @@ async fn apply_delivered_operation(
         .save_contact_with_result(
             expected,
             record,
-            frozen_control_record(delivery, holder, response)?,
+            frozen_control_record(wire_key, delivery, holder, response)?,
         )
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
@@ -2763,10 +2731,10 @@ fn normal_round(receipt: &RequestAcceptanceReceipt) -> Result<ContactRound, AppE
 }
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.peer.contacts.command.submit", tags("identity"))
+    salvo::oapi::endpoint(operation_id = "ak.peer.contact.command.submit", tags("identity"))
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = arkret_wire::ServiceOperationId::PEER_CONTACTS_COMMAND_SUBMIT_V1))]
+#[tracing::instrument(skip_all, fields(op = arkret_wire::ServiceOperationId::PEER_CONTACT_COMMAND_SUBMIT_V1))]
 async fn peer_contacts_submit(
     depot: &mut Depot,
     req: &mut Request,
@@ -2787,6 +2755,8 @@ async fn peer_contacts_submit_inner(
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| contact_error("source-service-id required"))?
         .to_owned();
+    let key = super::account::contact_request_key(req)?;
+    let wire_key = key.as_str();
     let bytes = req
         .payload()
         .await
@@ -2809,17 +2779,27 @@ async fn peer_contacts_submit_inner(
             "Contact request exceeds canonical budget"
         ));
     }
-    let (_, address) = peer_contact_delivery_address(&delivery);
+    let address = peer_contact_delivery_address(&delivery);
     address.validate_shape().map_err(contact_error)?;
     if address.delivery_station_id().as_str() != state.service_id() {
         return Err(contact_error("Contact carrier recipient Station differs"));
     }
     match &delivery {
         PeerContactSubmitRequestBody::CurrentRefresh { .. } => {
-            return json_ok(Box::pin(handle_current_refresh(state, &delivery, &source_id)).await?);
+            return json_ok(
+                Box::pin(handle_current_refresh(
+                    wire_key, state, &delivery, &source_id,
+                ))
+                .await?,
+            );
         }
         PeerContactSubmitRequestBody::GlareFinalize { .. } => {
-            return json_ok(Box::pin(handle_glare_finalize(state, &delivery, &source_id)).await?);
+            return json_ok(
+                Box::pin(handle_glare_finalize(
+                    wire_key, state, &delivery, &source_id,
+                ))
+                .await?,
+            );
         }
         _ => {}
     }
@@ -2832,7 +2812,13 @@ async fn peer_contacts_submit_inner(
             "Contact carrier source/direction/domain mismatch",
         ));
     }
-    if let Some(result) = Box::pin(read_exact_control(state, &delivery, operation.holder())).await?
+    if let Some(result) = Box::pin(read_exact_control(
+        wire_key,
+        state,
+        &delivery,
+        operation.holder(),
+    ))
+    .await?
     {
         return json_ok(result);
     }
@@ -2947,6 +2933,7 @@ async fn peer_contacts_submit_inner(
             state
                 .jobs()
                 .store_idempotency_record(frozen_control_record(
+                    wire_key,
                     &delivery,
                     operation.holder(),
                     &result,
@@ -2954,9 +2941,14 @@ async fn peer_contacts_submit_inner(
                 .await
                 .map_err(|e| AppError::internal(e.to_string()))?;
             return json_ok(
-                Box::pin(read_exact_control(state, &delivery, operation.holder()))
-                    .await?
-                    .ok_or_else(|| AppError::internal("opaque Contact receipt not durable"))?,
+                Box::pin(read_exact_control(
+                    wire_key,
+                    state,
+                    &delivery,
+                    operation.holder(),
+                ))
+                .await?
+                .ok_or_else(|| AppError::internal("opaque Contact receipt not durable"))?,
             );
         }
     }
@@ -2983,6 +2975,7 @@ async fn peer_contacts_submit_inner(
         retry_after_ms: None,
     });
     Box::pin(apply_delivered_operation(
+        wire_key,
         state,
         &delivery,
         &operation,
@@ -3011,6 +3004,7 @@ async fn peer_contacts_submit_inner(
     json_ok(response)
 }
 pub(crate) async fn accept_outbound_contact_event_outcome(
+    previous_key: &str,
     state: &AppState,
     request: &PeerContactSubmitRequestBody,
     outcome: &PeerContactEventSubmitResponseBody,
@@ -3037,31 +3031,10 @@ pub(crate) async fn accept_outbound_contact_event_outcome(
                 .map_err(contact_error)?,
             "opaque Contact mirror",
         )?;
-        let mut retry = request.clone();
-        let key = IdempotencyKey::new(format!(
-            "contact-event-retry:{}",
-            contact_control_request_digest(request)?
-        ))
-        .map_err(contact_error)?;
-        match &mut retry {
-            PeerContactSubmitRequestBody::Request {
-                idempotency_key, ..
-            }
-            | PeerContactSubmitRequestBody::Response {
-                idempotency_key, ..
-            }
-            | PeerContactSubmitRequestBody::Reject {
-                idempotency_key, ..
-            }
-            | PeerContactSubmitRequestBody::ScopeUpdate {
-                idempotency_key, ..
-            }
-            | PeerContactSubmitRequestBody::Tombstone {
-                idempotency_key, ..
-            } => *idempotency_key = key,
-            _ => return Err(contact_error("not an Event carrier")),
-        }
-        enqueue_peer_contact_carrier(state, peer_id, &retry).await?;
+        let next =
+            canonical::canonical_sha256(&(previous_key, contact_control_request_digest(request)?))
+                .map_err(contact_error)?;
+        enqueue_peer_contact_carrier(&next, state, peer_id, request).await?;
         return Ok(());
     }
     validate_mirror_receipt_cryptography(

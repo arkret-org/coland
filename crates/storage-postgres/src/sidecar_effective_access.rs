@@ -324,10 +324,10 @@ pub(crate) async fn plaintext_floor(
 ) -> PersistenceResult<Option<arkret_wire::ReadableFloor>> {
     let row=sql_query("SELECT c.commit_json AS value FROM stream_commits c
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.endpoint.confirm'
-        JOIN canonical_events a ON a.envelope->>'event_id'=e.envelope->'payload'->>'audience_event_ref' AND a.kind='ak.sidecar.audience.confirm' AND a.state='committed'
+        JOIN canonical_events a ON a.envelope->>'event_id'=e.envelope->'payload'->>'audience_event_id' AND a.kind='ak.sidecar.audience.confirm' AND a.state='committed'
         JOIN stream_commits original ON original.event_pk=a.pk AND original.stream_ref=c.stream_ref AND original.stream_position<c.stream_position
         WHERE c.stream_ref=$1 AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'endpoint'=$3
-        AND e.envelope->'payload'->>'authorization_event_ref'=$4 AND e.envelope->'payload'->>'admission_generation'=$5
+        AND e.envelope->'payload'->>'authorization_event_id'=$4 AND e.envelope->'payload'->>'admission_generation'=$5
         AND a.envelope->'payload'->'participant_authority'->>'controller_join_event_ref'=$6
         AND a.envelope->'payload'->'participant_authority'->'desired_agents' @> $7
         ORDER BY c.stream_position LIMIT 1")

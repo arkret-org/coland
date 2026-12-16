@@ -11,7 +11,7 @@ use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension, RunQueryDsl};
 use serde_json::{Value, json};
 
-pub(crate) const WATCH_HISTORY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM canonical_events WHERE realm_id=$1 AND kind='ak.strand.watch.set' AND state='committed' AND envelope->'payload'->>'strand_id'=$2 AND envelope->'payload'->'watcher_actor_id'=$3::jsonb AND envelope->>'event_id'<>$4) AS present";
+pub(crate) const WATCH_HISTORY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM canonical_events WHERE realm_id=$1 AND kind='ak.strand.watch.set' AND state='committed' AND envelope->'payload'->>'strand_id'=$2 AND envelope->'actor_id'=$3::jsonb AND envelope->>'event_id'<>$4) AS present";
 
 #[derive(diesel::QueryableByName)]
 struct PresentRow {
@@ -62,7 +62,7 @@ pub(crate) async fn require_current_basis_in_connection(
         ));
     }
     let stream = serde_json::to_value(&head.stream_ref).map_err(PersistenceError::database)?;
-    let complete = sql_query("SELECT (count(*)=$3+1 AND count(e.pk)=count(*) AND count(*) FILTER (WHERE c.stream_position=0 AND c.commit_json->'previous_commit_ref' IS NULL OR c.stream_position=0 AND c.commit_json->'previous_commit_ref'='null'::jsonb)=1 AND count(*) FILTER (WHERE c.stream_position=$3 AND c.commit_id=$4)=1 AND bool_and(c.stream_position=0 OR EXISTS(SELECT 1 FROM stream_commits p WHERE p.realm_id=c.realm_id AND p.stream_ref=c.stream_ref AND p.stream_position=c.stream_position-1 AND p.commit_id=c.commit_json->>'previous_commit_ref'))) AS present FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.realm_id=c.realm_id AND e.envelope->>'event_id'=c.commit_json->>'event_ref' WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<=$3")
+    let complete = sql_query("SELECT (count(*)=$3+1 AND count(e.pk)=count(*) AND count(*) FILTER (WHERE c.stream_position=0 AND c.commit_json->'previous_commit_ref' IS NULL OR c.stream_position=0 AND c.commit_json->'previous_commit_ref'='null'::jsonb)=1 AND count(*) FILTER (WHERE c.stream_position=$3 AND c.commit_id=$4)=1 AND bool_and(c.stream_position=0 OR EXISTS(SELECT 1 FROM stream_commits p WHERE p.realm_id=c.realm_id AND p.stream_ref=c.stream_ref AND p.stream_position=c.stream_position-1 AND p.commit_id=c.commit_json->>'previous_commit_ref'))) AS present FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.realm_id=c.realm_id AND e.envelope->>'event_id'=c.commit_json->>'event_id' WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<=$3")
         .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(&stream)
         .bind::<BigInt,_>(i64::try_from(head.stream_position).map_err(PersistenceError::database)?).bind::<Text,_>(head.commit_id.as_str())
         .get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
@@ -71,7 +71,7 @@ pub(crate) async fn require_current_basis_in_connection(
             "revision_unavailable: watch accepted namespace is incomplete".to_owned(),
         ));
     }
-    let uncovered = sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e LEFT JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id AND c.commit_json->>'event_ref'=e.envelope->>'event_id' WHERE e.realm_id=$1 AND e.kind='ak.strand.watch.set' AND e.state='committed' AND e.envelope->'payload'->>'strand_id'=$2 AND e.envelope->'payload'->'watcher_actor_id'=$3::jsonb AND e.envelope->>'event_id'<>$4 AND (c.commit_id IS NULL OR c.stream_ref<>$5 OR c.stream_position>$6)) AS present")
+    let uncovered = sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e LEFT JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id AND c.commit_json->>'event_id'=e.envelope->>'event_id' WHERE e.realm_id=$1 AND e.kind='ak.strand.watch.set' AND e.state='committed' AND e.envelope->'payload'->>'strand_id'=$2 AND e.envelope->'actor_id'=$3::jsonb AND e.envelope->>'event_id'<>$4 AND (c.commit_id IS NULL OR c.stream_ref<>$5 OR c.stream_position>$6)) AS present")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(strand.as_str()).bind::<Text,_>(actor.to_string()).bind::<Text,_>(exclude)
         .bind::<Jsonb,_>(&stream).bind::<BigInt,_>(i64::try_from(head.stream_position).map_err(PersistenceError::database)?)
         .get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
@@ -92,7 +92,7 @@ pub(crate) async fn require_current_basis_in_connection(
         #[diesel(sql_type=Jsonb)]
         stream_ref: Value,
     }
-    let source = sql_query("SELECT e.envelope,c.commit_id,c.stream_position,c.stream_ref FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.realm_id=$1 AND e.kind='ak.strand.watch.set' AND e.state='committed' AND e.envelope->'payload'->>'strand_id'=$2 AND e.envelope->'payload'->'watcher_actor_id'=$3::jsonb AND e.envelope->>'event_id'<>$4 ORDER BY c.governance_generation DESC,c.stream_position DESC LIMIT 1")
+    let source = sql_query("SELECT e.envelope,c.commit_id,c.stream_position,c.stream_ref FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.realm_id=$1 AND e.kind='ak.strand.watch.set' AND e.state='committed' AND e.envelope->'payload'->>'strand_id'=$2 AND e.envelope->'actor_id'=$3::jsonb AND e.envelope->>'event_id'<>$4 ORDER BY c.governance_generation DESC,c.stream_position DESC LIMIT 1")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(strand.as_str()).bind::<Text,_>(actor.to_string()).bind::<Text,_>(exclude)
         .get_result::<Source>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     #[derive(diesel::QueryableByName)]
@@ -231,7 +231,7 @@ pub(crate) async fn commit_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let payload: StrandWatchSetPayload =
         serde_json::from_value(json!(&event.payload)).map_err(PersistenceError::database)?;
-    if payload.watcher_actor_id != event.actor_id {
+    if event.actor_id.as_account_id().is_none() {
         return Err(PersistenceError::Conflict(format!(
             "{}: Watch preferences are self-only",
             arkret_wire::ReasonCode::WATCH_MUST_BE_SELF
@@ -273,12 +273,12 @@ pub(crate) async fn commit_in_connection(
             stream_position: commit.stream_position,
         },
         &payload.strand_id,
-        &payload.watcher_actor_id,
+        &event.actor_id,
         event.event_id.as_str(),
     )
     .await?;
     let current = sql_query("SELECT value FROM strand_watch_current_states WHERE realm_id=$1 AND strand_id=$2 AND watcher_actor_id=$3 FOR UPDATE")
-        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str()).bind::<Text,_>(payload.watcher_actor_id.to_string())
+        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str()).bind::<Text,_>(event.actor_id.to_string())
         .get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     // Omission asserts never-written. Explicit JSON null asserts a written,
     // cleared value and is never confused with the missing row.
@@ -296,7 +296,7 @@ pub(crate) async fn commit_in_connection(
         conn,
         &event_realm_id,
         &payload.strand_id,
-        &payload.watcher_actor_id,
+        &event.actor_id,
         &CurrentRevision {
             commit_id: commit.commit_id.clone(),
             stream_position: commit.stream_position,

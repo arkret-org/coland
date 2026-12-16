@@ -87,13 +87,16 @@ fn install_admission_rebind_package(fixture: &Fixture, body: &mut AppletInstallR
 async fn install_admission_repreview(fixture: &Fixture, body: &mut AppletInstallRequestBody) {
     let preview = AppletInstallPrepareRequestBody {
         applet_package: body.applet_package.clone(),
-        authoring_request_basis: body.authoring_request_basis.clone(),
+        install_intent: body
+            .authoring_request_basis
+            .install_intent()
+            .expect("valid signed installation basis"),
     };
     let (status, value) = boxed_step(|| async {
         fixture
             .admin_post(
-                "/_arkret/self/applets/install/prepare",
-                arkret_wire::ServiceOperationId::SelfAppletInstallCommandPrepareV1.as_str(),
+                "/_arkret/self/applets/install/preview",
+                arkret_wire::ServiceOperationId::SelfAppletInstallReadPreviewV1.as_str(),
                 &json!(preview),
                 None,
             )
@@ -213,9 +216,9 @@ async fn station_excludes_applet_queries(fixture: &Fixture) {
     assert_eq!(retired.status().as_u16(), 404);
     for (operation, path) in [
         (Op::EdgeAppletRealmReadResolveV1, "realms/known-portal"),
-        (Op::EdgeAppletReadProtocolMetadataV1, "protocols/fixture"),
+        (Op::EdgeAppletProtocolResourceGetV1, "protocols/fixture"),
         (
-            Op::EdgeAppletThirdPartyLocationsReadListV1,
+            Op::EdgeAppletThirdPartyLocationReadResolveV1,
             "third-party/locations?protocol=fixture&external_id=known",
         ),
     ] {
@@ -383,7 +386,7 @@ async fn install_admission_exact_material_binding(
             .service_post(
                 package,
                 &path,
-                arkret_wire::ServiceOperationId::SelfAppletAuthorityReadMaterialV1.as_str(),
+                arkret_wire::ServiceOperationId::EdgeAppletAuthorityMaterialReadResolveV1.as_str(),
                 &json!(request),
                 &read_key,
             )
@@ -1229,7 +1232,7 @@ pub(super) async fn admission_pause_target(fixture: &Fixture, candidate: &RealmA
     );
 }
 
-pub(super) async fn run_signed_bot_preview(pool: PgPool) {
+pub(super) async fn run_retired_bot_preview(pool: PgPool) {
     let (fixture, _station) = boxed_step(|| network_fixture(pool)).await;
     let factory = AppletAuthoringFactory {
         fixture,
@@ -1257,118 +1260,14 @@ pub(super) async fn run_signed_bot_preview(pool: PgPool) {
     assert_ne!(a.package.service_id, b.package.service_id);
     let before = install_admission_footprint(&factory.fixture).await;
     let path = format!("/_arkret/self/applets/{id}/bots/provision/prepare");
-    let operation = arkret_wire::ServiceOperationId::SELF_APPLET_BOT_COMMAND_PREPARE_V1;
-    let request_id = arkret_wire::new_prefixed_uuid7("ak:request:");
-    let mut body =
-        json!({"effective_scope":scope,"service_id":a.package.service_id,"request_id":request_id});
-    // Unprepared Unicode cannot be signed as canonical JSON. Exercise this
-    // rejection before transport, then use signable invalid names over HTTP.
-    for invalid in ["e\u{301}", "\u{feff}bot"] {
-        let mut unprepared = body.clone();
-        unprepared["display_name"] = json!(invalid);
-        assert!(arkret_canonical::canonical_json_bytes(&unprepared).is_err());
-    }
-    // Sign the actual wire bytes without canonicalizing hostile input.
-    for raw in [
-        "{\"display_name\":\"e\u{301}\"}",
-        r#"{"display_name":"\uFEFF"}"#,
-        "\u{feff}{}",
-        "{ }",
-        r#"{"z":1,"a":2}"#,
-    ] {
-        use salvo::test::{ResponseExt as _, TestClient};
-        let router = coland_http::service(factory.fixture.state.clone());
-        let mut response = boxed_step(|| async {
-            TestClient::post(format!("http://server{path}"))
-                .add_header("content-type", "application/json", true)
-                .body(raw)
-                .send(&router)
-                .await
-        })
-        .await;
-        let problem: Value = response.take_json().await.unwrap();
-        assert_eq!(
-            response.status_code,
-            Some(StatusCode::UNAUTHORIZED),
-            "{problem}"
-        );
-        assert_eq!(
-            problem["type"],
-            "https://arkret.org/problems/http_signature_required"
-        );
-        for (age, expected) in [
-            (3600, "signature_window_invalid"),
-            (0, "http_signature_invalid"),
-        ] {
-            let key = uuid::Uuid::now_v7().to_string();
-            let (status, problem) = boxed_step(|| {
-                factory.fixture.service_post_bytes(
-                    &a.package,
-                    &path,
-                    operation,
-                    raw.as_bytes().to_vec(),
-                    &key,
-                    chrono::Utc::now().timestamp() - age,
-                )
-            })
+    let router = coland_http::service(factory.fixture.state.clone());
+    for service in [a, b] {
+        let body = json!({"effective_scope":scope,"service_id":service.package.service_id,"request_id":arkret_wire::new_prefixed_uuid7("ak:request:"),"display_name":"Bot"});
+        let response = salvo::test::TestClient::post(format!("http://server{path}"))
+            .json(&body)
+            .send(&router)
             .await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{problem}");
-            assert_eq!(
-                problem["type"],
-                format!("https://arkret.org/problems/{expected}")
-            );
-        }
+        assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
     }
-    for invalid in [" ", "a\nb", "a\u{2028}b", "a\u{2029}b"] {
-        let mut rejected = body.clone();
-        rejected["display_name"] = json!(invalid);
-        let key = uuid::Uuid::now_v7().to_string();
-        let (status, response) = boxed_step(|| {
-            factory
-                .fixture
-                .service_post(&a.package, &path, operation, &rejected, &key)
-        })
-        .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
-    }
-    let mut winner = None;
-    for service in [a, b, a] {
-        let key = uuid::Uuid::now_v7().to_string();
-        let (status, response) = boxed_step(|| {
-            factory
-                .fixture
-                .service_post(&service.package, &path, operation, &body, &key)
-        })
-        .await;
-        if service.package.service_id == b.package.service_id {
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{response}");
-            assert_eq!(
-                response["type"],
-                "https://arkret.org/problems/http_signature_invalid"
-            );
-            continue;
-        }
-        assert_eq!(status, StatusCode::OK, "{response}");
-        let request = &response["authoring_request"];
-        assert_eq!(request["purpose"], "provision_bot");
-        assert_eq!(request["basis"]["request_id"], request_id);
-        assert_eq!(request["basis"]["service_id"], body["service_id"]);
-        assert_eq!(winner.get_or_insert(response.clone()), &response);
-    }
-    body["service_id"] = json!(b.package.service_id);
-    body["request_id"] = json!(arkret_wire::new_prefixed_uuid7("ak:request:"));
-    body["display_name"] = json!("Second Bot");
-    let key = uuid::Uuid::now_v7().to_string();
-    let (status, response) = boxed_step(|| {
-        factory
-            .fixture
-            .service_post(&b.package, &path, operation, &body, &key)
-    })
-    .await;
-    assert_eq!(status, StatusCode::OK, "{response}");
-    assert_eq!(
-        response["authoring_request"]["basis"]["service_id"],
-        body["service_id"]
-    );
     assert_eq!(before, install_admission_footprint(&factory.fixture).await);
 }

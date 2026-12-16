@@ -856,6 +856,71 @@ pub trait PersistenceStore:
     + Sync
 {
     fn authority_commits(&self) -> &dyn AuthorityCommitStore;
+    /// Resolve the exact accepted endpoint at a live or historic cut.
+    fn verify_and_store_remote_endpoint_bundle<'a>(
+        &'a self,
+        entry: &'a arkret_wire::EndpointAuthBundleEntry,
+        account: &'a arkret_wire::AccountId,
+        device: &'a arkret_wire::DeviceId,
+        authorization: &'a arkret_wire::EventId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>>;
+    fn endpoint_auth_bundle_by_id<'a>(
+        &'a self,
+        id: &'a arkret_wire::EndpointAuthBundleId,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = PersistenceResult<arkret_wire::EndpointAuthBundleEntry>,
+                > + Send
+                + 'a,
+        >,
+    >;
+    fn register_endpoint_reconfirmation<'a>(
+        &'a self,
+        candidate: &'a arkret_wire::EndpointCapabilityProposal,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = PersistenceResult<EndpointReconfirmation>> + Send + 'a,
+        >,
+    >;
+    fn endpoint_reconfirmation<'a>(
+        &'a self,
+        account: &'a arkret_wire::AccountId,
+        subject: &'a arkret_wire::EndpointSubject,
+        candidate_digest: Option<&'a arkret_wire::Hash>,
+        candidate_pop_signature: Option<&'a arkret_wire::Base64UrlString>,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = PersistenceResult<EndpointReconfirmation>> + Send + 'a,
+        >,
+    >;
+    fn current_endpoint_auth_bundle<'a>(
+        &'a self,
+        account: &'a arkret_wire::AccountId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = PersistenceResult<arkret_wire::EndpointAuthBundle>>
+                + Send
+                + 'a,
+        >,
+    >;
+    fn endpoint_auth_bundle<'a>(
+        &'a self,
+        account: &'a arkret_wire::AccountId,
+        authorization: &'a arkret_wire::EventId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = PersistenceResult<arkret_wire::EndpointAuthBundleEntry>,
+                > + Send
+                + 'a,
+        >,
+    >;
     fn account_device_signer_evidence(&self) -> &dyn AccountDeviceSignerEvidenceStore;
     /// `ak.private.read_cursor.v1` account-private winners.
     fn read_cursors(&self) -> &dyn ReadCursorStore;
@@ -918,3 +983,17 @@ mod conflict_code_tests {
 
 mod realm_owner_transfer;
 pub use realm_owner_transfer::OwnerTransferSuccessorSource;
+
+pub mod management_review;
+
+mod watch_cell;
+pub use watch_cell::{WatchCellKey, WatchCellRead};
+
+/// Frozen cross-generation candidate. This is not an active authorization.
+#[derive(Clone, Debug)]
+pub struct EndpointReconfirmation {
+    pub candidate: arkret_wire::EndpointCapabilityProposal,
+    pub candidate_digest: arkret_wire::Hash,
+    pub current_endpoint_auth_bundle: arkret_wire::EndpointAuthBundle,
+    pub candidate_pop_signature: Option<arkret_wire::Base64UrlString>,
+}

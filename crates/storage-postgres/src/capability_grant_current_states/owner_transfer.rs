@@ -211,7 +211,7 @@ pub(crate) async fn require_author_current(
         })?;
         let core = &forwarded.evidence.device_projection_attestation.attestation;
         let verified = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-            &forwarded.evidence, event, &producer.account_id.station_id,
+            (&forwarded.evidence, &forwarded.service_resolutions), event, &producer.account_id.station_id,
             &transaction.expected_authority.service_id,
             &core.event_authorization.forward_body_digest,
             event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(), at,

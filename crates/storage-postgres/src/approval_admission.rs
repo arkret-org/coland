@@ -112,7 +112,7 @@ pub(crate) fn validate_bootstrap_candidate(
     for submitted in &mut original.events {
         submitted.approval_signatures = None;
     }
-    let original = arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(original);
+    let original = arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(original).http_body();
     let digest =
         arkret_canonical::canonical_sha256(&original).map_err(|e| error("schema_violation", e))?;
     let methods = validate_candidate_with_operation_digest(
@@ -251,9 +251,12 @@ fn validate_candidate_with_operation_digest<'a>(
                         signature,
                     )
                     .map_err(|e| error("schema_violation", e))?;
-                arkret_signatures::Ed25519DetachedJwsVerifier::new()
-                    .verify_detached_jws(&signature.proof.jws, &bytes, &key)
-                    .map_err(|e| error(crypt_code, e))?;
+                arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
+                    &bytes,
+                    &signature.proof.signature,
+                    &key,
+                )
+                .map_err(|e| error(crypt_code, e))?;
             }
         }
     }

@@ -77,14 +77,12 @@ pub(crate) async fn list_realm_links(
         })
         .await?;
     let output = RealmLinkPage {
-        realm_id: realm,
-        direction: full.direction,
         links,
         has_more: next_cursor.is_some(),
         next_cursor,
     };
     output
-        .validate()
+        .validate_for_request(&realm, full.direction, query.allowed_link_kinds.as_deref())
         .map_err(|error| AppError::internal(error.to_string()))?;
     let guard = link_guard(state, &session, full, allow).await?;
     guarded_json_ok(output, guard)

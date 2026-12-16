@@ -187,7 +187,7 @@ async fn join(
         head,
         EventKind::MemberState,
         actor.clone(),
-        json!({"realm_id":head.event.require_realm_id().expect("Realm fixture"),"member_id":actor,"membership":"join"}),
+        json!({"realm_id":head.event.require_realm_id().expect("Realm fixture"),"member_actor_id":actor,"membership":"join"}),
         now(),
     );
     let candidate =
@@ -207,7 +207,7 @@ struct Root {
 
 pub async fn root_value(pool: &PgPool, realm: &RealmId) -> Value {
     let mut conn = pool.get().await.unwrap();
-    let row = diesel::sql_query("SELECT jsonb_build_object('controller_actor_id',controller_actor_id,'controller_epoch',controller_epoch,'authority_generation',authority_generation::text,'authority_event_ref',authority_event_ref) AS value FROM realm_authority_root_current_states WHERE realm_id=$1")
+    let row = diesel::sql_query("SELECT jsonb_build_object('controller_actor_id',controller_actor_id,'controller_epoch',controller_epoch,'authority_generation',authority_generation::text,'authority_event_id',authority_event_ref) AS value FROM realm_authority_root_current_states WHERE realm_id=$1")
         .bind::<Text, _>(realm.as_str())
         .get_result::<Root>(&mut conn)
         .await
@@ -270,7 +270,6 @@ async fn request(
         },
         actor_id: ActorId::account(author.clone()),
         payload_without_successor_acceptance: RealmOwnerTransferUnsignedPayload {
-            realm_id: realm.clone(),
             expected_state_digest: Hash::new(
                 arkret_canonical::canonical_sha256(&root_value(&pool, &realm).await).unwrap(),
             )

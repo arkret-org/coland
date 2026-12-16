@@ -51,7 +51,7 @@ pub(super) async fn collect(
             AND h.effective_scope=s.effective_scope AND h.genesis_event_ref=$3
         LEFT JOIN account_device_signer_evidence d ON d.evidence_ref=s.source->>'evidence_ref'
         LEFT JOIN agent_origin_forward_evidence a ON a.evidence_ref=s.source->>'evidence_ref'
-            AND a.event_id=s.source->>'event_ref'
+            AND a.event_id=s.source->>'event_id'
         LEFT JOIN ordinary_keypackage_claim_sources o ON o.source_id=s.source->>'source_id'
             AND o.claim_request_id=s.source->>'claim_request_id' AND o.request_digest=s.source->>'request_digest'
         LEFT JOIN canonical_events e ON e.pk=o.authorization_event_pk
@@ -62,7 +62,7 @@ pub(super) async fn collect(
         let source = &row.payload["source"];
         let kind = field(&row.payload, "kind")?;
         if kind == "admission" {
-            if source["genesis_event_ref"] != json!(genesis) {
+            if source["genesis_event_id"] != json!(genesis) {
                 continue;
             }
             let binding: ContentEndpoint =

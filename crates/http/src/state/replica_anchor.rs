@@ -1304,8 +1304,8 @@ pub(crate) async fn verify_foreign_project_history(
     archived: Option<&arkret_wire::RealmStateSnapshot>,
 ) -> Result<LocatedRealmAuthority, crate::error::AppError> {
     let unavailable = || {
-        crate::error::AppError::new(
-            arkret_wire::ErrorCode::TemporarilyUnavailable,
+        crate::app_error!(
+            TemporarilyUnavailable,
             "governing history proof is unavailable",
         )
     };
@@ -1456,8 +1456,8 @@ pub(crate) async fn read_foreign_project_page(
     archived: Option<&arkret_wire::RealmStateSnapshot>,
 ) -> Result<arkret_wire::StreamScanResponseBody, crate::error::AppError> {
     let unavailable = || {
-        crate::error::AppError::new(
-            arkret_wire::ErrorCode::TemporarilyUnavailable,
+        crate::app_error!(
+            TemporarilyUnavailable,
             "governing history proof is unavailable",
         )
     };
@@ -1540,12 +1540,8 @@ async fn post_history_request<T: serde::Serialize>(
     request: &T,
     max_bytes: usize,
 ) -> Result<Vec<u8>, crate::error::AppError> {
-    let unavailable = || {
-        crate::error::AppError::new(
-            arkret_wire::ErrorCode::TemporarilyUnavailable,
-            "governing history is unavailable",
-        )
-    };
+    let unavailable =
+        || crate::app_error!(TemporarilyUnavailable, "governing history is unavailable",);
     let body = arkret_canonical::canonical_json_bytes(request).map_err(|_| unavailable())?;
     let response = crate::routing::federation::outbox::signed_peer_request(
         state,
@@ -1998,6 +1994,7 @@ async fn fill_to_head(
                 &held,
                 item,
                 ScannedItemEvidence {
+                    bundles: &page.endpoint_auth_bundles,
                     producer_signer_fact: fact,
                 },
             )
@@ -2272,6 +2269,7 @@ pub(crate) async fn ensure_forwarded_target(
                 &held,
                 item,
                 ScannedItemEvidence {
+                    bundles: &page.endpoint_auth_bundles,
                     producer_signer_fact: fact,
                 },
             )
@@ -2442,12 +2440,22 @@ async fn open_forwarded_join(
                     .await
                     .map_err(temporary)?;
                     require_forward_source(state, session, event, located).await?;
-                    original = Some((full.clone(), fact));
+                    let bundle = fact
+                        .as_ref()
+                        .and_then(|f| f.user_bundle_id())
+                        .and_then(|id| {
+                            page.endpoint_auth_bundles
+                                .iter()
+                                .find(|entry| &entry.endpoint_auth_bundle_id == id)
+                        })
+                        .cloned();
+                    original = Some((full.clone(), fact, bundle));
                     break;
                 }
             }
         }
-        let (full, fact) = original.ok_or("opening target is absent from the authorized page")?;
+        let (full, fact, bundle) =
+            original.ok_or("opening target is absent from the authorized page")?;
         require_forward_source(state, session, event, located).await?;
         let installed = commits
             .install_committed_replica(&CommittedReplica {
@@ -2466,6 +2474,7 @@ async fn open_forwarded_join(
                 event: full.event,
                 commit: full.commit,
                 producer_signer_fact: fact,
+                endpoint_auth_bundle: bundle,
                 genesis_event_ref: None,
                 role: CommittedReplicaRole::OpeningJoin {
                     member_account_id: member.clone(),
@@ -2709,6 +2718,7 @@ async fn require_forward_visibility(
 }
 
 struct ScannedItemEvidence<'a> {
+    bundles: &'a [arkret_wire::EndpointAuthBundleEntry],
     producer_signer_fact:
         Option<&'a arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
 }
@@ -2824,6 +2834,15 @@ async fn store_scanned(
                     event: view.event.clone(),
                     commit: commit.clone(),
                     producer_signer_fact: fact.cloned(),
+                    endpoint_auth_bundle: fact
+                        .and_then(|f| f.user_bundle_id())
+                        .and_then(|id| {
+                            evidence
+                                .bundles
+                                .iter()
+                                .find(|entry| &entry.endpoint_auth_bundle_id == id)
+                        })
+                        .cloned(),
                     genesis_event_ref: None,
                     role: CommittedReplicaRole::HeldStream,
                     received_at: crate::wire::now(),

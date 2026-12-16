@@ -375,7 +375,7 @@ pub(super) async fn verify_key_backup_unlock_proof(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.keys.backups.command.issue_unlock_challenge",
+        operation_id = "ak.self.keys.backup.unlock_challenge.command.issue",
         tags("identity")
     )
 )]

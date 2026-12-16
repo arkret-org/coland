@@ -102,7 +102,7 @@ pub(in crate::state) async fn original_signer_bound(
     event: &Event,
     commit: &StreamCommit,
 ) -> ServiceResult<bool> {
-    let head = &located.bundle.realm_stream_head;
+    let head = &located.bundle.current_assertion.realm_stream_head;
     if head.stream_ref == commit.stream_ref
         && ((head.stream_position == commit.stream_position && head.commit_id != commit.commit_id)
             || (head.stream_position.checked_add(1) == Some(commit.stream_position)

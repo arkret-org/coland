@@ -203,7 +203,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
         "schema":"ak.schema.capability.v1","realm_id":factory.fixture.realm,"issuer_id":actor,"subject":actor,
         "actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":factory.fixture.realm}],
         "constraints":[{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"PT1H","constraint_scope":"per_actor"}],
-        "issuer_authority_refs":[{"kind":"realm_root","realm_id":factory.fixture.realm,"authority_event_ref":factory.fixture.authority_event_ref,"authority_generation":"0"}],
+        "issuer_authority_refs":[{"kind":"realm_root","realm_id":factory.fixture.realm,"authority_event_id":factory.fixture.authority_event_ref,"authority_generation":"0"}],
         "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
     let initiator = arkret_wire::GrantId::from_event_id(&permission.event_id);
     realm_native_fixture::boxed_step(|| accepted_admin_domain_event(&factory.fixture, permission))
@@ -370,7 +370,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
             "exporter_label":"ak.rtc-recording-key/v1","context":{"scope_ref":{"kind":"realm","realm_id":factory.fixture.realm},"call_id":call,"recording_id":"segment-1",
                 "focus_id":"capture-focus","media_service_id":package.service_id,"recording_start_event_id":start.event_id},
             "key_ref":recording_key_ref,"nonce_prefix":arkret_canonical::base64url_encode([0x53;19]),"segment_bytes":1024},
-        "retention":retention,"produced_by":{"kind":"media_service","service_id":package.service_id},"recording_initiator_capability_ref":initiator,
+        "retention":retention,"produced_by":{"kind":"media_service","service_id":package.service_id},"recording_initiator_capability_grant_id":initiator,
         "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())});
     let service_grant_for = |action: &str| {
         let event: Event = serde_json::from_value(
@@ -427,6 +427,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
                 None,
                 None,
                 None,
+                Vec::new(),
             )
             .unwrap(),
         ))
@@ -602,7 +603,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
         pending
     );
     let mut wrong_source = artifact.clone();
-    wrong_source["recording_initiator_capability_ref"] = json!(service_grant);
+    wrong_source["recording_initiator_capability_grant_id"] = json!(service_grant);
     let (status, refusal) = realm_native_fixture::boxed_step(|| async {
         factory
             .fixture
@@ -682,6 +683,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
             None,
             None,
             None,
+            Vec::new(),
         )
         .unwrap(),
     );

@@ -173,7 +173,7 @@ impl Fixture {
         backup.validate().unwrap();
         let backup = serde_json::to_value(backup).unwrap();
         assert!(backup.get("source_ref").is_none());
-        assert_eq!(backup["source_commit_ref"]["device_generation_ref"], 1);
+        assert_eq!(backup["source_commit_ref"]["device_generation"], 1);
         let realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [81; 32],
@@ -252,6 +252,13 @@ impl Fixture {
         )
         .unwrap();
         let public_session = crypto::RecoverySession {
+            current_endpoint_auth_bundle: arkret_test_kit::endpoint_auth::codec_only_anchor(
+                typed_policy.account_id.clone(),
+                device.clone(),
+                [75; 32],
+            )
+            .unwrap()
+            .bundle,
             schema: wire::SchemaId::RECOVERY_SESSION_V1.to_owned(),
             request_id: wire::RequestId::new("ak:request:01904100-0000-7000-8000-000000000025")
                 .unwrap(),
@@ -379,7 +386,7 @@ impl Fixture {
         let witness = json!({
             "envelope_digest": arkret_canonical::canonical_sha256(&packet).unwrap(),
             "signer_actor": packet.actor_id, "signer_device": packet.signature_proof.device_id,
-            "authorization_event_ref": packet.signature_proof.device_authorize_event_id,
+            "authorization_event_id": packet.signature_proof.device_authorize_event_id,
             "source_head": source.stream_commit_id, "generation": source.device_generation_ref,
             "public_key_did": format!("did:key:{}", arkret_canonical::ed25519_pubkey_to_did_key_multibase(writer.verifying_key().as_bytes())),
             "accepted_at": arkret_canonical::format_timestamp_canonical(now)

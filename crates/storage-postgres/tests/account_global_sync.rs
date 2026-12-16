@@ -411,7 +411,7 @@ async fn device_interest_requires_exact_actor_current_membership() {
         &join.authority_commit,
         arkret_wire::EventKind::MemberState,
         founder,
-        serde_json::json!({"member_id": peer_actor, "membership": "leave"}),
+        serde_json::json!({"member_actor_id": peer_actor, "membership": "leave"}),
         at,
     ));
     let leave = Box::pin(source_request(&pool, leave)).await;

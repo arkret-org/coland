@@ -170,8 +170,8 @@ pub struct EraseReceiptVectorRequest {
 pub struct EraseReceiptVectorOutcome {
     projected_event: Value,
     outcome: String,
-    retained_stub_digest: String,
-    verification_stub_retained: bool,
+    signed_payload_digest: String,
+    verification_linkage_present: bool,
     plaintext_fingerprint_present: bool,
     legal_hold_blocked: bool,
 }
@@ -514,13 +514,12 @@ pub async fn erase_receipt(
     let event = &body.event;
     let receipt = &body.receipt;
 
-    // conformance-vectors.md §3.4 — hard erasure deletes the erased subject's
-    // payload bytes and derived plaintext within the storage boundary, but
-    // retains a verification stub (original event id, envelope/proof digest,
-    // redaction event id, erasure reason, executing service DID, time, signed
-    // receipt). The default projection MUST show the erased / redacted
-    // placeholder, never the original plaintext, and MUST NOT fabricate a
-    // standalone content fingerprint of the erased low-entropy plaintext.
+    // Projection tests use the immutable signed receipt. Authentication of
+    // actual issuers and all proofs belongs to the peer admission endpoint.
+    let typed:arkret_models_collaboration::governance::erasure::ErasureReceipt=serde_json::from_value(receipt.clone()).map_err(|e|AppError::param_invalid(e.to_string()))?;
+    typed.validate_minimal().map_err(|e|AppError::param_invalid(e.to_string()))?;
+    let signed_payload_digest=typed.canonical_payload_digest().map_err(|e|AppError::param_invalid(e.to_string()))?.to_string();
+    let verification_linkage_present=typed.verification_linkage.is_some();
     let outcome = receipt
         .get("outcome")
         .and_then(Value::as_str)
@@ -540,7 +539,7 @@ pub async fn erase_receipt(
         object.remove("producer_proof");
         object.remove("sender_actor_id");
         // Surface a tombstone marker keyed by the signed receipt so an auditor
-        // can pivot to the retained verification stub.
+        // can pivot to the signed receipt.
         let receipt_id = receipt
             .get("receipt_id")
             .and_then(Value::as_str)
@@ -553,42 +552,13 @@ pub async fn erase_receipt(
     }
 
     // The retained verification stub digest binds the exact stub bytes
-    // (erasure-receipt.schema.json `retained_stub_digest`). Recompute it from
-    // the in-band `retained_stub` when present so the wire test sees a digest
-    // that matches the stub the issuer would expose, falling back to the
-    // declared digest otherwise.
-    let declared_stub_digest = receipt
-        .get("retained_stub_digest")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    let (retained_stub_digest, verification_stub_retained) =
-        if let Some(stub) = receipt.get("retained_stub").filter(|stub| stub.is_object()) {
-            let canonical = canonical_json(stub).map_err(schema_error)?;
-            (sha256_digest(canonical.as_bytes()), true)
-        } else if let Some(declared) = declared_stub_digest {
-            (declared, true)
-        } else if let Some(stub) = receipt
-            .pointer("/snapshot/verification_stub")
-            .filter(|stub| stub.is_object())
-        {
-            // §3.5 snapshot pruning — the stub may travel inside the snapshot
-            // descriptor instead of a standalone receipt.
-            let canonical = canonical_json(stub).map_err(schema_error)?;
-            (sha256_digest(canonical.as_bytes()), true)
-        } else {
-            (String::new(), false)
-        };
-
-    // Fail-closed plaintext-leak guard: the projected default view MUST NOT
-    // still carry the erased content/proofs, and the retained stub digest MUST
-    // NOT be a bare digest of the erased low-entropy plaintext.
     let plaintext_fingerprint_present = projected_event_carries_plaintext(&projected, event);
 
     json_ok(EraseReceiptVectorOutcome {
         projected_event: projected,
         outcome,
-        retained_stub_digest,
-        verification_stub_retained,
+        signed_payload_digest,
+        verification_linkage_present,
         plaintext_fingerprint_present,
         legal_hold_blocked,
     })

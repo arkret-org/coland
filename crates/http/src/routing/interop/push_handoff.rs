@@ -36,6 +36,7 @@ pub(super) struct PublicPushRegistration<'a> {
     pub account_id: AccountId,
     pub authorization: &'a DeviceRevocationGateSelector,
     pub body: PushRegisterDeviceRequestBody,
+    pub submission: coland_storage::ActorPrivateEventSubmission,
     pub prepared_at: DateTime<Utc>,
     pub session_revocation_ref: Option<&'a str>,
 }
@@ -48,6 +49,22 @@ pub(super) async fn register(
     let gateway = trusted_gateway_for_origin(state, &origin)?;
     let push_route_id =
         super::push::push_route_id_for_registration(gateway.service_id(), &input.body)?;
+    let coland_storage::ActorPrivateEventEffect::DevicePushRoute(
+        arkret_models_identity::device_push_route::DevicePushRoutePayload::Active(payload),
+    ) = &input.submission.effect
+    else {
+        return Err(AppError::param_invalid("active push route required"));
+    };
+    if payload.push_gateway_id != *gateway.service_id() || payload.push_route != push_route_id {
+        return Err(AppError::param_invalid(
+            "signed channel or gateway does not match the registration",
+        ));
+    }
+    let revision = payload
+        .expected_server_revision
+        .checked_add(1)
+        .ok_or_else(|| AppError::conflict("push revision overflow"))?;
+    let event_id = &input.body.event.event_id;
     let push_target_id = super::push::derive_push_target_id(
         state.deliveries().push_target_hmac_key(),
         &input.account_id,
@@ -83,6 +100,20 @@ pub(super) async fn register(
         &input.account_id,
         &input.body,
     )?;
+    if let Some((push_target_id, expires_at)) = state
+        .persistence()
+        .frozen_push_registration(&source_station_id, &registration_id, &client_input_digest)
+        .await
+        .map_err(service_storage_error)?
+    {
+        return Ok(PushRegisterDeviceResponseBody {
+            accepted_event_id: event_id.clone(),
+            revision,
+            push_target_id,
+            registration_id,
+            expires_at,
+        });
+    }
     if let Some(previous) = state
         .persistence()
         .push_registration_by_id(&source_station_id, &registration_id)
@@ -110,16 +141,10 @@ pub(super) async fn register(
     let plan = match plan_active_push_registration(existing, &client_input_digest, &push_target_id)
         .map_err(service_storage_error)?
     {
-        ActivePushRegistrationPlan::RetireBeforeCreate(record) => {
-            let retired = state
-                .persistence()
-                .retire_public_push_registration(&record, input.prepared_at)
-                .await
-                .map_err(service_storage_error)?;
-            if retired.status == PushRegistrationHandoffIntentStatus::AwaitingReceipt {
-                confirm_revoked_intent(state, &source_station_id, retired).await?;
-            }
-            ActivePushRegistrationPlan::Create { predecessor: None }
+        ActivePushRegistrationPlan::RetireBeforeCreate(_) => {
+            return Err(AppError::conflict(
+                "a push revocation is still awaiting its receipt",
+            ));
         }
         ActivePushRegistrationPlan::ReturnVerified(record) => {
             return replay_verified_registration(
@@ -131,6 +156,8 @@ pub(super) async fn register(
                 &push_route_id,
                 &origin,
                 input.session_revocation_ref,
+                event_id,
+                revision,
                 record,
             )
             .await;
@@ -150,7 +177,10 @@ pub(super) async fn register(
                 push_key: input.body.push_key.clone(),
                 platform: input.body.platform.clone(),
                 app_id: input.body.app_id.clone(),
-                visible_notification_opt_in: input.body.visible_notification_opt_in,
+                visible_notification_opt_in: input
+                    .body
+                    .visible_notification_opt_in
+                    .unwrap_or(false),
                 expires_at: None,
                 supersedes_registration_id: predecessor,
             };
@@ -161,6 +191,7 @@ pub(super) async fn register(
                     &local_route,
                     input.authorization,
                     &client_input_digest,
+                    &input.submission,
                     &request,
                     input.session_revocation_ref,
                     input.prepared_at,
@@ -214,7 +245,7 @@ pub(super) async fn register(
     match committed {
         coland_storage::PushRegistrationHandoffReceiptWrite::Stored(record)
         | coland_storage::PushRegistrationHandoffReceiptWrite::ExactReplay(record) => {
-            outcome_from_record(&record)
+            outcome_from_record(&record, event_id, revision)
         }
     }
 }
@@ -224,12 +255,20 @@ pub(super) async fn unregister(
     account_id: &AccountId,
     device_id: &arkret_wire::DeviceId,
     installation: Option<&str>,
+    submission: Option<&coland_storage::ActorPrivateEventSubmission>,
     cutoff: Option<DateTime<Utc>>,
 ) -> Result<usize, AppError> {
     let source_station_id = state.service_core_id();
     let intents = state
         .persistence()
-        .begin_public_push_unregistration(account_id, device_id, installation, cutoff, Utc::now())
+        .begin_public_push_unregistration(
+            account_id,
+            device_id,
+            installation,
+            submission,
+            cutoff,
+            Utc::now(),
+        )
         .await
         .map_err(service_storage_error)?;
     confirm_revoked_intents(intents, |intent| {
@@ -245,7 +284,7 @@ pub(crate) async fn unregister_for_hard_logout(
     device_id: &arkret_wire::DeviceId,
     cutoff: DateTime<Utc>,
 ) -> Result<(), AppError> {
-    unregister(state, account_id, device_id, None, Some(cutoff)).await?;
+    unregister(state, account_id, device_id, None, None, Some(cutoff)).await?;
     Ok(())
 }
 
@@ -692,6 +731,8 @@ async fn replay_verified_registration(
     push_route_id: &str,
     origin: &WebOrigin,
     session_revocation_ref: Option<&str>,
+    event_id: &arkret_wire::EventId,
+    revision: u64,
     record: PushRegistrationHandoffIntentRecord,
 ) -> Result<PushRegisterDeviceResponseBody, AppError> {
     let request = record.request().map_err(persistence_error)?;
@@ -716,7 +757,7 @@ async fn replay_verified_registration(
         .map_err(service_storage_error)?;
     match committed {
         coland_storage::PushRegistrationHandoffReceiptWrite::ExactReplay(record) => {
-            outcome_from_record(&record)
+            outcome_from_record(&record, event_id, revision)
         }
         coland_storage::PushRegistrationHandoffReceiptWrite::Stored(_) => Err(AppError::internal(
             "verified push registration replay unexpectedly stored a new receipt",
@@ -825,7 +866,7 @@ fn registration_id_for_intent(
     body: &PushRegisterDeviceRequestBody,
 ) -> Result<PushRegistrationId, AppError> {
     let bytes = arkret_canonical::canonical_json_bytes(&(
-        "ak.edge.push.command.register_device.v1",
+        "ak.edge.push.device_registration.command.register.v1",
         account,
         &body.device_id,
         &body.request_id,
@@ -885,6 +926,8 @@ fn local_registration(
 
 fn outcome_from_record(
     record: &PushRegistrationHandoffIntentRecord,
+    event_id: &arkret_wire::EventId,
+    revision: u64,
 ) -> Result<PushRegisterDeviceResponseBody, AppError> {
     record.validate().map_err(persistence_error)?;
     if record.status != PushRegistrationHandoffIntentStatus::ReceiptVerified
@@ -907,6 +950,8 @@ fn outcome_from_record(
         ));
     };
     Ok(PushRegisterDeviceResponseBody {
+        accepted_event_id: event_id.clone(),
+        revision,
         push_target_id,
         registration_id,
         expires_at,
@@ -1010,22 +1055,21 @@ mod tests {
             "push_key": "provider-secret",
             "platform": "desktop",
             "app_id": "inkson",
-            "visible_notification_opt_in": false
+            "visible_notification_opted_in": false
         }))
         .unwrap()
     }
 
     fn client_body() -> PushRegisterDeviceRequestBody {
-        serde_json::from_value(json!({
+        super::super::push::registration_fixture(json!({
             "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
             "request_id": "ak:request:01964137-0000-7000-8000-000000000001",
             "push_gateway_url": "https://push.example/_arkret/edge/push/notify",
             "push_key": "provider-secret",
             "platform": "desktop",
             "app_id": "inkson",
-            "visible_notification_opt_in": false
+            "visible_notification_opted_in": false
         }))
-        .unwrap()
     }
 
     fn record(status: PushRegistrationHandoffIntentStatus) -> PushRegistrationHandoffIntentRecord {
@@ -1137,7 +1181,8 @@ mod tests {
         ));
 
         let verified = record(PushRegistrationHandoffIntentStatus::ReceiptVerified);
-        let durable_outcome = outcome_from_record(&verified).unwrap();
+        let durable_outcome =
+            outcome_from_record(&verified, &client_body().event.event_id, 1).unwrap();
         assert_eq!(
             durable_outcome.registration_id.as_str(),
             verified.registration_id.as_str()
@@ -1172,7 +1217,7 @@ mod tests {
             .account_id;
         let mut body = client_body();
         let first = registration_id_for_intent(&[42; 32], &account, &body).unwrap();
-        body.visible_notification_opt_in = true;
+        body.visible_notification_opt_in = Some(true);
         assert_eq!(
             first,
             registration_id_for_intent(&[42; 32], &account, &body).unwrap()
@@ -1213,7 +1258,7 @@ mod tests {
         .unwrap();
 
         let mut changed = body.clone();
-        changed.visible_notification_opt_in = true;
+        changed.visible_notification_opt_in = Some(true);
         assert_ne!(
             digest,
             active_push_registration_client_input_digest(
@@ -1296,8 +1341,9 @@ mod tests {
     fn handoff_failures_stay_inside_each_operation_error_set() {
         use arkret_wire::generated::OperationSpecificError;
 
-        let register_codes = arkret_wire::ServiceOperationId::EdgePushCommandRegisterDeviceV1
-            .operation_specific_errors();
+        let register_codes =
+            arkret_wire::ServiceOperationId::EdgePushDeviceRegistrationCommandRegisterV1
+                .operation_specific_errors();
         let not_onboarded =
             handoff_unavailable("Gateway origin is not onboarded", "https://push.example");
         assert!(

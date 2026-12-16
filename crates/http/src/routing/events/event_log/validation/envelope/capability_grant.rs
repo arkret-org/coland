@@ -56,14 +56,13 @@ mod tests {
                     "actions": ["ak.realm.configure"],
                     "resources": [{
                         "kind": "realm",
-                        "realm_id": "ak:realm:AcnJ4V0xcEtprkV1EojkpKLTdP6Jene1sZpnjB6IqB8I",
-                        "match_scope": "realm_wide"
+                        "realm_id": "ak:realm:AcnJ4V0xcEtprkV1EojkpKLTdP6Jene1sZpnjB6IqB8I"
                     }],
                     "issued_at": "2026-07-21T08:00:00.000Z",
                     "issuer_authority_refs": [{
                         "kind": "realm_root",
                         "realm_id": "ak:realm:AcnJ4V0xcEtprkV1EojkpKLTdP6Jene1sZpnjB6IqB8I",
-                        "authority_event_ref": "ak:event:AcnJ4V0xcEtprkV1EojkpKLTdP6Jene1sZpnjB6IqB8I",
+                        "authority_event_id": "ak:event:AcnJ4V0xcEtprkV1EojkpKLTdP6Jene1sZpnjB6IqB8I",
                         "authority_generation": "0"
                     }]
                 }

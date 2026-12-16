@@ -2,7 +2,7 @@
 use arkret_identifiers::RealmId;
 use arkret_models_collaboration::agent_operations::{SidecarPage, SidecarView};
 use arkret_models_collaboration::sidecar_operations::{
-    SidecarEnsureRequestBody, SidecarEnsureResponseBody,
+    SidecarEnsureHttpBody, SidecarEnsureResponseBody,
 };
 use arkret_wire::NonEmptyString;
 use salvo::extract::QueryParam;
@@ -17,24 +17,9 @@ pub(crate) fn sign_audience(
     arkret_models_collaboration::sidecar::SidecarAudienceState,
 > + '_ {
     move |unsigned| {
-        use ed25519_dalek::Signer as _;
-        if unsigned.governance_station_id != state.service_core_id() {
-            return Err(coland_storage::PersistenceError::Conflict(
-                "foreign Sidecar governance".into(),
-            ));
-        }
-        let method = crate::routing::federation::federation_service_signature_key_id(
-            state.service_did().as_str(),
-        );
-        let bytes = unsigned
-            .signing_bytes()
-            .map_err(coland_storage::PersistenceError::wire_validation)?;
-        let signature = arkret_signatures::keypackages::keypackage_signature_from_bytes(
-            &method,
-            &state.station_signing_key().sign(&bytes).to_bytes(),
-        )
-        .map_err(coland_storage::PersistenceError::database)?;
-        Ok(unsigned.signed(signature))
+        unsigned
+            .into_authenticated_view(&state.service_core_id())
+            .map_err(coland_storage::PersistenceError::wire_validation)
     }
 }
 
@@ -79,7 +64,7 @@ fn controller_device(session: &SessionRecord) -> Result<arkret_wire::DeviceId, A
 #[tracing::instrument(skip_all, fields(op = "ak.self.sidecar.command.ensure.v1"))]
 pub(super) async fn ensure_sidecar(
     aa: AuthArgs,
-    body: JsonBody<SidecarEnsureRequestBody>,
+    body: JsonBody<SidecarEnsureHttpBody>,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<SidecarEnsureResponseBody> {
@@ -91,7 +76,12 @@ pub(super) async fn ensure_sidecar(
     )
     .await?;
     let device = controller_device(&session)?;
-    let body = body.into_inner();
+    let key = crate::routing::authority_commit::single_idempotency_key(req)
+        .map_err(AppError::param_invalid)?;
+    let body = body
+        .into_inner()
+        .into_submission(key)
+        .map_err(|e| AppError::param_invalid(e.to_string()))?;
     let create = &body.create_event;
     let attach = &body.main_strand_event;
     if create.actor_id.as_account_id() != Some(&owner)

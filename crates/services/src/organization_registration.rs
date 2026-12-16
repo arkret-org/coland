@@ -5,10 +5,9 @@ use arkret_models_identity::{
     OrganizationControlProof, OrganizationControlProofKind, OrganizationHandleAttestationStatus,
     OrganizationRegistrationChallenge, OrganizationRegistrationChallengeRequestBody,
     OrganizationRegistrationEnsureRequestBody, OrganizationRegistrationReceipt,
-    OrganizationRegistrationRefreshRequestBody, OrganizationRegistrationResponseBody,
-    OrganizationRegistrationRevokeReason, OrganizationRegistrationRevokeRequestBody,
-    OrganizationRegistrationStatus, OrganizationRegistrationValidationError,
-    next_organization_registration_generation,
+    OrganizationRegistrationResponseBody, OrganizationRegistrationRevokeReason,
+    OrganizationRegistrationRevokeRequestBody, OrganizationRegistrationStatus,
+    OrganizationRegistrationValidationError, next_organization_registration_generation,
 };
 use arkret_signatures::{Ed25519DetachedJwsVerifier, PublicKeyMaterial};
 use arkret_wire::{Did, DidCoreId, DidUrl, Hash, PayloadProof, ProofContextId, TrustDomainId};
@@ -271,6 +270,13 @@ impl OrganizationRegistrationService {
             .get_current(&request.organization_id)
             .await
             .map_err(map_storage)?;
+        if let Some(record) = current.as_ref()
+            && record.generation.status == OrganizationRegistrationStatus::Stale
+            && record.generation.local_admin_subject_id == request.local_admin_subject_id
+            && record.generation.delegated_scopes == request.requested_scopes
+        {
+            return self.refresh(request, record, signer, now).await;
+        }
         self.require_ensure_current_state(&request, current.as_ref(), now)
             .await?;
         self.require_current_authority(&pinned, current.as_ref(), signer, now, true)
@@ -328,9 +334,9 @@ impl OrganizationRegistrationService {
             .map_err(map_storage)
     }
 
-    pub async fn refresh(
+    async fn refresh(
         &self,
-        request: OrganizationRegistrationRefreshRequestBody,
+        request: OrganizationRegistrationEnsureRequestBody,
         current: &OrganizationRegistrationCurrent,
         signer: &dyn OrganizationRegistrationReceiptSigner,
         now: DateTime<Utc>,
@@ -372,13 +378,15 @@ impl OrganizationRegistrationService {
             .await
             .map_err(map_storage)?
             .ok_or_else(|| OrganizationRegistrationError::challenge("challenge not found"))?;
+        if request.local_admin_subject_id != current.generation.local_admin_subject_id
+            || request.requested_scopes != current.generation.delegated_scopes
+        {
+            return Err(OrganizationRegistrationError::challenge(
+                "registration generation differs",
+            ));
+        }
         request
-            .validate_for_challenge_at(
-                &challenge.challenge,
-                &current.generation.local_admin_subject_id,
-                &current.generation.delegated_scopes,
-                now,
-            )
+            .validate_for_challenge_at(&challenge.challenge, now)
             .map_err(map_registration_validation)?;
         let pinned = self
             .resolver
@@ -743,7 +751,7 @@ fn validate_replay_current(
 
 fn verify_refresh_control_proof(
     proof: &OrganizationControlProof,
-    request: &OrganizationRegistrationRefreshRequestBody,
+    request: &OrganizationRegistrationEnsureRequestBody,
     current: &OrganizationRegistrationCurrent,
     pinned: &PinnedDidDocumentState,
 ) -> Result<Hash, OrganizationRegistrationError> {
@@ -1269,7 +1277,7 @@ fn validate_handle_attestation(
 }
 
 fn validate_refresh_request(
-    request: &OrganizationRegistrationRefreshRequestBody,
+    request: &OrganizationRegistrationEnsureRequestBody,
 ) -> Result<(), OrganizationRegistrationError> {
     validate_declared_governance_quorum(&request.control_proof)?;
     request
@@ -1645,18 +1653,7 @@ mod tests {
                 }
             })
             .is_ok(),
-            "OrganizationRegistrationRefreshRequestBody" => serde_json::from_value::<
-                OrganizationRegistrationRefreshRequestBody,
-            >(instance)
-            .and_then(|body| {
-                if schema_only_valid {
-                    Ok(())
-                } else {
-                    body.validate()
-                        .map_err(|error| serde_json::Error::io(std::io::Error::other(error)))
-                }
-            })
-            .is_ok(),
+
             "OrganizationControlProof" => {
                 serde_json::from_value::<OrganizationControlProof>(instance)
                     .and_then(|proof| {
@@ -2010,14 +2007,7 @@ mod tests {
         let refresh_result = fixture
             .service
             .refresh(
-                OrganizationRegistrationRefreshRequestBody {
-                    organization_id: fixture.organization_id.clone(),
-                    organization_did: fixture.organization_did.clone(),
-                    challenge_id: refresh_challenge.challenge_id,
-                    version_id: fixture.pinned.version_id.clone(),
-                    log_head_digest: fixture.pinned.log_head_digest.clone(),
-                    control_proof: refresh_proof,
-                },
+                ensure_request(&fixture, &refresh_challenge, profile.clone(), refresh_proof),
                 &fixture
                     .service
                     .current(&fixture.organization_id)
@@ -2235,40 +2225,15 @@ mod tests {
             &[&stale_fixture.control_signer],
             expired_at + Duration::minutes(3),
         );
-        let stale_reensure_result = stale_fixture
+        let refreshed = stale_fixture
             .service
             .ensure(
                 ensure_request(
                     &stale_fixture,
                     &stale_recovery_challenge,
                     profile.clone(),
-                    stale_recovery_proof.clone(),
+                    stale_recovery_proof,
                 ),
-                &stale_fixture.receipt_signer,
-                expired_at + Duration::minutes(3),
-            )
-            .await;
-        assert_eq!(
-            observe_registration(&stale_reensure_result),
-            ("reject", Some("organization_registration_stale"),)
-        );
-        let refreshed = stale_fixture
-            .service
-            .refresh(
-                OrganizationRegistrationRefreshRequestBody {
-                    organization_id: stale_fixture.organization_id.clone(),
-                    organization_did: stale_fixture.organization_did.clone(),
-                    challenge_id: stale_recovery_challenge.challenge_id,
-                    version_id: stale_fixture.pinned.version_id.clone(),
-                    log_head_digest: stale_fixture.pinned.log_head_digest.clone(),
-                    control_proof: stale_recovery_proof,
-                },
-                &stale_fixture
-                    .service
-                    .current(&stale_fixture.organization_id)
-                    .await
-                    .unwrap()
-                    .unwrap(),
                 &stale_fixture.receipt_signer,
                 expired_at + Duration::minutes(3),
             )
@@ -2701,14 +2666,7 @@ mod tests {
                 proof.proofs[0].payload_digest =
                     Some(Hash::new(format!("sha256:{}", "5".repeat(64))).unwrap());
             }
-            let request = OrganizationRegistrationRefreshRequestBody {
-                organization_id: fixture.organization_id.clone(),
-                organization_did: fixture.organization_did.clone(),
-                challenge_id: challenge.challenge_id.clone(),
-                version_id: fixture.pinned.version_id.clone(),
-                log_head_digest: fixture.pinned.log_head_digest.clone(),
-                control_proof: proof,
-            };
+            let request = ensure_request(&fixture, &challenge, profile.clone(), proof);
             let now = match case {
                 "expired_challenge" => challenge.expires_at,
                 "last_instant" => created_at,

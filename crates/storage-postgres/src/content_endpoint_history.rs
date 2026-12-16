@@ -169,7 +169,7 @@ pub(crate) async fn record_genesis(
         &event.event_id,
         Some((
             "outgoing_event",
-            serde_json::json!({"event_ref":event.event_id}),
+            serde_json::json!({"event_id":event.event_id}),
         )),
     )
     .await

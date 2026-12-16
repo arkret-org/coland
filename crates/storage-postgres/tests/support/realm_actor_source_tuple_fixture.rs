@@ -154,7 +154,7 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
                 .service_post(
                     package,
                     &material_path,
-                    arkret_wire::ServiceOperationId::SELF_APPLET_AUTHORITY_READ_MATERIAL_V1,
+                    arkret_wire::ServiceOperationId::EDGE_APPLET_AUTHORITY_MATERIAL_READ_RESOLVE_V1,
                     &json!(request),
                     &format!("continuous-original-{parent}"),
                 )
@@ -177,7 +177,7 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
         fixture.service_post(
             package,
             &material_path,
-            arkret_wire::ServiceOperationId::SELF_APPLET_AUTHORITY_READ_MATERIAL_V1,
+            arkret_wire::ServiceOperationId::EDGE_APPLET_AUTHORITY_MATERIAL_READ_RESOLVE_V1,
             &material_request,
             "continuous-two-originals-one-material",
         )
@@ -354,8 +354,8 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
     let (status, value) = boxed_step(|| {
         fixture.service_post(
             package,
-            "/_arkret/edge/applet/transactions",
-            arkret_wire::ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1,
+            "/_arkret/edge/applets/transactions",
+            arkret_wire::ServiceOperationId::EDGE_APPLET_TRANSACTION_COMMAND_SUBMIT_V1,
             &body,
             "continuous-R1-R2-mixed-originals",
         )

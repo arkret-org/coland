@@ -138,22 +138,25 @@ fn confirmed_contact_receipt_uses_historical_key_after_rotation_and_keystore_reo
                         .unwrap(),
                     },
                 ),
-            source_checkpoint: format!("sha256:{}", "3".repeat(64)).parse().unwrap(),
             accepted_at,
             issuer_id: station,
         },
         |bytes| {
-            Ok(ProtocolSignature {
+            Ok(DetachedObjectSignature {
                 verification_method: method,
                 created_at: rotated_at + Duration::seconds(2),
-                jws: contact_detached_jws(&restored, bytes).unwrap(),
+                signature: contact_transcript_signature(&restored, bytes).unwrap(),
             })
         },
     )
     .unwrap();
-    // The receipt carries the SDK compact detached JWS and verifies through
-    // the SDK Contact receipt verifier only under the historical key.
-    assert!(arkret_wire::is_compact_detached_jws(&receipt.signature.jws));
+    // The raw Contact receipt verifies only under the historical key.
+    assert_eq!(
+        arkret_canonical::base64url_decode(receipt.signature.signature.as_str())
+            .unwrap()
+            .len(),
+        64
+    );
     let persisted: RequestAcceptanceReceipt =
         serde_json::from_value(serde_json::to_value(&receipt).unwrap()).unwrap();
     arkret_signatures::contact_receipt::verify_contact_request_acceptance_receipt(

@@ -3,7 +3,7 @@
 //! Spec-canonical binding under `/_arkret/self/keys/keypackages/*` (see
 //! `arkret-service-api.openapi.yaml §/keys/keypackages/*`):
 //!
-//! - `POST /_arkret/self/keys/keypackages/upload` — op `ak.self.keys.keypackages.upload.create.v1`
+//! - `POST /_arkret/self/keys/keypackages/upload` — op `ak.self.keys.keypackages.command.upload.v1`
 //!   (publishes a fresh KeyPackage).
 //! - `POST /_arkret/self/keys/keypackages/claim`  — op `ak.self.keys.keypackages.command.claim.v1`
 //!   (atomically claim a published KeyPackage; second claim of the same id returns `409
@@ -231,30 +231,33 @@ pub fn protocol_router() -> Router {
                 Router::with_path("keypackages")
                     .push(Router::with_path("upload").post(upload_keypackage))
                     .push(Router::with_path("claim").post(claim_keypackage))
-                    .push(Router::with_path("claims/query").post(query_own_keypackage_claim))
-                    .push(Router::with_path("disposal/query").post(keypackage_disposal::read))
                     .push(Router::with_path("consume").post(consume_keypackages))
                     .push(Router::with_path("revoke").post(revoke_keypackages)),
             ),
         )
+        .push(Router::with_path("keys/keypackage-claims/resolve").post(query_own_keypackage_claim))
+        .push(
+            Router::with_path("keys/keypackage-disposals/resolve").post(keypackage_disposal::read),
+        )
         .push(Router::with_path("mls/join-receipts/issue").post(post_join::issue_receipt))
         .push(
-            Router::with_path("mls/group-state-material/query")
+            Router::with_path("mls/group-state-material/resolve")
                 .post(resolve_self_mls_group_state_material),
         )
         .push(
-            Router::with_path("mls/roster-authority/query")
+            Router::with_path("mls/roster-authority/resolve")
                 .post(mls_roster_read::resolve_self_mls_roster_authority),
         )
         .push(
-            Router::with_path("mls/removal-targets/query")
+            Router::with_path("mls/removal-targets/resolve")
                 .post(mls_removal_targets_read::resolve_self_mls_removal_targets),
         )
         .push(
-            Router::with_path("mls/recovery-scope-cleanup").post(recovery_scope_cleanup::reconcile),
+            Router::with_path("mls/recovery-scopes/reconcile")
+                .post(recovery_scope_cleanup::reconcile),
         )
         .push(
-            Router::with_path("mls/content-recoveries/{authorization_event_ref}")
+            Router::with_path("mls/content-recoveries/{authorization_event_id}")
                 .get(read_content_recovery_preparation),
         )
 }
@@ -287,7 +290,7 @@ async fn read_content_recovery_preparation(
     };
     let state = depot.get_typed::<AppState>().expect("state injected");
     let authorization = req
-        .param::<String>("authorization_event_ref")
+        .param::<String>("authorization_event_id")
         .and_then(|value| arkret_wire::EventId::new(value).ok())
         .ok_or_else(missing)?;
     let session = aa.authenticated_session(state, req).await.map_err(|_| {
@@ -346,29 +349,29 @@ pub(crate) fn peer_router() -> Router {
     Router::new()
         .push(
             Router::with_path("keys/keypackages")
-                .push(Router::with_path("claim").post(peer_claim_keypackage))
-                .push(Router::with_path("claims/query").post(peer_query_keypackage_claim)),
+                .push(Router::with_path("claim").post(peer_claim_keypackage)),
         )
         .push(
-            Router::with_path("mls/group-state-material")
+            Router::with_path("mls/group-state-material/resolve")
                 .post(resolve_peer_mls_group_state_material),
         )
         .push(
-            Router::with_path("mls/recovery-scope-cleanup")
+            Router::with_path("mls/recovery-scopes/reconcile")
                 .post(recovery_scope_cleanup::reconcile_peer),
         )
-        .push(Router::with_path("mls/claim-finality/query").post(peer_claim_finality))
+        .push(Router::with_path("keys/keypackage-claims/resolve").post(peer_query_keypackage_claim))
+        .push(Router::with_path("mls/claim-finality/resolve").post(peer_claim_finality))
         .push(
-            Router::with_path("mls/roster-authority/query")
+            Router::with_path("mls/roster-authority/resolve")
                 .post(mls_roster_read::resolve_peer_mls_roster_authority),
         )
         .push(
-            Router::with_path("mls/removal-targets")
+            Router::with_path("mls/removal-targets/resolve")
                 .post(mls_removal_targets_read::resolve_peer_mls_removal_targets),
         )
 }
 
-#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id = "ak.peer.mls.read.claim_finality", request_body=serde_json::Value, tags("mls.rs")))]
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id = "ak.peer.mls.claim_finality.read.resolve", request_body=serde_json::Value, tags("mls.rs")))]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn peer_claim_finality(
     depot: &mut Depot,
@@ -449,10 +452,16 @@ pub(crate) fn mls_group_state_material_revision_unavailable() -> AppError {
 /// Governance independently repeats that check for the signed peer request.
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.self.mls.read.group_state_material", tags("mls.rs"))
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.mls.group_state_material.read.resolve",
+        tags("mls.rs")
+    )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.mls.read.group_state_material.v1"))]
+#[tracing::instrument(
+    skip_all,
+    fields(op = "ak.self.mls.group_state_material.read.resolve.v1")
+)]
 async fn resolve_self_mls_group_state_material(
     aa: AuthArgs,
     body: JsonBody<arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody>,
@@ -469,7 +478,7 @@ async fn resolve_self_mls_group_state_material(
     let guard = if let Ok(device) = depot.get_typed::<
         crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice,
     >() {
-        if device.operation != arkret_wire::ServiceOperationId::SelfMlsReadGroupStateMaterialV1
+        if device.operation != arkret_wire::ServiceOperationId::SelfMlsGroupStateMaterialReadResolveV1
             || request.caller_actor_id != device.authority.actor_id.clone()
             || device.authority.governance_service_id != state.service_core_id()
             || request.effective_scope != device.metadata.effective_scope
@@ -600,12 +609,15 @@ pub(crate) async fn read_peer_group_state_material(
 // not document it; the registry declares this POST with a request schema, so
 // the generated document must still publish it.
 #[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
-    operation_id = "ak.peer.mls.read.group_state_material",
+    operation_id = "ak.peer.mls.group_state_material.read.resolve",
     request_body = arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
     tags("governance")
 ))]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.peer.mls.read.group_state_material.v1"))]
+#[tracing::instrument(
+    skip_all,
+    fields(op = "ak.peer.mls.group_state_material.read.resolve.v1")
+)]
 async fn resolve_peer_mls_group_state_material(
     depot: &mut Depot,
     req: &mut Request,
@@ -725,8 +737,12 @@ pub(crate) async fn serve_group_state_material(
         }
         _ => return Err(mls_group_state_material_not_found()),
     };
+    let group_id = request
+        .effective_scope
+        .canonical_mls_group_id()
+        .map_err(|_| mls_group_state_material_not_found())?;
     if binding.effective_scope() != &request.effective_scope
-        || binding.mls_group_id().ok().as_ref() != Some(&request.mls_group_id)
+        || binding.mls_group_id().ok().as_ref() != Some(&group_id)
         || binding.next_epoch() != request.epoch
         || info_ref != request.group_info_ref
         || tree_ref != request.ratchet_tree_ref
@@ -749,7 +765,6 @@ pub(crate) async fn serve_group_state_material(
     .map_err(|_| unavailable_material())?;
     let outcome = MlsGroupStateMaterialResponseBody {
         effective_scope: request.effective_scope.clone(),
-        mls_group_id: request.mls_group_id.clone(),
         epoch: request.epoch,
         group_state_event_id: request.group_state_event_id.clone(),
         group_info_ref: request.group_info_ref.clone(),
@@ -773,7 +788,7 @@ pub(crate) async fn serve_group_state_material(
     let tracker = arkret_mls::MlsPublicGroupTracker::from_accepted_external(
         &validated.group_info_bytes,
         &validated.ratchet_tree_bytes,
-        request.mls_group_id.as_str(),
+        group_id.as_str(),
         request.epoch,
     )
     .map_err(|_| unavailable_material())?;
@@ -842,12 +857,12 @@ pub(crate) async fn load_mls_public_blob(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.keys.keypackages.upload.create",
+        operation_id = "ak.self.keys.keypackages.command.upload",
         tags("mls.rs")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.keys.keypackages.upload.create.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.keys.keypackages.command.upload.v1"))]
 async fn upload_keypackage(
     aa: AuthArgs,
     body: JsonBody<KeyPackagesUploadRequestBody>,
@@ -1198,7 +1213,7 @@ async fn claim_keypackage_at_destination_with_room(
         if native_requester.is_some() || !native_targets.is_empty() {
             return Err(peer_claim_failed());
         }
-        let reservation = &receipt.commitment.reservation;
+        let reservation = &receipt.reservation;
         Some(
             post_join::authorize_allocation(
                 state,
@@ -1534,10 +1549,13 @@ async fn claim_keypackage_at_destination_with_room(
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.peer.keys.keypackages.read.claim", tags("mls.rs"))
+    salvo::oapi::endpoint(
+        operation_id = "ak.peer.keys.keypackage_claim.read.resolve",
+        tags("mls.rs")
+    )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.peer.keys.keypackages.read.claim.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.keys.keypackage_claim.read.resolve.v1"))]
 async fn peer_query_keypackage_claim(
     depot: &mut Depot,
     req: &mut Request,
@@ -1547,7 +1565,7 @@ async fn peer_query_keypackage_claim(
     let guard = if let Some(claim) = &outcome.claim_outcome {
         mls_keypackage_native::delivery_guard(
             state,
-            arkret_wire::ServiceOperationId::PeerKeysKeypackagesReadClaimV1,
+            arkret_wire::ServiceOperationId::PeerKeysKeypackageClaimReadResolveV1,
             claim,
             None,
             mls_keypackage_native::peer_deadline(req)?,
@@ -2373,7 +2391,6 @@ async fn prepare_peer_claim_outcome(
             .map_err(|error| AppError::internal(format!("source service id invalid: {error}")))?,
         destination_id: arkret_wire::DidCoreId::new(state.service_id().clone())
             .map_err(|error| AppError::internal(format!("service id invalid: {error}")))?,
-        request: body.unsigned_request(),
         claim_authority_ref,
         claimed_at: unix_timestamp_datetime(
             claimed.claimed_at.unwrap_or_else(|| now().timestamp()),
@@ -2387,9 +2404,7 @@ async fn prepare_peer_claim_outcome(
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(verification_method.clone())
                 .map_err(|error| AppError::internal(format!("receipt kid invalid: {error}")))?,
-            signature_algorithm: Some(
-                arkret_wire::NonEmptyString::new("Ed25519").expect("Ed25519 is non-empty"),
-            ),
+            signature_algorithm: None,
             signature: arkret_wire::Base64UrlString::new("AA")
                 .expect("placeholder receipt signature is base64url"),
         },
@@ -2403,7 +2418,33 @@ async fn prepare_peer_claim_outcome(
             .map_err(|error| AppError::internal(format!("draft claim digest: {error}")))?,
     )
     .map_err(|error| AppError::internal(format!("draft claim digest invalid: {error}")))?;
+    let endpoint_auth_bundles = if let Some(owner) = claimed.owner_actor_id.as_account_id() {
+        let attestation = &claims[0].claim_attestation;
+        let bundle = state
+            .persistence()
+            .endpoint_auth_bundle(
+                owner,
+                &attestation.authorization_event_ref,
+                receipt.claimed_at,
+            )
+            .await
+            .map_err(|_| peer_claim_failed())?;
+        if attestation.endpoint_auth_bundle_id.as_ref() != Some(&bundle.endpoint_auth_bundle_id) {
+            return Err(peer_claim_failed());
+        }
+        vec![bundle]
+    } else {
+        if claims[0]
+            .claim_attestation
+            .endpoint_auth_bundle_id
+            .is_some()
+        {
+            return Err(peer_claim_failed());
+        }
+        vec![]
+    };
     Ok(KeyPackagesClaimResponseBody {
+        endpoint_auth_bundles,
         claim_request_id: body.claim_request_id.clone(),
         claims,
         claim_receipt: receipt,
@@ -2491,9 +2532,7 @@ fn build_peer_claim_terminal_receipt(
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(verification_method)
                 .expect("service notary method is non-empty"),
-            signature_algorithm: Some(
-                arkret_wire::NonEmptyString::new("Ed25519").expect("Ed25519 is non-empty"),
-            ),
+            signature_algorithm: None,
             signature: arkret_wire::Base64UrlString::new("AA")
                 .expect("placeholder signature is base64url"),
         },
@@ -2644,6 +2683,7 @@ async fn claim_keypackage(
         (credential_deadline, Vec::new())
     };
     let peer_outcome = KeyPackagesClaimResponseBody {
+        endpoint_auth_bundles: outcome.endpoint_auth_bundles.clone(),
         claim_request_id: outcome.claim_request_id.clone(),
         claims: outcome.claims.clone(),
         claim_receipt: outcome.claim_receipt.clone(),
@@ -2957,7 +2997,7 @@ fn keypackage_claim_unknown() -> AppError {
     crate::app_error!(KeypackageUnknown, "KeyPackage claim is unknown")
 }
 
-/// `ak.self.keys.keypackages.read.claim.v1`: the byte-identical outcome of
+/// `ak.self.keys.keypackage_claim.read.resolve.v1`: the byte-identical outcome of
 /// the claim request that allocated `claim_id`, for that claim's own
 /// endpoint only (device-lifecycle.md §9 `claims/query`).
 ///
@@ -2966,10 +3006,13 @@ fn keypackage_claim_unknown() -> AppError {
 /// retention all answer the same `keypackage_unknown`. Nothing is written.
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.self.keys.keypackages.read.claim", tags("mls.rs"))
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.keys.keypackage_claim.read.resolve",
+        tags("mls.rs")
+    )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.keys.keypackages.read.claim.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.keys.keypackage_claim.read.resolve.v1"))]
 async fn query_own_keypackage_claim(
     aa: AuthArgs,
     body: JsonBody<KeyPackagesClaimQueryRequestBody>,
@@ -3007,20 +3050,28 @@ async fn query_own_keypackage_claim(
         .transpose()
         .map_err(|error| AppError::internal(format!("stored claim outcome invalid: {error}")))?
         .ok_or_else(keypackage_claim_unknown)?;
-    let issuer_bound =
-        if native.is_some() && outcome.claim_receipt.request.target_actor_id.is_some() {
-            state
-                .mls_key_packages()
-                .realm_claim_issuer_resolution(
-                    outcome.claim_receipt.source_id.as_str(),
-                    outcome.claim_request_id.as_str(),
-                )
-                .await
-                .map_err(|_| keypackage_claim_unknown())?
-                .is_some()
-        } else {
-            outcome.claim_receipt.destination_id.as_str() == state.service_id()
-        };
+    let original = state
+        .mls_key_packages()
+        .peer_claim_original(&row.claim_request_id, &row.request_digest)
+        .await
+        .map_err(|_| keypackage_claim_unknown())?
+        .ok_or_else(keypackage_claim_unknown)?;
+    outcome
+        .validate_for_request(&original)
+        .map_err(|_| keypackage_claim_unknown())?;
+    let issuer_bound = if native.is_some() && original.target_actor_id.is_some() {
+        state
+            .mls_key_packages()
+            .realm_claim_issuer_resolution(
+                outcome.claim_receipt.source_id.as_str(),
+                outcome.claim_request_id.as_str(),
+            )
+            .await
+            .map_err(|_| keypackage_claim_unknown())?
+            .is_some()
+    } else {
+        outcome.claim_receipt.destination_id.as_str() == state.service_id()
+    };
     let owned = issuer_bound
         && outcome
             .claims
@@ -3038,14 +3089,14 @@ async fn query_own_keypackage_claim(
             .ok_or_else(keypackage_claim_unknown)?;
         if record.device_authorize_event_id.as_ref()
             != Some(&native.authority.authorization_ref.event_id)
-            || outcome.claim_receipt.request.intended_scope != native.metadata.effective_scope
+            || original.intended_scope != native.metadata.effective_scope
             || native
                 .metadata
                 .effective_scope
                 .canonical_mls_group_id()
                 .ok()
                 .as_ref()
-                != Some(&outcome.claim_receipt.request.mls_group_id)
+                != Some(&original.mls_group_id)
         {
             return Err(keypackage_claim_unknown());
         }
@@ -3057,7 +3108,7 @@ async fn query_own_keypackage_claim(
         );
         mls_keypackage_native::delivery_guard(
             state,
-            arkret_wire::ServiceOperationId::SelfKeysKeypackagesReadClaimV1,
+            arkret_wire::ServiceOperationId::SelfKeysKeypackageClaimReadResolveV1,
             &outcome,
             Some(&source),
             source.1,
@@ -3152,7 +3203,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_outcome(
     let receipt = &outcome.claim_receipt;
     if receipt.source_id != request.service_binding.source_id
         || receipt.destination_id != request.service_binding.destination_id
-        || receipt.request != request.unsigned_request()
+        || outcome.validate_for_request(&request).is_err()
     {
         return Err("relayed KeyPackage claim outcome binding mismatch".to_owned());
     }
@@ -3187,11 +3238,13 @@ pub(crate) async fn capture_relayed_keypackage_claim_outcome(
     if receipt.request_digest.as_str() != request_digest {
         return Err("relayed KeyPackage claim request digest mismatch".to_owned());
     }
-    if !receipt
+    // The wire fixes Ed25519 and omits algorithm metadata. Reject a
+    // conflicting local annotation before verifying the issuer history and signature.
+    if receipt
         .signature
         .signature_algorithm
         .as_ref()
-        .is_some_and(|algorithm| algorithm.as_str() == "Ed25519")
+        .is_some_and(|algorithm| algorithm.as_str() != "Ed25519")
     {
         return Err("relayed KeyPackage claim receipt algorithm invalid".to_owned());
     }
@@ -3342,7 +3395,12 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
             || consume.recipient_durable_receipt.keypackage_ref.as_str() != claim.keypackage_ref
             || !recipient_matches
             || durable.effective_scope != request.intended_scope
-            || durable.mls_group_id != request.mls_group_id
+            || durable
+                .effective_scope
+                .canonical_mls_group_id()
+                .ok()
+                .as_ref()
+                != Some(&request.mls_group_id)
             || durable.durable_at > consume.consumed_at
             || consume.consumed_at < outcome.claim_receipt.claimed_at
         {
@@ -3715,7 +3773,11 @@ async fn consume_keypackages(
     {
         return json_ok(consume_receipt);
     }
-    let group_id = consume_group_ref(&body);
+    let group_id = body
+        .effective_scope
+        .canonical_mls_group_id()
+        .map_err(|error| AppError::schema_violation(error.to_string()))?
+        .to_string();
     // Only a new consumption needs the current publication and lifecycle CAS.
     let record = state
         .mls_key_packages()
@@ -3912,7 +3974,7 @@ async fn receipt_matches_welcome_binding(
         .iter()
         .find(|record| record.claim_id == claim_id)
         .ok_or_else(|| AppError::internal("the bound claim is not in its outcome"))?;
-    let request = &outcome.claim_receipt.request;
+    let request = &record.claim_attestation;
     if commit.commit.committed_at >= record.claim_attestation.expires_at {
         return Err(mismatch(
             "the Add was not admitted within the original claim window",
@@ -3951,7 +4013,12 @@ async fn receipt_matches_welcome_binding(
         || receipt.keypackage_ref.as_str() != record.keypackage_ref
         || !endpoint_matches
         || receipt.effective_scope != request.intended_scope
-        || receipt.mls_group_id != request.mls_group_id
+        || receipt
+            .effective_scope
+            .canonical_mls_group_id()
+            .ok()
+            .as_ref()
+            != Some(&request.mls_group_id)
     {
         return Err(mismatch("the receipt differs from the exact claim record"));
     }
@@ -4103,9 +4170,7 @@ fn build_keypackage_consume_receipt(
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(verification_method)
                 .expect("service notary method is non-empty"),
-            signature_algorithm: Some(
-                arkret_wire::NonEmptyString::new("Ed25519").expect("Ed25519 is non-empty"),
-            ),
+            signature_algorithm: None,
             signature: arkret_wire::Base64UrlString::new("AA")
                 .expect("placeholder signature is base64url"),
         },
@@ -4207,17 +4272,6 @@ async fn revoke_keypackages(
                 "KeyPackage revoke must name the authenticated Device",
             ));
         }
-        let fingerprint =
-            arkret_canonical::ed25519_pubkey_to_did_key_multibase(&native.authority.public_key);
-        if !crate::routing::identity::device_signature_kid_points_to_device_key(
-            body.signature.kid.as_str(),
-            native.authority.actor_id.signing_principal_id().as_str(),
-            &format!("did:key:{fingerprint}"),
-        ) {
-            return Err(AppError::param_invalid(
-                "KeyPackage signature is not the original Device key",
-            ));
-        }
         let result = state
             .mls_key_packages()
             .revoke_for_device(
@@ -4266,20 +4320,6 @@ async fn revoke_keypackages(
             "KeyPackage Device belongs to another account",
         ));
     }
-    let revoke_signing_input =
-        arkret_models_crypto::http_bodies::keypackages_revoke_signing_input(&body.unsigned())
-            .map_err(|error| {
-                AppError::param_invalid(format!(
-                    "KeyPackage revoke canonical input failed: {error}"
-                ))
-            })?;
-    verify_session_keypackage_revoke_signature(
-        state,
-        &session,
-        &body.signature,
-        &revoke_signing_input,
-    )
-    .await?;
     let result = state
         .mls_key_packages()
         .revoke_for_device(
@@ -4602,24 +4642,6 @@ async fn verify_device_keypackage_signature(
     .map_err(|_| AppError::param_invalid("device_signature_invalid"))
 }
 
-async fn verify_session_keypackage_revoke_signature(
-    state: &AppState,
-    session: &SessionRecord,
-    signature: &KeyOperationSignature,
-    signing_input: &[u8],
-) -> Result<(), AppError> {
-    let principal = arkret_wire::DidCoreId::new(session.actor.clone())
-        .map_err(|error| AppError::param_invalid(format!("invalid session principal: {error}")))?;
-    verify_device_keypackage_signature(
-        state,
-        &principal,
-        session.require_human_device_id(),
-        signature,
-        signing_input,
-    )
-    .await
-}
-
 fn required_capability_set(capabilities: &[String]) -> Result<BTreeSet<String>, AppError> {
     let capabilities_ref = capabilities.iter().map(String::as_str).collect::<Vec<_>>();
     arkret_models_crypto::validate_required_keypackage_capabilities(
@@ -4868,10 +4890,6 @@ fn device_authorize_trust_binding(
         .map(|event_id| KeyPackageTrustBinding::device_authorize(event_id.to_owned()))
 }
 
-fn consume_group_ref(body: &RecipientMlsDurableReceipt) -> String {
-    body.mls_group_id.to_string()
-}
-
 /// Whether `actor_id` currently has a KeyPackage that the canonical Realm
 /// membership admission path can actually claim.
 ///
@@ -5092,7 +5110,19 @@ async fn keypackage_claim_record(
     let leaf = arkret_mls::author_leaf_from_key_package_bytes(&record.key_package_bytes, 0)
         .map_err(|_| peer_claim_failed())?;
     let claim_attestation = arkret_models_crypto::KeyPackageClaimAttestation {
-        leaf_allocation_digest: request.leaf_allocation_digest.clone(),
+        endpoint_auth_bundle_id: arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(
+            &record.key_package_bytes,
+        )
+        .map_err(|_| peer_claim_failed())?,
+        leaf_allocation_digest: request
+            .leaf_allocation
+            .as_ref()
+            .map(|a| {
+                arkret_canonical::canonical_sha256(a)
+                    .map_err(|_| peer_claim_failed())
+                    .and_then(|digest| Hash::new(digest).map_err(|_| peer_claim_failed()))
+            })
+            .transpose()?,
         issuer_station_id: receipt.destination_id.clone(),
         source_station_id: receipt.source_id.clone(),
         claim_request_id: request.claim_request_id.clone(),
@@ -5220,7 +5250,7 @@ mod trust_binding_tests {
             "intended_realm_id": scope.realm_id(),
             "effective_scope": scope,
             "mls_group_id": scope.canonical_mls_group_id().unwrap(),
-            "claim_purpose": "realm_membership",
+            "claim_kind": "realm_membership",
             "required_capabilities": ["ak.content.v1"],
             "expires_at": arkret_canonical::format_timestamp_canonical(signed_at + chrono::Duration::minutes(4)),
             "service_binding": {"source_id": source, "destination_id": destination},
@@ -5231,8 +5261,7 @@ mod trust_binding_tests {
                 "device_authorize_event_id": requester.device_authorize_event_id,
                 "signed_at": arkret_canonical::format_timestamp_canonical(signed_at),
                 "signature": {
-                    "kid": requester.verification_method,
-                    "signature_algorithm": "Ed25519",
+                    "verification_method": requester.verification_method,
                     "signature": "AA"
                 }
             }
@@ -5593,6 +5622,7 @@ mod trust_binding_tests {
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [67; 32]);
         let record = KeyPackageClaimRecord {
             claim_attestation: coland_test_support::signed_claim::issue(
+                None,
                 &scope,
                 &account(station),
                 &account(station),

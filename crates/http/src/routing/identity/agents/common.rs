@@ -381,7 +381,8 @@ mod requested_scope_tests {
             arkret_models_collaboration::governance::grant_constraint::GrantConstraintEffect::Allow,
         );
         mandatory.constraint_subkind = Some(arkret_models_collaboration::governance::grant_constraint::GrantConstraintSubkind::Approval);
-        mandatory.controller_approval_required = Some(true);
+        mandatory.approval_required = Some(true);
+        mandatory.approval_relation = Some(arkret_models_collaboration::governance::grant_constraint::GrantApprovalRelation::Controller);
         let mandatory_value = serde_json::to_value(&mandatory).unwrap();
         let record = key_with_scope(json!({
             "actions": [CapabilityActionId::EVENT_READ],

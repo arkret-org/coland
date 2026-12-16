@@ -141,6 +141,7 @@ fn committed_replication_payload() -> String {
     };
     let request =
         PeerAuthoritySubmitRequestBody::CommittedReplication(PeerCommittedReplicationRequestBody {
+            endpoint_auth_bundles: Vec::new(),
             branch: CommittedReplicationBranch::CommittedReplication,
             replications: vec![CommittedEventSubmission {
                 join_admission_receipt_digest: None,

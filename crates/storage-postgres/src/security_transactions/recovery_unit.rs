@@ -60,7 +60,37 @@ pub(super) async fn commit_recovery_unit_in_connection(
     // succeed. Its FK is needed by the co-transaction native recovery episode.
     insert_one(conn, &write.transaction).await?;
     super::replacement_freshness::require_fresh(conn, &write).await?;
+    let mut generation = None;
     for commit in &write.commits {
+        if commit.event.kind == arkret_wire::EventKind::DeviceReanchor {
+            let p: arkret_models_collaboration::events_payloads::DeviceReanchorPayload =
+                serde_json::from_value(
+                    serde_json::to_value(&commit.event.payload)
+                        .map_err(PersistenceError::database)?,
+                )
+                .map_err(PersistenceError::database)?;
+            generation = p.account_generation_cert;
+        } else if commit.event.kind == arkret_wire::EventKind::DeviceAuthorize {
+            let p: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+                serde_json::from_value(
+                    serde_json::to_value(&commit.event.payload)
+                        .map_err(PersistenceError::database)?,
+                )
+                .map_err(PersistenceError::database)?;
+            if generation.is_none() || p.account_generation_cert != generation {
+                return Err(PersistenceError::SchemaViolation(
+                    "reanchor and replacement generation certificates differ".into(),
+                )
+                .into());
+            }
+            crate::endpoint_authority::authorize_device(
+                conn,
+                &commit.event,
+                commit.commit.committed_at,
+                None,
+            )
+            .await?;
+        }
         queue_event_in_connection(conn, &commit.event, write.queued_at).await?;
         match commit_verified_pcr_device_transaction_in_connection(conn, commit).await? {
             AuthorityCommitWriteOutcome::Committed => {}

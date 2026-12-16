@@ -100,6 +100,11 @@ pub(crate) fn verify_owned_agent_birth_anchor_assertion(
         .birth_anchor_assertion
         .as_ref()
         .ok_or_else(|| schema_error("owned Agent PCR genesis must carry birth_anchor_assertion"))?;
+    if &assertion.requested_scope_digest != requested_scope_digest {
+        return Err(schema_error(
+            "Agent birth scope digest differs from signed provision",
+        ));
+    }
     if assertion.signature_algorithm != "Ed25519" {
         return Err(schema_error(
             "owned Agent birth_anchor_assertion must use Ed25519",
@@ -1424,6 +1429,7 @@ mod tests {
         .unwrap();
         payload.birth_anchor_assertion = Some(
             arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+                requested_scope_digest: scope_digest.clone(),
                 signature_algorithm: "Ed25519".to_owned(),
                 signature: arkret_wire::Base64UrlString::new(sig).unwrap(),
             },
@@ -1445,6 +1451,13 @@ mod tests {
                 .unwrap(),
         );
         verify_owned_agent_birth_anchor_assertion(&event, &scope_digest).unwrap();
+        let other = Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap();
+        assert!(verify_owned_agent_birth_anchor_assertion(&event, &other).is_err());
+        let mut mutated = serde_json::to_value(&event).unwrap();
+        mutated["payload"]["birth_anchor_assertion"]["requested_scope_digest"] =
+            serde_json::json!(other);
+        let mutated = serde_json::from_value(mutated).unwrap();
+        assert!(verify_owned_agent_birth_anchor_assertion(&mutated, &other).is_err());
 
         let mut wrong_auth = event.clone();
         wrong_auth.authorization_ref = Some(

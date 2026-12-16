@@ -478,6 +478,19 @@ pub fn apply_verified_push_registration_receipt(
 #[async_trait]
 #[allow(clippy::too_many_arguments)]
 pub trait PushRegistrationHandoffStore: Send + Sync {
+    /// A committed registration may be retried after its delivery route has been retired.
+    async fn frozen_registration(
+        &self,
+        source: &DidCoreId,
+        id: &PushRegistrationId,
+        digest: &Hash,
+    ) -> PersistenceResult<
+        Option<(
+            arkret_identifiers::PushTargetId,
+            Option<chrono::DateTime<chrono::Utc>>,
+        )>,
+    >;
+
     async fn reserve_hard_logout_journal(
         &self,
         record: &PushHardLogoutJournalRecord,
@@ -507,6 +520,30 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
 
     async fn ensure_desired_intent(
         &self,
+        source_station_id: &DidCoreId,
+        local_route: &PushRegistrationHandoffRouteLocator,
+        device_authorization: &crate::DeviceRevocationGateSelector,
+        client_input_digest: &Hash,
+        request: &PushRegistrationHandoffRequestBody,
+        session_revocation_ref: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> PersistenceResult<PushRegistrationHandoffIntentWrite> {
+        self.ensure_bound_intent(
+            None,
+            source_station_id,
+            local_route,
+            device_authorization,
+            client_input_digest,
+            request,
+            session_revocation_ref,
+            now,
+        )
+        .await
+    }
+
+    async fn ensure_bound_intent(
+        &self,
+        submission: Option<&crate::ActorPrivateEventSubmission>,
         source_station_id: &DidCoreId,
         local_route: &PushRegistrationHandoffRouteLocator,
         device_authorization: &crate::DeviceRevocationGateSelector,
@@ -547,6 +584,19 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
     /// retries are idempotent.
     async fn begin_public_push_unregistration(
         &self,
+        account_id: &AccountId,
+        device_id: &DeviceId,
+        installation: Option<&str>,
+        cutoff: Option<chrono::DateTime<chrono::Utc>>,
+        now: DateTime<Utc>,
+    ) -> PersistenceResult<Vec<PushRegistrationHandoffIntentRecord>> {
+        self.begin_bound_unregistration(None, account_id, device_id, installation, cutoff, now)
+            .await
+    }
+
+    async fn begin_bound_unregistration(
+        &self,
+        submission: Option<&crate::ActorPrivateEventSubmission>,
         account_id: &AccountId,
         device_id: &DeviceId,
         installation: Option<&str>,
@@ -629,7 +679,7 @@ mod tests {
             "push_key": "provider-secret",
             "platform": "apns",
             "app_id": "com.example.app",
-            "visible_notification_opt_in": false
+            "visible_notification_opted_in": false
         }))
         .unwrap()
     }

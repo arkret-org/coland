@@ -127,6 +127,7 @@ fn device_key_did(seed: [u8; 32]) -> DidKey {
 fn core(station: &Station, now: DateTime<Utc>) -> ForwardDeviceProjectionAttestationCore {
     let attested_at = now - Duration::seconds(30);
     ForwardDeviceProjectionAttestationCore {
+        endpoint_auth_bundle_id: None,
         account_id: station.account(),
         device_id: DeviceId::new(DEVICE).unwrap(),
         device_signing_key_did: device_key_did(DEVICE_SEED),
@@ -197,15 +198,22 @@ fn sign_raw(
     attestation
 }
 
+type FixtureEvidence = (
+    ForwardAccountDeviceSignerEvidence,
+    AuthenticatedServiceResolution,
+);
 fn evidence(
     station: &Station,
     core: ForwardDeviceProjectionAttestationCore,
     resolved_at: DateTime<Utc>,
-) -> ForwardAccountDeviceSignerEvidence {
-    ForwardAccountDeviceSignerEvidence {
-        device_projection_attestation: sign_raw(core, &station.method, &station.signing_key),
-        service_resolution: station.resolution(resolved_at),
-    }
+) -> FixtureEvidence {
+    (
+        ForwardAccountDeviceSignerEvidence {
+            device_projection_attestation: sign_raw(core, &station.method, &station.signing_key),
+            service_resolution_index: 0,
+        },
+        station.resolution(resolved_at),
+    )
 }
 
 /// A Control Event (`ak.realm.profile`) produced on `station` by the human
@@ -241,7 +249,7 @@ fn producer_event(
 
 fn forward(
     event: Event,
-    evidence: Option<ForwardAccountDeviceSignerEvidence>,
+    evidence: Option<FixtureEvidence>,
     destination: &DidCoreId,
     signers: &[&Station],
 ) -> PeerAuthorityForwardEventRequestBody {
@@ -250,22 +258,25 @@ fn forward(
 
 fn forward_with_material(
     event: Event,
-    evidence: Option<ForwardAccountDeviceSignerEvidence>,
+    evidence: Option<FixtureEvidence>,
     destination: &DidCoreId,
     signers: &[&Station],
     material: Option<MlsGroupStateMaterial>,
 ) -> PeerAuthorityForwardEventRequestBody {
     let mut request = PeerAuthorityForwardEventRequestBody {
+        endpoint_auth_bundles: Vec::new(),
         branch: AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(event.clone()),
         mls_group_state_material: material,
         content_backup_sources: None,
+        service_resolutions: Vec::new(),
         producer_device_evidence: None,
         producer_agent_evidence: None,
 
         successor_device_evidence: None,
     };
-    if let Some(mut evidence) = evidence {
+    if let Some((mut evidence, resolution)) = evidence {
+        request.service_resolutions.push(resolution);
         let method = evidence
             .device_projection_attestation
             .proof
@@ -371,7 +382,7 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
         type RejectionCase<'a> = (
             &'a str,
             Event,
-            Option<ForwardAccountDeviceSignerEvidence>,
+            Option<FixtureEvidence>,
             AuthenticatedPeerContext,
             DateTime<Utc>,
             &'a str,
@@ -404,14 +415,14 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
             (
                 "attestation_signed_by_non_account_station_key",
                 human("foreign key"),
-                Some(ForwardAccountDeviceSignerEvidence {
+                Some((ForwardAccountDeviceSignerEvidence {
                     device_projection_attestation: sign_raw(
                         core(&a, at),
                         &c.method,
                         &c.signing_key,
                     ),
-                    service_resolution: a.resolution(at),
-                }),
+                    service_resolution_index:0,
+                },a.resolution(at))),
                 source.clone(),
                 at,
                 "signature_invalid",
@@ -653,21 +664,19 @@ fn forwarding_station_signs_fresh_retained_evidence_the_governance_station_verif
 
         // Every forwarding attempt signs its own evidence and retains the
         // complete object and ref before anything could be sent.
-        let first = coland_http::test_fresh_producer_device_evidence(&forwarder, &event, &governance.service_core_id())
-            .await
-            .unwrap()
-            .expect("a human-device producer carries evidence");
+        let first_request = coland_http::test_fresh_producer_forward_request(&forwarder, &event, &governance.service_core_id())
+            .await.unwrap();
+let first=first_request.producer_device_evidence.as_ref().expect("a human-device producer carries evidence");
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        let second = coland_http::test_fresh_producer_device_evidence(&forwarder, &event, &governance.service_core_id())
-            .await
-            .unwrap()
-            .expect("a human-device producer carries evidence");
+        let second_request = coland_http::test_fresh_producer_forward_request(&forwarder, &event, &governance.service_core_id())
+            .await.unwrap();
+let second=second_request.producer_device_evidence.as_ref().expect("a human-device producer carries evidence");
         assert!(
             second.device_projection_attestation.attestation.attested_at
                 > first.device_projection_attestation.attestation.attested_at
         );
-        for issued in [&first, &second] {
-            let reference = coland_storage::forwarded_producer_device_evidence_ref(issued).unwrap();
+        for (issued,table) in [(first,&first_request.service_resolutions),(second,&second_request.service_resolutions)] {
+            let reference = coland_storage::forwarded_producer_device_evidence_ref(issued,table).unwrap();
             let retained = forwarder
                 .test_persistence()
                 .account_device_signer_evidence()
@@ -685,13 +694,7 @@ fn forwarding_station_signs_fresh_retained_evidence_the_governance_station_verif
         let result = coland_http::test_admit_authority_forward(
             &governance,
             &peer(&account.station_id),
-            PeerAuthorityForwardEventRequestBody::new(
-                EventAdmissionSubmission::new(event.clone()),
-                None,
-                None,
-                Some(second),
-            )
-            .unwrap(),
+            second_request,
             now(),
         )
         .await;
@@ -1294,10 +1297,11 @@ fn governance_admit_authority_forward_verifies_producer_agent_evidence_before_re
         let governance_before = agent_origin_cut(&governance_pool).await;
         let peer = peer(&fixture.station);
         let request = PeerAuthorityForwardEventRequestBody {
+            endpoint_auth_bundles:Vec::new(),
             branch: AuthorityForwardBranch::AuthorityForward,
             event_submission: EventAdmissionSubmission::new(event.clone()),
             mls_group_state_material: None,
-            content_backup_sources: None,
+            content_backup_sources: None,service_resolutions:Vec::new(),
             producer_device_evidence: None,
             producer_agent_evidence: Some(evidence),
             successor_device_evidence: None,

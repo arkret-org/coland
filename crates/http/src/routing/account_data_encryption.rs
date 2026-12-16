@@ -295,12 +295,19 @@ fn validate_encrypted_envelope_metadata(
 ) -> Result<(), AccountDataEncryptionError> {
     let envelope: AccountDataEncryptedValue = serde_json::from_value(value.clone())
         .map_err(|_| AccountDataEncryptionError::InvalidEnvelopeMetadata)?;
-    let expected_actor_id = expected_actor_id.unwrap_or(&envelope.aad.actor_id);
-    arkret_crypto::account_data_crypto::validate_account_data_encrypted_value(
-        &envelope,
-        expected_actor_id,
-        account_data_key,
-    )
+    // AAD is derived from authenticated context at the holder. A Station never
+    // receives the account key and cannot verify the ciphertext's AEAD tag.
+    match expected_actor_id {
+        Some(actor) => arkret_crypto::account_data_crypto::validate_account_data_encrypted_value(
+            &envelope,
+            actor,
+            account_data_key,
+        ),
+        None => arkret_crypto::account_data_crypto::validate_account_data_envelope_metadata(
+            &envelope,
+            account_data_key,
+        ),
+    }
     .map_err(|_| AccountDataEncryptionError::InvalidEnvelopeMetadata)
 }
 
@@ -311,7 +318,7 @@ mod tests {
     use super::*;
 
     fn private_key() -> &'static str {
-        "ak.saved.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+        "ak.saved.v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"
     }
 
     fn encrypted_envelope(account_data_key: &str) -> Value {
@@ -350,10 +357,16 @@ mod tests {
     }
 
     #[test]
-    fn encrypted_account_data_rejects_cross_actor_aad() {
+    fn encrypted_account_data_rejects_injected_cross_actor_aad() {
+        let mut invalid = encrypted_envelope(private_key());
+        invalid["aad"] = json!({
+            "schema": invalid["schema"], "version": invalid["version"],
+            "actor_id": crate::test_account_actor(&arkret_wire::Did::new("did:web:alice.example").unwrap()),
+            "account_data_key": private_key(),
+        });
         let error = validate_encrypted_account_data_value_for_actor(
             private_key(),
-            &encrypted_envelope(private_key()),
+            &invalid,
             Some(&crate::test_account_actor(
                 &arkret_wire::Did::new("did:web:bob.example").unwrap(),
             )),

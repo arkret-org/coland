@@ -289,6 +289,32 @@ async fn write(
     Ok(())
 }
 
+/// Reviews have independent ids. Resolve the private binding without exposing it on the wire.
+pub(crate) async fn review_id(
+    conn: &mut AsyncPgConnection,
+    intent: &Intent,
+) -> PersistenceResult<Option<arkret_wire::RequestId>> {
+    #[derive(QueryableByName)]
+    struct Binding {
+        #[diesel(sql_type=Text)]
+        request_id: String,
+    }
+    let reference = coland_storage::management_review::AppletConfigurationRef {
+        request_id: intent.request_id.clone(),
+        intent_digest: intent.digest().map_err(invalid)?,
+    };
+    let mut rows=sql_query("SELECT request_id FROM management_review_requests WHERE realm_id=$1 AND request_body->'configuration_ref'=$2 LIMIT 2")
+        .bind::<Text,_>(intent.effective_scope.require_realm_id().map_err(PersistenceError::wire_validation)?.as_str())
+        .bind::<Jsonb,_>(serde_json::json!(reference))
+        .load::<Binding>(conn).await.map_err(PersistenceError::database)?;
+    if rows.len() > 1 {
+        return Err(invalid("configuration binds multiple reviews"));
+    }
+    rows.pop()
+        .map(|row| row.request_id.parse().map_err(invalid))
+        .transpose()
+}
+
 pub(crate) async fn command(
     conn: &mut AsyncPgConnection,
     governor: &DidCoreId,
@@ -342,9 +368,8 @@ pub(crate) async fn command(
         intent_digest: intent.digest().map_err(invalid)?,
         source_response_body: None,
         admission_status: Admission::NotStarted,
-        review_request_id: None,
     });
-    if let Some(review_id) = &outcome.review_request_id {
+    if let Some(review_id) = review_id(conn, intent).await? {
         #[derive(QueryableByName)]
         struct ReviewStatus {
             #[diesel(sql_type = Text)]
@@ -410,13 +435,12 @@ pub(crate) async fn source(
         &source.proof.verification_method,
     )
     .map_err(invalid)?;
-    arkret_signatures::Ed25519DetachedJwsVerifier::new()
-        .verify_detached_jws(
-            &source.proof.jws,
-            &source.signature_payload().map_err(invalid)?,
-            &key,
-        )
-        .map_err(invalid)?;
+    arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
+        &source.signature_payload().map_err(invalid)?,
+        &source.proof.signature,
+        &key,
+    )
+    .map_err(invalid)?;
     let mut outcome = read(conn, intent)
         .await?
         .ok_or_else(|| invalid("configuration result has no frozen administrator intent"))?;
@@ -478,7 +502,7 @@ pub(crate) async fn source(
         ) {
             let candidate = crate::realm_actor_control::creation(event)?
                 .ok_or_else(|| invalid("configuration requires a creation candidate"))?;
-            outcome.admission_status = if outcome.review_request_id.is_none()
+            outcome.admission_status = if review_id(conn, intent).await?.is_none()
                 && candidate.expires_at <= chrono::Utc::now()
             {
                 Admission::Denied
@@ -670,7 +694,7 @@ pub(crate) async fn accepted(conn: &mut AsyncPgConnection, event: &Event) -> Per
 /// bound to the exact private intent, never an arbitrary administrator roster.
 async fn review_intent(
     conn: &mut AsyncPgConnection,
-    request: &arkret_models_integration::ManagementReviewRequestBody,
+    request: &coland_storage::management_review::ManagementReviewRequestBody,
 ) -> PersistenceResult<Option<Intent>> {
     let Some(reference) = &request.configuration_ref else {
         return Ok(None);
@@ -681,7 +705,8 @@ async fn review_intent(
         .bind::<Text,_>(reference.request_id.as_str()).get_result::<Row>(conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| invalid("configuration review has no original intent"))?;
     let intent: Intent = serde_json::from_value(row.intent).map_err(invalid)?;
-    let arkret_models_integration::ManagementReviewTarget::Event { event } = &request.target;
+    let coland_storage::management_review::ManagementReviewTarget::Event { event } =
+        &request.target;
     let candidate: arkret_models_integration::RealmActorCreatePayload =
         serde_json::from_value(serde_json::json!(event.payload)).map_err(invalid)?;
     if intent.digest().map_err(invalid)? != reference.intent_digest
@@ -710,7 +735,7 @@ async fn review_intent(
 
 pub(crate) async fn review_account(
     conn: &mut AsyncPgConnection,
-    request: &arkret_models_integration::ManagementReviewRequestBody,
+    request: &coland_storage::management_review::ManagementReviewRequestBody,
 ) -> PersistenceResult<Option<arkret_wire::AccountId>> {
     review_intent(conn, request)
         .await?
@@ -728,7 +753,7 @@ pub(crate) async fn review_account(
 /// one transaction. Failure of Policy evaluation rolls back both bindings.
 pub(crate) async fn bind_review(
     conn: &mut AsyncPgConnection,
-    request: &arkret_models_integration::ManagementReviewRequestBody,
+    request: &coland_storage::management_review::ManagementReviewRequestBody,
     current: &coland_storage::ManagementReviewCurrent,
 ) -> PersistenceResult<()> {
     let Some(intent) = review_intent(conn, request).await? else {
@@ -745,14 +770,15 @@ pub(crate) async fn bind_review(
         return Err(invalid("configuration no longer accepts a new review"));
     }
     let review_id: arkret_wire::RequestId = request.request_id.parse().map_err(invalid)?;
-    if outcome
-        .review_request_id
+    if self::review_id(conn, &intent)
+        .await?
         .as_ref()
         .is_some_and(|original| original != &review_id)
     {
         return Err(invalid("configuration already binds another review"));
     }
-    let arkret_models_integration::ManagementReviewTarget::Event { event } = &request.target;
+    let coland_storage::management_review::ManagementReviewTarget::Event { event } =
+        &request.target;
     let changed = sql_query("UPDATE applet_configurations SET candidate=$1,candidate_event_id=$2 WHERE realm_id=$3 AND request_id=$4 AND (candidate IS NULL OR candidate=$1)")
         .bind::<Jsonb,_>(serde_json::json!(event)).bind::<Text,_>(event.event_id.as_str())
         .bind::<Text,_>(intent.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(intent.request_id.as_str())
@@ -760,7 +786,6 @@ pub(crate) async fn bind_review(
     if changed != 1 {
         return Err(invalid("configuration candidate binding changed"));
     }
-    outcome.review_request_id = Some(review_id);
     outcome.admission_status = Admission::Pending;
     write(conn, &intent, &outcome, None).await
 }

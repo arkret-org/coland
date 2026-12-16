@@ -111,10 +111,8 @@ fn current_request(
     fixture: &OriginFixture,
     state: &AppState,
     requester: &PcrGenesisFixture,
-    key: &str,
 ) -> PeerContactSubmitRequestBody {
     PeerContactSubmitRequestBody::CurrentRefresh {
-        idempotency_key: IdempotencyKey::new(key).unwrap(),
         requester: ContactPeer::Human {
             account_id: requester.history.account.clone(),
         },
@@ -151,15 +149,14 @@ fn verify_original_receipt(fixture: &OriginFixture, outcome: &PeerContactSubmitR
     )
     .unwrap();
     assert_eq!(public, fixture.issuer.verifying_key());
-    arkret_signatures::Ed25519DetachedJwsVerifier::new()
-        .verify_detached_jws(
-            &receipt.signature.jws,
-            &receipt.canonical_signing_bytes().unwrap(),
-            &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-                bytes: public.to_bytes().to_vec(),
-            },
-        )
-        .unwrap();
+    arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
+        &receipt.canonical_signing_bytes().unwrap(),
+        receipt.signature.signature.as_str(),
+        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: public.to_bytes().to_vec(),
+        },
+    )
+    .unwrap();
 }
 
 #[tokio::test]
@@ -168,8 +165,8 @@ async fn peer_control_same_wire_key_isolated_by_full_requester_and_exact_first_w
     let bob = Box::pin(admit_peer(&fixture, 131)).await;
     let carol = Box::pin(admit_peer(&fixture, 141)).await;
     let key = format!("contact-control-{}", Uuid::now_v7());
-    let request = current_request(&fixture, &state, &bob, &key);
-    let other = current_request(&fixture, &state, &carol, &key);
+    let request = current_request(&fixture, &state, &bob);
+    let other = current_request(&fixture, &state, &carol);
     for body in [&request, &other] {
         let PeerContactSubmitRequestBody::CurrentRefresh {
             contact_address, ..
@@ -180,8 +177,8 @@ async fn peer_control_same_wire_key_isolated_by_full_requester_and_exact_first_w
         contact_address.validate_shape().unwrap();
     }
     let (left, right) = tokio::join!(
-        handle_current_refresh(&state, &request, fixture.station.as_str()),
-        handle_current_refresh(&state, &request, fixture.station.as_str()),
+        handle_current_refresh(&key, &state, &request, fixture.station.as_str()),
+        handle_current_refresh(&key, &state, &request, fixture.station.as_str()),
     );
     let first = left.unwrap();
     let exact = right.unwrap();
@@ -190,7 +187,7 @@ async fn peer_control_same_wire_key_isolated_by_full_requester_and_exact_first_w
         canonical::canonical_json_bytes(&exact).unwrap()
     );
     verify_original_receipt(&fixture, &first);
-    let separate = handle_current_refresh(&state, &other, fixture.station.as_str())
+    let separate = handle_current_refresh(&key, &state, &other, fixture.station.as_str())
         .await
         .unwrap();
     verify_original_receipt(&fixture, &separate);
@@ -230,7 +227,7 @@ async fn peer_control_same_wire_key_isolated_by_full_requester_and_exact_first_w
         unreachable!()
     };
     *known_version = 1;
-    let conflict = handle_current_refresh(&state, &changed, fixture.station.as_str())
+    let conflict = handle_current_refresh(&key, &state, &changed, fixture.station.as_str())
         .await
         .unwrap_err();
     assert_eq!(conflict.code, crate::error::ErrorCode::DuplicateConflict);
@@ -238,7 +235,7 @@ async fn peer_control_same_wire_key_isolated_by_full_requester_and_exact_first_w
     let wrong_source =
         arkret_wire::DidCoreId::new("ak:did_core:web:unrelated-contact-source.example").unwrap();
     assert!(
-        handle_current_refresh(&state, &request, wrong_source.as_str())
+        handle_current_refresh(&key, &state, &request, wrong_source.as_str())
             .await
             .is_err()
     );

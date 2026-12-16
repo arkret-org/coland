@@ -11,7 +11,7 @@
 //! prove stays provisional: it is refused and the durable winner is kept.
 
 use arkret_models_collaboration::objects::read_receipts::{
-    ReadCursor, ReadCursorCausalRelation, ReadCursorMarker, merge_read_cursors,
+    BoundReadCursor, ReadCursor, ReadCursorCausalRelation, ReadCursorMarker, merge_read_cursors,
 };
 use arkret_wire::{AccountId, ActorId, RealmId, StreamRef};
 use coland_storage::{
@@ -90,6 +90,48 @@ struct WinnerRow {
     position_stream_position: i64,
 }
 
+// Preserve the historical SQL shape while keeping redundant coordinates
+// outside the signed wire payload.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredReadCursor {
+    schema: String,
+    actor_id: ActorId,
+    device_id: arkret_wire::DeviceId,
+    realm_id: RealmId,
+    read_scope: arkret_wire::ReadCursorScope,
+    position: arkret_wire::ReadCursorPosition,
+}
+impl From<&BoundReadCursor> for StoredReadCursor {
+    fn from(c: &BoundReadCursor) -> Self {
+        Self {
+            schema: "ak.schema.read_cursor.v1".into(),
+            actor_id: c.actor_id.clone(),
+            device_id: c.device_id.clone(),
+            realm_id: c.realm_id.clone(),
+            read_scope: c.read_scope.clone(),
+            position: c.position.clone(),
+        }
+    }
+}
+fn stored_cursor(row: serde_json::Value) -> PersistenceResult<BoundReadCursor> {
+    let c: StoredReadCursor = decode(row, "read cursor winner")?;
+    if c.schema != "ak.schema.read_cursor.v1" {
+        return Err(PersistenceError::SchemaViolation(
+            "invalid stored cursor schema".into(),
+        ));
+    }
+    Ok((
+        c.actor_id,
+        c.device_id,
+        c.realm_id,
+        ReadCursor {
+            read_scope: c.read_scope,
+            position: c.position,
+        },
+    )
+        .into())
+}
 fn scope_key(cursor: &ReadCursor) -> PersistenceResult<String> {
     String::from_utf8(
         arkret_canonical::canonical_json_bytes(&cursor.read_scope)
@@ -98,10 +140,9 @@ fn scope_key(cursor: &ReadCursor) -> PersistenceResult<String> {
     .map_err(|error| PersistenceError::Internal(error.to_string()))
 }
 
-fn marker(cursor: &ReadCursor, updated_at: chrono::DateTime<chrono::Utc>) -> ReadCursorMarker {
+fn marker(cursor: &BoundReadCursor, updated_at: chrono::DateTime<chrono::Utc>) -> ReadCursorMarker {
     ReadCursorMarker {
         realm_id: cursor.realm_id.clone(),
-        actor_id: cursor.actor_id.clone(),
         device_id: cursor.device_id.clone(),
         read_scope: cursor.read_scope.clone(),
         position: cursor.position.clone(),
@@ -315,7 +356,7 @@ async fn advance_in_connection(
     let (outcome, candidate_won) = match current {
         None => (marker(&advance.cursor, advance.event.created_at), true),
         Some(row) => {
-            let current_cursor: ReadCursor = decode(row.cursor, "read cursor winner")?;
+            let current_cursor = stored_cursor(row.cursor)?;
             let relation = if row.position_stream_key != candidate.stream_key {
                 ReadCursorCausalRelation::Concurrent
             } else {
@@ -359,7 +400,7 @@ async fn advance_in_connection(
         .bind::<Text, _>(realm_id)
         .bind::<Text, _>(&read_scope_key)
         .bind::<Jsonb, _>(
-            serde_json::to_value(&advance.cursor)
+            serde_json::to_value(StoredReadCursor::from(&advance.cursor))
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?,
         )
         .bind::<Text, _>(advance.event.event_id.as_str())
@@ -404,7 +445,11 @@ impl ReadCursorStore for PgReadCursorStore {
         &self,
         advance: &ReadCursorAdvance,
     ) -> PersistenceResult<ReadCursorAdvanceOutcome> {
-        if advance.cursor.actor_id != ActorId::account(advance.owner.clone())
+        let bound = BoundReadCursor::from_event(&advance.event, advance.cursor.device_id.clone())
+            .map_err(PersistenceError::wire_validation)?;
+        if serde_json::to_value(&bound.cursor).map_err(PersistenceError::database)?
+            != serde_json::to_value(&advance.cursor.cursor).map_err(PersistenceError::database)?
+            || advance.cursor.actor_id != ActorId::account(advance.owner.clone())
             || advance.event.actor_id != advance.cursor.actor_id
             || advance
                 .event
@@ -448,7 +493,7 @@ impl ReadCursorStore for PgReadCursorStore {
         .map_err(PersistenceError::database)?;
         rows.into_iter()
             .map(|row| {
-                let cursor: ReadCursor = decode(row.cursor, "read cursor winner")?;
+                let cursor = stored_cursor(row.cursor)?;
                 Ok(marker(&cursor, row.derived_updated_at))
             })
             .collect()

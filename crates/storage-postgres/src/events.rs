@@ -93,7 +93,7 @@ impl TryFrom<DirectConversationDurableStateRow> for DirectConversationDurableSta
             .into_iter()
             .map(|value| {
                 let member_id = value
-                    .get("member_id")
+                    .get("member_actor_id")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
                         PersistenceError::Database("stored member id is invalid".to_owned())
@@ -361,11 +361,11 @@ impl EventStore for PgEventStore {
             "SELECT s.founder_id,s.trust_domain_id,s.pair_key,s.founding_unit_digest,\
                     s.realm_id,s.main_strand_id,s.authorization_basis,s.event_ids,s.idempotency_key,s.accepted_at,\
                     b.value AS binding,\
-                    m.value->>'current_mls_commit_event_ref' AS group_state_ref,\
+                    m.value->>'current_mls_commit_event_id' AS group_state_ref,\
                     g.current_exact_pair AS group_current_exact_pair,\
                     g.initial_exact_pair_group_state_ref,\
                     COALESCE((SELECT jsonb_agg(jsonb_build_object(\
-                        'member_id',ms.member_id,'membership',ms.membership) ORDER BY ms.member_id)\
+                        'member_actor_id',ms.member_id,'membership',ms.membership) ORDER BY ms.member_id)\
                       FROM member_state_current_states ms WHERE ms.realm_id=s.realm_id),\
                       '[]'::jsonb) AS members \
              FROM direct_conversation_founding_slots s \
@@ -407,11 +407,11 @@ impl EventStore for PgEventStore {
             "SELECT s.founder_id,s.trust_domain_id,s.pair_key,s.founding_unit_digest,\
                     s.realm_id,s.main_strand_id,s.authorization_basis,s.event_ids,s.idempotency_key,s.accepted_at,\
                     b.value AS binding,\
-                    m.value->>'current_mls_commit_event_ref' AS group_state_ref,\
+                    m.value->>'current_mls_commit_event_id' AS group_state_ref,\
                     g.current_exact_pair AS group_current_exact_pair,\
                     g.initial_exact_pair_group_state_ref,\
                     COALESCE((SELECT jsonb_agg(jsonb_build_object(\
-                        'member_id',ms.member_id,'membership',ms.membership) ORDER BY ms.member_id)\
+                        'member_actor_id',ms.member_id,'membership',ms.membership) ORDER BY ms.member_id)\
                       FROM member_state_current_states ms WHERE ms.realm_id=s.realm_id),\
                       '[]'::jsonb) AS members \
              FROM direct_conversation_founding_slots s \

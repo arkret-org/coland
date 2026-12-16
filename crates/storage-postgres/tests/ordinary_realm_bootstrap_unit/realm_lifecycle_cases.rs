@@ -450,7 +450,7 @@ async fn terminal_child_consumer_case() {
         ),
         (
             arkret_wire::EventKind::MemberState,
-            serde_json::json!({"member_id":arkret_wire::ActorId::account(actor.clone()),"membership":"leave"}),
+            serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(actor.clone()),"membership":"leave"}),
         ),
         (
             arkret_wire::EventKind::SpaceParent,

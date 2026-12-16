@@ -913,7 +913,13 @@ pub async fn hydrate_canonical_realm_memberships(
                     event.realm_id()?.to_string(),
                     arkret_wire::InviteId::from_event_id(&event.event_id).to_string(),
                 ),
-                event.created_at,
+                (
+                    event.created_at,
+                    event
+                        .typed_payload::<arkret_wire::event_spec::InviteCreate>()
+                        .ok()?
+                        .invitee_account_id,
+                ),
             ))
         })
         .collect::<BTreeMap<_, _>>();
@@ -947,9 +953,7 @@ pub async fn hydrate_canonical_realm_memberships(
                         record.event_id
                     ))
                 })?;
-            if operation.context.sender.as_account_id().is_none()
-                || operation.context.sender.as_account_id() != Some(&accepted.invitee_account_id)
-            {
+            if operation.context.sender.as_account_id().is_none() {
                 return Err(coland_storage::PersistenceError::Internal(format!(
                     "accepted invite {} has a mismatched account",
                     record.event_id
@@ -963,8 +967,13 @@ pub async fn hydrate_canonical_realm_memberships(
                         .to_string(),
                     accepted.invite_id.to_string(),
                 ))
-                .copied()
-                .unwrap_or(operation.created_at);
+                .filter(|(_, target)| Some(target) == operation.context.sender.as_account_id())
+                .map(|(at, _)| *at)
+                .ok_or_else(|| {
+                    coland_storage::PersistenceError::Internal(
+                        "accepted invite must bind the original Invite target".into(),
+                    )
+                })?;
             crate::projection::restore_invite_acceptance_membership(
                 proj,
                 operation
@@ -1649,15 +1658,12 @@ pub fn hydrate_realm_member_state_event(
         let Ok(event) = serde_json::from_value::<Event>(record.envelope.clone()) else {
             return;
         };
-        let Ok(accepted) = event.typed_payload::<arkret_wire::event_spec::InviteAccept>() else {
+        let Ok(_accepted) = event.typed_payload::<arkret_wire::event_spec::InviteAccept>() else {
             return;
         };
         let Some(account) = event.actor_id.as_account_id() else {
             return;
         };
-        if &accepted.invitee_account_id != account {
-            return;
-        }
         if let Some(entry) = event.realm_id().and_then(|id| realms.get_mut(&id)) {
             entry.members.insert(account.principal_id.clone());
         }
@@ -1687,7 +1693,7 @@ pub fn hydrate_realm_member_state_event(
         return;
     }
     let Some(member) = payload
-        .and_then(|payload| payload.get("member_id"))
+        .and_then(|payload| payload.get("member_actor_id"))
         .and_then(|value| serde_json::from_value::<arkret_wire::ActorId>(value.clone()).ok())
     else {
         return;

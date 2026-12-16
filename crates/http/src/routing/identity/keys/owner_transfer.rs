@@ -175,11 +175,10 @@ pub(crate) async fn successor_evidence(
         requester_actor_id: None,
         purpose: arkret_models_crypto::PeerKeysQueryPurpose::RealmOwnerTransferAcceptance,
         relationship_basis: arkret_models_crypto::PeerKeysRelationshipBasis::RealmMembership {
-            realm_id: component
-                .intent
-                .payload_without_successor_acceptance
-                .realm_id
-                .clone(),
+            realm_id: match &component.intent.scope_ref {
+                arkret_wire::ScopeRef::Realm { realm_id } => realm_id.clone(),
+                _ => return Err(missing()),
+            },
         },
         device_keys: vec![arkret_models_crypto::QueryAccountDeviceSelector {
             account_id: account.clone(),

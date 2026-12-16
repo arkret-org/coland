@@ -221,7 +221,33 @@ pub(crate) async fn retain_in_connection(
             },
         },
     };
+    let owner = &payload
+        .endpoint_capability_cert
+        .as_ref()
+        .ok_or_else(|| {
+            PersistenceError::Conflict(
+                "Agent authorization lacks a user endpoint certificate".into(),
+            )
+        })?
+        .account_id;
+    if owner.principal_id != payload.accountable_principal_id
+        || actor
+            .as_account_id()
+            .is_none_or(|account| account.station_id != owner.station_id)
+    {
+        return Err(PersistenceError::Conflict(
+            "Agent endpoint certificate belongs to another owner".into(),
+        ));
+    }
+    let entry = crate::endpoint_authority::resolve_in_connection(
+        conn,
+        owner,
+        &authorization_ref.event_id,
+        commit.committed_at,
+    )
+    .await?;
     let outcome = SignerKeyResolution::HistoricalResolved {
+        endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id,
         selector,
         key: ResolvedSignerKey {
             public_key_base64url: arkret_wire::Base64UrlString::new(
@@ -431,6 +457,7 @@ fn human_fact_outcome(
     commit: &arkret_wire::StreamCommit,
 ) -> SignerKeyResolution {
     SignerKeyResolution::HistoricalResolved {
+        endpoint_auth_bundle_id: fact.endpoint_auth_bundle_id.clone(),
         selector: SignerKeyQuerySelector::HistoricalEvent {
             sender: HistoricalSignerKeyQuerySender::AccountDevice {
                 actor: fact.actor.clone(),
@@ -848,6 +875,14 @@ pub(crate) async fn prepare_account_device_source_in_connection(
     })?;
     Ok(
         arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+            endpoint_auth_bundle_id: crate::endpoint_authority::resolve_in_connection(
+                conn,
+                &producer.account_id,
+                &source.key.authorization_ref.event_id,
+                admitted_at,
+            )
+            .await?
+            .endpoint_auth_bundle_id,
             event_id: event.event_id.clone(),
             actor: event.actual_signer().clone(),
             device_id: producer.device_id,
@@ -1027,6 +1062,7 @@ fn producer_fact_outcome(
             Ok(match &f.executor_signer_fact {
                 CompensationExecutorSignerFact::AccountDevice(device) => {
                     SignerKeyResolution::CompensationDeviceResolved {
+                        endpoint_auth_bundle_id: device.endpoint_auth_bundle_id.clone(),
                         selector: SignerKeyQuerySelector::HistoricalEvent {
                             sender: HistoricalSignerKeyQuerySender::AccountDevice {
                                 actor: device.actor.clone(),

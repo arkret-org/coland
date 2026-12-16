@@ -45,12 +45,11 @@ pub(super) async fn participation(
     let (genesis, _) = original_in_scope(conn, &entry.genesis_event_ref, scope).await?;
     let (head, head_commit) =
         original_in_scope(conn, &group.value.current_mls_commit_event_ref, scope).await?;
-    let group_id = scope.canonical_mls_group_id().map_err(unavailable)?;
+    scope.canonical_mls_group_id().map_err(unavailable)?;
     let selector = MlsRosterAuthorityReadRequestBody {
         installation_nonce: None,
         full_manifest_digest: None,
         effective_scope: scope.clone(),
-        mls_group_id: group_id.clone(),
         genesis_event_ref: genesis.event_id.clone(),
         target_commit_event_ref: head.event_id.clone(),
         target_epoch: group.value.epoch,
@@ -214,7 +213,7 @@ pub(super) async fn read(
         head_commit.clone()
     } else {
         let projected = sql_query(
-            "SELECT commit_json->'event_ref' AS payload FROM stream_commits
+            "SELECT commit_json->'event_id' AS payload FROM stream_commits
             WHERE commit_id=$1 AND stream_ref=$2",
         )
         .bind::<Text, _>(group.current_commit_id.as_str())

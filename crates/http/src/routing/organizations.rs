@@ -228,9 +228,11 @@ pub(crate) async fn prepare_realm_organization_proof(
         .map_err(|_| "organization_statement_unverified")?;
     let signature = ed25519_dalek::Signature::from_slice(&bytes)
         .map_err(|_| "organization_statement_unverified")?;
-    let transcript =
-        arkret_models_collaboration::realm_organization_statement_signing_bytes(&payload)
-            .map_err(|_| "organization_statement_unverified")?;
+    let transcript = arkret_models_collaboration::realm_organization_statement_signing_bytes(
+        &event.require_realm_id().map_err(|_| "realm_required")?,
+        &payload,
+    )
+    .map_err(|_| "organization_statement_unverified")?;
     key.verify_strict(&transcript, &signature)
         .map_err(|_| "organization_statement_unverified")?;
     Ok(Some(coland_storage::RealmOrganizationProofCommit {

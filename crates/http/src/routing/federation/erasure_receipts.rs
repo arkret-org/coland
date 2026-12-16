@@ -2,7 +2,6 @@ use arkret_models_collaboration::governance::erasure::{
     ErasureReceiptAcceptance, ErasureReceiptAcceptanceStatus, ErasureReceiptPackage,
     ErasureReceiptSubmitResponseBody,
 };
-use arkret_wire::ProtocolSignature;
 use chrono::{Duration, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
@@ -45,19 +44,9 @@ async fn submit(
             .map_err(|error| AppError::json_invalid(error.to_string()))?,
     )
     .map_err(|error| AppError::json_invalid(error.to_string()))?;
-    let raw_stub = raw
-        .get("retained_stub")
-        .ok_or_else(|| AppError::param_invalid("receipt package has no retained stub"))?;
-    let raw_stub_digest = arkret_wire::Hash::new(
-        arkret_canonical::canonical_sha256(raw_stub)
-            .map_err(|error| AppError::param_invalid(error.to_string()))?,
-    )
-    .map_err(|error| AppError::param_invalid(error.to_string()))?;
-    if raw_stub_digest != body.receipt.retained_stub_digest {
-        return Err(
-            AppError::param_invalid("exact retained stub digest differs")
-                .with_reason_code("erasure_receipt_stub_digest_mismatch"),
-        );
+    if raw != serde_json::to_value(&body).map_err(|e| AppError::internal(e.to_string()))? {
+        return Err(AppError::param_invalid("non-canonical erasure receipt")
+            .with_reason_code("erasure_receipt_proof_invalid"));
     }
     if body.receipt.issuer_id.as_str() != source {
         return Err(AppError::capability_denied(
@@ -67,7 +56,7 @@ async fn submit(
     }
     body.validate_bindings().map_err(|error| {
         AppError::param_invalid(format!("invalid erasure receipt package: {error}"))
-            .with_reason_code("erasure_receipt_stub_binding_mismatch")
+            .with_reason_code("erasure_receipt_proof_invalid")
     })?;
     let receipt_digest = body
         .computed_receipt_digest()
@@ -76,12 +65,6 @@ async fn submit(
         AppError::param_invalid(format!("invalid erasure receipt proof input: {error}"))
             .with_reason_code("erasure_receipt_proof_invalid")
     })?;
-    body.receipt
-        .validate_proof_payload_digests()
-        .map_err(|error| {
-            AppError::param_invalid(format!("invalid erasure receipt proof digest: {error}"))
-                .with_reason_code("erasure_receipt_proof_invalid")
-        })?;
     // `identity/account-lifecycle.md` requires every `proofs[]` entry to verify
     // and at least one of them to come from the issuer's issued-at-valid
     // verification method. An erasure receipt is issued by a peer Station, so each proof is
@@ -183,21 +166,13 @@ async fn submit(
                     .with_wire_code("duplicate_conflict"),
             );
         }
-        signed_acceptance(
-            state,
-            &body,
-            ErasureReceiptAcceptanceStatus::Duplicate,
-            stored.acceptance.accepted_at,
-        )
-        .await?
+        ErasureReceiptAcceptanceStatus::Duplicate
     } else {
-        signed_acceptance(
-            state,
-            &body,
-            ErasureReceiptAcceptanceStatus::Accepted,
-            Utc::now(),
-        )
-        .await?
+        ErasureReceiptAcceptanceStatus::Accepted
+    };
+    let acceptance = ErasureReceiptAcceptance {
+        status: acceptance,
+        receipt_id: body.receipt.receipt_id.clone(),
     };
     let outcome = ErasureReceiptSubmitResponseBody::Accepted(acceptance);
     let now = Utc::now();
@@ -275,7 +250,7 @@ async fn get(
     let stored: StoredReceipt = serde_json::from_value(stored.response_body)
         .map_err(|error| AppError::internal(format!("stored erasure package: {error}")))?;
     if source != stored.package.receipt.issuer_id.as_str()
-        && source != stored.acceptance.receiver_id.as_str()
+        && source.as_str() != state.service_id().as_str()
         && stored
             .authorized_requester_id
             .as_ref()
@@ -343,13 +318,10 @@ pub(crate) async fn persist_issued_package(
     package
         .validate_bindings()
         .map_err(|error| AppError::internal(format!("issued erasure package invalid: {error}")))?;
-    let acceptance = signed_acceptance(
-        state,
-        package,
-        ErasureReceiptAcceptanceStatus::Accepted,
-        Utc::now(),
-    )
-    .await?;
+    let acceptance = ErasureReceiptAcceptance {
+        status: ErasureReceiptAcceptanceStatus::Accepted,
+        receipt_id: package.receipt.receipt_id.clone(),
+    };
     persist_lookup(
         state,
         package,
@@ -359,43 +331,8 @@ pub(crate) async fn persist_issued_package(
     .await
 }
 
-async fn signed_acceptance(
-    state: &AppState,
-    package: &ErasureReceiptPackage,
-    status: ErasureReceiptAcceptanceStatus,
-    accepted_at: chrono::DateTime<Utc>,
-) -> Result<ErasureReceiptAcceptance, AppError> {
-    let (_, verification_method) = state
-        .current_service_receipt_binding()
-        .await
-        .map_err(|error| AppError::internal(format!("service receipt binding: {error}")))?;
-    let mut acceptance = ErasureReceiptAcceptance {
-        status,
-        receipt_id: package.receipt.receipt_id.clone(),
-        receipt_digest: package
-            .computed_receipt_digest()
-            .map_err(|error| AppError::internal(error.to_string()))?,
-        issuer_id: package.receipt.issuer_id.clone(),
-        receiver_id: arkret_identifiers::DidCoreId::new(state.service_id().clone())
-            .map_err(|error| AppError::internal(error.to_string()))?,
-        accepted_at,
-        proof: ProtocolSignature {
-            verification_method,
-            created_at: accepted_at,
-            jws: String::new(),
-        },
-    };
-    let input = acceptance
-        .signing_input_bytes()
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let jws =
-        arkret_signatures::jws::sign_jws_ed25519(&input, state.station_signing_key().as_ref())
-            .map_err(AppError::internal)?;
-    acceptance.proof.jws = jws;
-    Ok(acceptance)
-}
-
-/// A successful HTTP response is not evidence of receipt acceptance.
+/// A delivery acknowledgement is scoped to the authenticated outbound request.
+/// It is never proof of erasure or an independent authority statement.
 pub(crate) async fn verify_acceptance(
     state: &AppState,
     package: &ErasureReceiptPackage,
@@ -408,36 +345,12 @@ pub(crate) async fn verify_acceptance(
         return Err("erasure receipt was rejected".into());
     };
     if acceptance.receipt_id != package.receipt.receipt_id
-        || acceptance.receipt_digest
-            != package
-                .computed_receipt_digest()
-                .map_err(|error| error.to_string())?
-        || acceptance.issuer_id != package.receipt.issuer_id
-        || &acceptance.receiver_id != destination
+        || package.receipt.issuer_id != state.service_core_id()
+        || destination == &package.receipt.issuer_id
     {
-        return Err("erasure acknowledgement differs from the frozen receipt/destination".into());
+        return Err("erasure acknowledgement differs from the frozen delivery".into());
     }
-    crate::jws_verify::validate_verification_method_controller(
-        destination.as_str(),
-        acceptance.proof.verification_method.as_str(),
-    )?;
-    let key = crate::jws_verify::resolve_ed25519_pubkey_at(
-        state,
-        acceptance.proof.verification_method.as_str(),
-        acceptance.accepted_at,
-    )
-    .await?;
-    arkret_signatures::Ed25519DetachedJwsVerifier::new()
-        .verify_detached_jws(
-            &acceptance.proof.jws,
-            &acceptance
-                .signing_input_bytes()
-                .map_err(|error| error.to_string())?,
-            &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-                bytes: key.to_bytes().to_vec(),
-            },
-        )
-        .map_err(|error| format!("erasure acknowledgement signature: {error}"))?;
+    package.validate_bindings().map_err(|e| e.to_string())?;
     Ok(acceptance)
 }
 

@@ -2,11 +2,11 @@
 //! StreamCommit. Current key eligibility is checked against the PCR snapshot.
 
 use arkret_models_collaboration::agent_operations::KeyStateCurrentSignerEvidence;
-use arkret_models_collaboration::governance::agent_artifacts::PublicKey;
 use arkret_models_identity::agent_signer_evidence::AgentAuthorizedSigningKey;
 use arkret_models_identity::authenticated_signer_resolution_evidence::build_agent_signer_evidence;
 use arkret_models_identity::{
-    AuthenticatedServiceResolution, AuthenticatedSignerKind, AuthenticatedSignerResolutionEvidence,
+    AgentRuntimePublicKey as PublicKey, AuthenticatedServiceResolution, AuthenticatedSignerKind,
+    AuthenticatedSignerResolutionEvidence,
 };
 use arkret_wire::{ActorId, DidUrl, EventId, NonEmptyJsonObject, SignerEvidenceRef};
 
@@ -191,7 +191,7 @@ fn agent_runtime_public_key_jwk(
 ) -> Result<NonEmptyJsonObject, AgentEvidenceAcquisitionFailure> {
     if public_key.kty.as_str() != "OKP"
         || public_key.algorithm.as_str() != "Ed25519"
-        || public_key.kid.as_str() != verification_method.as_str()
+        || public_key.verification_method.as_str() != verification_method.as_str()
     {
         return Err(missing());
     }
@@ -237,7 +237,7 @@ mod tests {
         let method = DidUrl::new("did:web:agent.example#runtime").unwrap();
         let public_key: PublicKey = serde_json::from_value(serde_json::json!({
             "kty": "OKP",
-            "kid": method.as_str(),
+            "verification_method": method.as_str(),
             "algorithm": "Ed25519",
             "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
         }))

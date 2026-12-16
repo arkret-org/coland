@@ -118,7 +118,7 @@ pub(crate) async fn finish_root(
              JOIN canonical_events ev ON ev.envelope->>'event_id'=$3
              WHERE e.authorization_event_ref=$1 AND e.actor_id=$2 AND e.state='prepared'
              AND e.security_completed_at IS NULL AND ev.kind='ak.mls.commit'
-             AND ev.envelope->'payload'->'recovery_binding'->>'authorization_event_ref'=$1
+             AND ev.envelope->'payload'->'recovery_binding'->>'authorization_event_id'=$1
              AND NOT EXISTS(SELECT 1 FROM content_recovery_scope_results r
                 WHERE r.authorization_event_ref=e.authorization_event_ref AND r.scope_key=$4)",
         )
@@ -298,7 +298,7 @@ pub(crate) async fn selected_series(
         WHERE i.actor_id=$1 AND i.series_id=$2 AND e.actor_id=$3 AND e.state='prepared'
         AND e.security_completed_at IS NULL AND EXISTS(SELECT 1 FROM jsonb_array_elements(i.content_index) item
         JOIN canonical_events ev ON ev.envelope->>'event_id'=item->'root_context'->>'group_state_ref'
-        WHERE ev.kind='ak.mls.commit' AND ev.envelope->'payload'->'recovery_binding'->>'authorization_event_ref'=e.authorization_event_ref)
+        WHERE ev.kind='ak.mls.commit' AND ev.envelope->'payload'->'recovery_binding'->>'authorization_event_id'=e.authorization_event_ref)
         ORDER BY i.series_sequence")
         .bind::<Text,_>(actor.to_string()).bind::<Text,_>(series.as_str()).bind::<Jsonb,_>(json!(actor))
         .load::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;

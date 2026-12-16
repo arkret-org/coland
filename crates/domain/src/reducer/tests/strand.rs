@@ -730,7 +730,7 @@ fn strand_tracks_update_projects_discussion_enabled_state() {
                     "created_by": account_actor("ak:did_core:web:alice.example"),
                     "tracks": {
                         "discussion": {
-                            "is_primary": true,
+                            "primary": true,
                             "profile": "discussion"
                         }
                     }

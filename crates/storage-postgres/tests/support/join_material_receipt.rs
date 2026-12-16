@@ -27,7 +27,6 @@ pub(super) fn signed_submission(
         join_event_envelope_digest: digest(serde_json::json!(event)),
         realm_id: event.require_realm_id().expect("Realm fixture"),
         effective_scope: event.scope_ref.clone(),
-        mls_group_id: event.scope_ref.canonical_mls_group_id().unwrap(),
         governance_generation: join.commit.governance_generation,
         base_group_state_ref: group.current_mls_commit_event_ref.clone(),
         previous_epoch: group.epoch,
@@ -57,7 +56,7 @@ pub(super) fn signed_submission(
         &reservation.signing_bytes().unwrap(),
     );
     let mut commitment = MlsJoinCommitment {
-        reservation: reservation.clone(),
+        reservation_digest: digest(serde_json::json!(&reservation)),
         claim_attestation: None,
         signature: reservation.signature.clone(),
     };
@@ -66,9 +65,9 @@ pub(super) fn signed_submission(
         &committer.verification_method,
         &commitment.signing_bytes().unwrap(),
     );
-    let mut receipt = MlsJoinAdmissionReceipt {
+    let mut receipt = arkret_wire::MlsJoinSignedReceipt {
         signature: commitment.signature.clone(),
-        commitment,
+        commitment_digest: digest(serde_json::json!(&commitment)),
         issued_at: now,
     };
     // ordinary_realm::seal_final_commit uses this same authority and key.
@@ -77,6 +76,11 @@ pub(super) fn signed_submission(
         &join.commit.signature.verification_method,
         &receipt.signing_bytes().unwrap(),
     );
+    let receipt = MlsJoinAdmissionReceipt {
+        reservation: reservation.clone(),
+        commitment,
+        receipt,
+    };
     let core = MembershipCompensationDelegationCore {
         admission_id: id,
         join_event_ref: event.event_id.clone(),

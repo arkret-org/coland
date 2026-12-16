@@ -5,7 +5,7 @@ use arkret_models_collaboration::sidecar::{
     Sidecar, SidecarEncryptionMode, SidecarParticipantAuthorityCut,
 };
 use arkret_models_collaboration::sidecar_operations::{
-    SidecarContextRef, SidecarEnsureRequestBody, SidecarEnsureResponseBody,
+    SidecarContextRef, SidecarEnsureJournalEntry, SidecarEnsureResponseBody,
 };
 use arkret_wire::{Event, EventKind, RealmId, ScopeRef, StreamCommit, StreamRef};
 use coland_storage::{ConflictCode, PersistenceError, PersistenceResult, PrivatePosition};
@@ -102,7 +102,7 @@ async fn require_known_context(
          JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
          WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join'
            AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id)
-           AND ((e.kind='ak.member.state' AND e.envelope->'payload'->>'membership'='join' AND e.envelope->'payload'->'member_id'=$3)
+           AND ((e.kind='ak.member.state' AND e.envelope->'payload'->>'membership'='join' AND e.envelope->'payload'->'member_actor_id'=$3)
            OR (e.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND e.envelope->'actor_id'=$3))) AS present",
     )
     .bind::<Text, _>(realm.as_str())
@@ -450,7 +450,7 @@ async fn append(
 
 pub(crate) async fn ensure(
     conn: &mut AsyncPgConnection,
-    request: &SidecarEnsureRequestBody,
+    request: &SidecarEnsureJournalEntry,
     positions: &[PrivatePosition; 2],
 ) -> Result<Option<SidecarEnsureResponseBody>, PgTransactionError> {
     use arkret_event_draft::EventPayloadExt as _;
@@ -1158,7 +1158,8 @@ async fn validate_control<'a>(
                 require_unencrypted_source(conn, &sidecar.source_realm_id).await?;
             }
             if audience.encryption_mode != sidecar.encryption_mode
-                || audience.participant_authority_digest != cut.participant_authority_digest
+                || p.digest().map_err(PersistenceError::database)?
+                    != cut.participant_authority_digest
                 || p.realm_id != cut.realm_id
                 || p.source_realm_id != cut.source_realm_id
                 || p.controller_account_id != cut.controller_account_id

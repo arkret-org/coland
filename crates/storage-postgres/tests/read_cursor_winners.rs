@@ -44,24 +44,25 @@ fn advance(
         },
         actor.clone(),
         serde_json::json!({
-            "schema": "ak.schema.read_cursor.v1",
-            "actor_id": actor,
-            "device_id": device,
-            "realm_id": realm_id,
             "read_scope": {"kind": "realm"},
             "position": {"event_id": position, "hlc": hlc},
         }),
         at,
     );
-    with_event(event, owner, station())
+    with_event(event, owner, station(), device)
 }
 
 fn with_event(
     event: arkret_wire::Event,
     owner: arkret_wire::AccountId,
     station_id: arkret_wire::DidCoreId,
+    device: &str,
 ) -> ReadCursorAdvance {
-    let cursor = serde_json::from_value(serde_json::to_value(&event.payload).unwrap()).unwrap();
+    let cursor = arkret_models_collaboration::objects::read_receipts::BoundReadCursor::from_event(
+        &event,
+        arkret_wire::DeviceId::new(device).unwrap(),
+    )
+    .unwrap();
     ReadCursorAdvance {
         canonical_event_digest: arkret_canonical::sha256_bytes(
             arkret_canonical::canonical_json_bytes(&event).unwrap(),
@@ -304,6 +305,7 @@ async fn unprovable_or_foreign_positions_are_refused_with_zero_writes() {
         elsewhere.event,
         owner(principal),
         arkret_wire::DidCoreId::new("ak:did_core:web:other-station.example").unwrap(),
+        DEVICE_A,
     );
     assert!(matches!(
         refused(store.advance(&elsewhere).await.unwrap()),
@@ -355,7 +357,7 @@ async fn read_cursor_uses_the_same_readable_floor_as_stream_scans() {
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let joined = Box::pin(ordinary_realm::source_request(&pool,ordinary_realm::next_request(
         &discussion.head.authority_commit,arkret_wire::EventKind::MemberState,&member.principal_id,
-        serde_json::json!({"member_id":arkret_wire::ActorId::account(member.clone()),"membership":"join"}),
+        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(member.clone()),"membership":"join"}),
         joined_at,
     ))).await;
     uow.commit_event(joined.clone()).await.unwrap();
@@ -431,7 +433,7 @@ async fn all_history_positions_are_admitted_until_policy_tightens_without_rewrit
     let at = chrono::Utc::now();
     let joined = Box::pin(ordinary_realm::source_request(&pool,ordinary_realm::next_request(
         &discussion.head.authority_commit,arkret_wire::EventKind::MemberState,&member.principal_id,
-        serde_json::json!({"member_id":arkret_wire::ActorId::account(member.clone()),"membership":"join"}),at,
+        serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(member.clone()),"membership":"join"}),at,
     ))).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     uow.commit_event(joined.clone()).await.unwrap();

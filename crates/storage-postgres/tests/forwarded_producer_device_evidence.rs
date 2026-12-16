@@ -59,22 +59,22 @@ async fn forwarded_evidence_is_retained_with_the_first_commit_or_not_at_all() {
         &origin,
         previous,
         arkret_wire::EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.require_realm_id().expect("Realm fixture"),"member_id":actor,"membership":"join"}),
+        serde_json::json!({"realm_id":previous.event.require_realm_id().expect("Realm fixture"),"member_actor_id":actor,"membership":"join"}),
         previous.commit.committed_at + chrono::TimeDelta::seconds(1),
     );
     let mut request =
         historical_human::request_for_event(&origin, previous, event, previous.commit.committed_at);
-    let evidence = coland_http::test_fresh_producer_device_evidence(
+    let forward = coland_http::test_fresh_producer_forward_request(
         &origin_state,
         &request.authority_commit.event,
         &governing.pcr.history.account.station_id,
     )
     .await
-    .unwrap()
     .unwrap();
+    let evidence = forward.producer_device_evidence.unwrap();
     let core = &evidence.device_projection_attestation.attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        &evidence,
+        (&evidence, &forward.service_resolutions),
         &request.authority_commit.event,
         &origin.pcr.history.account.station_id,
         &governing.pcr.history.account.station_id,
@@ -88,7 +88,8 @@ async fn forwarded_evidence_is_retained_with_the_first_commit_or_not_at_all() {
     request.authority_commit.commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
     request.authority_commit.commit.committed_at = core.attested_at;
     request.self_producer_guard = None;
-    let retained = ForwardedProducerDeviceEvidence::new(evidence, fact).unwrap();
+    let retained =
+        ForwardedProducerDeviceEvidence::new(evidence, forward.service_resolutions, fact).unwrap();
     request.forwarded_producer_evidence = Some(retained.clone());
     request.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
         request.authority_commit.event.clone(),

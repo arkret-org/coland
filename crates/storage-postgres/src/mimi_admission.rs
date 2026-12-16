@@ -23,7 +23,7 @@ pub(crate) async fn mapping_receipt(
 ) -> PersistenceResult<
     Option<arkret_models_collaboration::mimi_operations::MimiContentMappingReceipt>,
 > {
-    let row = diesel::sql_query("SELECT payload AS value FROM audit_logs WHERE action='mimi.content_mapping' AND payload->>'arkret_event_id'=$1")
+    let row = diesel::sql_query("SELECT payload AS value FROM audit_logs WHERE action='mimi.content_mapping' AND payload->>'mapped_event_id'=$1")
         .bind::<Text,_>(id.as_str()).get_result::<JsonRow>(conn).await.optional().map_err(PersistenceError::database)?;
     row.map(|r| serde_json::from_value(r.value).map_err(PersistenceError::database))
         .transpose()
@@ -108,12 +108,12 @@ pub(crate) async fn admit_mapping(
     if mapping_receipt(conn, &event.event_id).await?.is_some() {
         return Err(conflict());
     }
-    let accepted = diesel::sql_query("SELECT commit_json AS value FROM stream_commits WHERE realm_id=$1 AND commit_json->>'event_ref'=$2 LIMIT 1")
+    let accepted = diesel::sql_query("SELECT commit_json AS value FROM stream_commits WHERE realm_id=$1 AND commit_json->>'event_id'=$2 LIMIT 1")
         .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(event.event_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if accepted.is_some() {
         return Err(conflict());
     }
-    let row = diesel::sql_query("SELECT b.value FROM mimi_room_binding_current_states b JOIN stream_commits c ON c.commit_id=b.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE b.mimi_room_uri=$1 AND b.realm_id=$2 AND b.current_event_id=$3 AND c.realm_id=b.realm_id AND c.stream_position=b.current_stream_position AND e.state='committed' AND c.commit_json->>'event_ref'=b.current_event_id AND e.envelope->'payload'=b.value FOR UPDATE OF b")
+    let row = diesel::sql_query("SELECT b.value FROM mimi_room_binding_current_states b JOIN stream_commits c ON c.commit_id=b.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE b.mimi_room_uri=$1 AND b.realm_id=$2 AND b.current_event_id=$3 AND c.realm_id=b.realm_id AND c.stream_position=b.current_stream_position AND e.state='committed' AND c.commit_json->>'event_id'=b.current_event_id AND e.envelope->'payload'=b.value FOR UPDATE OF b")
         .bind::<Text,_>(mapping.room_uri.as_str()).bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
         .bind::<Text,_>(mapping.binding_event_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||refused("MIMI room binding changed"))?;
     if row.value["local_provider_role"] == "observer" {
@@ -203,7 +203,7 @@ pub(crate) async fn admit_mapping(
         "target_format": target_format,
         "original_envelope_digest": mapping.request_hash,
         "mapped_operation_id": event.event_id.as_str().trim_start_matches("ak:event:"),
-        "arkret_event_id": event.event_id
+        "mapped_event_id": event.event_id
     });
     let bytes =
         arkret_models_collaboration::mimi_operations::mimi_content_mapping_receipt_signature_bytes(

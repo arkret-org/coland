@@ -179,7 +179,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     );
     renewed_authorization["supersedes"] = serde_json::json!([{
         "key_id":key_event.payload["key_id"],
-        "authorized_event_ref":key_event.event_id,
+        "authorized_event_id":key_event.event_id,
     }]);
     let renewal = sidecar_agent::agent_control_event(
         &principal.history,

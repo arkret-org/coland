@@ -2,12 +2,11 @@
 
 use arkret_models_collaboration::call_invitation::*;
 use arkret_models_collaboration::events_payloads::consent::ConsentPeer;
-use arkret_signatures::proof::{
-    Ed25519DetachedJwsVerifier, PublicKeyMaterial, sign_ed25519_detached_jws,
-};
+use arkret_signatures::proof::{PublicKeyMaterial, verify_detached_ed25519_signature};
 use arkret_wire::{AccountId, ActorId, DidUrl};
 use chrono::{Duration, Utc};
 use coland_http::error::AppError;
+use ed25519_dalek::Signer as _;
 use salvo::prelude::*;
 
 use crate::routing::system::extract::AuthArgs;
@@ -23,15 +22,18 @@ fn unavailable(error: impl std::fmt::Display) -> AppError {
 
 pub(super) fn self_router() -> Router {
     Router::new()
-        .push(Router::with_path("consent/current").post(self_current))
-        .push(Router::with_path("rtc/invitation").post(self_send))
+        .push(Router::with_path("consents/current").post(self_current))
+        .push(Router::with_path("rtc/invitations").post(self_send))
 }
 pub(super) fn peer_router() -> Router {
     Router::new()
-        .push(Router::with_path("consent/current").post(peer_current))
-        .push(Router::with_path("rtc/invitation-admission").post(peer_admission))
-        .push(Router::with_path("rtc/invitation").post(peer_relay))
-        .push(Router::with_path("rtc/token").post(super::interop::webrtc::peer_rtc_token))
+        .push(Router::with_path("consents/current").post(peer_current))
+        .push(Router::with_path("rtc/invitations/admission/resolve").post(peer_admission))
+        .push(Router::with_path("rtc/invitations/relay").post(peer_relay))
+        .push(
+            Router::with_path("rtc/media-tokens/issue")
+                .post(super::interop::webrtc::peer_rtc_token),
+        )
 }
 
 fn method(state: &AppState) -> Result<DidUrl, AppError> {
@@ -164,14 +166,15 @@ async fn current_at_authority(
         expires_at: cut.evaluated_at + Duration::seconds(30),
         proof: ConsentCurrentReadProof {
             verification_method: method(state)?,
-            jws: String::new(),
+            signature: String::new(),
         },
     };
-    outcome.proof.jws = sign_ed25519_detached_jws(
-        state.station_signing_key().as_ref(),
-        &outcome.signature_input().map_err(invalid)?,
-    )
-    .map_err(unavailable)?;
+    outcome.proof.signature = arkret_canonical::base64url_encode(
+        state
+            .station_signing_key()
+            .sign(&outcome.signature_input().map_err(invalid)?)
+            .to_bytes(),
+    );
     Ok(outcome)
 }
 
@@ -220,7 +223,7 @@ async fn verify_verdict(
     generation: u64,
     signed_at: chrono::DateTime<Utc>,
     method: &DidUrl,
-    jws: &str,
+    signature: &str,
     bytes: &[u8],
 ) -> Result<(), AppError> {
     if service == &state.service_core_id() {
@@ -242,7 +245,7 @@ async fn verify_verdict(
                 "verdict signer differs from the owning Station",
             ));
         }
-        return verify_verdict_signature(state, service, signed_at, method, jws, bytes).await;
+        return verify_verdict_signature(state, service, signed_at, method, signature, bytes).await;
     }
     let located =
         super::realm_join::resolve_verified_authority_of_service(state, realm, service).await?;
@@ -258,7 +261,7 @@ async fn verify_verdict(
             "verdict signer is not current holder authority",
         ));
     }
-    verify_verdict_signature(state, service, signed_at, method, jws, bytes).await?;
+    verify_verdict_signature(state, service, signed_at, method, signature, bytes).await?;
     if located.authority.current_service_id() != &state.service_core_id() {
         state
             .authority_commits()
@@ -277,7 +280,7 @@ pub(crate) async fn read_current_for_holder(
     let outcome = if service == state.service_core_id() {
         current_at_authority(state, request).await?
     } else {
-        remote_post(state, &service, "/_arkret/peer/consent/current", request).await?
+        remote_post(state, &service, "/_arkret/peer/consents/current", request).await?
     };
     if outcome.request_digest != canonical_request_digest(request).map_err(invalid)?
         || outcome.expires_at <= Utc::now()
@@ -301,7 +304,7 @@ pub(crate) async fn read_current_for_holder(
         outcome.governance_generation,
         outcome.evaluated_at,
         &outcome.proof.verification_method,
-        &outcome.proof.jws,
+        &outcome.proof.signature,
         &outcome.signature_input().map_err(invalid)?,
     )
     .await?;
@@ -400,14 +403,15 @@ async fn admission_at_authority(
         expires_at: (cut.evaluated_at + Duration::seconds(30)).min(request.invitation.expires_at),
         proof: CallInvitationAdmissionProof {
             verification_method: method(state)?.to_string(),
-            jws: String::new(),
+            signature: String::new(),
         },
     };
-    outcome.proof.jws = sign_ed25519_detached_jws(
-        state.station_signing_key().as_ref(),
-        &outcome.signature_input().map_err(invalid)?,
-    )
-    .map_err(unavailable)?;
+    outcome.proof.signature = arkret_canonical::base64url_encode(
+        state
+            .station_signing_key()
+            .sign(&outcome.signature_input().map_err(invalid)?)
+            .to_bytes(),
+    );
     Ok(outcome)
 }
 
@@ -442,42 +446,159 @@ pub(crate) async fn require_human_home(
         .map_err(unavailable)
 }
 
-/// A remote human media request has already been authenticated as a home
-/// Station exchange. Only that Station can govern the named human account.
+/// The authenticated holder Station issues the short-lived consent cut.
 pub(crate) async fn media_admission(
     state: &AppState,
-    request: &CallInvitationAdmissionRequestBody,
-) -> Result<CallInvitationAdmissionDecision, AppError> {
-    let holder = &request.invitation.holder_account_id;
-    if holder.station_id == state.service_core_id() {
-        return fresh_admission(state, request).await;
-    }
-    request.validate().map_err(invalid)?;
-    if request.audience_actor_id != ActorId::service(state.service_core_id()) {
+    body: &crate::wire::CallMediaTokenExchangeRequestBody,
+    issuer: &arkret_wire::DidCoreId,
+) -> Result<Option<arkret_models_collaboration::objects::media::ConsentAdmissionCut>, AppError> {
+    let CallMediaJoinContext::Invitation(context) = &body.join_context else {
+        return Ok(None);
+    };
+    let request = CallInvitationSendRequestBody {
+        invitation: context.invitation.clone(),
+        envelope: context.envelope.clone(),
+    };
+    let invitation = &request.invitation;
+    let holder = &invitation.holder_account_id;
+    let desired = body
+        .desired_media
+        .as_ref()
+        .map(|media| CallInvitationMedia {
+            audio: media.audio.unwrap_or(true),
+            video: media.video.unwrap_or(true),
+            screen: media.screen.unwrap_or(false),
+        })
+        .unwrap_or(CallInvitationMedia {
+            audio: true,
+            video: true,
+            screen: false,
+        });
+    if holder.station_id != state.service_core_id()
+        || body.actor_id.as_account_id() != Some(holder)
+        || invitation.call_id != body.call_id
+        || invitation.scope_ref != body.scope_ref
+        || invitation.expires_at <= Utc::now()
+        || !desired.is_subset_of(&invitation.media)
+    {
         return Err(AppError::capability_denied(
-            "incorrect media decision audience or phase",
+            "media invitation does not authorize this request",
         ));
     }
-    let outcome: CallInvitationAdmissionDecision = remote_post(
-        state,
-        &holder.station_id,
-        "/_arkret/peer/rtc/invitation-admission",
-        request,
-    )
-    .await?;
-    outcome
-        .validate_for_request(request, 0, Utc::now())
+    validate_relation(state, &request).await?;
+    {
+        let current = state
+            .authority_commits()
+            .call_current_cut(
+                request
+                    .invitation
+                    .scope_ref
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
+                &request.invitation.call_id,
+                &body.actor_id,
+            )
+            .await
+            .map_err(unavailable)?
+            .ok_or_else(|| unavailable("holder Call scope is unavailable"))?;
+        if current.scope_ref != request.invitation.scope_ref || matches!(current.lifecycle,arkret_models_collaboration::events_payloads::call::CallLifecycleState::Ended|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Missed|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Cancelled|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Failed) {return Err(AppError::capability_denied("holder Call scope or lifecycle changed"));}
+        let resource = current
+            .scope_ref
+            .require_realm_id()
+            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+            .as_str();
+        for action in [
+            Some(arkret_wire::CapabilityActionId::CALL_JOIN),
+            Some(&desired).and_then(|m| {
+                m.screen
+                    .then_some(arkret_wire::CapabilityActionId::CALL_SCREEN_SHARE)
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !crate::authz::authorize(
+                state,
+                current
+                    .scope_ref
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                    .as_str(),
+                &body.actor_id,
+                &[action],
+                resource,
+                Utc::now(),
+            )
+            .await?
+            .allowed()
+            {
+                return Err(AppError::capability_denied(
+                    "holder lacks current media capability",
+                ));
+            }
+        }
+        if current
+            .focus
+            .as_ref()
+            .and_then(|f| f.session_focus.as_ref())
+            .is_some_and(|f| Some(body.focus_id.as_str()) != Some(f.as_str()))
+            || current.moderation.iter().any(|r| {
+                r.actor_id == body.actor_id && r.action==arkret_models_collaboration::events_payloads::call::CallParticipantRemovalAction::Ban
+            })
+        {
+            return Err(AppError::capability_denied(
+                "holder focus or moderation changed",
+            ));
+        }
+        let descriptor = state
+            .authority_commits()
+            .realm_media_service_current(
+                current
+                    .scope_ref
+                    .require_realm_id()
+                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
+            )
+            .await
+            .map_err(unavailable)?
+            .ok_or_else(|| unavailable("media issuer binding is unavailable"))?;
+        if issuer != &descriptor.service_id
+            || !descriptor
+                .foci
+                .iter()
+                .any(|f| Some(body.focus_id.as_str()) == Some(f.focus_id.as_str()))
+        {
+            return Err(AppError::capability_denied(
+                "media audience or focus is not current",
+            ));
+        }
+    }
+
+    let arkret_wire::EndpointId::Device { device_id } = &body.endpoint else {
+        return Err(invalid("media consent requires a device"));
+    };
+    let peer = ConsentPeer::Actor {
+        actor_id: invitation.inviter_actor_id.clone(),
+    };
+    let cut = state
+        .persistence()
+        .consent_current_cut(holder, &peer, Some(device_id))
+        .await
         .map_err(unavailable)?;
-    verify_verdict_signature(
-        state,
-        &holder.station_id,
-        outcome.evaluated_at,
-        &DidUrl::new(outcome.proof.verification_method.clone()).map_err(invalid)?,
-        &outcome.proof.jws,
-        &outcome.signature_input().map_err(invalid)?,
-    )
-    .await?;
-    Ok(outcome)
+    if cut.service_id != state.service_core_id()
+        || !cut.device_admitted
+        || !matches!(cut.records.as_slice(),[record] if record.permits(&invitation.inviter_actor_id,invitation.media.consent_scope(),cut.evaluated_at))
+    {
+        return Err(AppError::capability_denied(
+            "media invitation consent is unavailable",
+        ));
+    }
+    let cut = arkret_models_collaboration::objects::media::ConsentAdmissionCut {
+        evaluated_at: cut.evaluated_at,
+        expires_at: (cut.evaluated_at + Duration::seconds(10)).min(invitation.expires_at),
+    };
+    cut.validate(Utc::now(), invitation.expires_at)
+        .map_err(invalid)?;
+    Ok(Some(cut))
 }
 
 /// Each caller creates a new nonce immediately before its actual release.
@@ -491,7 +612,7 @@ pub(crate) async fn fresh_admission(
         let outcome: CallInvitationAdmissionDecision = remote_post(
             state,
             &holder.station_id,
-            "/_arkret/peer/rtc/invitation-admission",
+            "/_arkret/peer/rtc/invitations/admission/resolve",
             request,
         )
         .await?;
@@ -532,7 +653,7 @@ pub(crate) async fn fresh_admission(
             outcome.authority_generation,
             outcome.evaluated_at,
             &DidUrl::new(outcome.proof.verification_method.clone()).map_err(invalid)?,
-            &outcome.proof.jws,
+            &outcome.proof.signature,
             &outcome.signature_input().map_err(invalid)?,
         )
         .await?;
@@ -546,92 +667,6 @@ pub(crate) async fn fresh_admission(
         },
     )
     .await?;
-    if request.desired_media.is_some() {
-        let current = state
-            .authority_commits()
-            .call_current_cut(
-                request
-                    .invitation
-                    .scope_ref
-                    .require_realm_id()
-                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
-                &request.invitation.call_id,
-                &request.subject_actor_id,
-            )
-            .await
-            .map_err(unavailable)?
-            .ok_or_else(|| unavailable("holder Call scope is unavailable"))?;
-        if current.scope_ref != request.invitation.scope_ref || matches!(current.lifecycle,arkret_models_collaboration::events_payloads::call::CallLifecycleState::Ended|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Missed|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Cancelled|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Failed) {return Err(AppError::capability_denied("holder Call scope or lifecycle changed"));}
-        let resource = current
-            .scope_ref
-            .require_realm_id()
-            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
-            .as_str();
-        for action in [
-            Some(arkret_wire::CapabilityActionId::CALL_JOIN),
-            request.desired_media.as_ref().and_then(|m| {
-                m.screen
-                    .then_some(arkret_wire::CapabilityActionId::CALL_SCREEN_SHARE)
-            }),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !crate::authz::authorize(
-                state,
-                current
-                    .scope_ref
-                    .require_realm_id()
-                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
-                    .as_str(),
-                &request.subject_actor_id,
-                &[action],
-                resource,
-                Utc::now(),
-            )
-            .await?
-            .allowed()
-            {
-                return Err(AppError::capability_denied(
-                    "holder lacks current media capability",
-                ));
-            }
-        }
-        if current
-            .focus
-            .as_ref()
-            .and_then(|f| f.session_focus.as_ref())
-            .is_some_and(|f| request.focus_id.as_deref() != Some(f.as_str()))
-            || current.moderation.iter().any(|r| {
-                r.actor_id == request.subject_actor_id && r.action==arkret_models_collaboration::events_payloads::call::CallParticipantRemovalAction::Ban
-            })
-        {
-            return Err(AppError::capability_denied(
-                "holder focus or moderation changed",
-            ));
-        }
-        let descriptor = state
-            .authority_commits()
-            .realm_media_service_current(
-                current
-                    .scope_ref
-                    .require_realm_id()
-                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
-            )
-            .await
-            .map_err(unavailable)?
-            .ok_or_else(|| unavailable("media issuer binding is unavailable"))?;
-        if request.audience_actor_id != ActorId::service(descriptor.service_id.clone())
-            || !descriptor
-                .foci
-                .iter()
-                .any(|f| request.focus_id.as_deref() == Some(f.focus_id.as_str()))
-        {
-            return Err(AppError::capability_denied(
-                "media audience or focus is not current",
-            ));
-        }
-    }
     let (realm, service) = holder_location(state, holder).await?;
     let outcome = if service == state.service_core_id() {
         admission_at_authority(state, request).await?
@@ -639,7 +674,7 @@ pub(crate) async fn fresh_admission(
         remote_post(
             state,
             &service,
-            "/_arkret/peer/rtc/invitation-admission",
+            "/_arkret/peer/rtc/invitations/admission/resolve",
             request,
         )
         .await?
@@ -654,7 +689,7 @@ pub(crate) async fn fresh_admission(
         outcome.authority_generation,
         outcome.evaluated_at,
         &DidUrl::new(outcome.proof.verification_method.clone()).map_err(invalid)?,
-        &outcome.proof.jws,
+        &outcome.proof.signature,
         &outcome.signature_input().map_err(invalid)?,
     )
     .await?;
@@ -663,7 +698,7 @@ pub(crate) async fn fresh_admission(
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.peer.call.invitation.read.admission")
+    salvo::oapi::endpoint(operation_id = "ak.peer.call.invitation_admission.read.resolve")
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn peer_admission(
@@ -685,26 +720,9 @@ async fn peer_admission(
         }
         return json_ok(admission_at_authority(state, &request).await?);
     }
-    if hosting != &state.service_core_id()
-        || request.audience_actor_id != ActorId::service(peer.source_service_id.clone())
-        || super::interop::webrtc::media_service_epoch_for_realm(
-            state,
-            request
-                .invitation
-                .scope_ref
-                .require_realm_id()
-                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
-                .as_str(),
-        )
-        .await?
-        .service_id
-            != peer.source_service_id.as_str()
-    {
-        return Err(AppError::capability_denied(
-            "caller is not exact authorized token issuer",
-        ));
-    }
-    json_ok(fresh_admission(state, &request).await?)
+    Err(AppError::capability_denied(
+        "only the holder Station may request product delivery admission",
+    ))
 }
 
 pub(crate) fn nonce() -> String {
@@ -767,13 +785,13 @@ pub(crate) async fn validate_relation(
         arkret_signatures::verify_ed25519_signal_proof(&request.envelope, &key).map_err(invalid)?;
         key
     };
-    Ed25519DetachedJwsVerifier::new()
-        .verify_detached_jws(
-            &request.invitation.proof.jws,
-            &request.invitation.signature_input().map_err(invalid)?,
-            &key,
-        )
-        .map_err(invalid)?;
+    if !verify_detached_ed25519_signature(
+        &key,
+        &request.invitation.signature_input().map_err(invalid)?,
+        &request.invitation.proof.signature,
+    ) {
+        return Err(invalid("invalid invitation signature"));
+    }
     let invite = &request.invitation;
     let is_sidecar = state
         .authority_commits()
@@ -994,7 +1012,7 @@ async fn self_send(
             let result: Result<CallInvitationSendResponseBody, _> = remote_post(
                 &state,
                 &destination,
-                "/_arkret/peer/rtc/invitation",
+                "/_arkret/peer/rtc/invitations/relay",
                 &request,
             )
             .await;
@@ -1078,12 +1096,12 @@ pub(crate) async fn delivery_for_device(
     Ok(outcome.admitted.then(|| Box::new(request.invitation)))
 }
 
-async fn verify_verdict_signature(
+pub(in crate::routing) async fn verify_verdict_signature(
     state: &AppState,
     service: &arkret_wire::DidCoreId,
     signed_at: chrono::DateTime<Utc>,
     method: &DidUrl,
-    jws: &str,
+    signature: &str,
     bytes: &[u8],
 ) -> Result<(), AppError> {
     // The independently located authority chooses the source. A signature's
@@ -1106,9 +1124,10 @@ async fn verify_verdict_signature(
     .map_err(unavailable)?;
     let key = arkret_identity::public_key_material_from_document(&document, method)
         .map_err(unavailable)?;
-    Ed25519DetachedJwsVerifier::new()
-        .verify_detached_jws(jws, bytes, &key)
-        .map_err(unavailable)
+    if !verify_detached_ed25519_signature(&key, bytes, signature) {
+        return Err(unavailable("invalid verdict signature"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1134,24 +1153,25 @@ mod verdict_tests {
         let method = method(&state).unwrap();
         let at = Utc::now();
         let bytes = b"exact outstanding consent read";
-        let jws = sign_ed25519_detached_jws(state.station_signing_key().as_ref(), bytes).unwrap();
-        verify_verdict_signature(&state, &service, at, &method, &jws, bytes)
+        let signature =
+            arkret_canonical::base64url_encode(state.station_signing_key().sign(bytes).to_bytes());
+        verify_verdict_signature(&state, &service, at, &method, &signature, bytes)
             .await
             .unwrap();
         assert!(
-            verify_verdict_signature(&state, &service, at, &method, &jws, b"another read")
+            verify_verdict_signature(&state, &service, at, &method, &signature, b"another read")
                 .await
                 .is_err()
         );
         let other_method = DidUrl::new("did:web:foreign.example#assertion").unwrap();
         assert!(
-            verify_verdict_signature(&state, &service, at, &other_method, &jws, bytes)
+            verify_verdict_signature(&state, &service, at, &other_method, &signature, bytes)
                 .await
                 .is_err()
         );
         let absent_method = DidUrl::new(format!("{}#absent", state.service_did())).unwrap();
         assert!(
-            verify_verdict_signature(&state, &service, at, &absent_method, &jws, bytes)
+            verify_verdict_signature(&state, &service, at, &absent_method, &signature, bytes)
                 .await
                 .is_err()
         );
@@ -1159,9 +1179,16 @@ mod verdict_tests {
             .unwrap()
             .with_timezone(&Utc);
         assert!(
-            verify_verdict_signature(&state, &service, before_inception, &method, &jws, bytes)
-                .await
-                .is_err()
+            verify_verdict_signature(
+                &state,
+                &service,
+                before_inception,
+                &method,
+                &signature,
+                bytes
+            )
+            .await
+            .is_err()
         );
         use diesel_async::RunQueryDsl as _;
         let mut conn = pool.get().await.unwrap();
@@ -1174,7 +1201,7 @@ mod verdict_tests {
             1
         );
         assert!(
-            verify_verdict_signature(&state, &service, at, &method, &jws, bytes)
+            verify_verdict_signature(&state, &service, at, &method, &signature, bytes)
                 .await
                 .is_err(),
             "a current registration document cannot replace missing native history"

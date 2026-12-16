@@ -1,4 +1,5 @@
 mod completion;
+use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::contact_operations::*;
 use arkret_models_collaboration::events_payloads::contact::{
     ContactAcceptedPayload, ContactRejectedPayload, ContactRequestedPayload,
@@ -7,25 +8,24 @@ use arkret_models_collaboration::events_payloads::contact::{
 use arkret_models_collaboration::governance::peer_contact::{
     ContactIntroductionEvidence, PeerContactAddress,
 };
-use arkret_models_collaboration::prepared_event_draft::PreparedEventDraft;
 use arkret_models_identity::ServiceResolutionCarrier;
-use arkret_wire::{
-    AuthoredEvent, Base64UrlString, DidUrl, Event, IdempotencyKey, ProtocolOperationId,
-    ProtocolSignature, ReservationHandle,
-};
+#[cfg(test)]
+use arkret_wire::Base64UrlString;
+use arkret_wire::{DetachedObjectSignature, DidUrl, Event, IdempotencyKey, ProtocolOperationId};
+#[cfg(test)]
 use base64::Engine as _;
+#[cfg(test)]
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 pub(crate) use completion::materialize_contact_completions;
 use serde::de::DeserializeOwned;
 
 use super::*;
 
-const CONTACT_RESERVATION_TTL_MINUTES: i64 = 10;
 const CONTACT_OUTCOME_TTL_HOURS: i64 = 24;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation_kind", rename_all = "snake_case", deny_unknown_fields)]
-enum ContactReservationBranch {
+enum ContactAction {
     Request {
         peer: ContactPeer,
         granted_to_peer_scopes: Vec<ContactScope>,
@@ -54,11 +54,10 @@ enum ContactReservationBranch {
         contact_round_id: Hash,
         version: u64,
         predecessor_event_ref: EventId,
-        block_peer: bool,
     },
 }
 
-impl ContactReservationBranch {
+impl ContactAction {
     fn peer(&self) -> &ContactPeer {
         match self {
             Self::Request { peer, .. }
@@ -70,27 +69,19 @@ impl ContactReservationBranch {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ContactReservation {
+struct ContactCommand {
     operation_id: ProtocolOperationId,
-    idempotency_key: IdempotencyKey,
-    reservation_handle: ReservationHandle,
     holder: ContactPeer,
-    branch: ContactReservationBranch,
-    event_draft: PreparedEventDraft,
-    #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
-    expires_at: chrono::DateTime<chrono::Utc>,
+    branch: ContactAction,
 }
-
-fn contact_reservation_key(handle: &ReservationHandle) -> String {
-    format!("contact-reservation:{}", handle.as_str())
+#[derive(Serialize)]
+struct SignedCommand {
+    signed_event: Event,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    introduction_evidence: Option<ContactIntroductionEvidence>,
+    #[serde(skip)]
+    idempotency_key: IdempotencyKey,
 }
-
-fn contact_phase_idempotency_key(phase: &str, key: &IdempotencyKey) -> String {
-    format!("contact-{phase}:{}", key.as_str())
-}
-
 fn contact_hash<T: Serialize>(label: &str, value: &T) -> Result<Hash, AppError> {
     let canonical = arkret_canonical::canonical_json_bytes(value)
         .map_err(|error| AppError::internal(format!("Contact digest canonicalize: {error}")))?;
@@ -113,7 +104,7 @@ pub(crate) fn canonical_contact_digest<T: Serialize>(value: &T) -> Result<Hash, 
 pub(crate) fn verify_contact_service_signature_bytes(
     state: &AppState,
     expected_service_id: &str,
-    signature: &ProtocolSignature,
+    signature: &DetachedObjectSignature,
     signature_bytes: &[u8],
     evidence_field: &str,
 ) -> Result<(), AppError> {
@@ -129,7 +120,7 @@ pub(crate) fn verify_contact_service_signature_bytes(
 pub(crate) fn verify_contact_service_signature_bytes_at(
     state: &AppState,
     expected_service_id: &str,
-    signature: &ProtocolSignature,
+    signature: &DetachedObjectSignature,
     authority_at: chrono::DateTime<chrono::Utc>,
     signature_bytes: &[u8],
     evidence_field: &str,
@@ -178,32 +169,31 @@ pub(crate) fn verify_contact_service_signature_bytes_at(
                 format!("{evidence_field}.signature historical verification key is unavailable"),
             )
         })?;
-    // ProtocolSignature.jws is the SDK compact detached JWS over the exact
-    // canonical transcript; a bare base64url signature is not accepted.
-    arkret_signatures::Ed25519DetachedJwsVerifier::new()
-        .verify_detached_jws(
-            signature.jws.as_str(),
-            signature_bytes,
-            &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-                bytes: verifying_key.to_bytes().to_vec(),
-            },
+    arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
+        signature_bytes,
+        signature.signature.as_str(),
+        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: verifying_key.to_bytes().to_vec(),
+        },
+    )
+    .map_err(|_| {
+        crate::app_error!(
+            FailedPrecondition,
+            format!("{evidence_field}.signature verification failed"),
         )
-        .map_err(|_| {
-            crate::app_error!(
-                FailedPrecondition,
-                format!("{evidence_field}.signature verification failed"),
-            )
-        })
+    })
 }
 
-/// Produce the compact detached JWS carried by every Contact receipt,
-/// lineage, current proof and peer-service transcript `ProtocolSignature`.
-pub(crate) fn contact_detached_jws(
+/// Sign SDK-produced, domain-separated Contact transcript bytes directly.
+pub(crate) fn contact_transcript_signature(
     key: &ed25519_dalek::SigningKey,
     signing_bytes: &[u8],
-) -> Result<String, AppError> {
-    arkret_signatures::sign_ed25519_detached_jws(key, signing_bytes)
-        .map_err(|error| AppError::internal(format!("Contact transcript signing failed: {error}")))
+) -> Result<arkret_wire::Base64UrlString, AppError> {
+    use ed25519_dalek::Signer as _;
+    arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+        key.sign(signing_bytes).to_bytes(),
+    ))
+    .map_err(|error| AppError::internal(format!("Contact transcript signing failed: {error}")))
 }
 
 pub(crate) fn validate_request_receipt_cryptography(
@@ -217,16 +207,6 @@ pub(crate) fn validate_request_receipt_cryptography(
             format!("{evidence_field}.core is invalid: {error}"),
         )
     })?;
-    let recomputed = contact_hash(
-        arkret_wire::DomainSeparationId::CONTACT_REQUEST_ACCEPTANCE_CORE_V1,
-        &receipt.core,
-    )?;
-    if recomputed != receipt.receipt_digest {
-        return Err(crate::app_error!(
-            FailedPrecondition,
-            format!("{evidence_field}.receipt_digest does not match its canonical core"),
-        ));
-    }
     verify_contact_service_signature_bytes_at(
         state,
         receipt.core.issuer_id.as_str(),
@@ -420,19 +400,11 @@ async fn validate_request_acceptance_receipt(
             .map_err(|error| AppError::internal(format!("Contact request payload: {error}")))?,
     )
     .map_err(|error| AppError::internal(format!("stored Contact request payload: {error}")))?;
-    let expected_checkpoint = contact_hash(
-        arkret_wire::DomainSeparationId::CONTACT_REQUEST_SOURCE_CHECKPOINT_V1,
-        &json!({
-            "event_ref": request_event.event_id,
-            "event_digest": request_digest,
-        }),
-    )?;
     if request_event.kind != arkret_wire::EventKind::ContactRequested
         || request_event.event_id != receipt.core.request_event_ref
         || request_event.actor_id != receipt.core.holder.contact_actor_id()
         || requested_payload.peer != receipt.core.peer
         || request_digest != receipt.core.request_digest()
-        || expected_checkpoint != receipt.core.source_checkpoint
         || receipt.core.accepted_at < request_event.created_at
     {
         return Err(crate::app_error!(
@@ -520,123 +492,6 @@ fn contact_scope_strings(scopes: &[ContactScope]) -> Vec<String> {
         .collect()
 }
 
-fn new_unsigned_contact_event<K: arkret_event_draft::EventSpec>(
-    holder: &ContactPeer,
-    realm_id: RealmId,
-    created_at: chrono::DateTime<chrono::Utc>,
-    payload: K::Payload,
-    digest_suite: arkret_canonical::DigestSuite,
-) -> Result<AuthoredEvent, AppError> {
-    arkret_event_draft::TypedEventDraft::<K>::new(
-        arkret_wire::ScopeRef::Realm { realm_id },
-        holder.contact_actor_id(),
-        payload,
-    )
-    .and_then(|draft| draft.author_with_digest_suite(created_at, digest_suite))
-    .map_err(|error| AppError::internal(format!("Contact typed Event draft invalid: {error}")))
-}
-
-fn contact_event_draft(
-    event: &Event,
-    digest_suite: arkret_canonical::DigestSuite,
-) -> Result<PreparedEventDraft, AppError> {
-    let digest_payload = event
-        .digest_payload()
-        .map_err(|error| AppError::internal(format!("Contact Event draft: {error}")))?;
-    let unsigned_bytes = arkret_canonical::canonical_json_bytes(&digest_payload)
-        .map_err(|error| AppError::internal(format!("Contact Event draft bytes: {error}")))?;
-    Ok(PreparedEventDraft {
-        unsigned_event_base64url: Base64UrlString::new(URL_SAFE_NO_PAD.encode(unsigned_bytes))
-            .map_err(|error| AppError::internal(format!("Contact draft encode: {error}")))?,
-        event_digest: Hash::new(
-            event
-                .event_digest_with_digest_suite(digest_suite)
-                .map_err(|error| AppError::internal(format!("Contact Event digest: {error}")))?,
-        )
-        .map_err(|error| AppError::internal(format!("Contact Event digest invalid: {error}")))?,
-    })
-}
-
-fn prepared_outcome(reservation: &ContactReservation) -> ContactOperationResponseBody {
-    let fields = (
-        reservation.operation_id.clone(),
-        reservation.reservation_handle.clone(),
-        reservation.expires_at,
-        reservation.event_draft.clone(),
-    );
-    let outcome = match reservation.branch {
-        ContactReservationBranch::Request { .. } => ContactPreparedResponseBody::Request {
-            operation_id: fields.0,
-            reservation_handle: fields.1,
-            expires_at: fields.2,
-            event_draft: fields.3,
-        },
-        ContactReservationBranch::Response { .. } => ContactPreparedResponseBody::Response {
-            operation_id: fields.0,
-            reservation_handle: fields.1,
-            expires_at: fields.2,
-            event_draft: fields.3,
-        },
-        ContactReservationBranch::Reject { .. } => ContactPreparedResponseBody::Reject {
-            operation_id: fields.0,
-            reservation_handle: fields.1,
-            expires_at: fields.2,
-            event_draft: fields.3,
-        },
-        ContactReservationBranch::ScopeUpdate { .. } => ContactPreparedResponseBody::ScopeUpdate {
-            operation_id: fields.0,
-            reservation_handle: fields.1,
-            expires_at: fields.2,
-            event_draft: fields.3,
-        },
-        ContactReservationBranch::Tombstone { .. } => ContactPreparedResponseBody::Tombstone {
-            operation_id: fields.0,
-            reservation_handle: fields.1,
-            expires_at: fields.2,
-            event_draft: fields.3,
-        },
-    };
-    ContactOperationResponseBody::Prepared { outcome }
-}
-
-async fn store_prepare(
-    state: &AppState,
-    principal: &str,
-    idempotency_key: &IdempotencyKey,
-    request_hash: &str,
-    reservation: &ContactReservation,
-) -> Result<ContactOperationResponseBody, AppError> {
-    let created_at = now();
-    let principal = DidCoreId::new(principal.to_owned())
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let actor = ActorId::account(arkret_wire::AccountId::new(
-        principal,
-        state.service_core_id(),
-    ));
-    let primary = coland_storage::IdempotencyRecord {
-        authenticated_actor: actor,
-        operation_id: "org.arkret.coland.contact.prepare.v1".into(),
-        idempotency_key: contact_phase_idempotency_key("prepare", idempotency_key),
-        request_hash: request_hash.into(),
-        response_status: StatusCode::OK.as_u16().into(),
-        response_body: serde_json::to_value(prepared_outcome(reservation))
-            .map_err(|error| AppError::internal(error.to_string()))?,
-        created_at,
-        expires_at: reservation.expires_at,
-    };
-    let mut context = primary.clone();
-    context.idempotency_key = contact_reservation_key(&reservation.reservation_handle);
-    context.response_body =
-        serde_json::to_value(reservation).map_err(|error| AppError::internal(error.to_string()))?;
-    let original = state
-        .persistence()
-        .record_private_preparation(&primary, Some(&context))
-        .await
-        .map_err(|error| crate::state::actor_private_refusal(error.into()))?;
-    serde_json::from_value(original.response_body)
-        .map_err(|error| AppError::internal(error.to_string()))
-}
-
 async fn replay<T: DeserializeOwned>(
     state: &AppState,
     principal: &str,
@@ -701,158 +556,6 @@ async fn persist_final(
         })
         .await
         .map_err(|error| AppError::internal(format!("Contact outcome store: {error}")))
-}
-
-struct PrepareContext<K> {
-    holder: ContactPeer,
-    request_hash: String,
-    kind: std::marker::PhantomData<K>,
-}
-
-/// Freeze the caller's canonical command identity before selecting mutable
-/// server continuity material. An exact retry returns its original draft.
-async fn prepare_context<K: arkret_event_draft::EventSpec, T: Serialize>(
-    state: &AppState,
-    session: &SessionRecord,
-    request: &T,
-    idempotency_key: &IdempotencyKey,
-    peer: &ContactPeer,
-) -> Result<(PrepareContext<K>, Option<ContactOperationResponseBody>), AppError> {
-    let holder = holder_peer(state, session).await?;
-    validate_distinct_peer(&holder, peer)?;
-    materialize_contact_completions(state).await?;
-    if let Some(record) = state
-        .contacts()
-        .contact_any(&holder.contact_actor_id(), &peer.contact_actor_id())
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))?
-    {
-        if record.current_state.initial_root_floor.is_some()
-            && record.current_state.initial_identity.is_none()
-        {
-            return Err(crate::app_error!(
-                TemporarilyUnavailable,
-                "fixed first identity recovery required before new Contact intent"
-            ));
-        }
-        if let Some(slot) = record
-            .request_slot_states
-            .iter()
-            .find(|s| s.owner_id == holder.contact_actor_id())
-            && record
-                .current_state
-                .direction(&holder)
-                .is_none_or(|d| d.head_operation.event().event_id != slot.head_event_ref)
-        {
-            return Err(crate::app_error!(
-                TemporarilyUnavailable,
-                "previous Contact source confirmation is incomplete"
-            ));
-        }
-    }
-    let request_hash = arkret_canonical::canonical_sha256(&json!({
-        "event_kind": K::KIND,
-        "request": request,
-    }))
-    .map_err(|_| {
-        AppError::param_invalid("Contact request is outside the canonical JSON string profile")
-    })?;
-    let outcome = replay::<ContactOperationResponseBody>(
-        state,
-        &session.actor,
-        "org.arkret.coland.contact.prepare.v1",
-        &contact_phase_idempotency_key("prepare", idempotency_key),
-        &request_hash,
-    )
-    .await?;
-    Ok((
-        PrepareContext {
-            holder,
-            request_hash,
-            kind: std::marker::PhantomData,
-        },
-        outcome,
-    ))
-}
-
-async fn prepare<K: arkret_event_draft::EventSpec>(
-    state: &AppState,
-    session: &SessionRecord,
-    context: PrepareContext<K>,
-    operation_id: ProtocolOperationId,
-    idempotency_key: IdempotencyKey,
-    branch: ContactReservationBranch,
-    payload: K::Payload,
-) -> JsonResult<ContactOperationResponseBody> {
-    let PrepareContext {
-        holder,
-        request_hash,
-        ..
-    } = context;
-    validate_distinct_peer(&holder, branch.peer())?;
-    // A fresh prepare must reject a stale cursor before persisting a reservation.
-    // Exact idempotent replays retain their original outcome; commit also
-    // rechecks the lineage to close the prepare/commit race.
-    match &branch {
-        ContactReservationBranch::ScopeUpdate {
-            contact_round_id,
-            version,
-            predecessor_event_ref,
-            ..
-        }
-        | ContactReservationBranch::Tombstone {
-            contact_round_id,
-            version,
-            predecessor_event_ref,
-            ..
-        } => {
-            let holder_actor = holder.contact_actor_id();
-            let peer_actor = branch.peer().contact_actor_id();
-            let record = contact_record_for_lineage(state, &holder_actor, &peer_actor)
-                .await?
-                .ok_or_else(|| {
-                    AppError::conflict("Contact lineage is no longer current")
-                        .with_wire_code("contact_lineage_conflict")
-                })?;
-            validate_lineage_head(
-                state,
-                &record,
-                &holder_actor,
-                contact_round_id,
-                *version,
-                predecessor_event_ref,
-            )
-            .await?;
-        }
-        _ => {}
-    }
-    // The authenticated device (or Agent allocation) selects one exact
-    // `(principal_id, station_id)` pair and its local lifetime PCR
-    // lineage. Never resolve account state from the principal core alone.
-    let realm_id = contact_authority_realm(state, session, &holder).await?;
-    let created_at = now();
-    let digest_suite = state.projections().realm_digest_suite(realm_id.as_str());
-    let event =
-        new_unsigned_contact_event::<K>(&holder, realm_id, created_at, payload, digest_suite)?;
-    let reservation = ContactReservation {
-        operation_id,
-        idempotency_key: idempotency_key.clone(),
-        reservation_handle: ReservationHandle::new(crate::ids::generate("reservation"))
-            .map_err(AppError::internal)?,
-        holder,
-        branch,
-        event_draft: contact_event_draft(&event, digest_suite)?,
-        expires_at: created_at + chrono::Duration::minutes(CONTACT_RESERVATION_TTL_MINUTES),
-    };
-    let original = store_prepare(
-        state,
-        &session.actor,
-        &idempotency_key,
-        &request_hash,
-        &reservation,
-    )
-    .await?;
-    json_ok(original)
 }
 
 fn device_authorization_matches_contact_account(
@@ -983,73 +686,6 @@ async fn contact_authority_realm(
     Ok(realm_id)
 }
 
-fn validate_signed_event(event: &Event, draft: &PreparedEventDraft) -> Result<(), AppError> {
-    let actual = arkret_canonical::canonical_json_bytes(
-        &event
-            .digest_payload()
-            .map_err(|error| AppError::param_invalid(format!("signed Contact Event: {error}")))?,
-    )
-    .map_err(|error| AppError::param_invalid(format!("signed Contact Event bytes: {error}")))?;
-    let expected = URL_SAFE_NO_PAD
-        .decode(draft.unsigned_event_base64url.as_str())
-        .map_err(|_| AppError::internal("stored Contact draft bytes are invalid"))?;
-    let digest_suite = draft
-        .event_digest
-        .digest_suite()
-        .map_err(|error| AppError::internal(format!("stored Contact digest suite: {error}")))?;
-    let digest = Hash::new(
-        event
-            .event_digest_with_digest_suite(digest_suite)
-            .map_err(|error| AppError::param_invalid(format!("signed Contact Event: {error}")))?,
-    )
-    .map_err(|error| AppError::param_invalid(format!("signed Contact digest: {error}")))?;
-    if actual != expected || digest != draft.event_digest || event.producer_proof.is_none() {
-        return Err(AppError::conflict(
-            "signed Contact Event differs from its durable reservation draft",
-        ));
-    }
-    Ok(())
-}
-
-async fn reservation_for_commit(
-    state: &AppState,
-    principal: &str,
-    body: &ContactCommitRequestBody,
-) -> Result<ContactReservation, AppError> {
-    let principal_id = DidCoreId::new(principal.to_owned())
-        .map_err(|error| AppError::internal(format!("Contact principal id invalid: {error}")))?;
-    let record = state
-        .jobs()
-        .scoped_idempotency_record(
-            &arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                principal_id,
-                state.service_core_id(),
-            )),
-            "org.arkret.coland.contact.prepare.v1",
-            &contact_reservation_key(&body.reservation_handle),
-        )
-        .await
-        .map_err(|error| AppError::internal(format!("Contact reservation lookup: {error}")))?
-        .ok_or_else(|| AppError::conflict("Contact reservation is missing or expired"))?;
-    if record.expires_at <= now() {
-        return Err(AppError::conflict("Contact reservation expired"));
-    }
-    let reservation: ContactReservation = serde_json::from_value(record.response_body)
-        .map_err(|error| AppError::internal(format!("stored Contact reservation: {error}")))?;
-    if reservation.operation_id != body.operation_id
-        || reservation.reservation_handle != body.reservation_handle
-    {
-        return Err(AppError::conflict("Contact reservation binding mismatch"));
-    }
-    if reservation.idempotency_key == body.idempotency_key {
-        return Err(AppError::conflict(
-            "Contact commit requires its own idempotency key",
-        ));
-    }
-    validate_signed_event(&body.signed_event, &reservation.event_draft)?;
-    Ok(reservation)
-}
-
 fn sorted_pair(
     left: &arkret_wire::ActorId,
     right: &arkret_wire::ActorId,
@@ -1132,7 +768,7 @@ fn advance_contact_operation_cursor(
     let version = contact_direction_version(event)?;
     let predecessor = event
         .payload
-        .get("predecessor_event_ref")
+        .get("predecessor_event_id")
         .cloned()
         .map(serde_json::from_value::<EventId>)
         .transpose()
@@ -1149,7 +785,7 @@ fn advance_contact_operation_cursor(
     let request_ref = || {
         event
             .payload
-            .get("request_event_ref")
+            .get("request_event_id")
             .cloned()
             .map(serde_json::from_value::<EventId>)
             .transpose()
@@ -1292,10 +928,10 @@ pub(super) async fn signed_current_proof(
         signed_at,
         signed_at + chrono::Duration::minutes(10),
         |bytes| {
-            Ok(ProtocolSignature {
+            Ok(DetachedObjectSignature {
                 verification_method: method,
                 created_at: signed_at,
-                jws: contact_detached_jws(&key, bytes)
+                signature: contact_transcript_signature(&key, bytes)
                     .map_err(|e| arkret_wire::WireError::Protocol(e.to_string()))?,
             })
         },
@@ -1312,8 +948,11 @@ fn contact_direction_version(event: &Event) -> Result<u64, AppError> {
 }
 
 #[cfg(test)]
-fn sign_contact_transcript(state: &AppState, bytes: &[u8]) -> Result<ProtocolSignature, AppError> {
-    Ok(ProtocolSignature {
+fn sign_contact_transcript(
+    state: &AppState,
+    bytes: &[u8],
+) -> Result<DetachedObjectSignature, AppError> {
+    Ok(DetachedObjectSignature {
         verification_method: DidUrl::new(
             crate::routing::federation::federation_service_signature_key_id(
                 state.service_did().as_str(),
@@ -1321,7 +960,7 @@ fn sign_contact_transcript(state: &AppState, bytes: &[u8]) -> Result<ProtocolSig
         )
         .map_err(|error| AppError::internal(error.to_string()))?,
         created_at: now(),
-        jws: contact_detached_jws(&state.station_signing_key(), bytes)?,
+        signature: contact_transcript_signature(&state.station_signing_key(), bytes)?,
     })
 }
 
@@ -1497,20 +1136,21 @@ pub(crate) async fn contact_assertion_signer(
 fn commit<'a>(
     state: &'a AppState,
     session: &'a SessionRecord,
-    body: ContactCommitRequestBody,
+    body: SignedCommand,
 ) -> impl std::future::Future<Output = JsonResult<ContactOperationResponseBody>> + Send + 'a {
     // Keep construction of this large state machine out of its caller's poll frame.
     Box::pin(async move {
         let request_hash = arkret_canonical::canonical_sha256(&body)
             .map_err(|error| AppError::internal(format!("Contact commit digest: {error}")))?;
-        let authenticated_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-            DidCoreId::new(session.actor.clone())
-                .map_err(|error| AppError::internal(error.to_string()))?,
-            state.service_core_id(),
-        ));
+        let holder = holder_peer(state, session).await?;
+        let authenticated_actor = holder.contact_actor_id();
         let response_binding = coland_storage::ContactCompletionBinding {
             authenticated_actor: authenticated_actor.clone(),
-            idempotency_key: contact_phase_idempotency_key("commit", &body.idempotency_key),
+            idempotency_key: format!(
+                "contact:{}:{}",
+                body.signed_event.kind.as_str(),
+                body.idempotency_key.as_str()
+            ),
             request_hash: request_hash.clone(),
         };
         if let Some(persisted) = state
@@ -1534,43 +1174,38 @@ fn commit<'a>(
             state,
             &session.actor,
             "org.arkret.coland.contact.commit.v1",
-            &contact_phase_idempotency_key("commit", &body.idempotency_key),
+            &format!(
+                "contact:{}:{}",
+                body.signed_event.kind.as_str(),
+                body.idempotency_key.as_str()
+            ),
             &request_hash,
         )
         .await?
         {
             return json_ok(outcome);
         }
-        let reservation = reservation_for_commit(state, &session.actor, &body).await?;
-        let authenticated_holder = holder_peer(state, session).await?;
-        if reservation.holder != authenticated_holder {
-            return Err(AppError::capability_denied(
-                "Contact reservation belongs to another holder",
-            ));
-        }
-        match &reservation.branch {
-            ContactReservationBranch::Response {
+        let command = validate_command(state, session, &body, holder).await?;
+        match &command.branch {
+            ContactAction::Response {
                 request_receipt,
                 peer,
                 ..
             }
-            | ContactReservationBranch::Reject {
+            | ContactAction::Reject {
                 request_receipt,
                 peer,
             } => {
                 let record = state
                     .contacts()
-                    .contact_any(
-                        &peer.contact_actor_id(),
-                        &reservation.holder.contact_actor_id(),
-                    )
+                    .contact_any(&peer.contact_actor_id(), &command.holder.contact_actor_id())
                     .await
                     .map_err(|error| AppError::internal(error.to_string()))?
                     .ok_or_else(|| AppError::not_found("pending Contact request not found"))?;
                 validate_request_acceptance_receipt(
                     state,
                     &record,
-                    &reservation.holder,
+                    &command.holder,
                     request_receipt,
                 )
                 .await?;
@@ -1586,36 +1221,30 @@ fn commit<'a>(
         // One linearization instant: the slot CAS observation, every receipt's
         // `accepted_at` and the covering Commit.
         let accepted_at = arkret_canonical::normalize_timestamp_canonical(now());
-        let (mut contact_projection, action, local_mirror_target) = match plan_contact_commit(
-            state,
-            &reservation,
-            &body.signed_event,
-            accepted_at,
-        )
-        .await?
-        {
-            ContactCommitPlan::Failed(failed) => {
-                let outcome = ContactOperationResponseBody::Failed { outcome: failed };
-                persist_final(
-                    state,
-                    &session.actor,
-                    "org.arkret.coland.contact.commit.v1",
-                    &response_binding.idempotency_key,
-                    &request_hash,
-                    &outcome,
-                )
-                .await?;
-                return json_ok(outcome);
-            }
-            ContactCommitPlan::Ready {
-                projection,
-                action,
-                local_mirror_target,
-            } => (*projection, *action, local_mirror_target),
-        };
+        let (mut contact_projection, action, local_mirror_target) =
+            match plan_contact_commit(state, &command, &body.signed_event, accepted_at).await? {
+                ContactCommitPlan::Failed(failed) => {
+                    let outcome = ContactOperationResponseBody::Failed { outcome: failed };
+                    persist_final(
+                        state,
+                        &session.actor,
+                        "org.arkret.coland.contact.commit.v1",
+                        &response_binding.idempotency_key,
+                        &request_hash,
+                        &outcome,
+                    )
+                    .await?;
+                    return json_ok(outcome);
+                }
+                ContactCommitPlan::Ready {
+                    projection,
+                    action,
+                    local_mirror_target,
+                } => (*projection, *action, local_mirror_target),
+            };
         let mut intent = Box::pin(prepare_contact_completion_draft(
             state,
-            &reservation,
+            &command,
             &body.signed_event,
             action,
             response_binding.clone(),
@@ -1673,19 +1302,19 @@ enum ContactCommitPlan {
 }
 fn plan_contact_commit<'a>(
     state: &'a AppState,
-    reservation: &'a ContactReservation,
+    command: &'a ContactCommand,
     event: &'a Event,
     accepted_at: chrono::DateTime<chrono::Utc>,
 ) -> impl std::future::Future<Output = Result<ContactCommitPlan, AppError>> + Send + 'a {
     Box::pin(async move {
         use coland_storage::ContactCompletionAction;
-        let holder = reservation.holder.contact_actor_id().clone();
-        let peer = reservation.branch.peer().contact_actor_id().clone();
+        let holder = command.holder.contact_actor_id().clone();
+        let peer = command.branch.peer().contact_actor_id().clone();
         let contacts = state.contacts();
         let projection;
         let mut local_mirror_target = None;
-        let outcome = match &reservation.branch {
-            ContactReservationBranch::Request {
+        let outcome = match &command.branch {
+            ContactAction::Request {
                 granted_to_peer_scopes,
                 initial_contact_round_id,
                 ..
@@ -1702,7 +1331,7 @@ fn plan_contact_commit<'a>(
                 } else {
                     false
                 };
-                let peer_id = Some(reservation.branch.peer().delivery_station_id().clone());
+                let peer_id = Some(command.branch.peer().delivery_station_id().clone());
                 let existing = contacts
                     .contact_any(&holder, &peer)
                     .await
@@ -1724,8 +1353,7 @@ fn plan_contact_commit<'a>(
                 }) {
                     return Ok(ContactCommitPlan::Failed(ContactFailedResponseBody {
                         operation_kind: ContactOperationKind::Request,
-                        operation_id: reservation.operation_id.clone(),
-                        reason: ContactOperationRejectReason::ContactRoundConflict,
+                        reason_code: ContactOperationRejectReason::ContactRoundConflict,
                     }));
                 }
                 let (
@@ -1827,11 +1455,8 @@ fn plan_contact_commit<'a>(
                             .and_then(Value::as_str)
                             .map(ToOwned::to_owned),
                         peer_host_id: peer_id,
-                        peer_service_resolution: contact_service_resolution(
-                            state,
-                            &reservation.branch,
-                        )
-                        .await?,
+                        peer_service_resolution: contact_service_resolution(state, &command.branch)
+                            .await?,
                         created_at,
                         updated_at: expected_updated_at
                             .map(|expected| contact_revision_after(expected, event.created_at))
@@ -1847,7 +1472,7 @@ fn plan_contact_commit<'a>(
                     predecessor_event_ref,
                 }
             }
-            ContactReservationBranch::Response {
+            ContactAction::Response {
                 request_receipt,
                 contact_round_id,
                 granted_to_peer_scopes,
@@ -1863,13 +1488,12 @@ fn plan_contact_commit<'a>(
                 validate_request_acceptance_receipt(
                     state,
                     &record,
-                    &reservation.holder,
+                    &command.holder,
                     request_receipt,
                 )
                 .await?;
-                require_request_current(state, &record, &reservation.holder, request_receipt)
-                    .await?;
-                validate_normal_response_slot(&record, &reservation.holder, request_receipt)?;
+                require_request_current(state, &record, &command.holder, request_receipt).await?;
+                validate_normal_response_slot(&record, &command.holder, request_receipt)?;
                 let (contact_round, expected_contact_round_id) = normal_basis(request_receipt)?;
                 if &expected_contact_round_id != contact_round_id {
                     return Err(AppError::conflict(
@@ -1921,7 +1545,7 @@ fn plan_contact_commit<'a>(
                     absence: Box::new(absence),
                 }
             }
-            ContactReservationBranch::Reject {
+            ContactAction::Reject {
                 request_receipt, ..
             } => {
                 let Some(mut record) = contacts
@@ -1934,7 +1558,7 @@ fn plan_contact_commit<'a>(
                 validate_request_acceptance_receipt(
                     state,
                     &record,
-                    &reservation.holder,
+                    &command.holder,
                     request_receipt,
                 )
                 .await?;
@@ -1961,7 +1585,7 @@ fn plan_contact_commit<'a>(
                     request_receipt: Box::new(request_receipt.clone()),
                 }
             }
-            ContactReservationBranch::ScopeUpdate {
+            ContactAction::ScopeUpdate {
                 contact_round_id,
                 version,
                 predecessor_event_ref,
@@ -1981,13 +1605,8 @@ fn plan_contact_commit<'a>(
                     predecessor_event_ref,
                 )
                 .await?;
-                require_widening_current(
-                    state,
-                    &record,
-                    &reservation.holder,
-                    granted_to_peer_scopes,
-                )
-                .await?;
+                require_widening_current(state, &record, &command.holder, granted_to_peer_scopes)
+                    .await?;
                 let expected_updated_at = record.updated_at;
                 set_holder_scopes(
                     &mut record,
@@ -2010,11 +1629,10 @@ fn plan_contact_commit<'a>(
                 });
                 ContactCompletionAction::ScopeUpdate
             }
-            ContactReservationBranch::Tombstone {
+            ContactAction::Tombstone {
                 contact_round_id,
                 version,
                 predecessor_event_ref,
-                block_peer,
                 ..
             } => {
                 let Some(mut record) = contact_record_for_lineage(state, &holder, &peer).await?
@@ -2037,30 +1655,7 @@ fn plan_contact_commit<'a>(
                 record.tombstone_event_ref = Some(event.event_id.clone());
                 set_holder_head(&mut record, &holder, event.event_id.clone());
                 record.updated_at = contact_revision_after(expected_updated_at, event.created_at);
-                let invite_policy = if *block_peer {
-                    let holder_account_id = match &reservation.holder {
-                        ContactPeer::Human { account_id } => account_id.clone(),
-                        ContactPeer::Agent {
-                            controller_account_id,
-                            ..
-                        } => controller_account_id.clone(),
-                    };
-                    let mut policy = state
-                        .contacts()
-                        .invite_policy(&holder_account_id)
-                        .unwrap_or_else(|| {
-                            InviteReceivePolicy::spec_default(holder_account_id.clone())
-                        });
-                    if !policy.denied_actor_ids.contains(&peer) {
-                        policy.denied_actor_ids.push(peer.clone());
-                        policy
-                            .denied_actor_ids
-                            .sort_by_key(arkret_wire::ActorId::to_string);
-                    }
-                    Some((holder_account_id, policy))
-                } else {
-                    None
-                };
+                let invite_policy = None;
                 projection = Some(coland_services::events::CommitContactProjection {
                     completion_intent: None,
                     record: Box::new(record),
@@ -2085,40 +1680,39 @@ fn plan_contact_commit<'a>(
 
 async fn prepare_contact_completion_draft(
     state: &AppState,
-    reservation: &ContactReservation,
+    command: &ContactCommand,
     event: &Event,
     action: coland_storage::ContactCompletionAction,
     response_binding: coland_storage::ContactCompletionBinding,
     local_mirror_target: Option<String>,
 ) -> Result<coland_storage::ContactCompletionDraft, AppError> {
-    let introduction_evidence = match &reservation.branch {
-        ContactReservationBranch::Request {
+    let introduction_evidence = match &command.branch {
+        ContactAction::Request {
             introduction_evidence,
             ..
         } => Some((**introduction_evidence).clone()),
         _ => None,
     };
-    let contact_address = contact_delivery_address(
-        state,
-        reservation.branch.peer(),
-        introduction_evidence.as_ref(),
-    )
-    .await?
-    .unwrap_or_else(|| PeerContactAddress {
-        recipient: reservation.branch.peer().clone(),
-        service_resolution: ServiceResolutionCarrier::ResolutionUrl {
-            resolution_url: format!(
-                "{}{}",
-                state.config().public_base_url.trim_end_matches('/'),
-                arkret_models_identity::canonical_service_resolution_path(&state.service_core_id())
-            ),
-        },
-        route_assistance: None,
-    });
+    let contact_address =
+        contact_delivery_address(state, command.branch.peer(), introduction_evidence.as_ref())
+            .await?
+            .unwrap_or_else(|| PeerContactAddress {
+                recipient: command.branch.peer().clone(),
+                service_resolution: ServiceResolutionCarrier::ResolutionUrl {
+                    resolution_url: format!(
+                        "{}{}",
+                        state.config().public_base_url.trim_end_matches('/'),
+                        arkret_models_identity::canonical_service_resolution_path(
+                            &state.service_core_id()
+                        )
+                    ),
+                },
+                route_assistance: None,
+            });
     Ok(coland_storage::ContactCompletionDraft {
         event: event.clone(),
-        operation_id: reservation.operation_id.clone(),
-        holder: reservation.holder.clone(),
+        operation_id: command.operation_id.clone(),
+        holder: command.holder.clone(),
         action,
         response_binding,
         target: coland_storage::ContactDeliveryTarget {
@@ -2209,9 +1803,9 @@ async fn contact_introduction_service_resolution(
 
 async fn contact_service_resolution(
     state: &AppState,
-    branch: &ContactReservationBranch,
+    branch: &ContactAction,
 ) -> Result<Option<Value>, AppError> {
-    let ContactReservationBranch::Request {
+    let ContactAction::Request {
         introduction_evidence,
         ..
     } = branch
@@ -2419,79 +2013,6 @@ fn fixed_initial(record: &ContactRecord) -> Result<Hash, AppError> {
             )
         })
 }
-pub(super) async fn request(
-    state: &AppState,
-    session: &SessionRecord,
-    body: ContactOperationRequestBody,
-) -> JsonResult<ContactOperationResponseBody> {
-    match body {
-        ContactOperationRequestBody::Prepare(body) => {
-            let (context, replayed) =
-                prepare_context::<arkret_wire::event_spec::ContactRequested, _>(
-                    state,
-                    session,
-                    &body,
-                    &body.idempotency_key,
-                    &body.peer,
-                )
-                .await?;
-            if let Some(outcome) = replayed {
-                return json_ok(outcome);
-            }
-            let session_actor_id = context.holder.contact_actor_id();
-            let prior = state
-                .contacts()
-                .contact_any(&session_actor_id, &body.peer.contact_actor_id())
-                .await
-                .map_err(|error| AppError::internal(error.to_string()))?;
-            let initial_contact_round_id = prior.as_ref().and_then(|r| {
-                r.current_state
-                    .initial_identity
-                    .as_ref()
-                    .map(|i| i.round.contact_round_id.clone())
-            });
-            let (version, predecessor_event_ref) = next_request_slot_coordinates(
-                prior
-                    .as_ref()
-                    .map(|r| r.request_slot_states.as_slice())
-                    .unwrap_or_default(),
-                &session_actor_id,
-                &body.peer.contact_actor_id(),
-            )?;
-            let introduction_evidence_digest = contact_hash(
-                "ak.contact.introduction-evidence.v1",
-                &body.introduction_evidence,
-            )?;
-            let payload = ContactRequestedPayload {
-                trust_domain_id: state.config().trust_domain.clone(),
-                version,
-                predecessor_event_ref,
-                peer: body.peer.clone(),
-                granted_to_peer_scopes: body.granted_to_peer_scopes.clone(),
-                introduction_evidence_digest,
-                initial_contact_round_id: initial_contact_round_id.clone(),
-                message: body.message,
-            };
-            prepare::<arkret_wire::event_spec::ContactRequested>(
-                state,
-                session,
-                context,
-                body.operation_id,
-                body.idempotency_key,
-                ContactReservationBranch::Request {
-                    peer: body.peer,
-                    granted_to_peer_scopes: body.granted_to_peer_scopes,
-                    initial_contact_round_id,
-                    introduction_evidence: Box::new(body.introduction_evidence),
-                },
-                payload,
-            )
-            .await
-        }
-        ContactOperationRequestBody::Commit(body) => commit(state, session, body).await,
-    }
-}
-
 fn validate_normal_response_slot(
     record: &coland_services::identity::ContactRecord,
     responder: &ContactPeer,
@@ -2556,253 +2077,6 @@ fn retained_incoming_receipt(
     Ok(receipt.clone())
 }
 
-pub(super) async fn respond(
-    state: &AppState,
-    session: &SessionRecord,
-    body: ContactAcceptRequestBody,
-) -> JsonResult<ContactOperationResponseBody> {
-    match body {
-        ContactAcceptRequestBody::Prepare(body) => {
-            let (context, replayed) =
-                prepare_context::<arkret_wire::event_spec::ContactAccepted, _>(
-                    state,
-                    session,
-                    &body,
-                    &body.idempotency_key,
-                    &body.peer,
-                )
-                .await?;
-            if let Some(outcome) = replayed {
-                return json_ok(outcome);
-            }
-            let holder = context.holder.clone();
-            let peer = body.peer.clone();
-            let record = state
-                .contacts()
-                .contact_any(&peer.contact_actor_id(), &holder.contact_actor_id())
-                .await
-                .map_err(|error| AppError::internal(error.to_string()))?
-                .ok_or_else(|| AppError::not_found("pending Contact request not found"))?;
-            let request_receipt =
-                retained_incoming_receipt(&record, &holder, &peer, &body.request_event_ref)?;
-            validate_request_acceptance_receipt(state, &record, &holder, &request_receipt).await?;
-            require_request_current(state, &record, &holder, &request_receipt).await?;
-            validate_normal_response_slot(&record, &holder, &request_receipt)?;
-            let (_, contact_round_id) = normal_basis(&request_receipt)?;
-            let (version, predecessor_event_ref) = next_request_slot_coordinates(
-                &record.request_slot_states,
-                &holder.contact_actor_id(),
-                &peer.contact_actor_id(),
-            )?;
-            let payload = ContactAcceptedPayload {
-                trust_domain_id: state.config().trust_domain.clone(),
-                predecessor_event_ref,
-                peer: peer.clone(),
-                contact_round_id: contact_round_id.clone(),
-                version,
-                request_event_ref: request_receipt.core.request_event_ref.clone(),
-                request_acceptance_receipt_digest: canonical_contact_digest(&request_receipt)?,
-                initial_contact_round_id: request_receipt.core.initial_contact_round_id.clone(),
-                granted_to_peer_scopes: body.granted_to_peer_scopes.clone(),
-            };
-            prepare::<arkret_wire::event_spec::ContactAccepted>(
-                state,
-                session,
-                context,
-                body.operation_id,
-                body.idempotency_key,
-                ContactReservationBranch::Response {
-                    request_receipt,
-                    peer,
-                    contact_round_id,
-                    granted_to_peer_scopes: body.granted_to_peer_scopes,
-                },
-                payload,
-            )
-            .await
-        }
-        ContactAcceptRequestBody::Commit(body) => commit(state, session, body).await,
-    }
-}
-
-pub(super) async fn reject(
-    state: &AppState,
-    session: &SessionRecord,
-    body: ContactRejectRequestBody,
-) -> JsonResult<ContactOperationResponseBody> {
-    match body {
-        ContactRejectRequestBody::Prepare(body) => {
-            let (context, replayed) =
-                prepare_context::<arkret_wire::event_spec::ContactRejected, _>(
-                    state,
-                    session,
-                    &body,
-                    &body.idempotency_key,
-                    &body.peer,
-                )
-                .await?;
-            if let Some(outcome) = replayed {
-                return json_ok(outcome);
-            }
-            let holder = context.holder.clone();
-            let peer = body.peer.clone();
-            let record = state
-                .contacts()
-                .contact_any(&peer.contact_actor_id(), &holder.contact_actor_id())
-                .await
-                .map_err(|error| AppError::internal(error.to_string()))?
-                .ok_or_else(|| AppError::not_found("pending Contact request not found"))?;
-            let request_receipt =
-                retained_incoming_receipt(&record, &holder, &peer, &body.request_event_ref)?;
-            validate_request_acceptance_receipt(state, &record, &holder, &request_receipt).await?;
-            let (version, predecessor_event_ref) = next_request_slot_coordinates(
-                &record.request_slot_states,
-                &holder.contact_actor_id(),
-                &peer.contact_actor_id(),
-            )?;
-            let payload = ContactRejectedPayload {
-                trust_domain_id: state.config().trust_domain.clone(),
-                initial_contact_round_id: request_receipt.core.initial_contact_round_id.clone(),
-                version,
-                predecessor_event_ref,
-                peer: peer.clone(),
-                request_event_ref: request_receipt.core.request_event_ref.clone(),
-                request_acceptance_receipt_digest: canonical_contact_digest(&request_receipt)?,
-                reason: None,
-            };
-            prepare::<arkret_wire::event_spec::ContactRejected>(
-                state,
-                session,
-                context,
-                body.operation_id,
-                body.idempotency_key,
-                ContactReservationBranch::Reject {
-                    request_receipt,
-                    peer,
-                },
-                payload,
-            )
-            .await
-        }
-        ContactRejectRequestBody::Commit(body) => commit(state, session, body).await,
-    }
-}
-
-pub(super) async fn scope_update(
-    state: &AppState,
-    session: &SessionRecord,
-    body: ContactScopeUpdateRequestBody,
-) -> JsonResult<ContactOperationResponseBody> {
-    match body {
-        ContactScopeUpdateRequestBody::Prepare(body) => {
-            let (context, replayed) = prepare_context::<
-                arkret_wire::event_spec::ContactScopeUpdate,
-                _,
-            >(
-                state, session, &body, &body.idempotency_key, &body.peer
-            )
-            .await?;
-            if let Some(outcome) = replayed {
-                return json_ok(outcome);
-            }
-            let record = state
-                .contacts()
-                .contact_any(
-                    &context.holder.contact_actor_id(),
-                    &body.peer.contact_actor_id(),
-                )
-                .await
-                .map_err(|e| AppError::internal(e.to_string()))?
-                .ok_or_else(|| AppError::not_found("Contact missing"))?;
-            let payload = ContactScopeUpdatePayload {
-                trust_domain_id: state.config().trust_domain.clone(),
-                initial_contact_round_id: fixed_initial(&record)?,
-                schema: ContactScopeUpdateSchema::V1,
-                peer: body.peer.clone(),
-                contact_round_id: body.contact_round_id.clone(),
-                version: body.version,
-                predecessor_event_ref: body.predecessor_event_ref.clone(),
-                granted_to_peer_scopes: body.granted_to_peer_scopes.clone(),
-            };
-            prepare::<arkret_wire::event_spec::ContactScopeUpdate>(
-                state,
-                session,
-                context,
-                body.operation_id,
-                body.idempotency_key,
-                ContactReservationBranch::ScopeUpdate {
-                    peer: body.peer,
-                    contact_round_id: body.contact_round_id,
-                    version: body.version,
-                    predecessor_event_ref: body.predecessor_event_ref,
-                    granted_to_peer_scopes: body.granted_to_peer_scopes,
-                },
-                payload,
-            )
-            .await
-        }
-        ContactScopeUpdateRequestBody::Commit(body) => commit(state, session, body).await,
-    }
-}
-
-pub(super) async fn tombstone(
-    state: &AppState,
-    session: &SessionRecord,
-    body: ContactTombstoneRequestBody,
-) -> JsonResult<ContactOperationResponseBody> {
-    match body {
-        ContactTombstoneRequestBody::Prepare(body) => {
-            let (context, replayed) =
-                prepare_context::<arkret_wire::event_spec::ContactTombstone, _>(
-                    state,
-                    session,
-                    &body,
-                    &body.idempotency_key,
-                    &body.peer,
-                )
-                .await?;
-            if let Some(outcome) = replayed {
-                return json_ok(outcome);
-            }
-            let record = state
-                .contacts()
-                .contact_any(
-                    &context.holder.contact_actor_id(),
-                    &body.peer.contact_actor_id(),
-                )
-                .await
-                .map_err(|e| AppError::internal(e.to_string()))?
-                .ok_or_else(|| AppError::not_found("Contact missing"))?;
-            let payload = ContactTombstonedPayload {
-                trust_domain_id: state.config().trust_domain.clone(),
-                initial_contact_round_id: fixed_initial(&record)?,
-                peer: body.peer.clone(),
-                contact_round_id: body.contact_round_id.clone(),
-                version: body.version,
-                predecessor_event_ref: body.predecessor_event_ref.clone(),
-                reason: None,
-            };
-            prepare::<arkret_wire::event_spec::ContactTombstone>(
-                state,
-                session,
-                context,
-                body.operation_id,
-                body.idempotency_key,
-                ContactReservationBranch::Tombstone {
-                    peer: body.peer,
-                    contact_round_id: body.contact_round_id,
-                    version: body.version,
-                    predecessor_event_ref: body.predecessor_event_ref,
-                    block_peer: body.block_peer,
-                },
-                payload,
-            )
-            .await
-        }
-        ContactTombstoneRequestBody::Commit(body) => commit(state, session, body).await,
-    }
-}
-
 fn contact_mirror_target_holder_key(holder: &arkret_wire::ActorId) -> String {
     holder.signing_principal_id().to_string()
 }
@@ -2830,7 +2104,7 @@ mod device_authorization_account_tests {
 
     #[test]
     fn historical_contact_assertions_keep_two_keys_for_one_rotated_method() {
-        use arkret_wire::{DidUrl, ProtocolSignature};
+        use arkret_wire::{DetachedObjectSignature, DidUrl};
         use chrono::TimeZone as _;
 
         let state = crate::state::AppState::new(
@@ -2845,10 +2119,10 @@ mod device_authorization_account_tests {
         let old_key = ed25519_dalek::SigningKey::from_bytes(&[23; 32]);
         let new_key = ed25519_dalek::SigningKey::from_bytes(&[24; 32]);
         let transcript = b"exact Contact assertion transcript";
-        let signed = |key: &ed25519_dalek::SigningKey, created_at| ProtocolSignature {
+        let signed = |key: &ed25519_dalek::SigningKey, created_at| DetachedObjectSignature {
             verification_method: method.clone(),
             created_at,
-            jws: arkret_signatures::jws::sign_jws_ed25519(transcript, key).unwrap(),
+            signature: super::contact_transcript_signature(key, transcript).unwrap(),
         };
         let old_signature = signed(&old_key, old_at);
         let new_signature = signed(&new_key, new_at);
@@ -2920,7 +2194,7 @@ mod device_authorization_account_tests {
 
     #[test]
     fn normal_response_requires_the_exact_unconsumed_incoming_receipt() {
-        use arkret_wire::{Base64UrlString, DidUrl, ProtocolSignature};
+        use arkret_wire::{DetachedObjectSignature, DidUrl};
         use coland_services::identity::ContactRecord;
 
         use super::{
@@ -2964,25 +2238,24 @@ mod device_authorization_account_tests {
                 .unwrap(),
                 producer_signer: ContactProducerSigner::direct(
                     DidUrl::new("did:web:alice.example#device").unwrap(),
-                    Base64UrlString::new(arkret_canonical::base64url_encode(
+                    arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
                         holder_key.verifying_key().to_bytes(),
                     ))
                     .unwrap(),
                 )
                 .unwrap(),
-                source_checkpoint: hash('a'),
                 accepted_at,
                 issuer_id: DidCoreId::new(peer_station).unwrap(),
             };
             let receipt = RequestAcceptanceReceipt::sign_with(core, |bytes| {
-                Ok(ProtocolSignature {
+                Ok(DetachedObjectSignature {
                     verification_method: DidUrl::new(format!(
                         "did:web:{}#signing",
                         peer_station.strip_prefix("ak:did_core:web:").unwrap()
                     ))
                     .unwrap(),
                     created_at: accepted_at,
-                    jws: arkret_signatures::sign_ed25519_detached_jws(&source_key, bytes).unwrap(),
+                    signature: super::contact_transcript_signature(&source_key, bytes).unwrap(),
                 })
             })
             .unwrap();
@@ -3080,7 +2353,8 @@ mod device_authorization_account_tests {
             assert!(validate_normal_response_slot(&glare, responder, &receipt).is_err());
 
             let mut changed = record.clone();
-            changed.request_receipts[0].signature.jws = "ZGVm".to_owned();
+            changed.request_receipts[0].signature.signature =
+                arkret_wire::Base64UrlString::new("ZGVm").unwrap();
             assert!(validate_normal_response_slot(&changed, responder, &receipt).is_err());
             changed.request_receipts.clear();
             assert!(validate_normal_response_slot(&changed, responder, &receipt).is_err());
@@ -3219,7 +2493,7 @@ mod device_authorization_account_tests {
         );
         let mut payload = serde_json::json!({"peer":ContactPeer::Human{account_id:peer.as_account_id().unwrap().clone()},"version":version});
         if let Some(pred) = predecessor {
-            payload["predecessor_event_ref"] = serde_json::json!(pred);
+            payload["predecessor_event_id"] = serde_json::json!(pred);
         }
         serde_json::from_value(serde_json::json!({"event_id":EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[version as u8;32]),"kind":"ak.contact.requested","actor_id":holder,"created_at":"2026-10-21T00:00:00.000Z","realm_id":"ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19","scope_ref":{"kind":"realm","realm_id":"ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19"},"payload":payload})).unwrap()
     }
@@ -3369,7 +2643,7 @@ mod device_authorization_account_tests {
             .unwrap();
             let wire = serde_json::to_value(&lineage).unwrap();
             assert_eq!(
-                wire.get("predecessor_event_ref").is_some(),
+                wire.get("predecessor_event_id").is_some(),
                 previous.is_some()
             );
             assert!(wire.get("terminal").is_none());
@@ -3397,17 +2671,15 @@ mod device_authorization_account_tests {
         }
     }
 
-    /// Real PostgreSQL: a receipt signed by the production Contact transcript
-    /// signer is a compact detached JWS that survives the durable row and
-    /// verifies after lookup; the retired bare base64url signature neither
-    /// reads back from the row nor verifies.
+    /// PostgreSQL must preserve raw Ed25519 receipts and reject invalid signature lengths.
     #[tokio::test]
-    async fn production_contact_receipt_signature_is_detached_jws_through_postgres() {
+    async fn production_contact_receipt_signature_is_raw_ed25519_through_postgres() {
         use arkret_models_collaboration::contact_operations::{
             ContactProducerSigner, RequestAcceptanceReceiptCore,
         };
-        use arkret_wire::{Base64UrlString, DidUrl};
-        use base64::Engine as _;
+        #[cfg(test)]
+        use arkret_wire::Base64UrlString;
+        use arkret_wire::DidUrl;
         use coland_storage::ContactStore as _;
         use coland_storage_postgres::PgContactStore;
         use coland_storage_postgres::test_database::TestDatabase;
@@ -3449,7 +2721,6 @@ mod device_authorization_account_tests {
                 .unwrap(),
             )
             .unwrap(),
-            source_checkpoint: hash('a'),
             accepted_at,
             issuer_id: state.service_core_id(),
         };
@@ -3458,7 +2729,12 @@ mod device_authorization_account_tests {
                 .map_err(|error| arkret_wire::WireError::Protocol(error.to_string()))
         })
         .unwrap();
-        assert!(arkret_wire::is_compact_detached_jws(&receipt.signature.jws));
+        assert_eq!(
+            arkret_canonical::base64url_decode(receipt.signature.signature.as_str())
+                .unwrap()
+                .len(),
+            64
+        );
         arkret_signatures::contact_receipt::verify_contact_request_acceptance_receipt(
             &receipt,
             &receipt.core.request_event_ref,
@@ -3505,20 +2781,10 @@ mod device_authorization_account_tests {
         validate_request_receipt_cryptography(&state, &stored.request_receipts[0], "test.receipt")
             .unwrap();
 
-        // The same Ed25519 bytes as a bare base64url string are the retired
-        // shape: the verifier rejects them and a durable row carrying them
-        // fails closed on lookup instead of being reinterpreted.
-        let signature = receipt
-            .signature
-            .jws
-            .rsplit('.')
-            .next()
-            .map(|segment| arkret_canonical::base64url_decode(segment).unwrap())
-            .unwrap();
-        let mut bare = receipt;
-        bare.signature.jws = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature);
-        assert!(validate_request_receipt_cryptography(&state, &bare, "test.receipt").is_err());
-        contacts.put(&record(bare)).await.unwrap();
+        let mut malformed = receipt;
+        malformed.signature.signature = Base64UrlString::new("ZGVm").unwrap();
+        assert!(validate_request_receipt_cryptography(&state, &malformed, "test.receipt").is_err());
+        contacts.put(&record(malformed)).await.unwrap();
         assert!(contacts.get(&holder, &peer).await.is_err());
     }
 }
@@ -3526,3 +2792,467 @@ mod device_authorization_account_tests {
 #[cfg(test)]
 #[path = "contact_write/preparation_pg_tests.rs"]
 mod preparation_pg_tests;
+
+pub(super) async fn request(
+    state: &AppState,
+    session: &SessionRecord,
+    body: ContactOperationRequestBody,
+    idempotency_key: IdempotencyKey,
+) -> JsonResult<ContactOperationResponseBody> {
+    if body.signed_event.kind != arkret_wire::EventKind::ContactRequested {
+        return Err(AppError::schema_violation(
+            "Contact operation differs from signed Event kind",
+        ));
+    }
+    commit(
+        state,
+        session,
+        SignedCommand {
+            signed_event: body.signed_event,
+            introduction_evidence: body.introduction_evidence,
+            idempotency_key,
+        },
+    )
+    .await
+}
+
+pub(super) async fn respond(
+    state: &AppState,
+    session: &SessionRecord,
+    body: ContactAcceptRequestBody,
+    idempotency_key: IdempotencyKey,
+) -> JsonResult<ContactOperationResponseBody> {
+    if body.signed_event.kind != arkret_wire::EventKind::ContactAccepted {
+        return Err(AppError::schema_violation(
+            "Contact operation differs from signed Event kind",
+        ));
+    }
+    commit(
+        state,
+        session,
+        SignedCommand {
+            signed_event: body.signed_event,
+            introduction_evidence: None,
+            idempotency_key,
+        },
+    )
+    .await
+}
+
+pub(super) async fn reject(
+    state: &AppState,
+    session: &SessionRecord,
+    body: ContactRejectRequestBody,
+    idempotency_key: IdempotencyKey,
+) -> JsonResult<ContactOperationResponseBody> {
+    if body.signed_event.kind != arkret_wire::EventKind::ContactRejected {
+        return Err(AppError::schema_violation(
+            "Contact operation differs from signed Event kind",
+        ));
+    }
+    commit(
+        state,
+        session,
+        SignedCommand {
+            signed_event: body.signed_event,
+            introduction_evidence: None,
+            idempotency_key,
+        },
+    )
+    .await
+}
+
+pub(super) async fn scope_update(
+    state: &AppState,
+    session: &SessionRecord,
+    body: ContactScopeUpdateRequestBody,
+    idempotency_key: IdempotencyKey,
+) -> JsonResult<ContactOperationResponseBody> {
+    if body.signed_event.kind != arkret_wire::EventKind::ContactScopeUpdate {
+        return Err(AppError::schema_violation(
+            "Contact operation differs from signed Event kind",
+        ));
+    }
+    commit(
+        state,
+        session,
+        SignedCommand {
+            signed_event: body.signed_event,
+            introduction_evidence: None,
+            idempotency_key,
+        },
+    )
+    .await
+}
+
+pub(super) async fn tombstone(
+    state: &AppState,
+    session: &SessionRecord,
+    body: ContactTombstoneRequestBody,
+    idempotency_key: IdempotencyKey,
+) -> JsonResult<ContactOperationResponseBody> {
+    if body.signed_event.kind != arkret_wire::EventKind::ContactTombstone {
+        return Err(AppError::schema_violation(
+            "Contact operation differs from signed Event kind",
+        ));
+    }
+    commit(
+        state,
+        session,
+        SignedCommand {
+            signed_event: body.signed_event,
+            introduction_evidence: None,
+            idempotency_key,
+        },
+    )
+    .await
+}
+
+async fn validate_command(
+    state: &AppState,
+    session: &SessionRecord,
+    body: &SignedCommand,
+    holder: ContactPeer,
+) -> Result<ContactCommand, AppError> {
+    use arkret_wire::{EventKind, event_spec as spec};
+    let event = &body.signed_event;
+    let holder_actor = holder.contact_actor_id();
+    let realm = contact_authority_realm(state, session, &holder).await?;
+    if event.actor_id != holder_actor
+        || event.scope_ref != (arkret_wire::ScopeRef::Realm { realm_id: realm })
+        || event.producer_proof.is_none()
+    {
+        return Err(AppError::capability_denied(
+            "Contact signer or PCR differs from the authenticated holder",
+        ));
+    }
+    let invalid = |err: arkret_wire::WireError| AppError::schema_violation(err.to_string());
+    let peer: ContactPeer = serde_json::from_value(
+        event
+            .payload
+            .get("peer")
+            .cloned()
+            .ok_or_else(|| AppError::schema_violation("Contact peer is required"))?,
+    )
+    .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    validate_distinct_peer(&holder, &peer)?;
+    materialize_contact_completions(state).await?;
+    let record = contact_record_for_lineage(state, &holder_actor, &peer.contact_actor_id()).await?;
+    let prior = record.as_ref();
+    if let Some(record) = prior {
+        check_confirmed(record, &holder)?;
+    }
+    let (version, predecessor) = next_request_slot_coordinates(
+        prior
+            .map(|r| r.request_slot_states.as_slice())
+            .unwrap_or_default(),
+        &holder_actor,
+        &peer.contact_actor_id(),
+    )?;
+    let initial = prior
+        .and_then(|r| r.current_state.initial_identity.as_ref())
+        .map(|i| i.round.contact_round_id.clone());
+    let stale = || {
+        AppError::conflict("Contact prestate differs from the signed command")
+            .with_wire_code("contact_lineage_conflict")
+    };
+    let binding = |trust: &arkret_wire::TrustDomainId, v: u64, head: Option<&EventId>| {
+        if trust != &state.config().trust_domain || v != version || head != predecessor.as_ref() {
+            return Err(stale());
+        }
+        Ok(())
+    };
+    let branch = match event.kind {
+        EventKind::ContactRequested => {
+            let p = event
+                .typed_payload::<spec::ContactRequested>()
+                .map_err(invalid)?;
+            binding(
+                &p.trust_domain_id,
+                p.version,
+                p.predecessor_event_ref.as_ref(),
+            )?;
+            if p.initial_contact_round_id != initial {
+                return Err(stale());
+            }
+            let intro = match &body.introduction_evidence {
+                Some(v) => v.clone(),
+                None if peer.delivery_station_id() == &state.service_core_id() => {
+                    ContactIntroductionEvidence::SameStation
+                }
+                None => {
+                    return Err(AppError::schema_violation(
+                        "missing Contact introduction evidence",
+                    ));
+                }
+            };
+            if contact_hash("ak.contact.introduction-evidence.v1", &intro)?
+                != p.introduction_evidence_digest
+            {
+                return Err(AppError::schema_violation(
+                    "Contact introduction digest mismatch",
+                ));
+            }
+            ContactAction::Request {
+                peer,
+                granted_to_peer_scopes: p.granted_to_peer_scopes,
+                initial_contact_round_id: initial,
+                introduction_evidence: Box::new(intro),
+            }
+        }
+        EventKind::ContactAccepted => {
+            let p = event
+                .typed_payload::<spec::ContactAccepted>()
+                .map_err(invalid)?;
+            binding(
+                &p.trust_domain_id,
+                p.version,
+                p.predecessor_event_ref.as_ref(),
+            )?;
+            let request_receipt = retained_incoming_receipt(
+                prior.ok_or_else(stale)?,
+                &holder,
+                &peer,
+                &p.request_event_ref,
+            )?;
+            let (_, contact_round_id) = normal_basis(&request_receipt)?;
+            if p.contact_round_id != contact_round_id
+                || p.initial_contact_round_id != request_receipt.core.initial_contact_round_id
+                || p.request_acceptance_receipt_digest
+                    != canonical_contact_digest(&request_receipt)?
+            {
+                return Err(stale());
+            }
+            ContactAction::Response {
+                peer,
+                request_receipt,
+                contact_round_id,
+                granted_to_peer_scopes: p.granted_to_peer_scopes,
+            }
+        }
+        EventKind::ContactRejected => {
+            let p = event
+                .typed_payload::<spec::ContactRejected>()
+                .map_err(invalid)?;
+            binding(
+                &p.trust_domain_id,
+                p.version,
+                p.predecessor_event_ref.as_ref(),
+            )?;
+            let request_receipt = retained_incoming_receipt(
+                prior.ok_or_else(stale)?,
+                &holder,
+                &peer,
+                &p.request_event_ref,
+            )?;
+            if p.initial_contact_round_id != request_receipt.core.initial_contact_round_id
+                || p.request_acceptance_receipt_digest
+                    != canonical_contact_digest(&request_receipt)?
+            {
+                return Err(stale());
+            }
+            ContactAction::Reject {
+                peer,
+                request_receipt,
+            }
+        }
+        EventKind::ContactScopeUpdate => {
+            let p = event
+                .typed_payload::<spec::ContactScopeUpdate>()
+                .map_err(invalid)?;
+            binding(
+                &p.trust_domain_id,
+                p.version,
+                Some(&p.predecessor_event_ref),
+            )?;
+            if p.initial_contact_round_id != fixed_initial(prior.ok_or_else(stale)?)? {
+                return Err(stale());
+            }
+            ContactAction::ScopeUpdate {
+                peer,
+                contact_round_id: p.contact_round_id,
+                version,
+                predecessor_event_ref: p.predecessor_event_ref,
+                granted_to_peer_scopes: p.granted_to_peer_scopes,
+            }
+        }
+        EventKind::ContactTombstone => {
+            let p = event
+                .typed_payload::<spec::ContactTombstone>()
+                .map_err(invalid)?;
+            binding(
+                &p.trust_domain_id,
+                p.version,
+                Some(&p.predecessor_event_ref),
+            )?;
+            if p.initial_contact_round_id != fixed_initial(prior.ok_or_else(stale)?)? {
+                return Err(stale());
+            }
+            ContactAction::Tombstone {
+                peer,
+                contact_round_id: p.contact_round_id,
+                version,
+                predecessor_event_ref: p.predecessor_event_ref,
+            }
+        }
+        _ => return Err(AppError::schema_violation("unsupported Contact Event")),
+    };
+    let operation = match &branch {
+        ContactAction::Request { .. } => "ak.self.contact.command.request.v1",
+        ContactAction::Response { .. } => "ak.self.contact.command.respond.v1",
+        ContactAction::Reject { .. } => "ak.self.contact.command.reject.v1",
+        ContactAction::ScopeUpdate { .. } => "ak.self.contact.scope.command.update.v1",
+        ContactAction::Tombstone { .. } => "ak.self.contact.command.tombstone.v1",
+    };
+    Ok(ContactCommand {
+        holder,
+        branch,
+        operation_id: ProtocolOperationId::new(format!("ak:operation:{operation}"))
+            .map_err(|e| AppError::internal(e.to_string()))?,
+    })
+}
+fn check_confirmed(record: &ContactRecord, holder: &ContactPeer) -> Result<(), AppError> {
+    if (record.current_state.initial_root_floor.is_some()
+        && record.current_state.initial_identity.is_none())
+        || record
+            .request_slot_states
+            .iter()
+            .find(|s| s.owner_id == holder.contact_actor_id())
+            .is_some_and(|slot| {
+                record
+                    .current_state
+                    .direction(holder)
+                    .is_none_or(|d| d.head_operation.event().event_id != slot.head_event_ref)
+            })
+    {
+        return Err(crate::app_error!(
+            TemporarilyUnavailable,
+            "Contact source confirmation is incomplete"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn prestate(
+    state: &AppState,
+    session: &SessionRecord,
+    request: ContactPrestateRequestBody,
+) -> Result<ContactPrestateResponseBody, AppError> {
+    let holder = holder_peer(state, session).await?;
+    validate_distinct_peer(&holder, &request.peer)?;
+    if request.trust_domain != state.config().trust_domain {
+        return Err(AppError::capability_denied("Contact trust domain mismatch"));
+    }
+    materialize_contact_completions(state).await?;
+    let actor = holder.contact_actor_id();
+    let peer = request.peer.contact_actor_id();
+    let mut response = ContactPrestateResponseBody {
+        trust_domain: request.trust_domain.clone(),
+        peer: request.peer.clone(),
+        state: ContactPrestateState::NeverWritten,
+        own_direction_head: None,
+        inbound_pending_request: None,
+        active_relationship: None,
+        closed_fact: None,
+    };
+    let unavailable = || {
+        crate::app_error!(
+            TemporarilyUnavailable,
+            "Contact prestate evidence is incomplete"
+        )
+    };
+    if let Some(record) = contact_record_for_lineage(state, &actor, &peer).await? {
+        check_confirmed(&record, &holder)?;
+        verify_stored_contact_evidence_for_read(state, &record).await?;
+        let first = record
+            .current_state
+            .initial_identity
+            .as_ref()
+            .map(|i| i.round.contact_round_id.clone());
+        if record.status == "pending"
+            && record.pending_incoming_admitted
+            && record.target_id == actor
+        {
+            let request_event_id = record.request_event_ref.clone().ok_or_else(unavailable)?;
+            let receipt =
+                retained_incoming_receipt(&record, &holder, &request.peer, &request_event_id)?;
+            validate_request_acceptance_receipt(state, &record, &holder, &receipt).await?;
+            response.inbound_pending_request = Some(ContactInboundPendingRequest {
+                request_event_id,
+                acceptance_receipt_digest: canonical_contact_digest(&receipt)?,
+                peer_round_id: record.contact_round_id.clone(),
+            });
+        }
+        if let Some(slot) = record
+            .request_slot_states
+            .iter()
+            .find(|slot| slot.owner_id == actor && slot.peer_id == peer)
+        {
+            response.own_direction_head = Some(ContactOwnDirectionHead {
+                version: slot.version,
+                head_event_id: slot.head_event_ref.clone(),
+                first_round_id: first.clone(),
+                current_round_id: record.contact_round_id.clone(),
+            });
+            response.state = match record.status.as_str() {
+                "pending" => ContactPrestateState::WrittenPending,
+                "accepted" => {
+                    let scopes = |items: &[String]| {
+                        items
+                            .iter()
+                            .map(|s| contact_scope_model(s).ok_or_else(unavailable))
+                            .collect::<Result<Vec<_>, _>>()
+                    };
+                    let (outgoing, incoming) = if actor == record.requester_id {
+                        (
+                            &record.granted_to_target_scopes,
+                            &record.granted_to_requester_scopes,
+                        )
+                    } else {
+                        (
+                            &record.granted_to_requester_scopes,
+                            &record.granted_to_target_scopes,
+                        )
+                    };
+                    response.active_relationship = Some(ContactActiveRelationship {
+                        first_round_id: first.ok_or_else(unavailable)?,
+                        current_round_id: record
+                            .contact_round_id
+                            .clone()
+                            .ok_or_else(unavailable)?,
+                        granted_to_peer_scopes: scopes(outgoing)?,
+                        granted_by_peer_scopes: scopes(incoming)?,
+                    });
+                    ContactPrestateState::Active
+                }
+                "rejected" | "tombstoned" => {
+                    let closed = if record.status == "rejected" {
+                        record.response_event_ref.as_ref()
+                    } else {
+                        record.tombstone_event_ref.as_ref()
+                    }
+                    .ok_or_else(unavailable)?;
+                    let closed_at_version = record
+                        .request_slot_states
+                        .iter()
+                        .find(|s| &s.head_event_ref == closed)
+                        .ok_or_else(unavailable)?
+                        .version;
+                    response.closed_fact = Some(ContactClosedFact {
+                        closed_at_version,
+                        closed_event_id: closed.clone(),
+                        first_round_id: first,
+                    });
+                    ContactPrestateState::Closed
+                }
+                _ => return Err(unavailable()),
+            };
+        } else if record.status != "pending" {
+            return Err(unavailable());
+        }
+    }
+    response
+        .validate_for_request(&request)
+        .map_err(|_| unavailable())?;
+    Ok(response)
+}

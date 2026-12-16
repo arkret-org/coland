@@ -70,7 +70,7 @@ fn join_op(member: &str) -> Operation {
         REALM_A,
         json!({
             "realm_id": REALM_A,
-            "member_id": member_actor(member),
+            "member_actor_id": member_actor(member),
             "membership": "join"
         }),
     )
@@ -82,7 +82,7 @@ fn member_state_op(realm_id: &str, member: &str, membership: &str) -> Operation 
         realm_id,
         json!({
             "realm_id": realm_id,
-            "member_id": member_actor(member),
+            "member_actor_id": member_actor(member),
             "membership": membership
         }),
     );

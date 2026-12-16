@@ -276,6 +276,30 @@ mod tests {
     }
 
     #[test]
+    fn media_secrets_are_resolved_independently() {
+        let turn = write_file("turn-pseudonym", "pseudonym\n");
+        let admission = write_file("livekit-admission", "admission\n");
+        let mut values = BTreeMap::from([
+            ("COLAND_TURN_SHARED_SECRET".to_owned(), "turn".to_owned()),
+            (
+                "COLAND_TURN_PSEUDONYM_SECRET_FILE".to_owned(),
+                turn.display().to_string(),
+            ),
+            (
+                "COLAND_LIVEKIT_ADMISSION_TOKEN_FILE".to_owned(),
+                admission.display().to_string(),
+            ),
+        ]);
+        resolve_secret_files(&mut values).unwrap();
+        assert_eq!(values["COLAND_TURN_SHARED_SECRET"], "turn");
+        assert_eq!(values["COLAND_TURN_PSEUDONYM_SECRET"], "pseudonym");
+        assert_eq!(values["COLAND_LIVEKIT_ADMISSION_TOKEN"], "admission");
+        assert!(!values.contains_key("COLAND_LIVEKIT_API_SECRET"));
+        std::fs::remove_file(turn).unwrap();
+        std::fs::remove_file(admission).unwrap();
+    }
+
+    #[test]
     fn direct_and_file_secret_sources_are_mutually_exclusive() {
         let path = write_file("conflicting-secret", "from-file\n");
         let mut values = BTreeMap::from([

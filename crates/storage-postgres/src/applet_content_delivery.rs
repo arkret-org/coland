@@ -116,7 +116,7 @@ impl ReadProof {
         let account = self.context.endpoint.authority.actor_id.clone();
         let action = operation.action.as_str();
         let actions = [action];
-        let modes = if operation.action == CapabilityActionId::SelfBlobUploadCreateV1 {
+        let modes = if operation.action == CapabilityActionId::SelfBlobCommandUploadV1 {
             [
                 AppletPolicyOperation::Authorize,
                 AppletPolicyOperation::Execute,
@@ -543,6 +543,8 @@ pub(crate) async fn acquire(
     }
     if let Some(claim) = input.keypackage_claims.as_slice().first() {
         let outcome = &claim.outcome;
+        let request =
+            crate::realm_claim_history::verified_command(held.connection(), outcome).await?;
         let endpoints = &claim.endpoints;
         for endpoint in &counterparts {
             crate::boxed_future(|| endpoint.require_current(held.connection())).await?;
@@ -558,14 +560,12 @@ pub(crate) async fn acquire(
         .await?;
         let mut proofs = Vec::new();
         for endpoint in endpoints {
-            if endpoint.effective_scope != outcome.claim_receipt.request.intended_scope
+            if endpoint.effective_scope != request.intended_scope
                 || endpoint
                     .effective_scope
                     .require_realm_id()
                     .map_err(coland_storage::PersistenceError::wire_validation)?
-                    != outcome
-                        .claim_receipt
-                        .request
+                    != request
                         .intended_scope
                         .require_realm_id()
                         .map_err(coland_storage::PersistenceError::wire_validation)?
@@ -573,7 +573,7 @@ pub(crate) async fn acquire(
                     .effective_scope
                     .canonical_mls_group_id()
                     .map_err(PersistenceError::database)?
-                    != outcome.claim_receipt.request.mls_group_id
+                    != request.mls_group_id
             {
                 return Err(refused(
                     "claim delivery differs from its exact signed scope",
@@ -585,7 +585,7 @@ pub(crate) async fn acquire(
                         held.connection(),
                         endpoint,
                         credential_expiry.min(material_deadline),
-                        outcome.claim_receipt.request.strand_id.as_ref(),
+                        request.strand_id.as_ref(),
                     )
                 })
                 .await?,

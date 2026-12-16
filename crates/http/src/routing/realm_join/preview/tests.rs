@@ -244,7 +244,7 @@ impl GovernedRealm {
                 "governance_station_id":station,
                 "initial_join_rule":"invite",
                 "initial_history_access":"since_join",
-                "initial_encryption_backup_strategy":arkret_wire::EncryptionBackupStrategy::EpochContentRoots,
+                "initial_encryption_backup_policy":arkret_wire::EncryptionBackupStrategy::EpochContentRoots,
                 "initial_discoverability":"invite_only"
             }}),
             at,
@@ -278,7 +278,7 @@ impl GovernedRealm {
             (
                 EventKind::MemberState,
                 serde_json::json!({
-                    "member_id":ActorId::account(founder.clone()),
+                    "member_actor_id":ActorId::account(founder.clone()),
                     "membership":"join"
                 }),
             ),
@@ -329,7 +329,8 @@ impl GovernedRealm {
         let unit = OrdinaryRealmBootstrapCommitUnit {
             event_approvals: Vec::new(),
             exact_request_body: serde_json::to_vec(
-                &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(submission.clone()),
+                &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(submission.clone())
+                    .http_body(),
             )
             .unwrap(),
             submission,
@@ -779,9 +780,6 @@ fn disclose_requires_the_committed_required_members() {
         member: false,
         link_holder: false,
     };
-    let stream = StreamRef::Realm {
-        realm_id: realm_id.clone(),
-    };
     let current = |selector: CurrentSelector, value: serde_json::Value| CurrentState::Value {
         selector,
         revision: CurrentRevision {
@@ -841,7 +839,14 @@ async fn preview_routes_authenticate_before_reading_the_body() {
         crate::config::AppConfig::test_default(),
         coland_storage_postgres::Db { pool: None },
     ));
-    let post = |path: &str, operation: &str| TestClient::post(format!("http://server{path}"));
+    let post = |path: &str, operation: &str| {
+        assert!(
+            arkret_wire::ServiceOperationId::from_wire(operation)
+                .unwrap()
+                .matches_http_request("POST", path)
+        );
+        TestClient::post(format!("http://server{path}"))
+    };
     let mut response = post(
         "/_arkret/self/realm-joins/preview",
         arkret_wire::ServiceOperationId::SELF_REALM_JOIN_READ_PREVIEW_V1,

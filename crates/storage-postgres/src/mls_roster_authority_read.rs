@@ -89,7 +89,10 @@ pub(crate) async fn member_selector_in_connection(
     }
     let selector = MemberMlsTargetSelector {
         effective_scope: request.effective_scope.clone(),
-        mls_group_id: request.mls_group_id.clone(),
+        mls_group_id: request
+            .effective_scope
+            .canonical_mls_group_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         group_state_event_id: None,
         group_state_epoch: None,
         caller_actor_id: request.caller_actor_id.clone(),
@@ -122,7 +125,12 @@ pub(crate) async fn member_selector_in_connection(
         let Ok(group) = serde_json::from_value::<MlsGroupValue>(row.value) else {
             return Ok(Selected::RevisionUnavailable);
         };
-        if row.mls_group_id != request.mls_group_id.as_str()
+        if row.mls_group_id
+            != request
+                .effective_scope
+                .canonical_mls_group_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                .as_str()
             || group.effective_scope != request.effective_scope
         {
             return Ok(Selected::RevisionUnavailable);
@@ -136,7 +144,12 @@ pub(crate) async fn member_selector_in_connection(
             return Ok(Selected::RevisionUnavailable);
         };
         if Some(row.realm_id.as_str()) != request_realm_id.map(|id| id.as_str())
-            || row.mls_group_id != request.mls_group_id.as_str()
+            || row.mls_group_id
+                != request
+                    .effective_scope
+                    .canonical_mls_group_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+                    .as_str()
             || genesis.as_ref().is_some_and(|value| value != &reference)
         {
             return Ok(Selected::RevisionUnavailable);
@@ -253,7 +266,10 @@ pub(crate) async fn read_in_connection(
 
     let selector = MemberMlsTargetSelector {
         effective_scope: request.effective_scope.clone(),
-        mls_group_id: request.mls_group_id.clone(),
+        mls_group_id: request
+            .effective_scope
+            .canonical_mls_group_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         group_state_event_id: Some(request.genesis_event_ref.clone()),
         group_state_epoch: Some(0),
         caller_actor_id: request.caller_actor_id.clone(),
@@ -313,7 +329,12 @@ pub(crate) async fn original_facts(
     let current: MlsGroupValue = serde_json::from_value(group.value).map_err(|error| {
         PersistenceError::Internal(format!("stored MLS group current invalid: {error}"))
     })?;
-    if group.mls_group_id != request.mls_group_id.as_str()
+    if group.mls_group_id
+        != request
+            .effective_scope
+            .canonical_mls_group_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str()
         || current.genesis_event_ref != request.genesis_event_ref
         || current.effective_scope != request.effective_scope
         || current.epoch < request.target_epoch
@@ -369,10 +390,23 @@ pub(crate) async fn original_facts(
         }
         _ => return Ok(unavailable()),
     };
-    if head_epoch != current.epoch || head_group != request.mls_group_id {
+    if head_epoch != current.epoch
+        || head_group
+            != request
+                .effective_scope
+                .canonical_mls_group_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+    {
+        return Ok(unavailable());
+    }
+    let Some((original, genesis_commit)) = accepted(conn, &genesis.event_id).await? else {
+        return Ok(unavailable());
+    };
+    if original != *genesis || genesis_commit.event_ref != genesis.event_id {
         return Ok(unavailable());
     }
     let mut records = vec![MlsRosterRecord::Genesis {
+        committed_at: genesis_commit.committed_at,
         genesis_event_ref: request.genesis_event_ref.clone(),
         actor_id: genesis.actual_signer().clone(),
         leaf_signature_key_base64url: payload.creator_leaf_authority.leaf_signature_key_base64url,
@@ -476,6 +510,7 @@ pub(crate) async fn original_facts(
             return Ok(unavailable());
         };
         records.push(MlsRosterRecord::Add {
+            committed_at: commit.committed_at,
             commit_event_ref: commit_ref,
             consumed_proposal_ordinal: u64::try_from(row.consumed_proposal_ordinal)
                 .map_err(PersistenceError::database)?,
@@ -508,8 +543,49 @@ pub(crate) async fn original_facts(
             return Ok(unavailable());
         }
     }
+    let mut bundles = std::collections::BTreeMap::new();
+    {
+        let commit = genesis_commit;
+        let entries = crate::endpoint_authority::stream_bundles(
+            conn,
+            &[arkret_wire::CommittedEventView::Full(
+                arkret_wire::CommittedEventFullView {
+                    event: original,
+                    commit,
+                },
+            )],
+        )
+        .await?;
+        for entry in entries {
+            bundles.insert(entry.endpoint_auth_bundle_id.clone(), entry);
+        }
+    }
+    for record in &records {
+        use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+        let id = match record {
+            MlsRosterRecord::Genesis { .. } => None,
+            MlsRosterRecord::Add {
+                claim_attestation, ..
+            } => claim_attestation.endpoint_auth_bundle_id.as_ref(),
+            MlsRosterRecord::Recovery {
+                producer_signer_fact,
+                ..
+            } => match producer_signer_fact {
+                Fact::AccountDevice(f) => Some(&f.endpoint_auth_bundle_id),
+                Fact::AgentRuntime(f) => Some(&f.endpoint_auth_bundle_id),
+                _ => None,
+            },
+        };
+        if let Some(id) = id {
+            bundles.insert(
+                id.clone(),
+                crate::endpoint_authority::by_id_in_connection(conn, id).await?,
+            );
+        }
+    }
     Ok(MlsRosterAuthorityRead::Authorized {
         facts: Some(MlsRosterAuthorityFacts {
+            endpoint_auth_bundles: bundles.into_values().collect(),
             group_info_ref: payload.group_info_ref,
             ratchet_tree_ref: payload.ratchet_tree_ref,
             authority_head_commit_event_ref: head_event.event_id,

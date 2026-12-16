@@ -445,7 +445,7 @@ async fn exercise_placement_wip_postimage(
                 .actor_id
                 .signing_principal_id(),
             json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Second"},"state":"active","created_by":actor,
             "created_at":arkret_canonical::format_timestamp_canonical(at)}}),
             at,
@@ -646,7 +646,7 @@ async fn prepare_wip_warn_setup(pool: &PgPool) -> WipWarnSetup {
                 .actor_id
                 .signing_principal_id(),
             json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Second"},"state":"active","created_by":actor,
             "created_at":arkret_canonical::format_timestamp_canonical(at)}}),
             at,
@@ -894,7 +894,7 @@ async fn prepare_wip_override_setup(pool: &PgPool) -> WipOverrideSetup {
                 .actor_id
                 .signing_principal_id(),
             json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Second"},"state":"active","created_by":actor,
             "created_at":arkret_canonical::format_timestamp_canonical(at)}}),
             at,
@@ -984,7 +984,7 @@ async fn exercise_wip_override_resource_grants(
         }],
         "issuer_authority_refs":[{
             "kind":"realm_root","realm_id":realm,
-            "authority_event_ref":opened.unit.transactions[0].event.event_id,
+            "authority_event_id":opened.unit.transactions[0].event.event_id,
             "authority_generation":"0"
         }],
         "issued_at":arkret_canonical::format_timestamp_canonical(at)
@@ -1143,7 +1143,7 @@ async fn exercise_wip_override_global_deny(
         }],
         "issuer_authority_refs":[{
             "kind":"realm_root","realm_id":realm,
-            "authority_event_ref":opened.unit.transactions[0].event.event_id,
+            "authority_event_id":opened.unit.transactions[0].event.event_id,
             "authority_generation":"0"
         }],
         "issued_at":arkret_canonical::format_timestamp_canonical(at)

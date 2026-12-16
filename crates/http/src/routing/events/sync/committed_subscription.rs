@@ -26,6 +26,7 @@ struct StreamProgress {
 
 #[derive(Clone)]
 struct AuthorizedStream {
+    stream_ref: StreamRef,
     row: RealmStreamView,
     history_digest: String,
 }
@@ -62,62 +63,30 @@ fn render(res: &mut Response, error: AppError) {
     render_error(res, error.http_status(), error.wire_code(), &error.message);
 }
 
-fn selection(query: &str) -> Result<Selection, AppError> {
-    let mut streams = Vec::new();
-    let mut actors = Vec::new();
-    let mut single = BTreeMap::new();
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let name = super::subscribe::decode_account_query_component(name).map_err(invalid)?;
-        let value = super::subscribe::decode_account_query_component(value).map_err(invalid)?;
-        match name.as_str() {
-            "stream_refs" => {
-                let stream: StreamRef = serde_json::from_str(&value)
-                    .map_err(|_| invalid("invalid stream reference"))?;
-                if arkret_canonical::canonical_json_bytes(&stream)
-                    .map_err(|_| invalid("invalid stream reference"))?
-                    != value.as_bytes()
-                {
-                    return Err(invalid("stream reference requires canonical JSON"));
-                }
-                streams.push(stream);
-            }
-            "actor_ids" => actors.push(value),
-            "after" | "catchup" if !single.contains_key(&name) => {
-                single.insert(name, value);
-            }
-            _ => {
-                return Err(invalid(
-                    "unknown or duplicate committed-event subscribe parameter",
-                ));
-            }
-        }
-    }
-    if streams.len() > 64 || streams.iter().collect::<BTreeSet<_>>().len() != streams.len() {
-        return Err(invalid(
-            "stream_refs must be unique and contain at most 64 entries",
-        ));
-    }
-    let actors = super::events_query::canonical_actor_selectors(&actors)?;
-    if streams.is_empty() && actors.is_empty() {
-        return Err(invalid("a stream or Actor selector is required"));
-    }
+type Parameters =
+    arkret_models_collaboration::sync_frames::websocket::WebSocketEventsOpenParameters;
+
+fn selection(parameters: Parameters) -> Result<Selection, AppError> {
+    parameters
+        .validate()
+        .map_err(|error| invalid(error.to_string()))?;
+    let mut streams = parameters.stream_refs.unwrap_or_default();
     streams.sort();
-    let catchup = match single.remove("catchup").as_deref() {
-        None | Some("false") => false,
-        Some("true") => true,
-        _ => return Err(invalid("catchup must be true or false")),
+    let selected = Selection {
+        streams,
+        actors: parameters
+            .actor_ids
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| a.to_string())
+            .collect(),
+        after: parameters.after,
+        catchup: parameters.catchup.unwrap_or(false),
     };
-    let after = single.remove("after");
-    if catchup && after.is_none() {
+    if selected.catchup && selected.after.is_none() {
         return Err(invalid("catchup requires after"));
     }
-    Ok(Selection {
-        streams,
-        actors,
-        after,
-        catchup,
-    })
+    Ok(selected)
 }
 
 pub(super) async fn private_stream(
@@ -160,7 +129,7 @@ pub(super) async fn private_stream(
         return Err(unavailable("private head changed"));
     }
     Ok(RealmStreamView {
-        stream_ref: stream.clone(),
+        stream_kind: arkret_wire::RealmStreamKind::RealmControl,
         head_commit_ref: head.commit_id.clone(),
         next_position: head.stream_position.checked_add(1).ok_or_else(denied)?,
         readable_floor: page.readable_floor,
@@ -202,6 +171,7 @@ async fn streams(
                 .floor_commit_id
                 .to_string();
             result.push(AuthorizedStream {
+                stream_ref: stream.clone(),
                 row,
                 history_digest,
             });
@@ -219,8 +189,9 @@ async fn streams(
                     .ok_or_else(|| unavailable("history policy binding is missing"))?;
                 result.extend(
                     rows.into_iter()
-                        .filter(|r| r.stream_ref == stream)
+                        .filter(|r| r.stream_ref(realm) == stream)
                         .map(|row| AuthorizedStream {
+                            stream_ref: stream.clone(),
                             row,
                             history_digest: history_digest.clone(),
                         }),
@@ -313,6 +284,7 @@ fn control(kind: Kind, cursor: Option<String>) -> Frame {
         stream_ref: None,
         cursor,
         payload: None,
+        stream_heads: None,
         reconnect_after_ms: None,
     }
 }
@@ -324,6 +296,7 @@ fn drain_control(progress: &[StreamProgress], cursor: &str, reconnect_after_ms: 
             stream_ref: Some(first.stream_ref.clone()),
             cursor: Some(cursor.to_owned()),
             payload: None,
+            stream_heads: None,
             reconnect_after_ms: Some(reconnect_after_ms),
         }
     } else {
@@ -332,6 +305,7 @@ fn drain_control(progress: &[StreamProgress], cursor: &str, reconnect_after_ms: 
             stream_ref: None,
             cursor: None,
             payload: None,
+            stream_heads: None,
             reconnect_after_ms: Some(reconnect_after_ms),
         }
     }
@@ -342,7 +316,11 @@ pub(super) async fn subscribe(depot: &mut Depot, req: &mut Request, res: &mut Re
         .get_typed::<AppState>()
         .expect("state injected")
         .clone();
-    let selected = match selection(req.uri().query().unwrap_or_default()) {
+    let selected = match super::subscribe::subscription_body::<Parameters>(req)
+        .await
+        .map_err(invalid)
+        .and_then(selection)
+    {
         Ok(value) => value,
         Err(error) => {
             render(res, error);
@@ -365,27 +343,13 @@ pub(super) async fn websocket_response(
     parameters: arkret_models_collaboration::sync_frames::websocket::WebSocketEventsOpenParameters,
     res: &mut Response,
 ) {
-    if let Err(error) = parameters.validate() {
-        render(res, invalid(error.to_string()));
-        return;
-    }
-    let mut streams = parameters.stream_refs.unwrap_or_default();
-    streams.sort();
-    let selected = Selection {
-        streams,
-        actors: parameters
-            .actor_ids
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| a.to_string())
-            .collect(),
-        after: parameters.after,
-        catchup: parameters.catchup.unwrap_or(false),
+    let selected = match selection(parameters) {
+        Ok(selected) => selected,
+        Err(error) => {
+            render(res, error);
+            return;
+        }
     };
-    if selected.catchup && selected.after.is_none() {
-        render(res, invalid("catchup requires after"));
-        return;
-    }
     response(state, session, Some(grant), selected, res).await;
 }
 
@@ -462,7 +426,16 @@ async fn response(
         let mut current_rows = rows;
         let mut bytes = 0usize;
         let deadline = tokio::time::Instant::now() + WAIT;
-        let mut caught_up = false;
+        let mut caught_up = selected.after.is_none();
+        let mut delivered = 0usize;
+        if caught_up {
+            let mut boundary = control(Kind::Checkpoint,Some(token.clone()));
+            if !selected.streams.is_empty() {
+                boundary.stream_heads = Some(progress.iter().map(|p| p.head.clone()).collect());
+            }
+            let line = super::events_query::ndjson_line(&boundary);
+            yield Ok::<Bytes,std::io::Error>(line);
+        }
         loop {
             if !super::subscribe::stream_session_current(&state,&session,grant.as_deref()).await {
                 yield Ok::<Bytes,std::io::Error>(super::events_query::ndjson_line(&control(Kind::Unauthorized,None)));
@@ -517,7 +490,7 @@ async fn response(
                         Ok(token) => token, Err(_) => {
                             yield Ok(super::events_query::ndjson_line(&Frame { kind:Kind::Dropped,
                                 stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(token.clone()),payload:None,
-                                reconnect_after_ms:Some(1) }));
+                                stream_heads:None,reconnect_after_ms:Some(1) }));
                             failed=true; break;
                         }
                     };
@@ -530,8 +503,9 @@ async fn response(
                         Frame {
                             kind: Kind::CommittedEvent,
                             stream_ref: None,
-                            cursor: Some(next_token.clone()),
+                            cursor: None,
                             payload: Some(Payload::CommittedEvent(Box::new(row))),
+                            stream_heads: None,
                             reconnect_after_ms: None,
                         }
                     }
@@ -542,7 +516,7 @@ async fn response(
                         // undelivered row is covered by this rollover.
                         yield Ok(super::events_query::ndjson_line(&Frame { kind:Kind::Dropped,
                             stream_ref:Some(progress[index].stream_ref.clone()),cursor:Some(token.clone()),payload:None,
-                            reconnect_after_ms:Some(1) }));
+                            stream_heads:None,reconnect_after_ms:Some(1) }));
                         failed=true; break;
                     }
                     let delivery = if let Some(Payload::CommittedEvent(row)) = &frame.payload {
@@ -562,16 +536,27 @@ async fn response(
                     bytes += line.len(); progress=next; token=next_token;
                     yield Ok(line);
                     if let Some(guard) = delivery && guard.finish().await.is_err() { failed=true; break; }
+                    if visible {
+                        delivered += 1;
+                        if delivered == 64 {
+                            let checkpoint = super::events_query::ndjson_line(&control(Kind::Checkpoint,Some(token.clone())));
+                            bytes += checkpoint.len();
+                            yield Ok(checkpoint);
+                            delivered = 0;
+                        }
+                    } else {
+                        delivered = 0;
+                    }
                 }
                 if failed { break; }
                 more |= progress[index].head.stream_position + 1 < current_rows[index].next_position;
             }
             if failed { break; }
             if more { continue; }
-            if !caught_up {
+            if !caught_up || delivered > 0 {
                 yield Ok(super::events_query::ndjson_line(&control(Kind::Checkpoint,Some(token.clone()))));
-                if selected.catchup { yield Ok(super::events_query::ndjson_line(&control(Kind::CatchupComplete,Some(token.clone())))); }
-                caught_up=true;
+                if !caught_up && selected.catchup { yield Ok(super::events_query::ndjson_line(&control(Kind::CatchupComplete,Some(token.clone())))); }
+                caught_up=true; delivered=0;
             }
             // A resumed response with data rolls over immediately; an idle
             // response waits, avoiding empty-frame reconnect loops.
@@ -727,16 +712,10 @@ mod tests {
     async fn accepted_stream_baseline_then_tail_returns_formal_commits_and_bound_cursors() {
         let (state, session, mut realm) = fixture_task().await.unwrap();
         let selected = selection(
-            &url::form_urlencoded::Serializer::new(String::new())
-                .append_pair(
-                    "stream_refs",
-                    std::str::from_utf8(
-                        &arkret_canonical::canonical_json_bytes(&realm.head.commit.stream_ref)
-                            .unwrap(),
-                    )
-                    .unwrap(),
-                )
-                .finish(),
+            serde_json::from_value(
+                serde_json::json!({"stream_refs":[realm.head.commit.stream_ref]}),
+            )
+            .unwrap(),
         )
         .unwrap();
         let mut baseline = Response::new();
@@ -796,8 +775,10 @@ mod tests {
             event.committed_event().unwrap().commit(),
             &realm.head.commit
         );
-        assert_ne!(event.cursor.as_deref(), Some(token.as_str()));
-        assert_eq!(next(&mut body).await.kind, Kind::Checkpoint);
+        assert!(event.cursor.is_none());
+        let checkpoint = next(&mut body).await;
+        assert_eq!(checkpoint.kind, Kind::Checkpoint);
+        assert_ne!(checkpoint.cursor.unwrap(), token);
         assert_eq!(next(&mut body).await.kind, Kind::CatchupComplete);
         assert!(body.next().await.is_none());
 
@@ -835,16 +816,10 @@ mod tests {
     async fn realm_refresh_wakeup_reads_the_actual_durable_commit() {
         let (state, session, mut realm) = fixture_task().await.unwrap();
         let selected = selection(
-            &url::form_urlencoded::Serializer::new(String::new())
-                .append_pair(
-                    "stream_refs",
-                    std::str::from_utf8(
-                        &arkret_canonical::canonical_json_bytes(&realm.head.commit.stream_ref)
-                            .unwrap(),
-                    )
-                    .unwrap(),
-                )
-                .finish(),
+            serde_json::from_value(
+                serde_json::json!({"stream_refs":[realm.head.commit.stream_ref]}),
+            )
+            .unwrap(),
         )
         .unwrap();
         let mut result = Response::new();
@@ -900,16 +875,10 @@ mod tests {
     async fn realm_refresh_wakeup_rechecks_the_revoked_session_before_reading() {
         let (state, session, realm) = fixture_task().await.unwrap();
         let selected = selection(
-            &url::form_urlencoded::Serializer::new(String::new())
-                .append_pair(
-                    "stream_refs",
-                    std::str::from_utf8(
-                        &arkret_canonical::canonical_json_bytes(&realm.head.commit.stream_ref)
-                            .unwrap(),
-                    )
-                    .unwrap(),
-                )
-                .finish(),
+            serde_json::from_value(
+                serde_json::json!({"stream_refs":[realm.head.commit.stream_ref]}),
+            )
+            .unwrap(),
         )
         .unwrap();
         let mut result = Response::new();
@@ -954,16 +923,10 @@ mod tests {
             .await
             .unwrap();
         let selected = selection(
-            &url::form_urlencoded::Serializer::new(String::new())
-                .append_pair(
-                    "stream_refs",
-                    std::str::from_utf8(
-                        &arkret_canonical::canonical_json_bytes(&realm.head.commit.stream_ref)
-                            .unwrap(),
-                    )
-                    .unwrap(),
-                )
-                .finish(),
+            serde_json::from_value(
+                serde_json::json!({"stream_refs":[realm.head.commit.stream_ref]}),
+            )
+            .unwrap(),
         )
         .unwrap();
         let mut result = Response::new();
@@ -986,21 +949,26 @@ mod tests {
         let stream = StreamRef::Realm {
             realm_id: arkret_wire::RealmId::new(realm).unwrap(),
         };
-        let canonical = arkret_canonical::canonical_json_bytes(&stream).unwrap();
-        let selector = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("stream_refs", std::str::from_utf8(&canonical).unwrap())
-            .finish();
-        assert_eq!(selection(&selector).unwrap().streams, vec![stream]);
-        assert!(selection(&format!("{selector}&after=a&catchup=true")).is_ok());
-        for query in [
-            format!("realm_ids={realm}"),
-            format!("{selector}&{selector}"),
-            format!("{selector}&catchup=true"),
-            format!("{selector}&catchup=yes"),
-            format!("{selector}&from=old"),
-            format!("{selector}&after=a&after=b"),
+        let parse = |body| {
+            serde_json::from_value(body)
+                .map_err(|error| invalid(error.to_string()))
+                .and_then(selection)
+        };
+        assert_eq!(
+            parse(serde_json::json!({"stream_refs":[stream]}))
+                .unwrap()
+                .streams,
+            vec![stream.clone()]
+        );
+        for body in [
+            serde_json::json!({"realm_ids":[realm]}),
+            serde_json::json!({"stream_refs":[stream,stream]}),
+            serde_json::json!({"stream_refs":[stream],"catchup_requested":true}),
+            serde_json::json!({"stream_refs":[stream],"catchup_requested":"yes"}),
+            serde_json::json!({"stream_refs":[stream],"from":"old"}),
+            serde_json::json!({"stream_refs":[stream],"catchup_requested":false}),
         ] {
-            assert!(selection(&query).is_err(), "{query}");
+            assert!(parse(body.clone()).is_err(), "{body}");
         }
     }
 
@@ -1010,7 +978,7 @@ mod tests {
             arkret_wire::RealmId::new("ak:realm:ATdMSXE70ijF1u9M9PvT4WFuWRgKpqVf-tiHDAD-_stf")
                 .unwrap();
         let row = RealmStreamView {
-            stream_ref: StreamRef::Realm { realm_id: realm },
+            stream_kind: arkret_wire::RealmStreamKind::Realm,
             head_commit_ref: arkret_wire::StreamCommitId::from_digest([1; 32]),
             next_position: 5,
             readable_floor: Some(arkret_wire::ReadableFloor {
@@ -1020,6 +988,7 @@ mod tests {
             }),
         };
         let row = AuthorizedStream {
+            stream_ref: StreamRef::Realm { realm_id: realm },
             row,
             history_digest: "policy-cut-a".to_owned(),
         };

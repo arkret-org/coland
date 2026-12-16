@@ -263,7 +263,7 @@ pub(super) async fn complete(
             || receipt.scope.realm_id.is_some()
             || receipt.scope.retention_policy_id.is_some()
             || receipt.legal_hold_ref.is_some()
-            || receipt.scope.target_refs != [pending.principal_id.to_string()]
+            || receipt.scope.target_refs.is_some()
             || receipt.scope.service_scope.as_deref() != Some("account_status.erasure_execution")
             || receipt.outcome != ErasureAttemptOutcome::Completed
             || receipt.erased_classes.len() != classes.len()

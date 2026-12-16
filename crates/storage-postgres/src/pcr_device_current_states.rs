@@ -98,7 +98,7 @@ async fn generation(
         if object.len() != 1 {
             return Err(invalid("stored PCR device generation is not closed"));
         }
-        row.value["current_device_generation_ref"]
+        row.value["current_device_generation"]
             .as_u64()
             .filter(|generation| *generation > 0)
             .ok_or_else(|| invalid("stored PCR device generation is invalid"))
@@ -121,7 +121,7 @@ async fn write_generation(
     }
     let position = i64::try_from(commit.stream_position)
         .map_err(|_| invalid("PCR device generation position overflow"))?;
-    let value = json!({"current_device_generation_ref":next});
+    let value = json!({"current_device_generation":next});
     let affected = match expected {
         None => sql_query(
             "INSERT INTO pcr_device_generation_current_states \
@@ -144,7 +144,7 @@ async fn write_generation(
         Some(prior) => sql_query(
             "UPDATE pcr_device_generation_current_states SET \
                    current_commit_id=$2,current_stream_position=$3,value=$4,updated_at=$5 \
-                 WHERE realm_id=$1 AND (value->>'current_device_generation_ref')::bigint=$6",
+                 WHERE realm_id=$1 AND (value->>'current_device_generation')::bigint=$6",
         )
         .bind::<Text, _>(
             commit
@@ -264,7 +264,7 @@ pub(crate) async fn project_pcr_device_current_in_connection(
             }
             let typed: DeviceReanchorPayload = serde_json::from_value(payload)
                 .map_err(|error| invalid(format!("device reanchor payload is invalid: {error}")))?;
-            if typed.account_id != *account {
+            if event.actor_id.as_account_id() != Some(account) {
                 return Err(invalid("device reanchor account differs from actor"));
             }
             write_generation(
@@ -406,7 +406,7 @@ mod tests {
         );
         sql_query(
             "UPDATE pcr_device_authorization_current_states \
-                   SET value=jsonb_set(value,'{authorized_generation_ref}','2'::jsonb) \
+                   SET value=jsonb_set(value,'{authorized_device_generation}','2'::jsonb) \
                    WHERE realm_id=$1 AND device_id=$2",
         )
         .bind::<Text, _>(realm_id.as_str())

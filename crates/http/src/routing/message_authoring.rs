@@ -123,6 +123,7 @@ mod tests {
 
     /// Install the scope's accepted `mls_group` current directly.
     async fn seed_group(state: &AppState, scope: &ScopeRef, value: arkret_wire::MlsGroupValue) {
+        assert_eq!(&value.effective_scope, scope);
         state
             .mls_groups()
             .seed_test_current(&coland_storage::MlsGroupCurrentRecord {

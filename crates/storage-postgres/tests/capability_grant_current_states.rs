@@ -50,7 +50,7 @@ async fn postgres_reads_capability_value_and_revision_from_one_current_row() {
     let root = serde_json::json!({
         "kind":"realm_root",
         "realm_id":REALM_ID,
-        "authority_event_ref":arkret_wire::EventId::from_digest(
+        "authority_event_id":arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [0x55; 32],
         ),
@@ -324,7 +324,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
                 "issuer_authority_refs": [{
                     "kind":"realm_root",
                     "realm_id":realm_id.clone(),
-                    "authority_event_ref":realm_event_id.clone(),
+                    "authority_event_id":realm_event_id.clone(),
                     "authority_generation":"0"
                 }],
                 "issued_at": "2026-09-21T00:00:00.000Z"
@@ -496,11 +496,11 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
             "issuer_id": actor,
             "subject": subject,
             "actions": [action],
-            "resources": [{"kind":"realm", "realm_id":realm_id,"match_scope":"realm_wide"}],
+            "resources": [{"kind":"realm", "realm_id":realm_id}],
             "issuer_authority_refs": [{
                 "kind":"realm_root",
                 "realm_id":realm_id,
-                "authority_event_ref":realm_event_id,
+                "authority_event_id":realm_event_id,
                 "authority_generation":"0"
             }],
             "issued_at": "2026-09-21T00:00:00.000Z"

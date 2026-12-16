@@ -8,7 +8,7 @@ use super::{
     AsyncConnection, AsyncPgConnection, BackupSeriesEraseProgressRecord, Binary, Jsonb, Nullable,
     OptionalExtension, PersistenceError, PersistenceResult, PgPool, PgTransactionError,
     QueryableByName, RecoveryUnitCommitWrite, RevokeCommandTerminalWrite,
-    RevokeProposalCommitWrite, RotationLocalCommitWrite, RotationPointerSwitchWrite,
+    RevokeProposalCommitWrite, RotationContinuationWrite, RotationPointerSwitchWrite,
     RotationUploadCommitWrite, RunQueryDsl, SecurityTransactionRecord,
     SecurityTransactionStepAttemptRecord, SecurityTransactionStepOutcomeRecord,
     SecurityTransactionStore, Text, Timestamptz, Uuid, Value, async_trait, ids, pg_conn, sql_query,
@@ -205,6 +205,7 @@ impl TryFrom<SecurityTransactionRow> for SecurityTransactionRecord {
                             .ok_or_else(|| missing("authorizing_device_id"))?,
                     )
                     .map_err(|e| PersistenceError::Internal(e.to_string()))?,
+                    continuation_basis: None,
                     expires_at: row.expires_at.ok_or_else(|| missing("expires_at"))?,
                     created_at: row.created_at,
                     request_digest: Hash::new(
@@ -560,6 +561,9 @@ pub(crate) async fn accept_step_in_transaction(
             PersistenceError::NotFound(format!("transaction_id `{transaction_id}` not found"))
         })?;
     let stored_outcome = load_step_outcome(conn, &transaction_id, outcome.step).await?;
+    if stored_outcome.is_none() {
+        rotation_units::require_window(conn, &existing).await?;
+    }
     match super::classify_security_transaction_first_write(
         stored_outcome
             .as_ref()
@@ -570,6 +574,26 @@ pub(crate) async fn accept_step_in_transaction(
             return Ok(stored_outcome.expect("exact retry has an existing outcome"));
         }
         super::SecurityTransactionFirstWriteDecision::Insert => {}
+    }
+    if outcome.step == SecurityTransactionStep::EraseOldMaterial {
+        let progress = load_backup_erase_progress(conn, &transaction_id, true)
+            .await?
+            .ok_or_else(|| PersistenceError::Conflict("missing durable erase progress".into()))?;
+        if progress.canonical_request != outcome.canonical_request
+            || progress.outcome.status != coland_storage::BackupSeriesEraseStatus::Complete
+            || outcome.participant_outcome
+                != Some(
+                    serde_json::to_value(&progress.outcome).map_err(PersistenceError::database)?,
+                )
+            || outcome.response
+                != serde_json::to_value(&record.resource).map_err(PersistenceError::database)?
+        {
+            return Err(PersistenceError::Conflict(
+                "erase outcome differs from durable completion".into(),
+            )
+            .into());
+        }
+        rotation_units::apply_erase_progress(conn, &progress, &progress).await?;
     }
     if attempt_source == StepAttemptSource::CoCommittedWithOutcome {
         insert_step_attempt(conn, &transaction_id, &outcome).await?;
@@ -688,7 +712,7 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
             &self.pool,
             input,
             authorization,
-            arkret_wire::ServiceOperationId::SELF_MLS_COMMAND_RECONCILE_RECOVERY_SCOPE_V1,
+            arkret_wire::ServiceOperationId::SELF_MLS_RECOVERY_SCOPE_COMMAND_RECONCILE_V1,
         )
         .await
     }
@@ -803,14 +827,13 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
-    async fn commit_rotation_local_commit(
+    async fn commit_rotation_continuation(
         &self,
-        write: RotationLocalCommitWrite,
+        write: RotationContinuationWrite,
     ) -> PersistenceResult<SecurityTransactionRecord> {
-        write.validate()?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            rotation_units::commit_rotation_local_commit_in_connection(conn, write).await
+            rotation_units::commit_rotation_continuation_in_connection(conn, write).await
         })
         .await
         .map_err(PgTransactionError::into_persistence)
@@ -826,6 +849,7 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
         let rows = sql_query(
             "SELECT id FROM security_transactions WHERE kind='security_rotation' AND canonical_request IS NOT NULL \
              AND terminal_outcome IS NULL AND jsonb_array_length(accepted_steps) < 4 \
+             AND (jsonb_array_length(accepted_steps)=0 OR COALESCE((SELECT MAX(deadline) FROM security_rotation_continuations w WHERE w.transaction_id='ak:transaction:'||security_transactions.id::text),expires_at)>clock_timestamp()) \
              AND account_private_state_allowed(principal_id,station_id) \
              ORDER BY created_at, id LIMIT $1",
         )
@@ -888,6 +912,7 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
                 )?;
                 return Ok(existing);
             }
+            rotation_units::require_first_approval(conn, &record).await?;
             insert_one(conn, &record).await?;
             Ok(record)
         })
@@ -900,7 +925,16 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
         transaction_id: &str,
     ) -> PersistenceResult<Option<SecurityTransactionRecord>> {
         let mut conn = pg_conn(&self.pool).await?;
-        load_one(&mut conn, transaction_id, false).await
+        let id = transaction_id.to_owned();
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            let Some(mut record) = load_one(conn, &id, true).await? else {
+                return Ok(None);
+            };
+            rotation_units::attach_basis(conn, &mut record).await?;
+            Ok(Some(record))
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
     }
 
     async fn update(&self, record: SecurityTransactionRecord) -> PersistenceResult<()> {
@@ -1014,7 +1048,6 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
             SecurityTransactionStep::Revoke
                 | SecurityTransactionStep::UploadNewMaterial
                 | SecurityTransactionStep::SwitchAuthoritativePointer
-                | SecurityTransactionStep::LocalCommit
         ) {
             return Err(PersistenceError::Conflict(format!(
                 "rotation {:?} accepted step requires its guarded unit",
@@ -1073,6 +1106,18 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
                 }
                 super::SecurityTransactionFirstWriteDecision::Insert => {}
             }
+            if progress.outcome.status != coland_storage::BackupSeriesEraseStatus::Partial
+                || progress.outcome.series_records.iter().any(|r| {
+                    !r.erased_backups.is_empty()
+                        || r.status != coland_storage::BackupSeriesEraseRowStatus::Pending
+                })
+            {
+                return Err(PersistenceError::Conflict(
+                    "erase progress must start at the complete pending set".into(),
+                )
+                .into());
+            }
+            rotation_units::apply_erase_progress(conn, &progress, &progress).await?;
             let outcome = serde_json::to_value(&progress.outcome)
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?;
             sql_query(
@@ -1098,6 +1143,9 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
         let transaction_id = progress.transaction_id.clone();
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            load_one(conn, &transaction_id, true)
+                .await?
+                .ok_or_else(|| PersistenceError::NotFound("missing rotation".into()))?;
             let existing = load_backup_erase_progress(conn, &transaction_id, true)
                 .await?
                 .ok_or_else(|| {
@@ -1106,6 +1154,7 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
                     ))
                 })?;
             super::validate_backup_erase_progress_update(&existing, &progress)?;
+            rotation_units::apply_erase_progress(conn, &existing, &progress).await?;
             let outcome = serde_json::to_value(&progress.outcome)
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?;
             sql_query(

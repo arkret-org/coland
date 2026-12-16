@@ -300,7 +300,7 @@ pub(super) async fn read_bound(
 ) -> PersistenceResult<EpisodeRead> {
     let row = sql_query("SELECT jsonb_build_object('state',state,'replacement',replacement,'pcr_cut',pcr_cut) || CASE WHEN inventory_blob_ref IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('inventory_blob_ref',inventory_blob_ref) END || COALESCE((
         SELECT jsonb_build_object('agent_delivery', jsonb_build_object('sealed_manifest_ref',m.blob_ref,
-          'custodian_commit', jsonb_build_object('event_id',c.commit_json->'event_ref','commit_id',c.commit_id,
+          'custodian_commit', jsonb_build_object('event_id',c.commit_json->'event_id','commit_id',c.commit_id,
             'stream_ref',c.stream_ref,'stream_position',c.stream_position)))
         FROM agent_recovery_staged_manifests m JOIN stream_commits c ON c.commit_id=m.custodian_commit_id
         WHERE m.authorization_event_ref=$1), '{}'::jsonb) AS payload

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use arkret_models_identity::{
     OrganizationRegistrationChallengeRequestBody, OrganizationRegistrationEnsureRequestBody,
-    OrganizationRegistrationRefreshRequestBody, OrganizationRegistrationRevokeRequestBody,
-    OrganizationRegistrationScope, OrganizationRegistrationStatus,
+    OrganizationRegistrationRevokeRequestBody, OrganizationRegistrationScope,
+    OrganizationRegistrationStatus,
 };
 use coland_services::organization_registration::OrganizationRegistrationService;
 use parking_lot::RwLock;
@@ -109,7 +109,10 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
         .organization_registration_prepare(&prepare)
         .await
         .unwrap();
-    let refresh = OrganizationRegistrationRefreshRequestBody {
+    let refresh = OrganizationRegistrationEnsureRequestBody {
+        local_admin_subject_id: principal.clone(),
+        requested_scopes: prepare.requested_scopes.clone(),
+        handle_attestation: None,
         organization_id: organization.clone(),
         organization_did: did.clone(),
         challenge_id: refresh_challenge.challenge_id.clone(),
@@ -131,17 +134,25 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
             .await
             .is_err()
     );
+    // The unified ensure command is registry-admin gated even for a refresh.
+    assert!(
+        sdk.organization_registration_ensure(&refresh)
+            .await
+            .is_err()
+    );
+    admin(&session, true, &principal);
     let refreshed = sdk
-        .organization_registration_refresh(&refresh)
+        .organization_registration_ensure(&refresh)
         .await
         .unwrap();
     assert_eq!(refreshed.registration_generation(), 1);
     assert_eq!(
-        sdk.organization_registration_refresh(&refresh)
+        sdk.organization_registration_ensure(&refresh)
             .await
             .unwrap(),
         refreshed
     );
+    admin(&session, false, &principal);
     let old_current = registrations.current(&organization).await.unwrap().unwrap();
     let revoke = OrganizationRegistrationRevokeRequestBody {
         organization_id: organization.clone(),
@@ -157,7 +168,7 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
         revoked
     );
     assert!(
-        sdk.organization_registration_refresh(&refresh)
+        sdk.organization_registration_ensure(&refresh)
             .await
             .is_err()
     );
@@ -206,7 +217,7 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
     }
     assert!(sdk.organization_registration_revoke(&revoke).await.is_err());
     assert!(
-        sdk.organization_registration_refresh(&refresh)
+        sdk.organization_registration_ensure(&refresh)
             .await
             .is_err()
     );
@@ -241,7 +252,7 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
     );
     assert!(
         registrations
-            .refresh(refresh.clone(), &old_current, &signer, chrono::Utc::now())
+            .ensure(refresh.clone(), &signer, chrono::Utc::now())
             .await
             .is_err()
     );

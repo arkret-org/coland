@@ -324,7 +324,7 @@ async fn material_deadline(
         outcome.claim_receipt.claimed_at,
     )
     .await?;
-    let request = &outcome.claim_receipt.request;
+    let request = crate::realm_claim_history::verified_command(conn, &outcome).await?;
     if row.source_id != outcome.claim_receipt.source_id.as_str()
         || row.claim_request_id != outcome.claim_request_id.as_str()
         || row.request_digest != outcome.claim_receipt.request_digest.as_str()
@@ -612,7 +612,6 @@ pub(super) async fn read(
             acknowledgement_token,
             next_cursor,
             has_more,
-            limited: Some(has_more),
             lost: Some(false),
         },
         guard: Box::new(PendingPage {

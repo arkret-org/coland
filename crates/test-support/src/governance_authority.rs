@@ -14,11 +14,11 @@ use arkret_models_identity::DidDocument;
 use arkret_signatures::PublicKeyMaterial;
 use arkret_signatures::detached_object::sign_detached_object;
 use arkret_wire::{
-    Base64UrlString, CommitStreamHead, DetachedObjectSignature, DetachedSignatureAlgorithm,
-    DetachedSignatureContext, Did, DidCoreId, DidUrl, Event, EventId, EventKind, Hash,
-    RealmAuthorityBundle, RealmAuthorityCurrentAssertion, RealmAuthorityHandoff,
-    RealmAuthorityHandoffId, RealmAuthorityTransition, RealmId, RealmSnapshotId, ScopeRef,
-    StreamCommit, StreamCommitAuthorityRef, StreamCommitId, StreamRef, project_did_to_core_id,
+    Base64UrlString, CommitStreamHead, DetachedObjectSignature, DetachedSignatureContext, Did,
+    DidCoreId, DidUrl, Event, EventId, EventKind, Hash, RealmAuthorityBundle,
+    RealmAuthorityCurrentAssertion, RealmAuthorityHandoff, RealmAuthorityHandoffId,
+    RealmAuthorityTransition, RealmId, RealmSnapshotId, ScopeRef, StreamCommit,
+    StreamCommitAuthorityRef, StreamCommitId, StreamRef, project_did_to_core_id,
 };
 use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::SigningKey;
@@ -382,11 +382,7 @@ impl GovernanceChain {
                 change_commit,
                 handoff,
             }],
-            current_generation: 1,
-            current_service_id: core_id(STATION_B),
             current_route_record: route_record(STATION_B, &key_b, now),
-            realm_stream_head: stream_head,
-            bundle_issued_at: at,
             current_assertion: assertion,
         };
         let keys = RealmAuthorityKeyMap::new()

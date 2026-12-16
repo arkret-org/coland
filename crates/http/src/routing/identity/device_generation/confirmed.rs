@@ -229,8 +229,7 @@ fn apply_device_event(
             let payload: DeviceReanchorPayload = event
                 .typed_payload::<arkret_wire::event_spec::DeviceReanchor>()
                 .map_err(invalid)?;
-            if payload.account_id != *account
-                || payload.previous_device_generation != history.current_generation
+            if payload.previous_device_generation != history.current_generation
                 || Some(payload.new_device_generation) != history.current_generation.checked_add(1)
             {
                 return Err(invalid(

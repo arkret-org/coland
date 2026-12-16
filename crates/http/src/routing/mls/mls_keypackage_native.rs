@@ -152,7 +152,7 @@ pub(super) async fn claim(
             read_remote_claim(
                 state,
                 &destination,
-                "/_arkret/peer/keys/keypackages/claims/query",
+                "/_arkret/peer/keys/keypackage-claims/resolve",
                 &arkret_canonical::canonical_json_bytes(&query_body)
                     .map_err(|error| AppError::internal(error.to_string()))?,
                 None,
@@ -556,7 +556,7 @@ pub(super) async fn delivery_guard(
                 state,
                 &claim.actor_id,
                 device,
-                &outcome.claim_receipt.request.intended_scope,
+                &claim.claim_attestation.intended_scope,
             )
             .await?
             {

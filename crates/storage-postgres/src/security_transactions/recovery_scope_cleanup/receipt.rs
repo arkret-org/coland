@@ -35,8 +35,8 @@ pub(super) async fn accept(
                 .require_realm_id()
                 .map_err(coland_storage::PersistenceError::wire_validation)?
             || route.realm_id != *authority.realm_id()
-            || route.current_generation != authority.current_generation()
-            || &route.current_service_id != authority.current_service_id()
+            || route.current_assertion.current_generation != authority.current_generation()
+            || &route.current_assertion.current_service_id != authority.current_service_id()
             || authority
                 .current_assertion_expires_at()
                 .is_none_or(|until| at >= until)

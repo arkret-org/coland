@@ -5,8 +5,7 @@ use arkret_models_integration::{
     AppletConfigurationExecutionRequestBody as Execution,
     AppletConfigurationPeerRequestBody as PeerRequest,
     AppletConfigurationRequestBody as ConfigurationRequest,
-    AppletConfigurationResponseBody as Outcome, AppletConfigurationSignature, AppletEndpointAuth,
-    AppletEndpointMethod,
+    AppletConfigurationResponseBody as Outcome, AppletEndpointAuth, AppletEndpointMethod,
 };
 use arkret_wire::{AccountId, ActorId, AppletId, CommittedEventRef, ServiceOperationId};
 use coland_http::error::AppError;
@@ -372,7 +371,7 @@ async fn govern(
         .endpoints
         .iter()
         .any(|endpoint| {
-            endpoint.path == "/_arkret/edge/applet/configuration"
+            endpoint.path == "/_arkret/edge/applets/configurations/execute"
                 && endpoint.method == AppletEndpointMethod::Post
                 && endpoint.authentication_kind == Some(AppletEndpointAuth::WebhookSignature)
         })
@@ -384,24 +383,21 @@ async fn govern(
     let method = state
         .service_verification_method("station-signing")
         .map_err(unavailable)?;
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let signer = arkret_signatures::Ed25519PayloadSigner::new(
-        state.station_signing_key().as_ref().clone(),
-        state.service_did(),
-        method.clone(),
-    );
-    let _ = &signer;
+    let authoring_request = if request.command == Command::Configure
+        && matches!(
+            intent.selection,
+            arkret_models_integration::AppletConfigurationSelection::NewBot { .. }
+        ) {
+        Some(super::bot::inline_request(state, &record, &intent).await?)
+    } else {
+        None
+    };
     let execution = Execution {
         command: request.command,
         intent: intent.clone(),
         governance_station_id: governor.clone(),
         governance_generation: authority.generation,
-        issued_at: at,
-        expires_at: at + chrono::Duration::minutes(5),
-        proof: AppletConfigurationSignature {
-            verification_method: method.clone(),
-            jws: String::new(),
-        },
+        authoring_request,
     };
     let (base, transport) = crate::security::validate_http_url_for_egress_with_pinned_client(
         &record.package.base_url,
@@ -466,8 +462,13 @@ async fn govern(
         return Ok(retained);
     };
     let mut approval_signatures = request.approval_signatures.clone().unwrap_or_default();
-    if let Some(review_id) = &retained.review_request_id {
-        use arkret_models_integration::ManagementReviewStatus as ReviewStatus;
+    if let Some(review_id) = state
+        .event_queries()
+        .configuration_review_id(&intent)
+        .await
+        .map_err(service_error)?
+    {
+        use coland_storage::management_review::ManagementReviewStatus as ReviewStatus;
         let caller = ActorId::service(intent.service_id.clone());
         let management_votes = approval_signatures.iter().filter(|signature| matches!(
             &signature.input.approval_context, arkret_wire::ApprovalContext::Management { request_id, .. } if request_id == review_id.as_str()
@@ -478,11 +479,11 @@ async fn govern(
             .await
             .map_err(coland_services::ServiceError::from)
             .map_err(service_error)?;
-        let expected_ref = arkret_models_integration::AppletConfigurationRef {
+        let expected_ref = coland_storage::management_review::AppletConfigurationRef {
             request_id: intent.request_id.clone(),
             intent_digest: intent.digest().map_err(unavailable)?,
         };
-        let arkret_models_integration::ManagementReviewTarget::Event { event: reviewed } =
+        let coland_storage::management_review::ManagementReviewTarget::Event { event: reviewed } =
             &material.request.target;
         if material.request.configuration_ref.as_ref() != Some(&expected_ref)
             || reviewed.as_ref() != event
@@ -521,10 +522,11 @@ async fn govern(
                 .persistence()
                 .management_review_decide(
                     &ActorId::account(ingress.requester_account_id.clone()),
-                    &arkret_models_integration::ManagementReviewDecisionRequestBody {
+                    &coland_storage::management_review::ManagementReviewDecisionRequestBody {
                         request_id: review_id.to_string(),
                         expected_status: ReviewStatus::Pending,
-                        decision: arkret_models_integration::ManagementReviewDecision::Approve,
+                        decision:
+                            coland_storage::management_review::ManagementReviewDecision::Approve,
                         approval_signatures: management_votes,
                     },
                     &methods,
@@ -539,7 +541,7 @@ async fn govern(
             .persistence()
             .management_review_status(
                 &caller,
-                &arkret_models_integration::ManagementReviewLookupRequestBody {
+                &coland_storage::management_review::ManagementReviewLookupRequestBody {
                     request_id: review_id.to_string(),
                 },
                 &review_current,
@@ -590,7 +592,7 @@ async fn govern(
         .map_err(service_error)?;
     let producer = super::prepare_event_current(
         state,
-        &arkret_models_integration::management_review::ManagementReviewTarget::Event {
+        &coland_storage::management_review::ManagementReviewTarget::Event {
             event: Box::new(event.clone()),
         },
     )

@@ -285,7 +285,7 @@ impl ProjectionState {
             };
         };
 
-        let Some(decision_id) = payload_str(operation, "decision_ref") else {
+        let Some(decision_id) = payload_str(operation, "decision_event_id") else {
             return ProjectionEffect::Rejected {
                 reason: "moderation_lift_decision_ref_missing".to_owned(),
             };

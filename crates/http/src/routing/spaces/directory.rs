@@ -50,8 +50,8 @@ pub(crate) const DIRECTORY_OPERATION_BUNDLES: &[&str] =
 pub(crate) fn protocol_router() -> Router {
     Router::new()
         .push(Router::with_path("directory/describe").get(directory_describe))
-        .push(Router::with_path("directory/search-realms").post(search_realms))
-        .push(Router::with_path("directory/resolve-realm").post(resolve_realm))
+        .push(Router::with_path("directory/realms/search").post(search_realms))
+        .push(Router::with_path("directory/realms/resolve").post(resolve_realm))
 }
 
 pub(crate) fn build_directory_description(state: &AppState) -> Result<ServiceDescribe, AppError> {

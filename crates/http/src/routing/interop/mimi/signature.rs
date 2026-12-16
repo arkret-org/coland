@@ -3,9 +3,9 @@ use super::*;
 /// Verify the per-request RFC 9421 provider-source signature.
 ///
 /// The profile's applicability is closed by operation id, not by the
-/// `read` / `command` half of that id: `ak.open.mimi.read.identifiers.v1`
+/// `read` / `command` half of that id: `ak.open.mimi.identifier.read.lookup.v1`
 /// carries the anti-enumeration boundary and MUST be signed, while
-/// `ak.open.mimi.read.provider_directory.v1` MUST NOT inherit the profile.
+/// `ak.open.mimi.provider_directory.resource.get.v1` MUST NOT inherit the profile.
 /// See zh/extensions/mimi-interop.md section 5.
 pub(super) async fn verify_mimi_source_service_signature(
     state: &AppState,
@@ -90,7 +90,7 @@ async fn verify_mimi_provider_signature(
     let verification_method = mimi_validate_signature_input(&signature_input, &source_id)?;
     let target_uri = crate::routing::federation::signature_target_uri(req, state);
     let authority = crate::routing::federation::signature_authority(req, state);
-    let mut applicable_conditionals = Vec::new();
+    let mut applicable_conditionals = vec!["content-digest", "provider-id"];
     if signed_room_uri.is_some() {
         applicable_conditionals.push("mimi-room-uri");
     }
@@ -103,7 +103,7 @@ async fn verify_mimi_provider_signature(
         }
     }
     let policy = SignatureVerificationPolicy::for_scenario(
-        HttpSignatureScenario::MimiProviderV1,
+        HttpSignatureScenario::ServiceToServiceV1,
         &applicable_conditionals,
     )
     .map_err(|error| mimi_verification_error(HttpMessageVerificationError::Policy(error)))?;

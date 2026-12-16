@@ -174,25 +174,25 @@ fn builtin_operation_conformance_vectors_cover_registry() {
             name: "member state join",
             kind: arkret_wire::EventKind::MemberState,
             // Membership names an exact Station-bound actor; routing follows that identity.
-            payload: json!({"realm_id": "ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K", "member_id": account_actor("ak:did_core:web:alice.example"), "membership": "join"}),
+            payload: json!({"realm_id": "ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K", "member_actor_id": account_actor("ak:did_core:web:alice.example"), "membership": "join"}),
             valid: true,
         },
         OperationVector {
             name: "member state leave",
             kind: arkret_wire::EventKind::MemberState,
-            payload: json!({"member_id": account_actor("ak:did_core:web:alice.example"), "membership": "leave"}),
+            payload: json!({"member_actor_id": account_actor("ak:did_core:web:alice.example"), "membership": "leave"}),
             valid: true,
         },
         OperationVector {
             name: "member state ban",
             kind: arkret_wire::EventKind::MemberState,
-            payload: json!({"member_id": account_actor("ak:did_core:web:bob.example"), "membership": "ban"}),
+            payload: json!({"member_actor_id": account_actor("ak:did_core:web:bob.example"), "membership": "ban"}),
             valid: true,
         },
         OperationVector {
             name: "member state knock",
             kind: arkret_wire::EventKind::MemberState,
-            payload: json!({"member_id": account_actor("ak:did_core:web:bob.example"), "membership": "knock"}),
+            payload: json!({"member_actor_id": account_actor("ak:did_core:web:bob.example"), "membership": "knock"}),
             valid: true,
         },
         OperationVector {
@@ -236,7 +236,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                 "governance_station_id": "ak:did_core:web:station.example",
                 "initial_join_rule": "invite",
                 "initial_history_access": "since_join",
-                "initial_encryption_backup_strategy":arkret_wire::EncryptionBackupStrategy::EpochContentRoots,
+                "initial_encryption_backup_policy":arkret_wire::EncryptionBackupStrategy::EpochContentRoots,
                 "initial_discoverability": "invite_only"
             }}),
             valid: true,
@@ -368,8 +368,8 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     "realms": [{"exclusive": false, "pattern": "*"}],
                     "handles": []
                 },
-                "receive_events": true,
-                "receive_signals": false,
+                "events_subscribed": true,
+                "signals_subscribed": false,
                 "rate_limited": true,
                 "requested_scopes": ["read"],
                 "claimed_profiles": [
@@ -399,7 +399,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                         "method_version_evidence": {
                             "method": "did:webvh",
                             "version_id": "1-QmExampleServiceVersion",
-                            "unversioned_refetch": false
+                            "unversioned_refetch_performed": false
                         },
                         "accepted_signing_keys": [{
                             "key_ref": "did:webvh:zQ3shExampleScid:applet.example#server-key-1",
@@ -429,8 +429,8 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                 "controller_principal_id": "ak:did_core:web:applet.example",
                 "base_url": "https://applet.example/runtime",
                 "protocols": ["http_custom"],
-                "receive_events": true,
-                "receive_signals": false,
+                "events_subscribed": true,
+                "signals_subscribed": false,
                 "rate_limited": true,
                 "requested_scopes": ["read"],
                 "claimed_profiles": [
@@ -460,7 +460,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                         "method_version_evidence": {
                             "method": "did:webvh",
                             "version_id": "1-QmExampleServiceVersion",
-                            "unversioned_refetch": false
+                            "unversioned_refetch_performed": false
                         },
                         "accepted_signing_keys": [{
                             "key_ref": "did:webvh:zQ3shExampleScid:applet.example#server-key-1",

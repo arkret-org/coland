@@ -1,11 +1,11 @@
 //! Signal Extension rail (`zh/sync/signal.md`).
 //!
 //! Two local client surfaces:
-//! - `POST /_arkret/self/signal`           — `ak.self.signal.command.send.v1`
-//! - `GET  /_arkret/self/signal/subscribe` — `ak.self.signal.stream.subscribe.v1`
+//! - `POST /_arkret/self/signals`           — `ak.self.signal.command.send.v1`
+//! - `GET  /_arkret/self/signals/subscribe` — `ak.self.signal.stream.subscribe.v1`
 //!
 //! Cross-service recipients are reached through the separate authenticated
-//! single-hop `POST /_arkret/peer/signal` federation binding.
+//! single-hop `POST /_arkret/peer/signals/relay` federation binding.
 //!
 //! A Signal is not a durable Event: admitting one mints no Event id, advances
 //! no authority Commit, enters no durable Event stream and produces no current state. The
@@ -992,8 +992,13 @@ fn validate_signal_outer<'a>(
             "Signal requires an account-backed ordinary or Agent sender",
         ));
     }
-    arkret_signatures::proof::validate_ed25519_detached_jws_shape(&envelope.proof.jws)
-        .map_err(|_| signal_proof_invalid("signal producer proof encoding is invalid"))?;
+    if let Some(signature) = &envelope.proof.signature {
+        if !arkret_canonical::base64url_decode(signature).is_ok_and(|b| b.len() == 64) {
+            return Err(signal_proof_invalid("invalid Ed25519 signature encoding"));
+        }
+    } else if envelope.proof.jws.is_none() {
+        return Err(signal_proof_invalid("missing signal producer proof"));
+    }
     if envelope.expires_at <= chrono::Utc::now() {
         return Err(signal_invalid("signal envelope is already expired"));
     }
@@ -1047,7 +1052,7 @@ fn signal_rail_unavailable(what: &str) -> AppError {
     )
 }
 
-/// `ak.self.signal.stream.subscribe.v1` at `GET /_arkret/self/signal/subscribe`.
+/// `ak.self.signal.stream.subscribe.v1` at `GET /_arkret/self/signals/subscribe`.
 ///
 /// NDJSON of the verbatim admitted [`SignalEnvelope`], so a receiver verifies
 /// `proof` over the exact canonical bytes the sender signed. §4 forbids a new
@@ -1347,6 +1352,7 @@ pub(crate) async fn admitted_signal_frame(
             },
         };
         let request = SignerKeysQueryRequestBody {
+            known_endpoint_bundle_ids: Vec::new(),
             request_id: arkret_wire::RequestId::new_v7_at(
                 chrono::Utc::now().timestamp_millis() as u64
             ),
@@ -1363,7 +1369,7 @@ pub(crate) async fn admitted_signal_frame(
         outcome
             .validate_for_request(&request)
             .map_err(structural_error)?;
-        let Some(SignerKeyResolution::CurrentResolved { selector, key }) =
+        let Some(SignerKeyResolution::CurrentResolved { selector, key, .. }) =
             outcome.resolutions.into_iter().next()
         else {
             return Err(signal_rail_unavailable("verify current sender authority"));
@@ -1481,11 +1487,10 @@ pub(crate) async fn admitted_signal_frame(
         let authority = arkret_models_collaboration::SignalDeliveryAuthority {
             product_authority: current.product_authority,
             call_invitation,
-            recipient_account_id: recipient,
             key,
         };
         authority
-            .validate_for_envelope(&envelope)
+            .validate_for_recipient(&envelope, &recipient)
             .map_err(structural_error)?;
         Ok(authority)
     }
@@ -1495,7 +1500,7 @@ pub(crate) async fn admitted_signal_frame(
     let authority = decision?;
     #[cfg(feature = "conformance-harness")]
     tracing::debug!(
-        envelope_digest = %envelope.proof.envelope_digest,
+        envelope_digest = ?envelope.envelope_digest(),
         admission_ms = admission_started.elapsed().as_millis() as u64,
         envelope_age_ms = chrono::Utc::now().signed_duration_since(envelope.sent_at).num_milliseconds(),
         "Signal physical delivery admitted"

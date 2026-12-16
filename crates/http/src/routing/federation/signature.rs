@@ -103,21 +103,7 @@ pub(in crate::routing) async fn verify_inbound_peer_http_signature(
     Ok(())
 }
 
-fn peer_scenario(operation: Option<ServiceOperationId>) -> HttpSignatureScenario {
-    use arkret_signatures::http_signature::http_signature_scenario_descriptor;
-    for scenario in [
-        HttpSignatureScenario::CallInvitationV1,
-        HttpSignatureScenario::ConsentCurrentReadV1,
-        HttpSignatureScenario::SignalRelayV1,
-    ] {
-        if operation.is_some_and(|op| {
-            http_signature_scenario_descriptor(scenario)
-                .operations
-                .contains(&op.as_str())
-        }) {
-            return scenario;
-        }
-    }
+fn peer_scenario(_operation: Option<ServiceOperationId>) -> HttpSignatureScenario {
     HttpSignatureScenario::ServiceToServiceV1
 }
 
@@ -593,16 +579,16 @@ mod tests {
         use HttpSignatureScenario as Scenario;
         use ServiceOperationId as Op;
         for (op, expected) in [
-            (Op::PeerConsentReadCurrentV1, Scenario::ConsentCurrentReadV1),
+            (Op::PeerConsentReadCurrentV1, Scenario::ServiceToServiceV1),
             (
                 Op::PeerCallInvitationCommandRelayV1,
-                Scenario::CallInvitationV1,
+                Scenario::ServiceToServiceV1,
             ),
             (
-                Op::PeerCallMediaExchangeIssueTokenV1,
-                Scenario::CallInvitationV1,
+                Op::PeerCallMediaTokenExchangeIssueV1,
+                Scenario::ServiceToServiceV1,
             ),
-            (Op::PeerSignalCommandRelayV1, Scenario::SignalRelayV1),
+            (Op::PeerSignalCommandRelayV1, Scenario::ServiceToServiceV1),
             (Op::PeerEventsCommandSubmitV1, Scenario::ServiceToServiceV1),
         ] {
             assert_eq!(peer_scenario(Some(op)), expected);

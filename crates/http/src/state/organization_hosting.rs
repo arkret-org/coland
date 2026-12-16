@@ -131,6 +131,7 @@ pub async fn fresh_request(
     state: &AppState,
     original: &EventAdmissionSubmission,
 ) -> ServiceResult<PeerAuthorityForwardEventRequestBody> {
+    let mut service_resolutions = Vec::new();
     let evidence = if original
         .event
         .account_device_producer()
@@ -157,15 +158,22 @@ pub async fn fresh_request(
                 signing.as_ref(),
             )
             .map_err(invalid)?;
+        service_resolutions.push(resolution);
         Some(arkret_models_identity::ForwardAccountDeviceSignerEvidence {
             device_projection_attestation: attestation,
-            service_resolution: resolution,
+            service_resolution_index: 0,
         })
     } else {
         None
     };
-    PeerAuthorityForwardEventRequestBody::new(original.clone(), None, None, evidence)
-        .map_err(invalid)
+    PeerAuthorityForwardEventRequestBody::new(
+        original.clone(),
+        None,
+        None,
+        evidence,
+        service_resolutions,
+    )
+    .map_err(invalid)
 }
 
 /// Send only H's already frozen original. The result and its public source

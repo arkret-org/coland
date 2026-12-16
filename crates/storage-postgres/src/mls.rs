@@ -758,9 +758,13 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         let consume_digest = consumption
             .map(|evidence| evidence.request_digest())
             .transpose()?;
-        if consumption
-            .is_some_and(|evidence| evidence.request.mls_group_id.as_str() != mls_group_id)
-        {
+        if consumption.is_some_and(|evidence| {
+            evidence
+                .request
+                .effective_scope
+                .canonical_mls_group_id()
+                .map_or(true, |group| group.as_str() != mls_group_id)
+        }) {
             return Err(PersistenceError::SchemaViolation(
                 "consume group differs from its original command".into(),
             ));

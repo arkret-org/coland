@@ -27,7 +27,7 @@ pub fn admitted_cascade_agent_id(
         || event.kind != arkret_wire::EventKind::MemberState
         || event
             .payload
-            .get("member_id")
+            .get("member_actor_id")
             .and_then(|member| serde_json::from_value::<arkret_wire::ActorId>(member.clone()).ok())
             .as_ref()
             != Some(&event.actor_id)

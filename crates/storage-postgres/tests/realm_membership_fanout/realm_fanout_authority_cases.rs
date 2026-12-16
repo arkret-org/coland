@@ -135,7 +135,7 @@ async fn witness_or_case() {
         &founder(),
         serde_json::json!({"object": {"schema":"ak.schema.strand.v1",
             "realm_id":carol_join.authority_commit.event.require_realm_id().expect("Realm fixture"),
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Frozen witness read"},"state":"active",
             "created_by":founder_actor(),"created_at":arkret_canonical::format_timestamp_canonical(at)}}),
         at,

@@ -1,3 +1,7 @@
+use arkret_models_collaboration::contact_operations::{
+    ContactCurrentProof, ContactLineage, NormalResponseAcceptanceReceipt, RejectAcceptanceReceipt,
+};
+use arkret_wire::ProtocolOperationId;
 mod completion_plan;
 
 use arkret_models_collaboration::contact_operations::RequestAcceptanceReceipt;
@@ -102,7 +106,7 @@ pub struct ContactDeliveryTarget {
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ContactCompletionResult {
     Accepted {
-        outcome: Box<arkret_models_collaboration::contact_operations::ContactAcceptedResponseBody>,
+        outcome: Box<ContactCompletionEvidence>,
     },
     Rejected {
         problem: arkret_wire::problem_details::Problem,
@@ -200,7 +204,7 @@ impl ContactCompletionIntent {
                 .plan
                 .event
                 .payload
-                .get("request_event_ref")
+                .get("request_event_id")
                 .and_then(Value::as_str);
             let request_digest = self
                 .plan
@@ -434,3 +438,86 @@ pub trait MimiConsentCorrelationStore: Send + Sync {
 }
 #[doc(hidden)]
 pub type ContactKey = (ActorId, ActorId);
+
+/// Internal source evidence retained for durable delivery, never a self-operation response.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "operation_kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ContactCompletionEvidence {
+    Request {
+        #[serde(rename = "contact_operation_id")]
+        operation_id: ProtocolOperationId,
+        request_acceptance_receipt: RequestAcceptanceReceipt,
+    },
+    Response {
+        #[serde(rename = "contact_operation_id")]
+        operation_id: ProtocolOperationId,
+        normal_response_acceptance_receipt: NormalResponseAcceptanceReceipt,
+        lineage: ContactLineage,
+        current_proof: ContactCurrentProof,
+    },
+    Reject {
+        #[serde(rename = "contact_operation_id")]
+        operation_id: ProtocolOperationId,
+        reject_acceptance_receipt: RejectAcceptanceReceipt,
+    },
+    ScopeUpdate {
+        #[serde(rename = "contact_operation_id")]
+        operation_id: ProtocolOperationId,
+        lineage: ContactLineage,
+        current_proof: ContactCurrentProof,
+    },
+    Tombstone {
+        #[serde(rename = "contact_operation_id")]
+        operation_id: ProtocolOperationId,
+        lineage: ContactLineage,
+        current_proof: ContactCurrentProof,
+    },
+}
+
+impl ContactCompletionEvidence {
+    pub fn response(
+        &self,
+    ) -> PersistenceResult<
+        arkret_models_collaboration::contact_operations::ContactAcceptedResponseBody,
+    > {
+        use arkret_models_collaboration::contact_operations::ContactAcceptedResponseBody as Answer;
+        fn digest(value: &impl serde::Serialize) -> PersistenceResult<arkret_wire::Hash> {
+            arkret_wire::Hash::new(
+                arkret_canonical::canonical_sha256(value)
+                    .map_err(crate::PersistenceError::database)?,
+            )
+            .map_err(|e| crate::PersistenceError::SchemaViolation(e.to_string()))
+        }
+        Ok(match self {
+            Self::Request {
+                request_acceptance_receipt,
+                ..
+            } => Answer::Request {
+                acceptance_receipt_digest: digest(request_acceptance_receipt)?,
+            },
+            Self::Response {
+                normal_response_acceptance_receipt,
+                current_proof,
+                ..
+            } => Answer::Response {
+                acceptance_receipt_digest: digest(normal_response_acceptance_receipt)?,
+                head_event_id: current_proof.head_event_ref.clone(),
+                version: current_proof.version,
+            },
+            Self::Reject {
+                reject_acceptance_receipt,
+                ..
+            } => Answer::Reject {
+                acceptance_receipt_digest: digest(reject_acceptance_receipt)?,
+            },
+            Self::ScopeUpdate { current_proof, .. } => Answer::ScopeUpdate {
+                head_event_id: current_proof.head_event_ref.clone(),
+                version: current_proof.version,
+            },
+            Self::Tombstone { current_proof, .. } => Answer::Tombstone {
+                head_event_id: current_proof.head_event_ref.clone(),
+                version: current_proof.version,
+            },
+        })
+    }
+}

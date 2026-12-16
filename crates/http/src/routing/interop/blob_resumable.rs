@@ -1,10 +1,10 @@
 //! Resumable (tus 1.0.0) blob upload binding.
 //!
 //! Spec: crypto-media/media-and-blob.md §2.1 — a per-operation HTTP
-//! companion binding of `ak.self.blob.upload.create.v1`. tus carries the bytes
+//! companion binding of `ak.self.blob.command.upload.v1`. tus carries the bytes
 //! (create / PATCH / HEAD / DELETE with offset resume); a completed upload is
 //! finalized into a canonical blob with the same `blob_ref` /
-//! `content_digest` / `upload_receipt` the multipart path produces.
+//! closed Blob upload response the multipart path produces.
 //!
 //! The tus wire protocol is implemented locally instead of via the
 //! `salvo-tus` crate: salvo-tus 0.93.0 keeps its `stores` module private,
@@ -1179,13 +1179,7 @@ async fn complete_resumable_upload(
         render_owner_io(res, error);
         return;
     }
-    let outcome = match blob_upload_response_body(
-        state,
-        blob_ref,
-        size_bytes as u64,
-        media_type,
-        received_at,
-    ) {
+    let outcome = match blob_upload_response_body(blob_ref, size_bytes as u64, media_type) {
         Ok(outcome) => outcome,
         Err(error) => {
             render_error(
@@ -1408,8 +1402,8 @@ mod tests {
         for value in [
             " null ",
             "{}",
-            r#"{"scheme":"unknown"}"#,
-            r#"{"scheme":"ak.blob.whole_file_aead.v1","key_ref":"secret"}"#,
+            r#"{"encryption_profile":"unknown"}"#,
+            r#"{"encryption_profile":"ak.blob.whole_file_aead.v1","key_ref":"secret"}"#,
         ] {
             let raw = format!("encryption {}", BASE64_STANDARD.encode(value));
             assert!(validate_upload_metadata(&parse_upload_metadata(&raw).unwrap()).is_err());

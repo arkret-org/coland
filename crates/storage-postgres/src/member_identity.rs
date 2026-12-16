@@ -14,6 +14,8 @@ pub struct PgMemberIdentityStore {
 struct AcceptedIdentityRow {
     #[diesel(sql_type = Text)]
     event_id: String,
+    #[diesel(sql_type = Text)]
+    realm_id: String,
     #[diesel(sql_type = Jsonb)]
     raw_event: Value,
 }
@@ -23,11 +25,11 @@ impl MemberIdentityStore for PgMemberIdentityStore {
     async fn snapshot_events(&self) -> PersistenceResult<Vec<MemberIdentityEventRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         let rows = sql_query(
-            "SELECT c.commit_json->>'event_ref' AS event_id,e.envelope AS raw_event \
+            "SELECT c.commit_json->>'event_id' AS event_id,e.realm_id AS realm_id,e.envelope AS raw_event \
              FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
              WHERE e.kind='ak.member.identity.update' AND e.state='committed' \
                AND c.realm_id=e.realm_id AND c.stream_ref->>'kind'='realm' \
-               AND c.stream_ref->>'realm_id'=e.realm_id ORDER BY c.commit_json->>'event_ref'",
+               AND c.stream_ref->>'realm_id'=e.realm_id ORDER BY c.commit_json->>'event_id'",
         )
         .load::<AcceptedIdentityRow>(&mut conn)
         .await
@@ -49,7 +51,7 @@ impl MemberIdentityStore for PgMemberIdentityStore {
                 Ok(MemberIdentityEventRecord {
                     event_id: row.event_id,
                     subject: MemberIdentitySubjectKey {
-                        realm_id: typed.realm_id.to_string(),
+                        realm_id: row.realm_id,
                         actor_id: typed.member_id.to_string(),
                         segment: "member_identity".to_owned(),
                     },

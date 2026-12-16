@@ -31,7 +31,7 @@ fn coordinates<'a>(
         Entry::CalendarScheduleSource(row) => (request_stream, &row.revision),
         // This selector's only registered exception belongs to the original
         // owned Agent issuer, not an Applet Device or the owning Service.
-        Entry::Sidecar(_) | Entry::MemberJoinOrigin(_) => {
+        Entry::StrandWatch(_) | Entry::Sidecar(_) | Entry::MemberJoinOrigin(_) => {
             return Err(refused("private current requires the owner endpoint"));
         }
         Entry::CapabilityGrant(_) => {
@@ -169,7 +169,8 @@ pub(super) async fn prepare(
                     })
                 }
                 NeverWrittenExactCurrentSelector::AgentInteraction(_) => (),
-                NeverWrittenExactCurrentSelector::Sidecar(_) => {
+                NeverWrittenExactCurrentSelector::StrandWatch(_)
+                | NeverWrittenExactCurrentSelector::Sidecar(_) => {
                     return Err(refused("private current requires the owner endpoint"));
                 }
                 NeverWrittenExactCurrentSelector::AppletRegistration(_) => {

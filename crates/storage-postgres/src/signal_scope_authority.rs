@@ -223,7 +223,7 @@ async fn history(
                 #[diesel(sql_type=Nullable<Jsonb>)]
                 snapshot_json: Option<serde_json::Value>,
             }
-            let transitions = diesel::sql_query("SELECT h.handoff_json,s.snapshot_json FROM realm_authority_handoffs h LEFT JOIN realm_state_snapshots s ON s.snapshot_id=h.handoff_json->>'snapshot_ref' WHERE h.realm_id=$1 AND h.to_generation>$2 AND h.to_generation<=$3 ORDER BY h.to_generation")
+            let transitions = diesel::sql_query("SELECT h.handoff_json,s.snapshot_json FROM realm_authority_handoffs h LEFT JOIN realm_state_snapshots s ON s.snapshot_id=h.handoff_json->>'snapshot_id' WHERE h.realm_id=$1 AND h.to_generation>$2 AND h.to_generation<=$3 ORDER BY h.to_generation")
                 .bind::<Text,_>(stream.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str())
                 .bind::<diesel::sql_types::BigInt,_>(i64::try_from(generation).map_err(unavailable)?)
                 .bind::<diesel::sql_types::BigInt,_>(authority.generation)
@@ -975,25 +975,25 @@ async fn product_material(
                 query.sent_at,
                 None,
             ),
-            current_controller_grants: product_grants(
+            current_controller_grants: Some(product_grants(
                 current,
                 realm,
                 &controller_actor,
                 query.at,
                 None,
-            ),
+            )),
             historical_controller_owner_actions: product_owner_actions(
                 historical,
                 historical,
                 &controller_actor,
             ),
-            current_controller_owner_actions: product_owner_actions(
+            current_controller_owner_actions: Some(product_owner_actions(
                 current,
                 current,
                 &controller_actor,
-            ),
+            )),
             historical_management_policies: policies(historical),
-            current_management_policies: policies(current),
+            current_management_policies: Some(policies(current)),
             key_scope: key_scope.clone(),
         })
     } else {
@@ -1002,11 +1002,9 @@ async fn product_material(
     // Direct profile permission has already been established from its accepted
     // stable pair and both independent contact permissions in this transaction.
     let direct = historical.direct && current.direct;
-    let material = arkret_models_collaboration::signal_delivery::RealmSignalProductAuthority {
-        authority_commit_id: query.authority_commit_id.clone(),
+    let mut material = arkret_models_collaboration::signal_delivery::RealmSignalProductAuthority {
         current_realm_head: head.clone(),
-        current_scope_head: head.clone(),
-        sent_at: query.sent_at,
+        current_matches_historical: None,
         grants: if direct {
             Vec::new()
         } else {
@@ -1018,13 +1016,13 @@ async fn product_material(
                 owned.as_ref(),
             )
         },
-        current_grants: if direct {
+        current_grants: Some(if direct {
             Vec::new()
         } else {
             product_grants(current, realm, query.sender, query.at, owned.as_ref())
-        },
+        }),
         historical_product_policies: product_policies(historical),
-        current_product_policies: product_policies(current),
+        current_product_policies: Some(product_policies(current)),
         owner_actions: if direct {
             Vec::new()
         } else {
@@ -1040,15 +1038,16 @@ async fn product_material(
         },
         agent,
     };
+    material.compact_current_if_equal().map_err(unavailable)?;
     if material.agent.as_ref().is_some_and(|a| {
         a.controller_grants.len() > 64
-            || a.current_controller_grants.len() > 64
+            || a.current_controller_grants.as_ref().is_some_and(|v|v.len()>64)
             || a.historical_management_policies.len() > 64
-            || a.current_management_policies.len() > 64
+            || a.current_management_policies.as_ref().is_some_and(|v|v.len()>64)
     }) || material.historical_product_policies.len() > 64
-        || material.current_product_policies.len() > 64
+        || material.current_product_policies().is_none_or(|v|v.len()>64)
         || material.grants.len() > 64
-        || material.current_grants.len() > 64
+        || material.current_grants().is_none_or(|v|v.len()>64)
         || arkret_canonical::canonical_json_bytes(&material)
             .map_err(unavailable)?
             .len()
@@ -1544,7 +1543,7 @@ mod typed_replay_tests {
             [7; 32],
         ));
         let root_event = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [8; 32]);
-        let root_ref = json!({"kind":"realm_root", "realm_id":realm_id(), "authority_event_ref":root_event, "authority_generation":"0"});
+        let root_ref = json!({"kind":"realm_root", "realm_id":realm_id(), "authority_event_id":root_event, "authority_generation":"0"});
         let grant: CapabilityGrant = serde_json::from_value(json!({"id":id,"schema":"ak.schema.capability.v1","realm_id":realm_id(),"issuer_id":actor,"subject":actor,"actions":PRODUCT_ACTIONS,"resources":[{"kind":"realm","realm_id":realm_id()}],"issuer_authority_refs":[root_ref],"authority_root_ref":root_ref,"authority_depth":1,"status":"active","issued_at":arkret_canonical::format_timestamp_canonical(at())})).unwrap();
         let mut cut = Cut {
             snapshot_root_generation: Some(0),
@@ -1635,7 +1634,7 @@ mod typed_replay_tests {
             let actor = event(EventKind::MemberState, json!({})).actor_id;
             let event = event(
                 EventKind::MemberState,
-                json!({"member_id": actor, "membership": membership}),
+                json!({"member_actor_id": actor, "membership": membership}),
             );
             let commit = commit(&event, position as u64 + 1);
             let mut cut = Cut::default();
@@ -1657,9 +1656,9 @@ mod typed_replay_tests {
     fn malformed_member_replay_cannot_install_authority() {
         let actor = event(EventKind::MemberState, json!({})).actor_id;
         for payload in [
-            json!({"member_id": actor}),
-            json!({"member_id": actor, "membership": "active"}),
-            json!({"member_id": actor, "membership": "join", "unexpected": true}),
+            json!({"member_actor_id": actor}),
+            json!({"member_actor_id": actor, "membership": "active"}),
+            json!({"member_actor_id": actor, "membership": "join", "unexpected": true}),
         ] {
             let event = event(EventKind::MemberState, payload);
             let mut cut = Cut::default();

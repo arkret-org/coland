@@ -112,10 +112,18 @@ fn bind_effect(submission: &ActorPrivateEventSubmission) -> PersistenceResult<()
     Ok(())
 }
 
-async fn submit_in_connection(
+pub(crate) async fn submit_in_connection(
     conn: &mut AsyncPgConnection,
     submission: &ActorPrivateEventSubmission,
 ) -> Result<ActorPrivateEventSubmitResult, PgTransactionError> {
+    apply_private_event(conn, submission, false).await
+}
+async fn apply_private_event(
+    conn: &mut AsyncPgConnection,
+    submission: &ActorPrivateEventSubmission,
+    replay_only: bool,
+) -> Result<ActorPrivateEventSubmitResult, PgTransactionError> {
+    bind_effect(submission)?;
     // The selected storage owner can be a controller Account while the
     // actual signer is its Agent. Fence that owner before any private ledger
     // read, exact retry disclosure or new effect; canonical logs are untouched.
@@ -146,6 +154,13 @@ async fn submit_in_connection(
             return Err(internal("stored actor-private outcome is of another kind").into());
         }
         return Ok(ActorPrivateEventSubmitResult::Replayed(outcome));
+    }
+    if replay_only {
+        return Ok(ActorPrivateEventSubmitResult::Refused(
+            ActorPrivateEventRefusal::FailedPrecondition(
+                "a push route requires its signed registration or unregistration intent",
+            ),
+        ));
     }
     if let Some(guard) = &submission.producer_guard {
         crate::authority_commit::check_self_producer_guard_in_connection(
@@ -509,11 +524,21 @@ async fn reject(
 
 #[async_trait]
 impl ActorPrivateEventStore for PgActorPrivateEventStore {
+    async fn replay(
+        &self,
+        submission: &ActorPrivateEventSubmission,
+    ) -> PersistenceResult<ActorPrivateEventSubmitResult> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            apply_private_event(conn, submission, true).await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
     async fn submit(
         &self,
         submission: &ActorPrivateEventSubmission,
     ) -> PersistenceResult<ActorPrivateEventSubmitResult> {
-        bind_effect(submission)?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             submit_in_connection(conn, submission).await

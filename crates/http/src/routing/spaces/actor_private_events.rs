@@ -186,7 +186,7 @@ async fn admit_effect(
         DecodedEffect::ActionRequest(payload) => {
             require_agent_signer(event, &payload.agent_id)?;
             require_agent_controller(state, &payload.agent_id, owner, accepted_at).await?;
-            if payload.expires_at <= payload.created_at {
+            if payload.expires_at <= event.created_at {
                 return Err(AppError::param_invalid(
                     "the action request expires_at must follow created_at",
                 ));

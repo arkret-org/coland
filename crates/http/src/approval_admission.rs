@@ -104,7 +104,7 @@ pub(crate) async fn prepare_event_approvals_with_management_current(
             current.applet_event =
                 crate::routing::extensions::applet_bridge::prepare_event_current(
                     state,
-                    &arkret_models_integration::management_review::ManagementReviewTarget::Event {
+                    &coland_storage::management_review::ManagementReviewTarget::Event {
                         event: Box::new(submission.event.clone()),
                     },
                 )

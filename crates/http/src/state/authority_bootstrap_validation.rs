@@ -54,7 +54,7 @@ pub(super) async fn verify_ordinary_realm_bootstrap(
             .get("membership")
             .and_then(serde_json::Value::as_str)
             != Some("join")
-        || last.payload.get("member_id")
+        || last.payload.get("member_actor_id")
             != Some(
                 &serde_json::to_value(&first.actor_id)
                     .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?,

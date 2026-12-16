@@ -375,6 +375,7 @@ pub(crate) async fn creation_signer(
     if let Some(arkret_models_identity::SignerKeyResolution::HistoricalResolved {
         key,
         accepted_at,
+        endpoint_auth_bundle_id,
         ..
     }) = &resolved
     {
@@ -383,7 +384,7 @@ pub(crate) async fn creation_signer(
         let authorization = &key.authorization_ref;
         let accepted_authorization = sql_query(
             "SELECT EXISTS(SELECT 1 FROM stream_commits WHERE commit_id=$1 AND realm_id=$2 \
-             AND stream_ref=$3 AND stream_position=$4 AND commit_json->>'event_ref'=$5 \
+             AND stream_ref=$3 AND stream_position=$4 AND commit_json->>'event_id'=$5 \
              AND (commit_json->>'committed_at')::timestamptz=$6) AS present",
         )
         .bind::<Text, _>(authorization.commit_id.as_str())
@@ -411,6 +412,7 @@ pub(crate) async fn creation_signer(
         }
         let fact =
             arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+                endpoint_auth_bundle_id: endpoint_auth_bundle_id.clone(),
                 event_id: create.event.event_id.clone(),
                 actor: create.event.actor_id.clone(),
                 device_id: device.device_id,
@@ -508,19 +510,14 @@ pub(crate) async fn stream_listing(
     }
     let mut held = crate::account_content_delivery::DeliveryGuard::begin(pool).await?;
     let expiry = qualify_delivery(&mut held, reader, realm, issuer).await?;
-    let rows = match crate::self_current_reads::list_private_streams(held.connection(), reader)
+    let rows = crate::self_current_reads::list_private_streams(held.connection(), reader)
         .await
-        .map_err(PgTransactionError::into_persistence)?
-    {
-        coland_storage::AccountRealmStreamList::Listed(rows) => rows,
-        coland_storage::AccountRealmStreamList::NotVisible => Vec::new(),
-        coland_storage::AccountRealmStreamList::Unproved(reason) => {
-            return Err(PersistenceError::Internal(reason.to_owned()));
-        }
-    };
+        .map_err(PgTransactionError::into_persistence)?;
     let mut visible = Vec::new();
-    for row in rows {
-        if agent_effective(held.connection(), reader, &row.stream_ref).await? {
+    for (stream, row) in rows {
+        if stream.realm_id() == Some(realm)
+            && agent_effective(held.connection(), reader, &stream).await?
+        {
             visible.push(row);
         }
     }
@@ -708,15 +705,14 @@ pub(crate) async fn visible_heads(
             .execute(&mut *conn)
             .await?;
         qualify(conn, reader, realm, issuer).await?;
-        let coland_storage::AccountRealmStreamList::Listed(rows) =
-            crate::self_current_reads::list_private_streams(conn, reader).await?
-        else {
+        let rows = crate::self_current_reads::list_private_streams(conn, reader).await?;
+        if rows.is_empty() {
             return Err(undisclosable("owner stream discovery is unavailable").into());
         };
         let mut heads = Vec::new();
-        for row in &rows {
+        for (stream, row) in &rows {
             if reader.agent_credentials().is_some()
-                && !agent_effective(conn, reader, &row.stream_ref).await?
+                && !agent_effective(conn, reader, stream).await?
             {
                 continue;
             }
@@ -725,7 +721,7 @@ pub(crate) async fn visible_heads(
                 .checked_sub(1)
                 .ok_or_else(|| undisclosable("invalid Sidecar stream head"))?;
             heads.push(CommitStreamHead {
-                stream_ref: row.stream_ref.clone(),
+                stream_ref: stream.clone(),
                 stream_position: position,
                 commit_id: row.head_commit_ref.clone(),
             });
@@ -737,8 +733,8 @@ pub(crate) async fn visible_heads(
             if reader.agent_credentials().is_some() {
                 let floor = rows
                     .iter()
-                    .find(|row| row.stream_ref == required.stream_ref)
-                    .and_then(|r| r.readable_floor.as_ref())
+                    .find(|(stream, _)| stream == &required.stream_ref)
+                    .and_then(|(_, row)| row.readable_floor.as_ref())
                     .ok_or_else(|| undisclosable("private enrollment floor unavailable"))?;
                 if required.stream_position < floor.oldest_position
                     || !accepted_head(conn, required).await?
@@ -807,11 +803,10 @@ pub(super) async fn window_material(
     }
     if reader.agent_credentials().is_some() {
         qualify(conn, reader, &request.realm_id, &request.issuer).await?;
-        let coland_storage::AccountRealmStreamList::Listed(rows) =
-            crate::self_current_reads::list_private_streams(conn, reader)
-                .await
-                .map_err(PgTransactionError::into_persistence)?
-        else {
+        let rows = crate::self_current_reads::list_private_streams(conn, reader)
+            .await
+            .map_err(PgTransactionError::into_persistence)?;
+        if rows.is_empty() {
             return Err(undisclosable("private stream list unavailable"));
         };
         let caller = arkret_wire::ActorId::account(reader.account().clone());
@@ -834,7 +829,8 @@ pub(super) async fn window_material(
             }
             let row = rows
                 .iter()
-                .find(|row| &row.stream_ref == stream)
+                .find(|(source, _)| source == stream)
+                .map(|(_, row)| row)
                 .ok_or_else(|| undisclosable("private stream is not visible"))?;
             let Some(ref sidecar_id) =
                 crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref()).await?
@@ -1121,7 +1117,6 @@ pub(crate) async fn guard_frame(
         || detail.summary.is_some()
         || detail.member_roster.is_some()
         || detail.unread_notifications.is_some()
-        || detail.event_states.is_some()
         || detail.unavailable.is_some()
     {
         return Err(rejected());

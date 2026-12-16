@@ -1,10 +1,9 @@
 //! Authenticated, non-enumerating self reads answered from one governing
 //! read cut:
 //!
-//! - `GET  /_arkret/self/realms/{realm_id}/streams` (`ak.self.realm.read.streams.v1`)
+//! - `GET  /_arkret/self/realms/{realm_id}/streams` (`ak.self.realm_stream.read.list.v1`)
 //! - `POST /_arkret/self/current-state/exact` (`ak.self.current_state.read.exact.v1`)
-//! - `POST /_arkret/self/strands/watch/current` (`ak.self.strand.watch.read.current.v1`)
-//! - `POST /_arkret/self/media-service-bindings/query`
+//! - `POST /_arkret/self/media-service-bindings/resolve`
 //!   (`ak.self.media_service_binding.read.resolve.v1`)
 //!
 //! Invisible, foreign, unknown and unauthorized selectors share the universal
@@ -13,7 +12,6 @@
 //! inferred from a missing row, a snapshot omission or local Event order.
 
 use arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody;
-use arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentRequestBody;
 use arkret_models_identity::service_binding_results::MediaServiceBindingRequestBody;
 use arkret_wire::{AccountId, ErrorCode, ServiceOperationId};
 use coland_storage::{MediaServiceAnchorRead, SelfExactCurrentRead};
@@ -28,8 +26,7 @@ pub(super) fn router() -> Router {
     Router::new()
         .push(Router::with_path("realms/{realm_id}/streams").get(stream_listing::realm_streams))
         .push(Router::with_path("current-state/exact").post(exact_current_state))
-        .push(Router::with_path("strands/watch/current").post(strand_watch_current))
-        .push(Router::with_path("media-service-bindings/query").post(media_service_binding))
+        .push(Router::with_path("media-service-bindings/resolve").post(media_service_binding))
 }
 
 fn not_found(res: &mut Response) {
@@ -127,6 +124,13 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
             res,
             &format!("invalid exact current-state selector: {error}"),
         );
+    }
+    if let arkret_models_collaboration::exact_current_state::ExactCurrentStateSelector::StrandWatch(
+        selector,
+    ) = &request.selector
+        && selector.watcher_actor_id.as_account_id() != Some(&account)
+    {
+        return not_found(res);
     }
     if account.station_id != state.service_core_id() {
         return not_found(res);
@@ -358,261 +362,6 @@ async fn native_exact_current_state(
     }
 }
 
-/// `ak.self.strand.watch.read.current.v1`. Only the watcher itself may read
-/// its cell; another actor's selector is `not_found`.
-#[handler]
-async fn strand_watch_current(req: &mut Request, depot: &Depot, res: &mut Response) {
-    let Some(state) = app_state(depot, res) else {
-        return;
-    };
-    let Some((session, account)) = authenticated_reader(
-        state,
-        req,
-        res,
-        ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1,
-    )
-    .await
-    else {
-        return;
-    };
-    let Some(request) = parse_closed_body::<StrandWatchCurrentRequestBody>(req, res).await else {
-        return;
-    };
-    if let Err(error) = request.validate() {
-        return crate::error::render_error_code(
-            ErrorCode::PayloadTooLarge,
-            res,
-            &error.to_string(),
-        );
-    }
-    if request.watcher_actor_id.as_account_id() != Some(&account)
-        || account.station_id != state.service_core_id()
-    {
-        return not_found(res);
-    }
-    let delivery_device = if let Some(device) = session.human_device_id() {
-        match crate::routing::identity::device_generation::active_device_revocation_gate_selector(
-            state,
-            &session.actor,
-            device,
-        )
-        .await
-        {
-            Ok(selector) => Some(selector),
-            Err(error) => return render_service_error(res, error),
-        }
-    } else {
-        None
-    };
-    let current_authority = match state
-        .authority_commits()
-        .current_authority(&request.realm_id)
-        .await
-    {
-        Ok(Some(authority)) => authority,
-        Ok(None) => return not_found(res),
-        Err(error) => return render_service_error(res, error),
-    };
-    let remote = if current_authority.service_id != state.service_core_id() {
-        use arkret_models_collaboration::governance::realm_join_intake::{
-            AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
-        };
-        let nonce =
-            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(rand::random::<
-                [u8; 32],
-            >()))
-            .expect("random nonce has a valid base64url encoding");
-        let hint = RealmJoinCandidate {
-            service_kind: RealmJoinCandidateServiceKind::Station,
-            service_id: current_authority.service_id.clone(),
-            endpoint_url: None,
-            source: AuthorityLocatorSource::Cache,
-        };
-        let located = match crate::routing::realm_join::resolve_verified_authority(
-            state,
-            &request.realm_id,
-            &[hint],
-            &nonce,
-        )
-        .await
-        {
-            Ok(located) => located,
-            Err(_) => {
-                return render_unresolved(
-                    res,
-                    ErrorCode::RevisionUnavailable,
-                    ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1,
-                    "fresh current governor cannot be verified",
-                );
-            }
-        };
-        let verified = located.current_authority();
-        if verified.generation < current_authority.generation
-            || (verified.generation == current_authority.generation
-                && verified != current_authority)
-        {
-            return render_unresolved(
-                res,
-                ErrorCode::RevisionUnavailable,
-                ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1,
-                "observed authority conflicts with the peer chain",
-            );
-        }
-        if verified.service_id != state.service_core_id()
-            && state
-                .authority_commits()
-                .record_remote_authority(&verified, &state.service_core_id())
-                .await
-                .is_err()
-        {
-            return render_unresolved(
-                res,
-                ErrorCode::RevisionUnavailable,
-                ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1,
-                "the verified governing observation could not be retained",
-            );
-        }
-        Some(verified)
-    } else {
-        None
-    };
-    let result = if let Some(authority) = remote.as_ref() {
-        let bytes = match arkret_canonical::canonical_json_bytes(&request) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                return render_unresolved(
-                    res,
-                    ErrorCode::RevisionUnavailable,
-                    ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1,
-                    "Watch request cannot be encoded",
-                );
-            }
-        };
-        use arkret_models_collaboration::strand_watch_operations::{
-            PEER_STRAND_WATCH_CURRENT_PATH, STRAND_WATCH_CURRENT_MAX_BYTES,
-            StrandWatchCurrentResponseBody,
-        };
-        let response = match crate::routing::federation::outbox::signed_peer_request(
-            state,
-            authority.service_id.as_str(),
-            PEER_STRAND_WATCH_CURRENT_PATH,
-            &bytes,
-            STRAND_WATCH_CURRENT_MAX_BYTES,
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(_) => {
-                return render_unresolved(
-                    res,
-                    ErrorCode::RevisionUnavailable,
-                    ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1,
-                    "governing Watch read is unreachable",
-                );
-            }
-        };
-        if response.status == 404 {
-            return not_found(res);
-        }
-        if response.status != 200 {
-            return render_unresolved(
-                res,
-                ErrorCode::RevisionUnavailable,
-                ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1,
-                "governing Watch read is unresolved",
-            );
-        }
-        let outcome = match serde_json::from_slice::<StrandWatchCurrentResponseBody>(&response.body)
-        {
-            Ok(outcome)
-                if outcome
-                    .validate_for_generation(&request, authority.generation)
-                    .is_ok() =>
-            {
-                outcome
-            }
-            _ => {
-                return render_unresolved(
-                    res,
-                    ErrorCode::RevisionUnavailable,
-                    ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1,
-                    "governing Watch answer does not bind the verified request and authority",
-                );
-            }
-        };
-        Ok(SelfExactCurrentRead::Answer(outcome))
-    } else {
-        state
-            .authority_commits()
-            .strand_watch_current_for_account(&request, &account, &state.service_core_id())
-            .await
-    };
-    match result {
-        Ok(SelfExactCurrentRead::Answer(outcome)) => {
-            let grant = coland_http::util::dpop_token(req);
-            if let Err((status, code, message)) =
-                crate::routing::identity::auth::revalidate_current_read_session(
-                    state, &session, grant,
-                )
-                .await
-            {
-                return crate::routing::render_error(res, status, code, message);
-            }
-            let input = coland_storage::AccountContentDeliveryInput {
-                realms: if remote.is_none() {
-                    vec![request.realm_id.clone()]
-                } else {
-                    Vec::new()
-                },
-                watch_reads: if remote.is_none() {
-                    vec![(request.clone(), outcome.clone())]
-                } else {
-                    Vec::new()
-                },
-                remote_watch_read: remote
-                    .map(|authority| (request.clone(), outcome.clone(), authority)),
-                watch_delivery_device: delivery_device,
-                watch_local_session: if session.session_grant.is_none() {
-                    session
-                        .account_pk
-                        .map(|pk| (session.token_hash.clone(), pk))
-                } else {
-                    None
-                },
-                ..Default::default()
-            };
-            let guard =
-                match crate::routing::events::sync::content_delivery_guard(state, &session, &input)
-                    .await
-                {
-                    Ok(guard) => guard,
-                    Err(error) if error.code == ErrorCode::RevisionUnavailable => {
-                        return render_unresolved(
-                            res,
-                            ErrorCode::RevisionUnavailable,
-                            ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1,
-                            "the final remote Watch delivery cut is unproved",
-                        );
-                    }
-                    Err(_) => return not_found(res),
-                };
-            no_store(res);
-            let Ok(response) = coland_http::result::guarded_json_ok(outcome, guard) else {
-                return;
-            };
-            salvo::Scribe::render(response, res);
-        }
-        Ok(SelfExactCurrentRead::NotFound) => not_found(res),
-        Ok(SelfExactCurrentRead::Unresolved(reason)) => render_unresolved(
-            res,
-            ErrorCode::RevisionUnavailable,
-            ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1,
-            reason,
-        ),
-        Err(error) => render_service_error(res, error),
-    }
-}
-
 /// `ak.self.media_service_binding.read.resolve.v1`. The request's Account
 /// must be the session's own Account on this Station. A visible Realm with an
 /// accepted assignment is answered only from a resolved route and method
@@ -665,81 +414,6 @@ async fn media_service_binding(req: &mut Request, depot: &Depot, res: &mut Respo
             }
         }
         Ok(None) => not_found(res),
-        Err(error) => render_service_error(res, error),
-    }
-}
-
-/// S2S authentication establishes the source Station, never another Account's
-/// private selector. Governing scope and current are read in one durable cut.
-#[handler]
-pub(super) async fn peer_strand_watch_current(
-    req: &mut Request,
-    depot: &Depot,
-    res: &mut Response,
-) {
-    let Some(state) = app_state(depot, res) else {
-        return;
-    };
-    if let Err(error) = crate::routing::events::peer::validate_peer_request(state, req, true).await
-    {
-        return crate::routing::render_error(
-            res,
-            error.http_status(),
-            error.wire_code(),
-            &error.message,
-        );
-    }
-    let Some(request) = parse_closed_body::<StrandWatchCurrentRequestBody>(req, res).await else {
-        return;
-    };
-    if let Err(error) = request.validate() {
-        return crate::error::render_error_code(
-            ErrorCode::PayloadTooLarge,
-            res,
-            &error.to_string(),
-        );
-    }
-    let source = match crate::routing::events::peer::source_id_from_request(req) {
-        Ok(source) => source,
-        Err(error) => {
-            return crate::routing::render_error(
-                res,
-                error.http_status(),
-                error.wire_code(),
-                &error.message,
-            );
-        }
-    };
-    let Some(account) = request.watcher_actor_id.as_account_id() else {
-        return not_found(res);
-    };
-    if account.station_id.as_str() != source {
-        return not_found(res);
-    }
-    let result = state
-        .authority_commits()
-        .strand_watch_current_for_account(&request, account, &state.service_core_id())
-        .await;
-    match result {
-        Ok(SelfExactCurrentRead::Answer(outcome)) => {
-            if outcome.validate_for_request(&request).is_err() {
-                return render_unresolved(
-                    res,
-                    ErrorCode::RevisionUnavailable,
-                    ServiceOperationId::PEER_STRAND_WATCH_READ_CURRENT_V1,
-                    "stored Watch result is invalid",
-                );
-            }
-            no_store(res);
-            res.render(Json(outcome));
-        }
-        Ok(SelfExactCurrentRead::NotFound) => not_found(res),
-        Ok(SelfExactCurrentRead::Unresolved(reason)) => render_unresolved(
-            res,
-            ErrorCode::RevisionUnavailable,
-            ServiceOperationId::PEER_STRAND_WATCH_READ_CURRENT_V1,
-            reason,
-        ),
         Err(error) => render_service_error(res, error),
     }
 }

@@ -41,13 +41,14 @@ pub struct MlsFixture {
     device: DeviceId,
     authorization: EventId,
     signing_seed: [u8; 32],
+    creator_bundle: arkret_wire::EndpointAuthBundleEntry,
     published: RefCell<BTreeMap<BlobRef, Candidate>>,
     originals: RefCell<BTreeMap<EventId, Candidate>>,
     endpoints: RefCell<BTreeMap<(ActorId, String), (MlsEndpointIdentity, EventId)>>,
 }
 
 impl MlsFixture {
-    pub fn new(pool: PgPool, head: &coland_storage::AuthorityCommitTransaction) -> Self {
+    pub async fn new(pool: PgPool, head: &coland_storage::AuthorityCommitTransaction) -> Self {
         let fact = head
             .producer_signer_fact
             .as_ref()
@@ -75,7 +76,14 @@ impl MlsFixture {
                 fact.key.authorization_ref.event_id.clone(),
             ),
         )]);
+        let creator_bundle = coland_storage::PersistenceStore::endpoint_auth_bundle_by_id(
+            &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
+            &fact.endpoint_auth_bundle_id,
+        )
+        .await
+        .unwrap();
         Self {
+            creator_bundle,
             pool,
             actor: fact.actor.clone(),
             device: fact.device_id.clone(),
@@ -92,6 +100,40 @@ impl MlsFixture {
         realm: &RealmId,
         at: chrono::DateTime<chrono::Utc>,
     ) -> serde_json::Value {
+        let account = self.actor.as_account_id().expect("creator account");
+        let pins = arkret_wire::EndpointAuthPins::default();
+        let verifier = arkret_identity::WebvhEndpointVerifier::new_historical(
+            &self.creator_bundle,
+            account,
+            at,
+            &pins,
+        )
+        .expect("verify the accepted creator's WebVH history");
+        let anchor = &self
+            .creator_bundle
+            .bundle
+            .generation_entries
+            .last()
+            .expect("creator generation")
+            .certificate;
+        let signing = ed25519_dalek::SigningKey::from_bytes(&self.signing_seed);
+        let expected = arkret_wire::EndpointSubject::HumanDevice {
+            device_id: self.device.clone(),
+            signing_key: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                signing.verifying_key().to_bytes(),
+            ))
+            .unwrap(),
+            hpke_key: anchor.anchor_hpke_key.clone(),
+            algorithms: anchor.anchor_algorithms.clone(),
+        };
+        arkret_signatures::endpoint_auth::verify_endpoint_auth_bundle(
+            &self.creator_bundle,
+            account,
+            &expected,
+            at,
+            &verifier,
+        )
+        .expect("the creator leaf must match the signed founding Device");
         let scope = ScopeRef::Realm {
             realm_id: realm.clone(),
         };
@@ -103,6 +145,8 @@ impl MlsFixture {
                 &self.signing_seed,
             )),
         )
+        .unwrap()
+        .with_endpoint_auth_bundle(self.creator_bundle.clone())
         .unwrap();
         let mut group = identity
             .create_group_with_governance_binding(&scope, &binding)
@@ -133,7 +177,6 @@ impl MlsFixture {
                 authorization_event_ref: self.authorization.clone(),
             },
             governance_binding: binding,
-            created_at: at,
         };
         payload.validate().unwrap();
         self.published.borrow_mut().insert(

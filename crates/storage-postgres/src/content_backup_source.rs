@@ -186,7 +186,10 @@ async fn replica_public_source(
         || request.target_epoch != group.epoch
         || request.group_state_event_id != group.current_mls_commit_event_ref
         || request.target_commit_event_ref != group.current_mls_commit_event_ref
-        || request.mls_group_id
+        || request
+            .effective_scope
+            .canonical_mls_group_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
             != event
                 .scope_ref
                 .canonical_mls_group_id()
@@ -196,7 +199,10 @@ async fn replica_public_source(
     }
     let selector = crate::mls_group_state_material_read::MemberMlsTargetSelector {
         effective_scope: request.effective_scope.clone(),
-        mls_group_id: request.mls_group_id.clone(),
+        mls_group_id: request
+            .effective_scope
+            .canonical_mls_group_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         group_state_event_id: Some(request.group_state_event_id.clone()),
         group_state_epoch: Some(request.epoch),
         caller_actor_id: request.caller_actor_id.clone(),
@@ -247,7 +253,11 @@ async fn replica_public_source(
     let tracker = arkret_mls::MlsPublicGroupTracker::from_accepted_external(
         &info,
         &tree,
-        request.mls_group_id.as_str(),
+        request
+            .effective_scope
+            .canonical_mls_group_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
         group.epoch,
     )
     .map_err(PersistenceError::database)?;
@@ -359,12 +369,17 @@ pub(crate) async fn prepare(
         let expires_at = (attested_at + chrono::Duration::seconds(300))
             .min(producer.expires_at)
             .min(roots.source_valid_until);
+        let proof = event
+            .producer_proof
+            .as_ref()
+            .ok_or_else(|| unavailable("content source requires original proof"))?;
         let draft = ContentBackupSourceDraft {
             event_ref: event.event_id.clone(),
-            event_original_digest: arkret_wire::Hash::new(
-                arkret_canonical::canonical_sha256(event).map_err(PersistenceError::database)?,
-            )
-            .map_err(PersistenceError::database)?,
+            producer_verification_method: proof.verification_method.clone(),
+            producer_signature: proof
+                .signature
+                .clone()
+                .ok_or_else(|| unavailable("content source requires producer signature"))?,
             producer: endpoint,
             effective_scope: event.scope_ref.clone(),
             destination_service_id: destination.clone(),

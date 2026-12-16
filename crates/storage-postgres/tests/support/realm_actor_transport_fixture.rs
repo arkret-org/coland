@@ -1066,8 +1066,8 @@ async fn ghost_external_uniqueness(
         let (status, value) = fixture
             .service_post(
                 package,
-                "/_arkret/edge/applet/transactions",
-                arkret_wire::ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1,
+                "/_arkret/edge/applets/transactions",
+                arkret_wire::ServiceOperationId::EDGE_APPLET_TRANSACTION_COMMAND_SUBMIT_V1,
                 &json!(AppletEventTransactionRequestBody {
                     applet_id: package.applet_id.clone(),
                     source_id: package.service_id.clone(),

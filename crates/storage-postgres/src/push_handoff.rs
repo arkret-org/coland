@@ -73,6 +73,13 @@ impl TryFrom<HandoffIntentRow> for PushRegistrationHandoffIntentRecord {
     type Error = PersistenceError;
 
     fn try_from(row: HandoffIntentRow) -> Result<Self, Self::Error> {
+        let canonical_request =
+            crate::push_secrets::thaw(&row.registration_id, &row.canonical_request)?;
+        let pending_active_request = row
+            .pending_active_request
+            .as_deref()
+            .map(|data| crate::push_secrets::thaw(&row.registration_id, data))
+            .transpose()?;
         let local_route = PushRegistrationHandoffRouteLocator {
             account_id: serde_json::from_value(row.local_account_id).map_err(|error| {
                 PersistenceError::Internal(format!(
@@ -108,8 +115,8 @@ impl TryFrom<HandoffIntentRow> for PushRegistrationHandoffIntentRecord {
             )?,
             request_digest: Hash::new(row.request_digest)
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?,
-            canonical_request: row.canonical_request,
-            pending_active_request: row.pending_active_request,
+            canonical_request,
+            pending_active_request,
             status: match row.status.as_str() {
                 "awaiting_receipt" => PushRegistrationHandoffIntentStatus::AwaitingReceipt,
                 "receipt_verified" => PushRegistrationHandoffIntentStatus::ReceiptVerified,
@@ -417,9 +424,63 @@ async fn store_receipt_transition(
             "cas_conflict: push registration handoff receipt state changed".to_owned(),
         ));
     }
+    // Keep only the public outcome. The digest covers the entire signed request,
+    // including its event id and expected revision. Never copy the delivery token.
+    if let PushRegistrationHandoffRequestBody::Active {
+        push_target_id,
+        expires_at,
+        ..
+    } = committed.request()?
+    {
+        sql_query("INSERT INTO push_registration_outcomes (source_station_id, registration_id, client_input_digest, push_target_id, expires_at) VALUES ($1,$2,$3,$4,$5)")
+            .bind::<Text,_>(source_station_id)
+            .bind::<Text,_>(registration_id.as_str())
+            .bind::<Text,_>(committed.client_input_digest.as_str())
+            .bind::<Text,_>(push_target_id.as_str())
+            .bind::<Nullable<Timestamptz>,_>(expires_at)
+            .execute(conn).await.map_err(PersistenceError::database)?;
+    }
     Ok(())
 }
 
+async fn accept_route_event(
+    conn: &mut AsyncPgConnection,
+    submission: &coland_storage::ActorPrivateEventSubmission,
+    route: &PushRegistrationHandoffRouteLocator,
+    revoking: bool,
+) -> Result<(), PgTransactionError> {
+    use arkret_models_identity::device_push_route::DevicePushRoutePayload;
+    use coland_storage::{ActorPrivateEventEffect, ActorPrivateEventSubmitResult};
+    let ActorPrivateEventEffect::DevicePushRoute(payload) = &submission.effect else {
+        return Err(PersistenceError::SchemaViolation("push event required".into()).into());
+    };
+    let scope = payload.scope();
+    if scope.account_id != route.account_id
+        || scope.device_id != route.device_id
+        || scope.push_route != route.push_route_id
+        || match payload {
+            DevicePushRoutePayload::Active(p) => {
+                revoking || p.push_gateway_id != route.destination_gateway_id
+            }
+            DevicePushRoutePayload::Revoked(_) => !revoking,
+        }
+    {
+        return Err(PersistenceError::Conflict(
+            "push installation differs from signed route".into(),
+        )
+        .into());
+    }
+    match crate::actor_private_events::submit_in_connection(conn, submission).await? {
+        ActorPrivateEventSubmitResult::Accepted(_) => Ok(()),
+        ActorPrivateEventSubmitResult::Replayed(_) => Err(PersistenceError::Conflict(
+            "push event already accepted for another intent".into(),
+        )
+        .into()),
+        ActorPrivateEventSubmitResult::Refused(reason) => {
+            Err(PersistenceError::Conflict(format!("push event refused: {reason:?}")).into())
+        }
+    }
+}
 fn public_unregistration_input_digest(
     account_id: &AccountId,
     device_id: &DeviceId,
@@ -483,7 +544,7 @@ async fn advance_active_intent_to_revoked(
     .bind::<Text, _>(revoked.desired_state.as_str())
     .bind::<Text, _>(revoked.request_digest.as_str())
     .bind::<Text, _>(revoked.client_input_digest.as_str())
-    .bind::<Binary, _>(&revoked.canonical_request)
+    .bind::<Binary, _>(crate::push_secrets::freeze(revoked.registration_id.as_str(), &revoked.canonical_request)?)
     .bind::<Text, _>(revoked.status.as_str())
     .bind::<Timestamptz, _>(revoked.updated_at)
     .execute(conn)
@@ -638,12 +699,14 @@ async fn terminalize_public_push_registration(
                 )
                 .into());
             }
-            let registration: PushRegistrationRecord = serde_json::from_value(route.payload)
-                .map_err(|error| {
-                    PersistenceError::Internal(format!(
-                        "stored push route is invalid during expiry: {error}"
-                    ))
-                })?;
+            let registration: PushRegistrationRecord = serde_json::from_value(
+                crate::push_secrets::reveal(route.payload, route.public_handoff)?,
+            )
+            .map_err(|error| {
+                PersistenceError::Internal(format!(
+                    "stored push route is invalid during expiry: {error}"
+                ))
+            })?;
             let mut installation = registration.clone();
             installation.retained_push_targets.clear();
             stored
@@ -769,12 +832,14 @@ pub(crate) async fn revoke_public_push_routes_for_device_in_connection(
     .map_err(PersistenceError::database)?;
     let mut public_routes = Vec::new();
     for route in routes {
-        let registration: PushRegistrationRecord = serde_json::from_value(route.payload.clone())
-            .map_err(|error| {
-                PersistenceError::Internal(format!(
-                    "stored push route is invalid during device revocation: {error}"
-                ))
-            })?;
+        let registration: PushRegistrationRecord = serde_json::from_value(
+            crate::push_secrets::reveal(route.payload.clone(), route.public_handoff)?,
+        )
+        .map_err(|error| {
+            PersistenceError::Internal(format!(
+                "stored push route is invalid during device revocation: {error}"
+            ))
+        })?;
         if !route.public_handoff {
             continue;
         }
@@ -839,6 +904,42 @@ pub(crate) async fn revoke_public_push_routes_for_device_in_connection(
 
 #[async_trait]
 impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
+    async fn frozen_registration(
+        &self,
+        source: &DidCoreId,
+        id: &PushRegistrationId,
+        digest: &Hash,
+    ) -> PersistenceResult<
+        Option<(
+            arkret_identifiers::PushTargetId,
+            Option<chrono::DateTime<chrono::Utc>>,
+        )>,
+    > {
+        #[derive(QueryableByName)]
+        struct Frozen {
+            #[diesel(sql_type = Text)]
+            client_input_digest: String,
+            #[diesel(sql_type = Text)]
+            push_target_id: String,
+            #[diesel(sql_type = Nullable<Timestamptz>)]
+            expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        }
+        let mut conn = pg_conn(&self.pool).await?;
+        let row=sql_query("SELECT client_input_digest, push_target_id, expires_at FROM push_registration_outcomes WHERE source_station_id=$1 AND registration_id=$2")
+            .bind::<Text,_>(source).bind::<Text,_>(id.as_str()).get_result::<Frozen>(&mut conn).await.optional().map_err(PersistenceError::database)?;
+        let Some(row) = row else { return Ok(None) };
+        if row.client_input_digest != digest.as_str() {
+            return Err(PersistenceError::Conflict(
+                "registration intent changed".into(),
+            ));
+        }
+        Ok(Some((
+            arkret_identifiers::PushTargetId::new(row.push_target_id)
+                .map_err(PersistenceError::database)?,
+            row.expires_at,
+        )))
+    }
+
     async fn reserve_hard_logout_journal(
         &self,
         record: &PushHardLogoutJournalRecord,
@@ -1012,8 +1113,9 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         Ok(())
     }
 
-    async fn ensure_desired_intent(
+    async fn ensure_bound_intent(
         &self,
+        submission: Option<&coland_storage::ActorPrivateEventSubmission>,
         source_station_id: &DidCoreId,
         local_route: &PushRegistrationHandoffRouteLocator,
         device_authorization: &coland_storage::DeviceRevocationGateSelector,
@@ -1093,7 +1195,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 .bind::<Text, _>(revoked.desired_state.as_str())
                 .bind::<Text, _>(revoked.request_digest.as_str())
                 .bind::<Text, _>(revoked.client_input_digest.as_str())
-                .bind::<Binary, _>(&revoked.canonical_request)
+                .bind::<Binary, _>(crate::push_secrets::freeze(revoked.registration_id.as_str(), &revoked.canonical_request)?)
                 .bind::<Text, _>(revoked.status.as_str())
                 .bind::<Timestamptz, _>(revoked.updated_at)
                 .execute(conn)
@@ -1177,12 +1279,15 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             .bind::<Text, _>(candidate.desired_state.as_str())
             .bind::<Text, _>(candidate.request_digest.as_str())
             .bind::<Text, _>(candidate.client_input_digest.as_str())
-            .bind::<Binary, _>(&candidate.canonical_request)
+            .bind::<Binary, _>(crate::push_secrets::freeze(candidate.registration_id.as_str(), &candidate.canonical_request)?)
             .bind::<Text, _>(candidate.status.as_str())
             .bind::<Timestamptz, _>(candidate.created_at)
             .execute(conn)
             .await?;
             if inserted == 1 {
+                if let Some(submission)=submission{
+                    accept_route_event(conn,submission,&candidate.local_route,false).await?;
+                }
                 return Ok(PushRegistrationHandoffIntentWrite::Created(candidate));
             }
             let stored = load_intent(
@@ -1265,8 +1370,9 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
-    async fn begin_public_push_unregistration(
+    async fn begin_bound_unregistration(
         &self,
+        submission: Option<&coland_storage::ActorPrivateEventSubmission>,
         account_id: &AccountId,
         device_id: &DeviceId,
         installation: Option<&str>,
@@ -1276,8 +1382,14 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         account_id
             .validate()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        let revoke_input_digest =
-            public_unregistration_input_digest(account_id, device_id, installation, cutoff)?;
+        let revoke_input_digest = if let Some(s) = submission {
+            Hash::new(
+                arkret_canonical::canonical_sha256(&s.event).map_err(PersistenceError::database)?,
+            )
+            .map_err(PersistenceError::database)?
+        } else {
+            public_unregistration_input_digest(account_id, device_id, installation, cutoff)?
+        };
         let account_id = account_id.clone();
         let device_id = device_id.clone();
         let installation = installation.map(str::to_owned);
@@ -1292,6 +1404,28 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 .bind::<Text, _>(&account_lock_key)
                 .execute(&mut *conn)
                 .await?;
+            if let Some(submission)=submission{
+                let installation=PushRegistrationId::new(installation.clone().ok_or_else(||PersistenceError::SchemaViolation("missing installation".into()))?).map_err(PersistenceError::database)?;
+                let Some(stored) = load_intent(conn,&account_id.station_id,&installation,true).await? else {
+                    // An absent public installation has no route revision or Gateway receipt to advance.
+                    // Never fall through to device-wide cleanup on this branch.
+                    return Ok(Vec::new());
+                };
+                if stored.local_route.account_id!=account_id || stored.local_route.device_id!=device_id{
+                    return Ok(Vec::new());
+                }
+                if stored.desired_state==arkret_models_integration::PushRegistrationHandoffState::Revoked{
+                    if stored.client_input_digest!=revoke_input_digest {
+                        return Err(PersistenceError::Conflict("different push revocation already accepted".into()).into());
+                    }
+                    return Ok(if stored.status==PushRegistrationHandoffIntentStatus::ReceiptVerified{Vec::new()}else{vec![stored]});
+                }
+                let current=load_local_route_intent(conn,&account_id.station_id,&stored.local_route,true).await?;
+                if current.is_none_or(|item|item.registration_id!=installation || item.status!=PushRegistrationHandoffIntentStatus::ReceiptVerified){
+                    return Err(PersistenceError::Conflict("push installation is no longer current or is pending".into()).into());
+                }
+                accept_route_event(conn,submission,&stored.local_route,true).await?;
+            }
             // Private deployment routes have no public receipt. The same device lock
             // binds cleanup to the original installation or logout boundary.
             sql_query("DELETE FROM push_devices WHERE payload->'account_id' = $1 AND device_id = $2 AND NOT public_handoff AND ($3 IS NULL OR id = $3) AND ($4 IS NULL OR updated_at <= $4)")
@@ -1398,7 +1532,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                     continue;
                 }
                 let registration: PushRegistrationRecord =
-                    serde_json::from_value(route_row.payload.clone()).map_err(|error| {
+                    serde_json::from_value(crate::push_secrets::reveal(route_row.payload.clone(),route_row.public_handoff)?).map_err(|error| {
                         PersistenceError::Internal(format!(
                             "stored push route is invalid during public unregistration: {error}"
                         ))
@@ -1516,6 +1650,9 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                     .into());
                 }
                 revoked.push(revoked_record);
+            }
+            if submission.is_some() && (revoked.len()!=1 || revoked[0].client_input_digest!=revoke_input_digest){
+                return Err(PersistenceError::Conflict("signed unregistration did not retire exactly its installation".into()).into());
             }
             Ok(revoked)
         })
@@ -1886,7 +2023,7 @@ mod tests {
             "push_key": "provider-secret",
             "platform": "apns",
             "app_id": "com.example.app",
-            "visible_notification_opt_in": false,
+            "visible_notification_opted_in": false,
             "supersedes_registration_id": supersedes_registration_id
         }))
         .unwrap()
@@ -2024,7 +2161,7 @@ mod tests {
             "push_key": push_key,
             "platform": "apns",
             "app_id": app_id,
-            "visible_notification_opt_in": false,
+            "visible_notification_opted_in": false,
             "supersedes_registration_id": supersedes_registration_id
         }))
         .unwrap()
@@ -3142,6 +3279,14 @@ mod tests {
             PushRegistrationHandoffIntentStatus::AwaitingReceipt
         );
 
+        assert_eq!(
+            store
+                .frozen_registration(&station_id, request.registration_id(), &client_digest)
+                .await
+                .unwrap(),
+            None
+        );
+
         let stored = store
             .commit_verified_active_receipt_and_push_route(
                 &station_id,
@@ -3160,9 +3305,25 @@ mod tests {
             stored,
             PushRegistrationHandoffReceiptWrite::Stored(_)
         ));
+        let frozen = store
+            .frozen_registration(&station_id, request.registration_id(), &client_digest)
+            .await
+            .unwrap();
+        assert_eq!(
+            frozen,
+            Some((registration.push_target_id.clone(), registration.expires_at))
+        );
+        assert!(matches!(
+            store
+                .frozen_registration(&station_id, request.registration_id(), &stale_digest)
+                .await,
+            Err(PersistenceError::Conflict(_))
+        ));
         let installed = stored_push_route(&pool, &route).await.unwrap();
-        let installed_registration: PushRegistrationRecord =
-            serde_json::from_value(installed.payload.clone()).unwrap();
+        let installed_registration: PushRegistrationRecord = serde_json::from_value(
+            crate::push_secrets::reveal(installed.payload.clone(), true).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             installed_registration.registration_id.as_str(),
             request.registration_id().as_str()
@@ -3231,6 +3392,13 @@ mod tests {
             })
             .await
             .unwrap();
+        assert_eq!(
+            store
+                .frozen_registration(&station_id, request.registration_id(), &client_digest)
+                .await
+                .unwrap(),
+            frozen
+        );
         let successor_receipt = receipt_for(
             &successor,
             &station_id,

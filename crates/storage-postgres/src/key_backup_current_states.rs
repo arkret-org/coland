@@ -859,7 +859,7 @@ mod tests {
             "active_series_id":"ak:backup_series:01964137-1000-7000-8000-000000000000",
             "series_pointer_version":1,
             "previous_series_ids":[],
-            "source_commit_ref":{"stream_commit_id":genesis_commit.commit_id,"device_generation_ref":1},
+            "source_commit_ref":{"stream_commit_id":genesis_commit.commit_id,"device_generation":1},
             "issued_at":"2026-09-24T00:00:00.000Z",
             "signature_proof":{
                 "verification_method":"did:web:alice.example#ak_device_01964137",

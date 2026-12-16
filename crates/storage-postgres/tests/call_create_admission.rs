@@ -433,7 +433,7 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
         json!({"grant":{
         "schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":discussion.unit.transactions[0].event.actor_id,
         "subject":ActorId::account(member.clone()),"actions":["ak.call.join"],"resources":[{"kind":"realm","realm_id":realm}],
-        "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_ref":root,"authority_generation":"0"}],
+        "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":root,"authority_generation":"0"}],
         "issued_at":arkret_canonical::format_timestamp_canonical(at)}}),
         at,
     );
@@ -522,7 +522,7 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
                 nonce: arkret_canonical::base64url_encode([71;32]),
                 proof: arkret_models_collaboration::call_invitation::CallVoluntaryJoinProof {
                     verification_method: member_history.device_verification_method.to_string(),
-                    jws: "unused-at-storage-final-cut".to_owned(),
+                    signature: "unsigned".to_owned(),
                 },
             }),
     };

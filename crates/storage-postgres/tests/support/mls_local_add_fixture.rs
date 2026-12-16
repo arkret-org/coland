@@ -33,6 +33,20 @@ pub async fn add(
             ed25519_dalek::SigningKey::from_bytes(&seed),
         ),
     )
+    .unwrap()
+    .with_endpoint_auth_bundle(
+        coland_storage::PersistenceStore::endpoint_auth_bundle(
+            &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
+            &arkret_wire::AccountId::new(
+                recipient.principal_id.clone(),
+                recipient.station_id.clone(),
+            ),
+            &recipient.authorization_ref.event_id,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap(),
+    )
     .unwrap();
     Box::pin(add_for_identity(
         pool, mls, previous, recipient, &identity, claim_id, revision, original, None,
@@ -224,7 +238,7 @@ pub async fn left_member_commit(pool: &PgPool) -> EventCommitRequest {
     let at = discussion.committed_at();
     let founder = discussion.head.authority_commit.event.actor_id.clone();
     let realm = discussion.realm_id();
-    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
+    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit).await;
     let genesis = mls.with_installation(
         ordinary_realm::next_request(
             &discussion.head.authority_commit,
@@ -242,7 +256,7 @@ pub async fn left_member_commit(pool: &PgPool) -> EventCommitRequest {
         &genesis.authority_commit,
         arkret_wire::EventKind::MemberState,
         founder.signing_principal_id(),
-        serde_json::json!({"member_id": founder, "membership": "leave"}),
+        serde_json::json!({"member_actor_id": founder, "membership": "leave"}),
         at,
     );
     let leave = Box::pin(ordinary_realm::source_request(pool, leave)).await;

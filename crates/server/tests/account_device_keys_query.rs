@@ -32,7 +32,7 @@ fn accepted_device_has_retained_signed_projection() {
             }],
             timeout_ms: None,
         };
-        let response: Value = TestClient::post("http://server/_arkret/self/keys/query")
+        let response: Value = TestClient::post("http://server/_arkret/self/keys/lookup")
             .add_header("authorization", format!("Bearer {token}"), true)
             .json(&request)
             .send(&app_from_state(state.clone()))
@@ -47,7 +47,7 @@ fn accepted_device_has_retained_signed_projection() {
         let row = &response["device_keys"][0]["device_keys"][device.as_str()];
         assert!(row.is_object(), "expected current device row: {response}");
         let reference: arkret_wire::SignerEvidenceRef =
-            serde_json::from_value(row["signer_evidence_ref"].clone()).unwrap();
+            serde_json::from_value(row["signer_evidence_id"].clone()).unwrap();
         let stored = state
             .test_persistence()
             .account_device_signer_evidence()
@@ -73,7 +73,7 @@ fn accepted_device_has_retained_signed_projection() {
             .unwrap(),
             account.station_id.clone(),
         );
-        let hidden: Value = TestClient::post("http://server/_arkret/self/keys/query")
+        let hidden: Value = TestClient::post("http://server/_arkret/self/keys/lookup")
             .add_header("authorization", format!("Bearer {token}"), true)
             .json(&KeysQueryRequestBody {
                 device_keys: vec![QueryAccountDeviceSelector {

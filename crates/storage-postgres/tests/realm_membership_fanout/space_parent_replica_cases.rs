@@ -499,17 +499,17 @@ async fn snapshot_forwarded_request(
     request: EventCommitRequest,
 ) -> EventCommitRequest {
     let mut request = Box::pin(ordinary_realm::source_request(origin_pool, request)).await;
-    let evidence = Box::pin(coland_http::test_fresh_producer_device_evidence(
+    let forward = Box::pin(coland_http::test_fresh_producer_forward_request(
         origin,
         &request.authority_commit.event,
         governing_station,
     ))
     .await
-    .unwrap()
     .unwrap();
+    let evidence = forward.producer_device_evidence.unwrap();
     let core = &evidence.device_projection_attestation.attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        &evidence,
+        (&evidence, &forward.service_resolutions),
         &request.authority_commit.event,
         &request
             .authority_commit
@@ -529,8 +529,14 @@ async fn snapshot_forwarded_request(
     request.authority_commit.commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
     request.authority_commit.commit.committed_at = core.attested_at;
     request.self_producer_guard = None;
-    request.forwarded_producer_evidence =
-        Some(coland_storage::ForwardedProducerDeviceEvidence::new(evidence, fact).unwrap());
+    request.forwarded_producer_evidence = Some(
+        coland_storage::ForwardedProducerDeviceEvidence::new(
+            evidence,
+            forward.service_resolutions,
+            fact,
+        )
+        .unwrap(),
+    );
     request.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
         request.authority_commit.event.clone(),
     ));

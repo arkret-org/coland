@@ -65,7 +65,7 @@ fn fixture(constraints: Value) -> (Event, StreamCommit, ActorRealmAuthorization)
     )
     .unwrap();
     validate_original(&start, &start, &commit, at).unwrap();
-    let root = json!({"kind":"realm_root","realm_id":start.require_realm_id().unwrap(),"authority_event_ref":event_id(0x90),"authority_generation":"0"});
+    let root = json!({"kind":"realm_root","realm_id":start.require_realm_id().unwrap(),"authority_event_id":event_id(0x90),"authority_generation":"0"});
     let grant:CapabilityGrant = serde_json::from_value(json!({"id":cited,"schema":"ak.schema.capability.v1","realm_id":start.require_realm_id().unwrap(),"issuer_id":actor,"subject":actor,"actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":start.require_realm_id().unwrap()}],"constraints":constraints,"issuer_authority_refs":[root],"authority_depth":1,"authority_root_ref":root,"issued_at":arkret_canonical::format_timestamp_canonical(at-chrono::Duration::days(1)),"status":"active"})).unwrap();
     let grant_id = grant.id.clone();
     let sources = coland_storage::GrantAuthorityCut::new(
@@ -137,13 +137,12 @@ async fn store_approval(
             nonce: "capture-approval-private-adapter-1".into(),
         },
         proof: arkret_wire::ApprovalSignatureProof {
-            kind: arkret_wire::ApprovalSignatureProofKind::DetachedJws,
             verification_method: arkret_wire::DidUrl::new("did:web:reviewer.example#key-1")
                 .unwrap(),
-            jws: String::new(),
+            signature: String::new(),
         },
     };
-    vote.proof.jws = signer.sign_detached_jws(
+    vote.proof.signature = signer.sign_raw_base64url(
         &arkret_signatures::approval_signature::approval_signature_signing_bytes(&vote).unwrap(),
     );
     arkret_signatures::approval_signature::verify_event_approval_signature(

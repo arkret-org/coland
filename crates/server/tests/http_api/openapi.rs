@@ -55,7 +55,7 @@ mod enabled {
     }
 
     fn assert_blob_download_contract(root: &Value) {
-        let blob_path = &root["paths"]["/_arkret/self/blob/get"];
+        let blob_path = &root["paths"]["/_arkret/self/blobs/{blob_ref}"];
         let get = blob_path["get"]["responses"].as_object().unwrap();
         assert!(get["200"]["content"]["application/octet-stream"].is_object());
         assert!(get["206"]["content"]["application/octet-stream"].is_object());
@@ -177,7 +177,7 @@ mod enabled {
         for expected in [
             "org.arkret.coland.system.health",
             "ak.server.read.describe.v1",
-            "ak.self.realm_state_snapshot.read.manifest_head.v1",
+            "ak.self.realm_state_snapshot.head.read.resolve.v1",
             "ak.self.blob.command.presign.v1",
             "org.arkret.coland.interop.mimi.protocol_directory",
             "org.arkret.coland.well_known.arkret",
@@ -192,8 +192,8 @@ mod enabled {
     fn assert_event_read_query_bindings(root: &Value) {
         {
             let (path, operation_id) = (
-                "/_arkret/peer/mls/group-state-material",
-                "ak.peer.mls.read.group_state_material.v1",
+                "/_arkret/peer/mls/group-state-material/resolve",
+                "ak.peer.mls.group_state_material.read.resolve.v1",
             );
             let operation = &root["paths"][path]["post"];
             assert_eq!(operation["operationId"], operation_id);
@@ -282,7 +282,8 @@ fn route_dispatch_and_typed_json_rejections_do_not_depend_on_the_document() {
 async fn route_dispatch_and_typed_json_rejections_do_not_depend_on_the_document_body() {
     let app = app();
     // AuthArgs is a marker; body extraction runs before asking for a session.
-    let url = "http://server/_arkret/root/identity/organization-registrations/refresh";
+    let url =
+        "http://server/_arkret/root/identity/organization-registrations/{organization_id}/refresh";
     for (raw, status, code) in [
         ("{", StatusCode::BAD_REQUEST, "json_invalid"),
         ("{}", StatusCode::UNPROCESSABLE_ENTITY, "schema_violation"),
@@ -297,10 +298,11 @@ async fn route_dispatch_and_typed_json_rejections_do_not_depend_on_the_document_
         assert_eq!(problem_code(&problem), code);
     }
 
-    let mut response =
-        TestClient::get("http://server/_arkret/root/identity/organization-registrations")
-            .send(&app)
-            .await;
+    let mut response = TestClient::get(
+        "http://server/_arkret/root/identity/organization-registrations/{organization_id}",
+    )
+    .send(&app)
+    .await;
     assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
     let problem: Value = response.take_json().await.unwrap();
     assert_eq!(problem_code(&problem), "param_invalid");

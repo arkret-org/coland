@@ -227,7 +227,7 @@ async fn list_space_container_projections(
     let input = coland_storage::AccountContentDeliveryInput {
         realms: vec![realm_id.clone()],
         current_views: vec![lists.2],
-        projection_lists: vec![(realm_id, include_terminal, lists.0.clone(), lists.1)],
+        projection_lists: vec![(realm_id.clone(), include_terminal, lists.0.clone(), lists.1)],
         ..Default::default()
     };
     let mut output = lists.0;
@@ -240,7 +240,7 @@ async fn list_space_container_projections(
     output.has_more = next.is_some();
     output.next_cursor = next;
     output
-        .validate()
+        .validate(&realm_id)
         .map_err(|error| AppError::internal(error.to_string()))?;
     let guard =
         crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
@@ -284,7 +284,7 @@ async fn list_strand_projections(
     let input = coland_storage::AccountContentDeliveryInput {
         realms: vec![realm_id.clone()],
         current_views: vec![lists.2],
-        projection_lists: vec![(realm_id, include_terminal, lists.0, lists.1.clone())],
+        projection_lists: vec![(realm_id.clone(), include_terminal, lists.0, lists.1.clone())],
         ..Default::default()
     };
     let mut output = lists.1;
@@ -297,7 +297,7 @@ async fn list_strand_projections(
     output.has_more = next.is_some();
     output.next_cursor = next;
     output
-        .validate()
+        .validate(&realm_id)
         .map_err(|error| AppError::internal(error.to_string()))?;
     let guard =
         crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;

@@ -75,7 +75,8 @@ async fn every_bootstrap_write_rolls_back_and_restart_replays_the_exact_unit() {
     let mut different = unit.clone();
     different.submission.idempotency_key = arkret_wire::UuidV7::new(uuid::Uuid::now_v7()).unwrap();
     different.exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(different.submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(different.submission.clone())
+            .http_body(),
     )
     .unwrap();
     assert_eq!(
@@ -91,7 +92,8 @@ async fn every_bootstrap_write_rolls_back_and_restart_replays_the_exact_unit() {
     let mut conflicting = super::unit(&pool).await;
     conflicting.submission.idempotency_key = unit.submission.idempotency_key;
     conflicting.exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(conflicting.submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(conflicting.submission.clone())
+            .http_body(),
     )
     .unwrap();
     let before = sql_fault_matrix::snapshot(&pool).await;
@@ -145,12 +147,11 @@ fn approvals(unit: &mut OrdinaryRealmBootstrapCommitUnit, slot: usize) {
             nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
         },
         proof: ApprovalSignatureProof {
-            kind: ApprovalSignatureProofKind::DetachedJws,
             verification_method: method,
-            jws: String::new(),
+            signature: String::new(),
         },
     };
-    signature.proof.jws = signer.sign_detached_jws(
+    signature.proof.signature = signer.sign_raw_base64url(
         &arkret_signatures::approval_signature::approval_signature_signing_bytes(&signature)
             .unwrap(),
     );
@@ -169,7 +170,8 @@ fn approvals(unit: &mut OrdinaryRealmBootstrapCommitUnit, slot: usize) {
     });
     unit.submission.events[slot].approval_signatures = Some(vec![signature]);
     unit.exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone())
+            .http_body(),
     )
     .unwrap();
 }
@@ -190,19 +192,19 @@ fn resign_approval(
     let bytes =
         arkret_signatures::approval_signature::approval_signature_signing_bytes(&method.signature)
             .unwrap();
-    method.signature.proof.jws = signer.sign_detached_jws(&bytes);
-    arkret_signatures::Ed25519DetachedJwsVerifier::new()
-        .verify_detached_jws(
-            &method.signature.proof.jws,
-            &bytes,
-            &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-                bytes: method.public_key.to_vec(),
-            },
-        )
-        .unwrap();
+    method.signature.proof.signature = signer.sign_raw_base64url(&bytes);
+    arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
+        &bytes,
+        &method.signature.proof.signature,
+        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: method.public_key.to_vec(),
+        },
+    )
+    .unwrap();
     unit.submission.events[slot].approval_signatures = Some(vec![method.signature.clone()]);
     unit.exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone())
+            .http_body(),
     )
     .unwrap();
     unit.validate().unwrap();
@@ -215,7 +217,7 @@ fn original_bootstrap_digest(unit: &OrdinaryRealmBootstrapCommitUnit) -> arkret_
     }
     arkret_wire::Hash::new(
         arkret_canonical::canonical_sha256(
-            &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(original),
+            &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(original).http_body(),
         )
         .unwrap(),
     )
@@ -372,7 +374,8 @@ async fn operation_approval_binds_the_entire_bootstrap_and_replays_after_restart
     wrong_identity.submission.idempotency_key =
         arkret_wire::UuidV7::new(uuid::Uuid::now_v7()).unwrap();
     wrong_identity.exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(wrong_identity.submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(wrong_identity.submission.clone())
+            .http_body(),
     )
     .unwrap();
     wrong_identity.validate().unwrap();

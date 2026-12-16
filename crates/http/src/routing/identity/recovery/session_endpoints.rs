@@ -169,6 +169,7 @@ mod possession_tests {
         })).unwrap();
         let signature = signer.sign(&transcript.signing_bytes().unwrap());
         let request = RecoverySessionCreateRequestBody {
+            recovery_proof: None,
             request_id: transcript.request_id.clone(),
             account_id: transcript.account_id.clone(),
             requesting_device_id: transcript.requesting_device_id.clone(),
@@ -374,11 +375,21 @@ fn typed_recovery_transcript_context(
     })
 }
 
-pub(super) fn typed_recovery_session_state(
+pub(super) async fn typed_recovery_session_state(
+    app: &AppState,
     record: &RecoverySessionServiceState,
 ) -> Result<RecoverySessionState, AppError> {
     let transcript = typed_recovery_transcript_context(record)?;
+    if record.expires_at <= crate::wire::now() || record.state == SessionState::Expired {
+        return Err(AppError::conflict("recovery session expired"));
+    }
+    let current_endpoint_auth_bundle = app
+        .persistence()
+        .current_endpoint_auth_bundle(&transcript.account_id, record.created_at)
+        .await
+        .map_err(|_| AppError::conflict("accepted recovery history unavailable"))?;
     let state = RecoverySessionState {
+        current_endpoint_auth_bundle,
         schema: SchemaId::RECOVERY_SESSION_V1.to_owned(),
         request_id: transcript.request_id,
         recovery_session_id: transcript.recovery_session_id,
@@ -966,6 +977,9 @@ pub(super) async fn recovery_session_create(
         .await
         .map_err(recovery_session_store_error)?
     {
+        if existing.session_grant_cnf_jkt != session_grant_cnf_jkt {
+            return Err(AppError::conflict("recovery session holder differs"));
+        }
         if existing.create_intent_digest == create_intent_digest.as_str() {
             let existing = expire_if_elapsed(state, existing).await?;
             if matches!(
@@ -974,7 +988,7 @@ pub(super) async fn recovery_session_create(
             ) {
                 validate_frozen_session_policy(state, &existing, None).await?;
             }
-            return json_ok(typed_recovery_session_state(&existing)?);
+            return json_ok(typed_recovery_session_state(state, &existing).await?);
         }
         return Err(AppError::conflict(
             "recovery request_id was already used with a different create intent",
@@ -1180,6 +1194,7 @@ pub(super) async fn recovery_session_create(
             .min(active_policy.expires_at.unwrap_or(session.expires_at)),
     };
     require_recovery_window(&active_policy, now, record.expires_at)?;
+    let response = typed_recovery_session_state(state, &record).await?;
     if let Err(error) = state
         .recovery_sessions()
         .create_session(record.clone())
@@ -1193,8 +1208,10 @@ pub(super) async fn recovery_session_create(
                 .await
                 .map_err(recovery_session_store_error)?
             {
-                if existing.create_intent_digest == record.create_intent_digest {
-                    return json_ok(typed_recovery_session_state(&existing)?);
+                if existing.session_grant_cnf_jkt == record.session_grant_cnf_jkt
+                    && existing.create_intent_digest == record.create_intent_digest
+                {
+                    return json_ok(typed_recovery_session_state(state, &existing).await?);
                 }
                 return Err(AppError::conflict(
                     "recovery request_id was concurrently used with a different create intent",
@@ -1235,7 +1252,7 @@ pub(super) async fn recovery_session_create(
     .await;
 
     res.status_code(StatusCode::CREATED);
-    json_ok(typed_recovery_session_state(&record)?)
+    json_ok(response)
 }
 
 #[cfg_attr(
@@ -1257,20 +1274,20 @@ pub(super) async fn recovery_session_get(
     let mut record =
         load_owned_recovery_session(&aa, state, req, &recovery_session_id.into_inner()).await?;
     record = expire_if_elapsed(state, record).await?;
-    json_ok(typed_recovery_session_state(&record)?)
+    json_ok(typed_recovery_session_state(state, &record).await?)
 }
 
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.recovery_session.command.submit_proof",
+        operation_id = "ak.self.recovery_session.proof.command.submit",
         tags("identity")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(
     skip_all,
-    fields(op = "ak.self.recovery_session.command.submit_proof.v1")
+    fields(op = "ak.self.recovery_session.proof.command.submit.v1")
 )]
 pub(super) async fn recovery_session_proof_submit(
     aa: AuthArgs,
@@ -1378,7 +1395,7 @@ pub(super) async fn recovery_session_proof_submit(
     append_audit_log(
         state,
         Some(updated.principal_id.as_str()),
-        arkret_wire::ServiceOperationId::SELF_RECOVERY_SESSION_COMMAND_SUBMIT_PROOF_V1,
+        arkret_wire::ServiceOperationId::SELF_RECOVERY_SESSION_PROOF_COMMAND_SUBMIT_V1,
         json!({
             "recovery_session_id": updated.recovery_session_id.clone(),
             "principal_id": updated.principal_id.clone(),
@@ -1538,7 +1555,7 @@ async fn verify_trusted_recovery_service_proof(
         }
     }
     let service_id = proof.service_id.as_str();
-    let audience = proof.audience.trim();
+    let audience = proof.audience.as_str();
     if audience.is_empty() {
         return Err(AppError::param_invalid("proof.audience is required"));
     }

@@ -307,7 +307,7 @@ fn membership_join_leave() {
 
     let join_payload = serde_json::json!({
         "realm_id": realm_id,
-        "member_id": account_actor("ak:did_core:web:bob"),
+        "member_actor_id": account_actor("ak:did_core:web:bob"),
         "membership": "join"
     });
     let mut join = make_operation(arkret_wire::EventKind::MemberState, realm_id, join_payload);
@@ -316,7 +316,7 @@ fn membership_join_leave() {
     assert_eq!(state.members_of_realm(realm_id).len(), 1);
 
     let leave_payload = serde_json::json!({
-        "member_id": account_actor("ak:did_core:web:bob"),
+        "member_actor_id": account_actor("ak:did_core:web:bob"),
         "membership": "leave"
     });
     let mut leave = make_operation(arkret_wire::EventKind::MemberState, realm_id, leave_payload);

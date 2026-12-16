@@ -1,7 +1,7 @@
 DO $$
 DECLARE
-    endpoint JSONB := '{"actor_id":{"account_id":{"station_id":"home","principal_id":"reader"}},"authorization_event_ref":"authorization"}';
-    entry JSONB := '{"effective_scope":{"kind":"realm","realm_id":"scope"},"genesis_event_ref":"genesis","old_leaves":[]}';
+    endpoint JSONB := '{"actor_id":{"account_id":{"station_id":"home","principal_id":"reader"}},"authorization_event_id":"authorization"}';
+    entry JSONB := '{"effective_scope":{"kind":"realm","realm_id":"scope"},"genesis_event_id":"genesis","old_leaves":[]}';
     inventory TEXT := 'sha256:'||repeat('0',64);
     digest TEXT := 'sha256:'||repeat('1',64);
     source_digest TEXT := 'sha256:'||repeat('2',64);
@@ -23,7 +23,7 @@ BEGIN
     END;
     BEGIN
         PERFORM reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,
-            jsonb_set(entry,'{genesis_event_ref}','"another"'),nonce,digest,'{}','[]');
+            jsonb_set(entry,'{genesis_event_id}','"another"'),nonce,digest,'{}','[]');
         RAISE EXCEPTION 'accepted another intent under an existing nonce';
     EXCEPTION WHEN raise_exception THEN
         IF SQLERRM NOT LIKE 'duplicate_conflict:%' THEN RAISE; END IF;
@@ -36,7 +36,7 @@ BEGIN
     END;
 
     BEGIN
-        PERFORM reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,entry,nonce,digest,'{}','[{"authorization_event_ref":"prior"}]');
+        PERFORM reserve_content_recovery_cleanup_intent('origin',endpoint,inventory,entry,nonce,digest,'{}','[{"authorization_event_id":"prior"}]');
         RAISE EXCEPTION 'changed an existing replacement set';
     EXCEPTION WHEN raise_exception THEN
         IF SQLERRM NOT LIKE 'duplicate_conflict:%' THEN RAISE; END IF;

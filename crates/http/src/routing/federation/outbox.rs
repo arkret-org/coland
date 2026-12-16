@@ -373,6 +373,15 @@ pub(crate) async fn submit_authority_forward(
     peer_id: &str,
     body: &[u8],
 ) -> Result<PeerSubmitResponse, String> {
+    submit_authority_forward_with_key(state, peer_id, body, None).await
+}
+
+pub(crate) async fn submit_authority_forward_with_key(
+    state: &AppState,
+    peer_id: &str,
+    body: &[u8],
+    key: Option<&arkret_wire::UuidV7>,
+) -> Result<PeerSubmitResponse, String> {
     let peer_target = super::resolved_peer_target(state, peer_id, "station", false).await?;
     let route = ServiceOperationId::PeerEventsCommandSubmitV1
         .descriptor()
@@ -387,6 +396,13 @@ pub(crate) async fn submit_authority_forward(
     let mut last_error = String::from("authority_forward was not sent");
     for _ in 0..AUTHORITY_FORWARD_TRANSPORT_ATTEMPTS {
         let mut headers = reqwest::header::HeaderMap::new();
+        if let Some(key) = key {
+            headers.insert(
+                "idempotency-key",
+                reqwest::header::HeaderValue::from_str(&key.as_uuid().to_string())
+                    .map_err(|e| e.to_string())?,
+            );
+        }
         headers.insert(
             reqwest::header::CONTENT_TYPE,
             reqwest::header::HeaderValue::from_static("application/json"),
@@ -1478,8 +1494,14 @@ impl FederationDispatcher {
         // The private operations rail uses its own federation signature
         // transcript, which does not cover Idempotency-Key. Outbox persistence
         // still deduplicates the delivery by this key; only the HTTP header is
-        // omitted for that wire profile.
+        // omitted for that wire profile. Peer Event replication and atomic
+        // units likewise use only the local delivery key. Ordinary forwarded
+        // MLS instead supplies its UUIDv7 through submit_authority_forward_with_key.
         if row.delivery.endpoint != "/_coland/peer/federation/operations"
+            && row.delivery.endpoint
+                != ServiceOperationId::PeerEventsCommandSubmitV1
+                    .descriptor()
+                    .http_path
             && let Ok(value) = reqwest::header::HeaderValue::from_str(&row.delivery.idempotency_key)
         {
             headers.insert("idempotency-key", value);
@@ -1688,7 +1710,7 @@ impl FederationDispatcher {
                 arkret_models_collaboration::contact_operations::PeerContactSubmitResponseBody::Event(
                     event_outcome,
                 ),
-            ) => crate::routing::identity::contact_federation::accept_outbound_contact_event_outcome(
+            ) => crate::routing::identity::contact_federation::accept_outbound_contact_event_outcome(&row.delivery.idempotency_key,
                 &self.state,
                 &request,
                 event_outcome,
@@ -1700,7 +1722,7 @@ impl FederationDispatcher {
                 arkret_models_collaboration::contact_operations::PeerContactSubmitRequestBody::GlareFinalize { .. }
                     | arkret_models_collaboration::contact_operations::PeerContactSubmitRequestBody::CurrentRefresh { .. },
                 arkret_models_collaboration::contact_operations::PeerContactSubmitResponseBody::ControlDeferred(deferred),
-            ) => crate::routing::identity::contact_federation::reenqueue_deferred_contact_control(
+            ) => crate::routing::identity::contact_federation::reenqueue_deferred_contact_control(&row.delivery.idempotency_key,
                 &self.state,
                 &request,
                 deferred,
@@ -1712,7 +1734,7 @@ impl FederationDispatcher {
                 arkret_models_collaboration::contact_operations::PeerContactSubmitRequestBody::GlareFinalize { .. }
                     | arkret_models_collaboration::contact_operations::PeerContactSubmitRequestBody::CurrentRefresh { .. },
                 _,
-            ) => crate::routing::identity::contact_federation::accept_outbound_contact_control_outcome(
+            ) => crate::routing::identity::contact_federation::accept_outbound_contact_control_outcome(&row.delivery.idempotency_key,
                 &self.state,
                 &request,
                 &outcome,
@@ -1752,7 +1774,7 @@ impl FederationDispatcher {
         ) {
             return Ok(());
         }
-        let record = request.publication.record();
+        let record = request.record();
         let acknowledged_at = chrono::DateTime::from_timestamp(acknowledged_at, 0)
             .ok_or_else(|| "account-status ack timestamp is out of range".to_owned())?;
         if let Some(transition) = self
@@ -1810,8 +1832,7 @@ impl FederationDispatcher {
         semantic_attempts: i32,
     ) -> Result<Option<SemanticResubmission>, String> {
         use arkret_models_collaboration::account_lifecycle::{
-            AccountStatusPublication, AccountStatusPublicationRequestBody,
-            AccountStatusPublicationStatus, AccountStatusReceiptedPublication,
+            AccountStatusPublicationRequestBody, AccountStatusPublicationStatus,
         };
 
         if row.delivery.endpoint != "/_arkret/peer/account-status" {
@@ -1826,7 +1847,7 @@ impl FederationDispatcher {
         outcome
             .validate_for_request(&request)
             .map_err(|error| format!("account-status outcome binding failed: {error}"))?;
-        let submitted = request.publication.record();
+        let submitted = request.record();
         if matches!(
             outcome.status,
             AccountStatusPublicationStatus::Accepted | AccountStatusPublicationStatus::Duplicate
@@ -1856,7 +1877,7 @@ impl FederationDispatcher {
                     serde_json::from_str(&ancestor.delivery.payload_json).map_err(|error| {
                         format!("account-status ancestor request decode failed: {error}")
                     })?;
-                let ancestor_seq = ancestor_request.publication.record().status_sequence;
+                let ancestor_seq = ancestor_request.record().status_sequence;
                 if ancestor_seq > submitted.status_sequence
                     && desired
                         .as_ref()
@@ -1889,7 +1910,7 @@ impl FederationDispatcher {
                     .ok_or_else(|| {
                         "local account-status replica omits the next sequential record".to_owned()
                     })?;
-                let next_receipt = self
+                let _next_receipt = self
                     .state
                     .persistence()
                     .account_status_receipt(
@@ -1903,12 +1924,7 @@ impl FederationDispatcher {
                         "local account-status next record omits durable receipt".to_owned()
                     })?;
                 arkret_canonical::canonical_json_string(&AccountStatusPublicationRequestBody {
-                    publication: AccountStatusPublication::Receipted(
-                        AccountStatusReceiptedPublication {
-                            record: next_record,
-                            account_status_receipts: vec![next_receipt],
-                        },
-                    ),
+                    record: next_record,
                 })
                 .map_err(|error| error.to_string())?
             };
@@ -1950,7 +1966,7 @@ impl FederationDispatcher {
             .into_iter()
             .next()
             .ok_or_else(|| "local account-status replica omits required predecessor".to_owned())?;
-        let receipt = self
+        let _receipt = self
             .state
             .persistence()
             .account_status_receipt(
@@ -1962,10 +1978,7 @@ impl FederationDispatcher {
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "local account-status predecessor omits durable receipt".to_owned())?;
         let body = AccountStatusPublicationRequestBody {
-            publication: AccountStatusPublication::Receipted(AccountStatusReceiptedPublication {
-                record: predecessor.clone(),
-                account_status_receipts: vec![receipt],
-            }),
+            record: predecessor.clone(),
         };
         let payload =
             arkret_canonical::canonical_json_string(&body).map_err(|error| error.to_string())?;
@@ -2606,7 +2619,7 @@ mod tests {
                     arkret_wire::EventAdmissionSubmission::new(event),
                     None,
                     None,
-                    None,
+                    None,Vec::new()
                 )
                 .unwrap(),
             ),
@@ -2652,7 +2665,7 @@ mod tests {
             "stream_ref": event["scope_ref"],
             "stream_position": 0,
             "previous_commit_ref": null,
-            "event_ref": event["event_id"],
+            "event_id": event["event_id"],
             "governance_generation": "0",
             "authority_ref": event["event_id"],
             "committed_at": "2026-09-20T00:00:00.000Z",
@@ -2681,7 +2694,7 @@ mod tests {
                 .clone();
         let request: arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody =
             serde_json::from_value(serde_json::json!({
-                "branch": "committed_replication", "replications": [item]
+                "submission_kind": "committed_replication", "replications": [item]
             }))
             .unwrap();
         let error = request.validate().unwrap_err();
@@ -2697,12 +2710,12 @@ mod tests {
         let mut second = item.clone();
         second["source_commit"]["committed_at"] = serde_json::json!("2026-09-20T00:00:01.000Z");
         let request = serde_json::json!({
-            "branch": "committed_replication",
+            "submission_kind": "committed_replication",
             "replications": [item, second.clone()]
         })
         .to_string();
         let partial = serde_json::json!({
-            "branch": "committed_replication",
+            "submission_kind": "committed_replication",
             "replication_outcomes": [
                 {"status": "stored"},
                 {"status": "rejected", "reason_code": "dependency_missing"}
@@ -2717,12 +2730,12 @@ mod tests {
             peer_event_partial_retry("/_arkret/peer/events", &request, &partial, "old-key", 1)
                 .expect("dependency-missing row is resubmitted");
         let resent: serde_json::Value = serde_json::from_str(&retry.payload_json).unwrap();
-        assert_eq!(resent["branch"], "committed_replication");
+        assert_eq!(resent["submission_kind"], "committed_replication");
         assert_eq!(resent["replications"], serde_json::json!([second]));
         assert_ne!(retry.idempotency_key, "old-key");
 
         let stored = serde_json::json!({
-            "branch": "committed_replication",
+            "submission_kind": "committed_replication",
             "replication_outcomes": [{"status": "stored"}, {"status": "duplicate"}]
         })
         .to_string();
@@ -2734,7 +2747,7 @@ mod tests {
         // A retired echo row (index / committed_ref) or a length mismatch is
         // not a valid outcome for this request and never drives a retry.
         let echoed = serde_json::json!({
-            "branch": "committed_replication",
+            "submission_kind": "committed_replication",
             "results": [
                 {"status": "stored", "index": 0},
                 {"status": "rejected", "index": 1, "reason_code": "dependency_missing"}
@@ -2750,7 +2763,7 @@ mod tests {
                 .is_none()
         );
         let short = serde_json::json!({
-            "branch": "committed_replication",
+            "submission_kind": "committed_replication",
             "replication_outcomes": [{"status": "rejected", "reason_code": "dependency_missing"}]
         })
         .to_string();

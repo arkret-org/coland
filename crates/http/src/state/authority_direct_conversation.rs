@@ -1,7 +1,7 @@
 //! Direct Conversation admission on the governing Station.
 //!
-//! `contact-and-direct-conversation.md` sections 5.5 and 8.4. The founder's
-//! current Station admits the caller-authored four-Event founding unit through
+//! `contact-and-direct-conversation.md` sections 5.5 and 8.4. The immutable
+//! governance Station admits the caller-authored four-Event founding unit through
 //! the self events union; after founding, every write to the Realm is first
 //! judged by the profile admission table at the accepting cut. This module is
 //! the serving side of both: it authenticates the founder's four producers,
@@ -172,7 +172,7 @@ pub(super) async fn refuse_unadmitted_event(
 ///
 /// The Station never re-authors or reorders the four Events; it only verifies
 /// their producers, signs the four consecutive Commits and hands the unit to
-/// the one transaction that claims the founder's slot and reads the founding
+/// the one transaction that claims the pair's slot and reads the founding
 /// authority at its cut.
 pub(super) async fn submit_self_direct_conversation_founding(
     state: &AppState,
@@ -199,6 +199,38 @@ pub(super) async fn submit_self_direct_conversation_founding(
     let guards: [SelfProducerCommitGuard; 4] = guards
         .try_into()
         .map_err(|_| ServiceError::internal("four founding producer guards expected"))?;
+    let facts =
+        DirectConversationFoundingCommitUnit::submission_facts(&request).map_err(|error| {
+            ServiceError::Conflict(format!(
+                "{}: {error}",
+                ConflictCode::DirectConversationFoundingUnitInvalid
+            ))
+        })?;
+    if facts.trust_domain_id.as_str() != state.config().trust_domain.as_str()
+        || facts.founder_id.fixed_route_service_id() != Some(&state.service_core_id())
+    {
+        return Err(ServiceError::Conflict(format!(
+            "{}: invalid originating Station or trust domain",
+            ConflictCode::DirectConversationFoundingUnitInvalid
+        )));
+    }
+    if facts.governance_station_id != state.service_core_id() {
+        return Box::pin(forward::send(state, session, &request, &facts)).await;
+    }
+    commit(state, request, Source::Local(&guards)).await
+}
+
+pub(super) mod forward;
+enum Source<'a> {
+    Local(&'a [SelfProducerCommitGuard; 4]),
+    Forwarded(&'a coland_storage::DirectForwardAdmission),
+}
+
+async fn commit(
+    state: &AppState,
+    request: DirectConversationFoundingUnitSubmission,
+    source: Source<'_>,
+) -> ServiceResult<DirectConversationFoundingAcceptanceOutcome> {
     let genesis = &request.events[0].event;
     let staged =
         stage_founding_projection(state, &request.events.each_ref().map(|item| &item.event));
@@ -226,13 +258,27 @@ pub(super) async fn submit_self_direct_conversation_founding(
             method,
             state.station_signing_key().as_ref(),
             committed_at,
+            match source {
+                Source::Local(_) => None,
+                Source::Forwarded(admission) => Some(admission),
+            },
         )
         .await?;
-    let (status, commits) = match state
-        .authority_commits()
-        .admit_self_direct_conversation_founding_unit(&unit, &guards, committed_at)
-        .await?
-    {
+    let accepted = match source {
+        Source::Local(guards) => {
+            state
+                .authority_commits()
+                .admit_self_direct_conversation_founding_unit(&unit, guards, committed_at)
+                .await?
+        }
+        Source::Forwarded(admission) => {
+            state
+                .authority_commits()
+                .admit_forwarded_direct_founding(&unit, admission, committed_at)
+                .await?
+        }
+    };
+    let (status, commits) = match accepted {
         coland_storage::DirectConversationFoundingCommitOutcome::Committed(commits) => {
             (AggregateAcceptanceStatus::Committed, commits)
         }
@@ -324,16 +370,15 @@ pub(super) async fn submit_peer_direct_conversation_founding(
             ConflictCode::DirectConversationFoundingUnitInvalid
         ))
     })?;
-    if facts.governance_station_id != peer.source_service_id
-        || facts.founder_id.as_account_id().map(|a| &a.station_id) != Some(&peer.source_service_id)
-        || facts.peer_id.as_account_id().map(|a| &a.station_id) != Some(&state.service_core_id())
+    let local = state.service_core_id();
+    let remote = &peer.source_service_id;
+    if facts.trust_domain_id.as_str() != state.config().trust_domain.as_str()
+        || facts.governance_station_id != *remote
+        || &local == remote
+        || !matches!((facts.founder_id.fixed_route_service_id(), facts.peer_id.fixed_route_service_id()),
+           (Some(a),Some(b)) if (a==&local && b==remote) || (a==remote && b==&local))
         || unit.transactions.iter().any(|transaction| {
-            transaction
-                .event
-                .actor_id
-                .as_account_id()
-                .map(|a| &a.station_id)
-                != Some(&peer.source_service_id)
+            transaction.event.actor_id != facts.founder_id
                 || transaction.event.executed_by.is_some()
         })
     {
@@ -384,7 +429,7 @@ pub(super) async fn submit_peer_direct_conversation_founding(
             .founding_authority_evidence
             .participants_and_founder()
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        if founder != facts.founder_id
+        if founder.fixed_route_service_id() != Some(remote)
             || !participants.contains(&facts.founder_id)
             || !participants.contains(&facts.peer_id)
         {

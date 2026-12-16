@@ -924,7 +924,7 @@ async fn read_before_in_connection(
         #[diesel(sql_type=Jsonb)]
         commit_json: serde_json::Value,
     }
-    let head=sql_query("SELECT commit_json FROM stream_commits WHERE realm_id=$1 AND stream_key=$2 AND ($3::text IS NULL OR commit_json->>'event_ref'<>$3) ORDER BY stream_position DESC LIMIT 1")
+    let head=sql_query("SELECT commit_json FROM stream_commits WHERE realm_id=$1 AND stream_key=$2 AND ($3::text IS NULL OR commit_json->>'event_id'<>$3) ORDER BY stream_position DESC LIMIT 1")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)
         .bind::<diesel::sql_types::Nullable<Text>,_>(excluded.map(|e|e.as_str())).get_result::<HeadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let head: StreamCommit =

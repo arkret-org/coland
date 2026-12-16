@@ -24,7 +24,6 @@ use serde_json::json;
 
 const DEVICE: &str = "ak:device:01964137-0000-7000-8000-00000000000a";
 const ROUTE: &str = "apns_main";
-const TARGET: &str = "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8";
 const GATEWAY: &str = "ak:did_core:web:gateway.example";
 const AGENT: &str = "ak:did_core:web:agent.example";
 
@@ -83,6 +82,7 @@ fn push_route_payload(expected: u64, revoked: bool) -> serde_json::Value {
             "account_id": holder(),
             "device_id": DEVICE,
             "push_route": ROUTE,
+            "registration_intent_digest":format!("sha256:{}", "a".repeat(64)),
             "revoked": true,
             "expected_server_revision": expected,
         })
@@ -91,7 +91,7 @@ fn push_route_payload(expected: u64, revoked: bool) -> serde_json::Value {
             "account_id": holder(),
             "device_id": DEVICE,
             "push_route": ROUTE,
-            "push_target_id": TARGET,
+            "registration_intent_digest":format!("sha256:{}", "a".repeat(64)),
             "push_gateway_id": GATEWAY,
             "encryption_key": "base64url-public-key",
             "capabilities": ["chat"],

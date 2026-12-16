@@ -264,7 +264,10 @@ async fn requested(database: &TestDatabase) -> Requested {
             &alice(),
             &bob(),
             1,
-            request_intent.request_core_digest().unwrap(),
+            request_intent
+                .request_receipt_core()
+                .unwrap()
+                .request_digest(),
             &[&event.event_id],
         )],
         request_receipts: Vec::new(),
@@ -306,12 +309,15 @@ async fn requested(database: &TestDatabase) -> Requested {
 fn sign_contact_fixture(
     bytes: &[u8],
     at: DateTime<Utc>,
-) -> arkret_wire::Result<arkret_wire::ProtocolSignature> {
+) -> arkret_wire::Result<arkret_wire::DetachedObjectSignature> {
     let key = ed25519_dalek::SigningKey::from_bytes(&[9_u8; 32]);
-    Ok(arkret_wire::ProtocolSignature {
+    Ok(arkret_wire::DetachedObjectSignature {
         verification_method: DidUrl::new("did:web:ordinary-station.example#receipt").unwrap(),
         created_at: at,
-        jws: arkret_signatures::sign_ed25519_detached_jws(&key, bytes).unwrap(),
+        signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+            ed25519_dalek::Signer::sign(&key, bytes).to_bytes(),
+        ))
+        .unwrap(),
     })
 }
 
@@ -373,7 +379,7 @@ async fn response(
             "peer": alice(),
             "contact_round_id": contact_round_id,
             "version": 1,
-            "request_event_ref": request_event.event_id,
+            "request_event_id": request_event.event_id,
             "request_acceptance_receipt_digest": receipt_digest,
             "granted_to_peer_scopes": ["direct_message"],
         }),
@@ -456,7 +462,7 @@ async fn reverse_request(requested: &mut Requested) -> ContactCompletionIntent {
         &bob(),
         &alice(),
         1,
-        plan.request_core_digest().unwrap(),
+        plan.request_receipt_core().unwrap().request_digest(),
         &[&event.event_id],
     ));
     row.request_slot_states
@@ -495,8 +501,8 @@ async fn rejection(
         &bob(),
         serde_json::json!({
             "trust_domain_id":"ak:trust_domain:contact.test","peer":alice(),
-            "version":2,"predecessor_event_ref":predecessor,
-            "request_event_ref":receipt.core.request_event_ref,
+            "version":2,"predecessor_event_id":predecessor,
+            "request_event_id":receipt.core.request_event_ref,
             "request_acceptance_receipt_digest":receipt.computed_receipt_digest().unwrap(),
         }),
         at,
@@ -962,7 +968,7 @@ async fn current_contact_cas_and_frozen_response_rollback_together_on_conflictin
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let result = coland_storage::IdempotencyRecord {
         authenticated_actor: original.requester_id.clone(),
-        operation_id: "ak.peer.contacts.command.submit.v1".into(),
+        operation_id: "ak.peer.contact.command.submit.v1".into(),
         idempotency_key: "current-state-atomicity".into(),
         request_hash: format!("sha256:{}", "a".repeat(64)),
         response_status: 200,

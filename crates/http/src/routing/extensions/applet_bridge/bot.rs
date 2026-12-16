@@ -1,17 +1,13 @@
-//! Service-authenticated preview for independent Realm Bot creation.
+//! Freeze Bot authoring material under the original configuration intent.
 use arkret_models_collaboration::events_payloads::CapabilityGrantPayload;
 use arkret_models_integration::{
-    AppletBotAuthoringRequestBasis, AppletBotPrepareResponseBody,
-    AppletManagedActorAuthoringRequest, AppletManagedActorPurpose,
+    AppletBotAuthoringRequestBasis, AppletManagedActorAuthoringRequest, AppletManagedActorPurpose,
 };
 use arkret_wire::CapabilityActionId;
 use coland_http::error::AppError;
-use coland_http::result::{JsonResult, json_ok};
-use salvo::prelude::*;
 
 use super::endpoints::issue_applet_authoring_preview;
 use super::install::registration_epoch_evidence_from_event;
-use super::signature::VerifiedAppletProvisionService;
 use crate::state::AppState;
 
 fn authorization(record: &super::types::AppletRecord) -> Result<arkret_wire::GrantId, AppError> {
@@ -34,29 +30,24 @@ fn authorization(record: &super::types::AppletRecord) -> Result<arkret_wire::Gra
     ))
 }
 
-#[cfg_attr(
-    feature = "openapi",
-    salvo::oapi::endpoint(
-        operation_id = "ak.self.applet.bot.command.prepare.v1",
-        tags("extensions")
-    )
-)]
-#[cfg_attr(not(feature = "openapi"), salvo::handler)]
-pub(super) async fn preview(depot: &mut Depot) -> JsonResult<AppletBotPrepareResponseBody> {
-    let verified = depot
-        .remove_typed::<VerifiedAppletProvisionService>()
-        .map_err(|_| AppError::unauthenticated("Applet Service signature missing"))?;
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let body = verified.body;
-    // The signature middleware already selected the active installation by
-    // path Applet, authenticated Service and signed scope. Never look up a
-    // second installation using an untrusted body Service.
-    let record = verified.install;
-    if body.service_id != record.package.service_id
-        || body.effective_scope != record.effective_scope
+pub(super) async fn inline_request(
+    state: &AppState,
+    record: &super::types::AppletRecord,
+    intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
+) -> Result<AppletManagedActorAuthoringRequest, AppError> {
+    let arkret_models_integration::AppletConfigurationSelection::NewBot { display_name } =
+        &intent.selection
+    else {
+        return Err(AppError::param_invalid("expected new Bot selection"));
+    };
+    if intent.service_id != record.package.service_id
+        || intent.effective_scope != record.effective_scope
+        || intent.registration_ref.event_id != record.registration_event.event_id
+        || intent.registration_epoch != record.package.registration_epoch
+        || intent.applet_id != record.applet_id
     {
         return Err(AppError::capability_denied(
-            "Service installation binding differs",
+            "Bot intent differs from active installation",
         ));
     }
     let basis = AppletBotAuthoringRequestBasis {
@@ -65,9 +56,9 @@ pub(super) async fn preview(depot: &mut Depot) -> JsonResult<AppletBotPrepareRes
         target_station_id: state.service_core_id(),
         applet_id: record.applet_id.clone(),
         service_id: record.package.service_id.clone(),
-        display_name: body.display_name,
+        display_name: display_name.clone(),
         registration_event_ref: record.registration_event.event_id.clone(),
-        authorization_ref: authorization(&record)?,
+        authorization_ref: authorization(record)?,
         registration_epoch_evidence: registration_epoch_evidence_from_event(
             &record.registration_event,
         )?,
@@ -76,8 +67,8 @@ pub(super) async fn preview(depot: &mut Depot) -> JsonResult<AppletBotPrepareRes
             .package_digest
             .clone()
             .ok_or_else(|| AppError::internal("package digest absent"))?,
-        effective_scope: body.effective_scope,
-        request_id: body.request_id,
+        effective_scope: intent.effective_scope.clone(),
+        request_id: intent.request_id.clone(),
     };
     let issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let signer = arkret_signatures::Ed25519PayloadSigner::new(
@@ -95,6 +86,5 @@ pub(super) async fn preview(depot: &mut Depot) -> JsonResult<AppletBotPrepareRes
         &signer,
     )
     .map_err(|e| AppError::internal(e.to_string()))?;
-    let authoring_request = issue_applet_authoring_preview(state, authoring_request).await?;
-    json_ok(AppletBotPrepareResponseBody { authoring_request })
+    issue_applet_authoring_preview(state, authoring_request).await
 }

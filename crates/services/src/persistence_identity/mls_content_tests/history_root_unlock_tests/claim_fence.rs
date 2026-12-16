@@ -91,7 +91,7 @@ impl PreparedClaim {
         let mut outcome: KeyPackagesClaimResponseBody =
             serde_json::from_value(forged.ledger.outcome.clone().unwrap()).unwrap();
         outcome.claim_receipt.request_digest = digest.clone();
-        outcome.claim_receipt.request = request.unsigned_request();
+
         let method = outcome.claim_receipt.signature.kid.clone();
         let attestation = &mut outcome.claims[0].claim_attestation;
         attestation.request_digest = digest.clone();
@@ -322,7 +322,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
         payload: serde_json::Value,
     }
     let mut conn = pool.get().await.unwrap();
-    let row = diesel::sql_query("SELECT jsonb_build_object('actor',s.actor_id,'authorization',e.envelope->>'event_id','authorization_state',e.state,'commit',c.commit_json->>'event_ref','counter_count',(SELECT count(*) FROM keypackage_claim_attempts t WHERE t.source_id=s.source_id AND t.claim_request_id=s.claim_request_id)) AS payload FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk JOIN stream_commits c ON c.commit_id=s.authorization_commit_id WHERE s.source_id=$1 AND s.claim_request_id=$2")
+    let row = diesel::sql_query("SELECT jsonb_build_object('actor',s.actor_id,'authorization',e.envelope->>'event_id','authorization_state',e.state,'commit',c.commit_json->>'event_id','counter_count',(SELECT count(*) FROM keypackage_claim_attempts t WHERE t.source_id=s.source_id AND t.claim_request_id=s.claim_request_id)) AS payload FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk JOIN stream_commits c ON c.commit_id=s.authorization_commit_id WHERE s.source_id=$1 AND s.claim_request_id=$2")
         .bind::<diesel::sql_types::Text, _>(request.service_binding.source_id.as_str())
         .bind::<diesel::sql_types::Text, _>(request.claim_request_id.as_str())
         .get_result::<NativeRow>(&mut *conn).await.unwrap();
@@ -424,10 +424,8 @@ async fn prepare(
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let method = history.device_verification_method.clone();
     let mut request = KeyPackagesClaimRequestBody {
-        leaf_allocation_digest: None,
         leaf_allocation: None,
         mls_join_admission_receipt: None,
-        join_admission_receipt_digest: None,
         target_membership_commit_id: None,
         claim_request_id: random(),
         target_account_id: Some(account.clone()),
@@ -498,6 +496,7 @@ async fn prepare(
     .unwrap();
     let leaf = arkret_mls::author_leaf_from_key_package_bytes(&row.key_package_bytes, 0).unwrap();
     let mut claim_attestation = KeyPackageClaimAttestation {
+        endpoint_auth_bundle_id: None,
         issuer_station_id: account.station_id.clone(),
         source_station_id: account.station_id.clone(),
         claim_request_id: request.claim_request_id.clone(),
@@ -552,7 +551,6 @@ async fn prepare(
         source_id: account.station_id.clone(),
         destination_id: account.station_id.clone(),
         claim_authority_ref: None,
-        request: request.unsigned_request(),
         claimed_at: at,
         expires_at: request.expires_at,
         signature: operation_signature(station_method.as_str(), [83; 32], b"unsigned construction"),
@@ -563,6 +561,7 @@ async fn prepare(
         &peer_keypackage_claim_receipt_signing_bytes(&receipt).unwrap(),
     );
     let outcome = KeyPackagesClaimResponseBody {
+        endpoint_auth_bundles: Vec::new(),
         claim_request_id: request.claim_request_id.clone(),
         claims,
         claim_receipt: receipt,
@@ -669,12 +668,12 @@ async fn join_remote_target(
         ordinary_realm::human_profile::admit_for_station_did(home, did, "remote-claim-member")
             .await;
     let target = ActorId::account(account.clone());
-    let realm = head.event.require_realm_id().unwrap();
+    head.event.require_realm_id().unwrap();
     let request = ordinary_realm::next_human_request_for_actor(
         head,
         EventKind::MemberState,
         target.clone(),
-        serde_json::json!({"realm_id":realm,"member_id":target,"membership":"join"}),
+        serde_json::json!({"member_actor_id":target,"membership":"join"}),
         arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
     );
     let mut join = Box::pin(ordinary_realm::source_request(home, request)).await;

@@ -49,7 +49,9 @@ async fn historical_method_key(
         ));
     }
     let service = arkret_wire::project_did_to_core_id(&did).map_err(unavailable)?;
-    let document: arkret_identity::DidDocument = if service == bundle.current_service_id {
+    let document: arkret_identity::DidDocument = if service
+        == bundle.current_assertion.current_service_id
+    {
         // The nonce-bound bundle already carries complete portable native
         // evidence. Reverify it and select the original method at signed_at;
         // an old DID URL must not become a new network dependency after moving.
@@ -138,7 +140,7 @@ async fn fetch_candidate(
     request: &RealmAuthorityBundleRequestBody,
 ) -> Result<RealmAuthorityBundle, AppError> {
     let target = format!(
-        "{}/_arkret/open/realm-authority/bundle",
+        "{}/_arkret/open/realm-authority-bundles/resolve",
         endpoint.trim_end_matches('/'),
     );
     let (url, client) = crate::security::validate_http_url_for_egress_with_pinned_client(

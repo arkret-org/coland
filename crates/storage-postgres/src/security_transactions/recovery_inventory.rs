@@ -180,7 +180,7 @@ const EPISODES: &str = "WITH RECURSIVE episodes(id) AS (
     SELECT prior.authorization_event_ref FROM episodes e
     JOIN content_recovery_episodes parent ON parent.authorization_event_ref=e.id
     JOIN content_recovery_census_sources s ON s.authorization_event_ref=e.id AND s.source_kind='predecessor'
-    JOIN content_recovery_episodes prior ON prior.authorization_event_ref=s.source->>'authorization_event_ref'
+    JOIN content_recovery_episodes prior ON prior.authorization_event_ref=s.source->>'authorization_event_id'
      AND prior.actor_id=parent.actor_id AND prior.replacement=s.source->'replacement' AND prior.pcr_cut=s.source->'pcr_cut')";
 
 pub(super) fn verified_leaves(
@@ -249,7 +249,7 @@ pub(super) async fn claim_commits(
 
 fn group_key(scope: &ScopeRef, genesis: &EventId) -> PersistenceResult<Vec<u8>> {
     arkret_canonical::canonical_json_bytes(
-        &json!({"effective_scope":scope,"genesis_event_ref":genesis}),
+        &json!({"effective_scope":scope,"genesis_event_id":genesis}),
     )
     .map_err(invalid)
 }
@@ -504,7 +504,10 @@ async fn verified_allocation(
     if receipt.source_id.as_str() != source_id
         || receipt.claim_request_id.as_str() != request_id
         || receipt.request_digest.as_str() != request_digest
-        || &receipt.request.intended_scope != scope
+        || &crate::realm_claim_history::verified_command(conn, &outcome)
+            .await?
+            .intended_scope
+            != scope
     {
         return Err(invalid(
             "signed allocation differs from frozen recovery source",

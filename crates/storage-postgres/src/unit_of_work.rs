@@ -376,9 +376,13 @@ fn member_state_mutation(
 ) -> PersistenceResult<Option<(String, String, serde_json::Value)>> {
     let (member_id, membership, value) = match event.kind {
         arkret_wire::EventKind::MemberState => {
-            let member = event.payload.get("member_id").cloned().ok_or_else(|| {
-                PersistenceError::SchemaViolation("member_state omits member_id".into())
-            })?;
+            let member = event
+                .payload
+                .get("member_actor_id")
+                .cloned()
+                .ok_or_else(|| {
+                    PersistenceError::SchemaViolation("member_state omits member_id".into())
+                })?;
             let member: arkret_wire::ActorId = serde_json::from_value(member).map_err(|error| {
                 PersistenceError::SchemaViolation(format!(
                     "member_state member_id is invalid: {error}"
@@ -633,7 +637,7 @@ pub(crate) async fn check_invitation_policy(
                 let threshold = cut_at
                     .checked_sub_signed(interval)
                     .ok_or_else(gate_check_failed)?;
-                let denied = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.member.state' AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'member_id'=$2 AND e.envelope->'payload'->>'membership'='leave' AND c.committed_at > $3) AS present")
+                let denied = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.member.state' AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'member_actor_id'=$2 AND e.envelope->'payload'->>'membership'='leave' AND c.committed_at > $3) AS present")
                     .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::to_value(&event.actor_id).map_err(PersistenceError::database)?).bind::<diesel::sql_types::Timestamptz,_>(threshold)
                     .get_result::<crate::member_state_admission::PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
                 if denied.present {
@@ -759,7 +763,7 @@ async fn prepare_parent_membership_transaction(
     let member = {
         let value = event
             .payload
-            .get("member_id")
+            .get("member_actor_id")
             .cloned()
             .ok_or_else(gate_check_failed)?;
         serde_json::from_value::<arkret_wire::ActorId>(value)
@@ -4026,7 +4030,7 @@ async fn commit_one_inner(
                 .into());
             }
             let verified = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                &retained.evidence, event, &core.account_id.station_id,
+                (&retained.evidence, &retained.service_resolutions), event, &core.account_id.station_id,
                 &request.authority_commit.expected_authority.service_id, &source.forward_body_digest,
                 event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(), request.authority_commit.commit.committed_at,
             ).map_err(|e| PersistenceError::Conflict(format!("forward original source failed acceptance: {e}")))?;

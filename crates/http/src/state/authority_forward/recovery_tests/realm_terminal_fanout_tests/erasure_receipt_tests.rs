@@ -2,9 +2,7 @@
 //! Partial outcomes exercise the notification rail without claiming byte erasure.
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use arkret_models_collaboration::events_payloads::event_wire::{
-    ErasureTrigger, VerificationStub, VerificationStubScope, VerificationStubSubject,
-};
+use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_collaboration::governance::erasure::*;
 use salvo::prelude::*;
 
@@ -116,20 +114,16 @@ async fn snapshot(pool: &PgPool) -> serde_json::Value {
 }
 
 async fn sign_package(state: &AppState, package: &mut ErasureReceiptPackage) {
-    package.receipt.retained_stub_digest =
-        arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&package.retained_stub).unwrap())
-            .unwrap();
     package.receipt.proofs.clear();
     let (_, method) = state.current_service_receipt_binding().await.unwrap();
     package.receipt.proofs.push(ErasureReceiptProof {
         verification_method: method,
-        payload_digest: package.receipt.canonical_payload_digest().unwrap(),
+
         signature: arkret_signatures::jws::sign_jws_ed25519(
             &package.receipt.canonical_proof_input().unwrap(),
             state.station_signing_key().as_ref(),
         )
         .unwrap(),
-        extra: Default::default(),
     });
     package.validate_bindings().unwrap();
 }
@@ -151,34 +145,11 @@ async fn package(
     let scope = ErasureScope {
         storage_boundary: ErasureStorageBoundary::ServiceDefined,
         realm_id: Some(target.event.require_realm_id().expect("Realm fixture")),
-        target_refs: vec![subject.subject_ref.clone()],
+        target_refs: Some(vec![subject.subject_ref.clone()]),
         retention_policy_id: None,
         service_scope: Some("independent receipt rail verification".into()),
     };
-    let stub = VerificationStub {
-        stub_schema: "ak.schema.erasure_verification_stub.v1".into(),
-        trigger: trigger.clone(),
-        subject: VerificationStubSubject {
-            kind: "event".into(),
-            subject_ref: subject.subject_ref.clone(),
-        },
-        scope: VerificationStubScope {
-            storage_boundary: "service_defined".into(),
-            realm_id: scope.realm_id.clone(),
-            target_refs: Some(scope.target_refs.clone()),
-            retention_policy_id: None,
-            service_scope: scope.service_scope.clone(),
-        },
-        event_digest: None,
-        retained_digests: None,
-        commit_ref: None,
-        redaction_authorization_ref: Some(redaction.event.event_id.to_string()),
-        legal_hold_ref: None,
-        receipt_id: id.clone(),
-        completed_at: at,
-    };
     let mut package = ErasureReceiptPackage {
-        retained_stub: stub,
         receipt: ErasureReceipt {
             receipt_id: id,
             trigger,
@@ -188,11 +159,13 @@ async fn package(
             scope,
             outcome: ErasureAttemptOutcome::PartiallyCompleted,
             erased_classes: Vec::new(),
-            retained_stub_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(
-                b"replaced before signing",
-            ))
-            .unwrap(),
-            retained_stub: None,
+            verification_linkage: Some(
+                arkret_models_collaboration::governance::erasure::ErasureVerificationLinkage {
+                    retained_digests: None,
+                    commit_inclusion: None,
+                    redaction_authorization_ref: Some(redaction.event.event_id.to_string()),
+                },
+            ),
             legal_hold_ref: None,
             completed_at: at,
             issued_at: Some(at),
@@ -327,7 +300,7 @@ async fn run(departure: Option<&str>) {
         owner.unit.transactions.last().unwrap(),
         EventKind::MemberState,
         serde_json::json!({"realm_id":owner.unit.transactions[0].event.require_realm_id().unwrap(),
-            "member_id":actor,"membership":"join","reason":"independent erasure holder"}),
+            "member_actor_id":actor,"membership":"join","reason":"independent erasure holder"}),
     ))
     .await;
     seal_service_commit(&mut join.authority_commit.commit, &source.state);
@@ -347,7 +320,7 @@ async fn run(departure: Option<&str>) {
         &join.authority_commit,
         EventKind::StrandCreate,
         serde_json::json!({"object":{"schema":"ak.schema.strand.v1","realm_id":join.authority_commit.event.require_realm_id().unwrap(),
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},"metadata":{"title":"Receipt holder history"},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},"metadata":{"title":"Receipt holder history"},
             "state":"active","created_by":owner.unit.transactions[0].event.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(join.authority_commit.commit.committed_at)}}),
     );
     Box::pin(uow.commit_event(strand.clone())).await.unwrap();
@@ -396,7 +369,7 @@ async fn run(departure: Option<&str>) {
             &source.state,
             &previous,
             EventKind::MemberState,
-            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,"membership":membership,"reason":"last hosted holder leaves"}),
+            serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_actor_id":actor,"membership":membership,"reason":"last hosted holder leaves"}),
         );
         Box::pin(uow.commit_event(terminating.clone()))
             .await
@@ -637,7 +610,6 @@ async fn run(departure: Option<&str>) {
     let request = package.clone();
     let mut different = package.clone();
     different.receipt.scope.service_scope = Some("changed receipt boundary".into());
-    different.retained_stub.scope.service_scope = different.receipt.scope.service_scope.clone();
     sign_package(&source.state, &mut different).await;
     for key in [&frozen.idempotency_key, "another-key-same-receipt"] {
         let bytes = arkret_canonical::canonical_json_bytes(&different.clone()).unwrap();
@@ -657,12 +629,16 @@ async fn run(departure: Option<&str>) {
     let mut stub = serde_json::to_value(&request).unwrap();
     stub["retained_stub"]["receipt_id"] =
         serde_json::json!(format!("ak:receipt:{}", uuid::Uuid::now_v7()));
-    invalids.push((stub, 400));
+    invalids.push((stub, 422));
+    let mut tampered = serde_json::to_value(&request).unwrap();
+    tampered["verification_linkage"]["redaction_authorization_ref"] =
+        serde_json::json!(format!("ak:receipt:{}", uuid::Uuid::now_v7()));
+    invalids.push((tampered, 400));
     let mut proof = serde_json::to_value(&request).unwrap();
-    proof["receipt"]["proofs"][0]["signature"] = serde_json::json!("forged");
+    proof["proofs"][0]["signature"] = serde_json::json!("forged");
     invalids.push((proof, 400));
     let mut extra = serde_json::to_value(&request).unwrap();
-    extra["receipt"]["undocumented"] = serde_json::json!(true);
+    extra["undocumented"] = serde_json::json!(true);
     invalids.push((extra, 422));
     for (index, (invalid, expected_status)) in invalids.into_iter().enumerate() {
         let bytes = arkret_canonical::canonical_json_bytes(&invalid).unwrap();
@@ -735,11 +711,9 @@ async fn run(departure: Option<&str>) {
     assert_eq!(snapshot(&receiver.pool).await, accepted);
     let mut feedback = package.clone();
     feedback.receipt.receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
-    feedback.retained_stub.receipt_id = feedback.receipt.receipt_id.clone();
     feedback.receipt.issuer_id = receiver.state.service_core_id();
     feedback.receipt.completed_at += Duration::milliseconds(1);
     feedback.receipt.issued_at = Some(feedback.receipt.completed_at);
-    feedback.retained_stub.completed_at = feedback.receipt.completed_at;
     sign_package(&receiver.state, &mut feedback).await;
     let body = arkret_canonical::canonical_json_string(&feedback.clone()).unwrap();
     let source_before_feedback = terminal_persistent_rows(&source.pool).await;
@@ -789,10 +763,8 @@ async fn run(departure: Option<&str>) {
 
     let mut outstanding = package.clone();
     outstanding.receipt.receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
-    outstanding.retained_stub.receipt_id = outstanding.receipt.receipt_id.clone();
     outstanding.receipt.scope.service_scope =
         Some("separate unacknowledged receipt boundary".into());
-    outstanding.retained_stub.scope.service_scope = outstanding.receipt.scope.service_scope.clone();
     sign_package(&source.state, &mut outstanding).await;
     Box::pin(publish_audit(
         &source,

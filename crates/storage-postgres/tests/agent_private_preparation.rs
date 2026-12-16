@@ -1,9 +1,8 @@
 //! Pairing cache atomicity uses an actually admitted controller and Agent source.
 use arkret_models_collaboration::agent_operations::{
-    AgentLifecycleState, AgentProvisionComplete, AgentProvisionCompleteStatus,
-    AgentProvisionResponseBody,
+    AgentLifecycleState, AgentProvisionCompleteStatus, AgentProvisionResponseBody,
 };
-use arkret_wire::{ActorId, DidUrl, OpaqueLocalId};
+use arkret_wire::ActorId;
 use chrono::{Duration, Utc};
 use coland_storage::{
     AgentPrincipalRecord, AgentStore, IdempotencyRecord, IdentityStoreRegistry as _,
@@ -42,7 +41,7 @@ async fn fixture() -> OriginFixture {
 fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, IdempotencyRecord) {
     let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
 
-    let mut principal = AgentPrincipalRecord::new(
+    let principal = AgentPrincipalRecord::new(
         fixture.agent.principal_id.to_string(),
         fixture.controller.history.account.principal_id.to_string(),
         fixture
@@ -54,10 +53,10 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
         AgentLifecycleState::Active,
         now,
     );
-    let outcome = AgentProvisionResponseBody::Complete(AgentProvisionComplete {
+    let outcome = AgentProvisionResponseBody {
         status: AgentProvisionCompleteStatus::Complete,
         agent_id: fixture.agent.principal_id.clone(),
-        did: fixture.agent_did.clone(),
+        did: arkret_wire::DidKey::new(fixture.agent_did.as_str().to_owned()).unwrap(),
         initial_resolution: serde_json::from_value(
             fixture.genesis.event.payload["object"]["initial_resolution"].clone(),
         )
@@ -71,7 +70,7 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
         controller_account_id: fixture.controller.history.account.clone(),
         station_base_url: format!("https://{label}.example"),
         auth_base_url: "https://auth.example".into(),
-    });
+    };
     let record = IdempotencyRecord {
         authenticated_actor: ActorId::account(fixture.controller.history.account.clone()),
         operation_id: "ak.self.agent.command.provision".into(),
@@ -106,9 +105,6 @@ async fn concurrent_provision_keeps_first_outcome_without_pairing() {
         .unwrap()
         .unwrap();
     let body: AgentProvisionResponseBody = serde_json::from_value(a.response_body.clone()).unwrap();
-    let AgentProvisionResponseBody::Complete(body) = body else {
-        panic!("complete actual outcome expected")
-    };
     assert_eq!(body.agent_account_id, fixture.agent);
     assert!(original.pairing_request_id.is_none());
     assert!(original.pairing_code.is_none());

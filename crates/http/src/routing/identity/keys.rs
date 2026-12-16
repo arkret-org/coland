@@ -24,11 +24,11 @@ pub(crate) async fn owner_transfer_successor_evidence(
 }
 
 pub(crate) fn peer_router() -> Router {
-    Router::with_path("keys/query").post(peer_keys_query)
+    Router::with_path("keys/lookup").post(peer_keys_query)
 }
 
 pub(super) fn router() -> Router {
-    Router::new().push(Router::with_path("keys/query").post(keys_query))
+    Router::new().push(Router::with_path("keys/lookup").post(keys_query))
 }
 
 /// Deployment-local device signing-key directory for authorized readers.
@@ -85,6 +85,11 @@ pub(crate) async fn attested_device_record(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| AppError::internal(error.to_string()))?;
     Ok(Some(PeerDeviceKeyView {
+        endpoint_auth_bundle_id: evidence
+            .device_projection_attestation
+            .attestation
+            .endpoint_auth_bundle_id
+            .clone(),
         signer_evidence_ref,
         trust_algorithms,
         device_projection_attestation: evidence.device_projection_attestation,
@@ -196,8 +201,38 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
             error.message
         ))
     })?;
+    let bundle = state
+        .persistence()
+        .endpoint_auth_bundle(
+            account_id,
+            &selector.authorization_ref.event_id,
+            attested_at,
+        )
+        .await
+        .map_err(|error| {
+            ServiceError::Conflict(format!(
+                "current user endpoint authorization unavailable: {error}"
+            ))
+        })?;
+    if !device_endpoint_matches(
+        &bundle,
+        account_id,
+        device_id,
+        authorization.device_public_key_did.as_str(),
+        authorization.hpke_key.as_str(),
+        facet
+            .trust_algorithms
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|value| value.as_str()),
+        authorization.authorized_generation_ref,
+    ) {
+        return Ok(None);
+    }
     let attestation = arkret_signatures::device_projection::sign_device_projection_attestation(
         DeviceProjectionAttestationCore {
+            endpoint_auth_bundle_id: bundle.endpoint_auth_bundle_id,
             account_id: account_id.clone(),
             device_id: device_id.clone(),
             device_signing_key_did: DidKey::new(authorization.device_public_key_did.to_string())
@@ -242,6 +277,87 @@ fn attested_row_is_current(
             == generation.generation_state.current_device_generation_ref
 }
 
+/// Compare every locally projected byte with the leaf authenticated by the
+/// user, including the anchor case which has no delegation certificate.
+#[allow(clippy::too_many_arguments)]
+fn device_endpoint_matches<'a>(
+    entry: &arkret_wire::EndpointAuthBundleEntry,
+    account: &arkret_wire::AccountId,
+    device: &arkret_wire::DeviceId,
+    signing_did: &str,
+    hpke: &str,
+    algorithms: impl Iterator<Item = &'a str>,
+    generation: u64,
+) -> bool {
+    if entry.validate_content_address().is_err() || &entry.bundle.account_id != account {
+        return false;
+    }
+    let Some(anchor) = entry
+        .bundle
+        .generation_entries
+        .last()
+        .map(|last| &last.certificate)
+    else {
+        return false;
+    };
+    if anchor.device_generation != generation {
+        return false;
+    }
+    let Some(raw) = signing_did
+        .strip_prefix("did:key:")
+        .and_then(|key| arkret_canonical::decode_ed25519_multibase(key).ok())
+    else {
+        return false;
+    };
+    let (id, key, encryption, expected) = match entry
+        .bundle
+        .capability_certificates
+        .last()
+        .map(|cert| &cert.endpoint_subject)
+    {
+        Some(arkret_wire::EndpointSubject::HumanDevice {
+            device_id,
+            signing_key,
+            hpke_key,
+            algorithms,
+        }) => (device_id, signing_key, hpke_key, algorithms),
+        None => (
+            &anchor.anchor_device_id,
+            &anchor.anchor_signing_key,
+            &anchor.anchor_hpke_key,
+            &anchor.anchor_algorithms,
+        ),
+        _ => return false,
+    };
+    id == device
+        && arkret_canonical::base64url_encode(raw) == key.as_str()
+        && arkret_canonical::decode_multibase_base58btc(hpke).is_ok_and(|value| {
+            value.len() == 34
+                && value[..2] == [0xec, 1]
+                && arkret_canonical::base64url_encode(&value[2..]) == encryption.as_str()
+        })
+        && algorithms.eq(expected.iter().map(|alg| alg.as_str()))
+}
+
+async fn device_dictionary<'a>(
+    state: &AppState,
+    ids: std::collections::BTreeSet<&'a arkret_wire::EndpointAuthBundleId>,
+) -> Result<Vec<arkret_wire::EndpointAuthBundleEntry>, AppError> {
+    let mut rows = Vec::new();
+    for id in ids {
+        let entry = state
+            .persistence()
+            .endpoint_auth_bundle_by_id(id)
+            .await
+            .map_err(|_| AppError::not_found("endpoint authority unavailable"))?;
+        if &entry.endpoint_auth_bundle_id != id || entry.validate_content_address().is_err() {
+            return Err(AppError::not_found("endpoint authority unavailable"));
+        }
+        rows.push(entry);
+    }
+    Ok(rows)
+}
+
 /// Verify one **remote** origin row, then project it onto the client-facing
 /// shape.
 ///
@@ -254,6 +370,7 @@ fn attested_row_is_current(
 /// included, never extended — and forward the very same `signer_evidence_ref`.
 async fn verified_remote_device_projection(
     state: &AppState,
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
     account_id: &arkret_wire::AccountId,
     device_id: &arkret_wire::DeviceId,
     record: &PeerDeviceKeyView,
@@ -277,6 +394,35 @@ async fn verified_remote_device_projection(
         chrono::Utc::now(),
     )
     .ok()?;
+    let core = &attestation.attestation;
+    if core.endpoint_auth_bundle_id != record.endpoint_auth_bundle_id {
+        return None;
+    }
+    let entry = bundles
+        .iter()
+        .find(|entry| entry.endpoint_auth_bundle_id == core.endpoint_auth_bundle_id)?;
+    if !device_endpoint_matches(
+        entry,
+        account_id,
+        device_id,
+        core.device_signing_key_did.as_str(),
+        core.hpke_key.as_str(),
+        record.trust_algorithms.iter().map(|v| v.as_str()),
+        core.authorized_generation_ref,
+    ) {
+        return None;
+    }
+    state
+        .persistence()
+        .verify_and_store_remote_endpoint_bundle(
+            entry,
+            account_id,
+            device_id,
+            &core.device_authorize_event_id,
+            chrono::Utc::now(),
+        )
+        .await
+        .ok()?;
     record.project_verified_row(account_id, device_id).ok()
 }
 
@@ -429,6 +575,7 @@ async fn keys_query(
             match proxy_peer_keys_query(state, &peer_request, &destination).await {
                 Ok(outcome) => {
                     let arkret_models_crypto::PeerKeysQueryResponseBody {
+                        endpoint_auth_bundles,
                         device_keys: peer_entries,
                         device_generations: peer_generations,
                         failures: peer_failures,
@@ -457,6 +604,7 @@ async fn keys_query(
                             // row — attestation and proof included — stops here.
                             let projected = verified_remote_device_projection(
                                 state,
+                                &endpoint_auth_bundles,
                                 &entry.account_id,
                                 &device_id,
                                 &record,
@@ -499,6 +647,19 @@ async fn keys_query(
         }
     }
     json_ok(KeysQueryResponseBody {
+        endpoint_auth_bundles: device_dictionary(
+            state,
+            result
+                .iter()
+                .flat_map(|entry| {
+                    entry
+                        .device_keys
+                        .values()
+                        .map(|key| &key.endpoint_auth_bundle_id)
+                })
+                .collect(),
+        )
+        .await?,
         device_keys: result,
         failures,
         device_generations,
@@ -650,9 +811,16 @@ pub(crate) async fn realm_mls_device_projection(
         .find(|entry| entry.account_id == *account)
         .and_then(|entry| entry.device_keys.get(device))
         .ok_or_else(unavailable)?;
-    let projection = verified_remote_device_projection(state, account, device, record, generation)
-        .await
-        .ok_or_else(unavailable)?;
+    let projection = verified_remote_device_projection(
+        state,
+        &outcome.endpoint_auth_bundles,
+        account,
+        device,
+        record,
+        generation,
+    )
+    .await
+    .ok_or_else(unavailable)?;
     let issuer_resolution =
         super::agents::evidence::fetch_service_resolution(state, &account.station_id, None)
             .await
@@ -730,7 +898,15 @@ pub(crate) async fn current_device_projection_for_signer(
         .iter()
         .find(|entry| entry.account_id == *account)?;
     let record = entry.device_keys.get(device)?;
-    verified_remote_device_projection(state, account, device, record, generation).await
+    verified_remote_device_projection(
+        state,
+        &outcome.endpoint_auth_bundles,
+        account,
+        device,
+        record,
+        generation,
+    )
+    .await
 }
 
 /// `device-lifecycle.md` §8.2.1 — the Station-to-Station surface. It returns
@@ -817,6 +993,7 @@ async fn peer_keys_query(
     {
         let check = crate::routing::mls::post_join::device_check(state, &body, reservation).await?;
         return json_ok(arkret_models_crypto::PeerKeysQueryResponseBody {
+            endpoint_auth_bundles: Vec::new(),
             request_id: body.request_id,
             requester_account_id: body.requester_account_id,
             requester_actor_id: None,
@@ -851,6 +1028,7 @@ async fn peer_keys_query(
                     device_keys: BTreeMap::from([(
                         core.device_id.clone(),
                         PeerDeviceKeyView {
+                            endpoint_auth_bundle_id: core.endpoint_auth_bundle_id.clone(),
                             signer_evidence_ref: reference,
                             trust_algorithms,
                             device_projection_attestation: evidence.device_projection_attestation,
@@ -907,6 +1085,19 @@ async fn peer_keys_query(
         }
     }
     let outcome = arkret_models_crypto::PeerKeysQueryResponseBody {
+        endpoint_auth_bundles: device_dictionary(
+            state,
+            device_keys
+                .iter()
+                .flat_map(|entry| {
+                    entry
+                        .device_keys
+                        .values()
+                        .map(|key| &key.endpoint_auth_bundle_id)
+                })
+                .collect(),
+        )
+        .await?,
         reservation_check: None,
         request_id: body.request_id.clone(),
         requester_account_id: body.requester_account_id.clone(),

@@ -137,13 +137,13 @@ fn signed_audit_source(
     if kind == arkret_wire::EventKind::AuditAccessed {
         let typed: arkret_models_collaboration::events_payloads::audit::AuditAccessedPayload =
             serde_json::from_value(payload.clone()).unwrap();
-        assert_eq!(typed.writer_actor_id, actor);
+        assert!(payload.get("writer_actor_id").is_none());
         assert_eq!(typed.target_ref, previous.event.event_id.as_str());
         assert_eq!(typed.accessed_at, previous.commit.committed_at);
     } else if kind == arkret_wire::EventKind::AuditErasureReceipt {
         let typed: arkret_models_collaboration::governance::erasure::ErasureReceipt =
             serde_json::from_value(payload.clone()).unwrap();
-        typed.validate_with_inline_retained_stub().unwrap();
+        typed.validate_minimal().unwrap();
         assert_eq!(typed.issuer_id, previous.expected_authority.service_id);
         assert_eq!(
             typed.scope.realm_id.as_ref(),
@@ -190,6 +190,10 @@ fn signed_audit_source(
     )
     .unwrap();
     let event = authored.into_event();
+    assert_eq!(
+        event.actor_id,
+        arkret_wire::ActorId::service(previous.expected_authority.service_id.clone())
+    );
     arkret_schema::validate_event_for_submit(&event).unwrap();
     arkret_signatures::verify_ed25519_detached_jws_proof(
         event.producer_proof.as_ref().unwrap(),
@@ -225,9 +229,7 @@ fn signed_audit_source(
 }
 
 fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json::Value {
-    use arkret_models_collaboration::events_payloads::event_wire::{
-        ErasureTrigger, VerificationStub, VerificationStubScope, VerificationStubSubject,
-    };
+    use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
     use arkret_models_collaboration::governance::erasure::{
         ErasureAttemptOutcome, ErasureReceipt, ErasureReceiptProof, ErasureScope,
         ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,
@@ -241,45 +243,13 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
     let scope = ErasureScope {
         storage_boundary: ErasureStorageBoundary::ServiceDefined,
         realm_id: Some(terminal.event.require_realm_id().expect("Realm fixture")),
-        target_refs: vec![subject.subject_ref.clone()],
+        target_refs: Some(vec![subject.subject_ref.clone()]),
         retention_policy_id: None,
         service_scope: Some("trusted-source terminal audit fixture".to_owned()),
     };
     let trigger = ErasureTrigger::Event {
         event_id: terminal.event.event_id.clone(),
     };
-    let stub = VerificationStub {
-        stub_schema: "ak.schema.erasure_verification_stub.v1".to_owned(),
-        receipt_id: receipt_id.clone(),
-        trigger: trigger.clone(),
-        subject: VerificationStubSubject {
-            kind: serde_json::to_value(subject.kind)
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .to_owned(),
-            subject_ref: subject.subject_ref.clone(),
-        },
-        scope: VerificationStubScope {
-            storage_boundary: serde_json::to_value(scope.storage_boundary)
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .to_owned(),
-            realm_id: scope.realm_id.clone(),
-            target_refs: Some(scope.target_refs.clone()),
-            retention_policy_id: scope.retention_policy_id.clone(),
-            service_scope: scope.service_scope.clone(),
-        },
-        event_digest: None,
-        retained_digests: None,
-        commit_ref: None,
-        redaction_authorization_ref: None,
-        legal_hold_ref: None,
-        completed_at: at,
-    };
-    let stub_digest =
-        arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&stub).unwrap()).unwrap();
     let mut receipt = ErasureReceipt {
         schema: ErasureReceipt::SCHEMA.to_owned(),
         receipt_id,
@@ -289,8 +259,7 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
         scope: scope.clone(),
         outcome: ErasureAttemptOutcome::PartiallyCompleted,
         erased_classes: Vec::new(),
-        retained_stub_digest: stub_digest.clone(),
-        retained_stub: Some(stub.clone()),
+        verification_linkage: None,
         legal_hold_ref: None,
         completed_at: at,
         issued_at: None,
@@ -310,11 +279,10 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
             "did:web:ordinary-station.example#audit-source-key",
         )
         .unwrap(),
-        payload_digest: receipt.canonical_payload_digest().unwrap(),
+
         signature,
-        extra: std::collections::BTreeMap::new(),
     });
-    receipt.validate_with_inline_retained_stub().unwrap();
+    receipt.validate_minimal().unwrap();
     assert_eq!(receipt.trigger, trigger);
     assert_eq!(receipt.subject, subject);
     assert_eq!(receipt.scope, scope);
@@ -324,10 +292,12 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
     );
     assert_eq!(
         receipt.scope.target_refs,
-        vec![terminal.event.event_id.to_string()]
+        Some(vec![terminal.event.event_id.to_string()])
     );
-    assert_eq!(receipt.retained_stub.as_ref(), Some(&stub));
-    assert_eq!(receipt.retained_stub_digest, stub_digest);
+    assert!(receipt.verification_linkage.is_none());
+    let mut stale = serde_json::to_value(&receipt).unwrap();
+    stale["retained_stub"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<ErasureReceipt>(stale).is_err());
     assert_eq!(receipt.canonical_proof_input().unwrap(), bytes);
     assert_eq!(
         receipt.scope.realm_id.as_ref(),
@@ -336,7 +306,7 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
     let payload = serde_json::to_value(&receipt).unwrap();
     let decoded: ErasureReceipt = serde_json::from_value(payload.clone()).unwrap();
     assert_eq!(decoded, receipt);
-    decoded.validate_with_inline_retained_stub().unwrap();
+    decoded.validate_minimal().unwrap();
     payload
 }
 
@@ -533,13 +503,6 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
         arkret_models_collaboration::events_payloads::audit::AuditAccessedPayload {
             access_kind:
                 arkret_models_collaboration::events_payloads::audit::AuditAccessedKind::Other,
-            writer_actor_id: arkret_wire::ActorId::service(
-                terminal
-                    .authority_commit
-                    .expected_authority
-                    .service_id
-                    .clone(),
-            ),
             target_actor_id: None,
             target_ref: terminal.authority_commit.event.event_id.to_string(),
             late_recovery_original_event_id: None,

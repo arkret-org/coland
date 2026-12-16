@@ -67,8 +67,6 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
     let proof = arkret_signatures::webvh::sign_identity_creation_control_proof(
         UnsignedIdentityCreationControlProof::new(UnsignedIdentityCreationControlProofBody {
             proof_kind: IdentityCreationControlProofKind::DidWebvhInceptionUpdateKey,
-            challenge_id: "fixture-challenge".into(),
-            challenge: "fixture-challenge-value".into(),
             purpose: IdentityBindingPurpose::AccountBindingAndPcrGenesis,
             account_subject: hash("fixture-account"),
             principal_id: fixture.account.principal_id.clone(),
@@ -87,8 +85,6 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
             audience_id: station.clone(),
             origin: WebOrigin::new("https://principal.example").unwrap(),
             trust_domain: TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
-            issued_at: created_at,
-            expires_at: created_at + Duration::minutes(5),
             verification_key_multibase: arkret_canonical::ed25519_pubkey_to_did_key_multibase(
                 &SigningKey::from_bytes(&[70; 32]).verifying_key().to_bytes(),
             ),
@@ -208,6 +204,7 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
     .unwrap();
     let attestation = sign_device_projection_attestation(
         DeviceProjectionAttestationCore {
+            endpoint_auth_bundle_id: fixture.founding_endpoint().endpoint_auth_bundle_id,
             account_id: fixture.account.clone(),
             device_id: fixture.founding_device_id.clone(),
             device_signing_key_did: DidKey::new(payload.device_public_key_did.as_str()).unwrap(),

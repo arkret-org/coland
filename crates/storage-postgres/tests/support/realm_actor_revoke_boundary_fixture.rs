@@ -132,7 +132,7 @@ pub(super) async fn run_active_revoke(
     let admin = ActorId::account(fixture.pcr.history.account.clone());
     let mut strand = fixture.admin_event(EventKind::StrandCreate, candidate.creation_scope.clone(), json!({"object":{
         "schema":"ak.schema.strand.v1", "realm_id":fixture.realm,
-        "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+        "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
         "metadata":{"title":"Active native Applet runtime revocation"}, "state":"active",
         "created_by":admin, "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
     }}));
@@ -233,7 +233,7 @@ pub(super) async fn run_active_revoke(
     let (status, preview) = fixture
         .admin_post(
             &format!("/_arkret/self/applets/{}/revoke/preview", package.applet_id),
-            arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_COMMAND_PREVIEW_V1,
+            arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_READ_PREVIEW_V1,
             &json!(preview_request),
             None,
         )
@@ -278,7 +278,7 @@ pub(super) async fn run_active_revoke(
     let membership_state_events = preview.revoke_plan.membership_removals.iter().map(|intent| {
         arkret_wire::EventAdmissionSubmission::new(fixture.admin_event(
             EventKind::MemberState, candidate.creation_scope.clone(),
-            json!({"member_id":intent.member_id,"membership":intent.membership,"reason":intent.reason_code}),
+            json!({"member_actor_id":intent.member_id,"membership":intent.membership,"reason":intent.reason_code}),
         ))
     }).collect();
     let request = AppletRevokeRequestBody {

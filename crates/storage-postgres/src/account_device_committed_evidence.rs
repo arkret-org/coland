@@ -59,6 +59,7 @@ pub(crate) async fn prepare_core(
         return Err(rejected("source authorization addresses another Device"));
     }
     Ok(DeviceProjectionAttestationCore {
+        endpoint_auth_bundle_id: fact.endpoint_auth_bundle_id.clone(),
         account_id: producer.account_id,
         device_id: producer.device_id,
         device_signing_key_did: DidKey::new(payload.device_public_key_did.as_str())
@@ -112,7 +113,8 @@ pub(crate) fn validate(
         .strip_prefix("did:key:")
         .ok_or_else(|| rejected("Device key is not did:key"))?;
     let key = arkret_canonical::decode_ed25519_multibase(key).map_err(rejected)?;
-    if core.device_authorize_event_id != fact.key.authorization_ref.event_id
+    if core.endpoint_auth_bundle_id != fact.endpoint_auth_bundle_id
+        || core.device_authorize_event_id != fact.key.authorization_ref.event_id
         || arkret_canonical::base64url_encode(key) != fact.key.public_key_base64url.as_str()
         || !core.device_status.is_active()
         || core.attested_at > commit.committed_at

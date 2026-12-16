@@ -222,7 +222,7 @@ pub use arkret_models_collaboration::objects::media::{
     CallMediaTokenExchangeResponseBody,
 };
 pub use arkret_models_collaboration::sidecar_operations::{
-    SidecarEnsureRequestBody, SidecarEnsureResponseBody,
+    SidecarEnsureJournalEntry, SidecarEnsureResponseBody,
 };
 pub use arkret_models_crypto::KeysBackupsPutRequestBody;
 // Key-backup replace/delete outcomes are the SDK server-side DTOs
@@ -309,14 +309,14 @@ fn profile_limitations() -> Vec<Value> {
         json!({
             "area": "snapshot.head",
             "status": "standard_self_supported",
-            "reason": "ak.self.realm_state_snapshot.read.manifest_head.v1 returns a signed ak.schema.realm_state_snapshot.v1 manifest; the /_coland dev bundle is development-only diagnostics"
+            "reason": "ak.self.realm_state_snapshot.head.read.resolve.v1 returns a signed ak.schema.realm_state_snapshot.v1 manifest; the /_coland dev bundle is development-only diagnostics"
         }),
         json!({
             "area": "account_auth.device_pair",
             "status": "account_authority_owned",
-            "spec_operation": arkret_wire::ServiceOperationId::GATE_ACCOUNT_COMMAND_PAIR_DEVICE_V1,
-            "canonical_path": "/_arkret/gate/account/device-pair",
-            "reason": "ak.gate.account.command.pair_device.v1 and its pending pairing ledger belong to the Account Authority; this Station only admits the relayed accepted_device ak.device.authorize through its registered accepted-device unit over the private admission channel (device-lifecycle.md §2.1.1, §5.4)."
+            "spec_operation": arkret_wire::ServiceOperationId::GATE_ACCOUNT_DEVICE_PAIRING_COMMAND_APPROVE_V1,
+            "canonical_path": "/_arkret/gate/account/device-pairings/approve",
+            "reason": "ak.gate.account.device_pairing.command.approve.v1 and its pending pairing ledger belong to the Account Authority; this Station only admits the relayed accepted_device ak.device.authorize through its registered accepted-device unit over the private admission channel (device-lifecycle.md §2.1.1, §5.4)."
         }),
         json!({
             "area": "consent.scope_any_cross_service_cascade",
@@ -591,7 +591,7 @@ pub fn describe(
             ];
             // PROF-1 (R3 spec-sync 2026-05-27, arkret b47ff6ec) —
             // advertise `ak.profile.media_service_binding.v1` whenever the
-            // server exposes the `ak.self.call.media.exchange.issue_token.v1`
+            // server exposes the `ak.self.call.media_token.exchange.issue.v1`
             // handler. coland mounts the handler unconditionally, and also
             // claims the required `ak.profile.webrtc_media.v1` dependency above.
             profiles.push(arkret_wire::ProfileId::MEDIA_SERVICE_BINDING_V1.to_owned());
@@ -622,7 +622,6 @@ pub fn describe(
             arkret_wire::OperationBundleDescriptor::STATION_DEVICE_PAIRING_HANDOFF_READ_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_HTTP_CORE_ACTIVE_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_RECOVERY_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_HTTP_PEER_WATCH_CURRENT_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_REALM_AUTHORITY_HANDOFF_V1.to_owned(),
             // Private invite dispatch is a mounted optional operation. It has
             // its own bundle so core tier no longer implies reachability.
@@ -732,12 +731,12 @@ pub fn describe(
                 "error_mapping_source": "arkret/spec/v1/artifacts/registry/operations-error-mapping.json",
                 "universal_error_codes_inherited": true,
                 "operations": [
-                    arkret_wire::ServiceOperationId::SELF_AUTHZ_GRANTS_READ_EFFECTIVE_V1
+                    arkret_wire::ServiceOperationId::SELF_AUTHZ_EFFECTIVE_GRANT_READ_RESOLVE_V1
                 ],
                 "effective_grants": {
-                    "operation_id": arkret_wire::ServiceOperationId::SELF_AUTHZ_GRANTS_READ_EFFECTIVE_V1,
+                    "operation_id": arkret_wire::ServiceOperationId::SELF_AUTHZ_EFFECTIVE_GRANT_READ_RESOLVE_V1,
                     "method": "GET",
-                    "path": "/_arkret/self/authz/effective-grants",
+                    "path": "/_arkret/self/authz/effective-grants/resolve",
                     "query": ["realm_id", "subject_actor_id", "evaluation_at"],
                     "response_shape": "EffectiveGrantSnapshot",
                     "subject_scope": "authenticated_actor_or_realm_owner_for_realm_scoped_queries",
@@ -1010,8 +1009,8 @@ mod tests {
             arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1,
             arkret_wire::ServiceOperationId::SelfRealmJoinCommandPrepareV1,
             arkret_wire::ServiceOperationId::PeerRealmJoinReadBootstrapV1,
-            arkret_wire::ServiceOperationId::SelfRealmStateSnapshotReadManifestHeadV1,
-            arkret_wire::ServiceOperationId::SelfRealmStateSnapshotReadByRefV1,
+            arkret_wire::ServiceOperationId::SelfRealmStateSnapshotHeadReadResolveV1,
+            arkret_wire::ServiceOperationId::SelfRealmStateSnapshotResourceGetV1,
         ] {
             assert!(
                 description
@@ -1161,11 +1160,11 @@ mod tests {
         );
         assert_eq!(
             value["limits"]["authz_policy"]["operations"],
-            json!([arkret_wire::ServiceOperationId::SELF_AUTHZ_GRANTS_READ_EFFECTIVE_V1])
+            json!([arkret_wire::ServiceOperationId::SELF_AUTHZ_EFFECTIVE_GRANT_READ_RESOLVE_V1])
         );
         assert_eq!(
             value["limits"]["authz_policy"]["effective_grants"]["path"],
-            json!("/_arkret/self/authz/effective-grants")
+            json!("/_arkret/self/authz/effective-grants/resolve")
         );
         assert_eq!(
             value["limits"]["authz_policy"]["effective_grants"]["subject_scope"],

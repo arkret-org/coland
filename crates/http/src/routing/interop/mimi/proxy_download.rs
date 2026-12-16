@@ -60,25 +60,25 @@ pub(super) async fn download(
     let issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let expires_at =
         issued_at + chrono::Duration::seconds(super::super::blob::BLOB_PRESIGN_MAX_TTL_SECONDS);
-    let envelope = super::super::blob::issue_presign_envelope(
+    let envelope = super::super::blob::issue_presign_grant(
         state,
         reference.as_str(),
         None,
         "download",
-        body.requester_id.as_str(),
         issued_at,
         expires_at,
-    )?;
+    )
+    .await?;
     let mut target = url::Url::parse(&state.config().public_base_url)
         .map_err(|_| AppError::internal("MIMI public asset origin is invalid"))?;
     let path = format!(
-        "{}/_arkret/self/blob/get",
-        target.path().trim_end_matches('/')
+        "{}/_arkret/self/blobs/{}",
+        target.path().trim_end_matches('/'),
+        reference.as_str()
     );
     target.set_path(&path);
     target
         .query_pairs_mut()
-        .append_pair("blob_ref", reference.as_str())
         .append_pair("purpose", "download")
         .append_pair("presign", &envelope);
     if !guard.permits_handoff() {

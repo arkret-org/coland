@@ -73,7 +73,8 @@ pub(crate) async fn validate_device_authorization_binding(
             }
         }
         (
-            DeviceAuthorizationBindingKind::AcceptedDevice,
+            DeviceAuthorizationBindingKind::AcceptedDevice
+            | DeviceAuthorizationBindingKind::Reconfirmation,
             DeviceOrPrincipalRef::DeviceId(authorizer),
         ) => {
             let proof_methods = event
@@ -124,7 +125,7 @@ pub(crate) async fn validate_device_authorization_binding(
                 || payload.authorized_generation_ref != current.current_ref
                 || record
                     .payload
-                    .get("authorized_generation_ref")
+                    .get("authorized_device_generation")
                     .and_then(Value::as_u64)
                     != Some(current.current_ref)
             {
@@ -184,7 +185,7 @@ mod realm_device_enrollment_isolation_tests {
             "device_key_algorithm":"Ed25519","authorized_by":principal,
             "scopes":[{"effective_scope":{"kind":"realm","realm_id":realm},"actions":["ak.event.read"]}],
             "not_before":"2026-10-20T00:00:00.000Z","expires_at":"2026-12-15T00:00:00.000Z",
-            "authorization_binding_kind":"realm_managed_delegation","authorized_generation_ref":1,
+            "authorization_binding_kind":"realm_managed_delegation","authorized_device_generation":1,
             "device_signature":"AA","applet_id":applet,
             "expected_control_commit_id":arkret_wire::StreamCommitId::from_digest([42;32]),
             "expected_device_commit_id":null

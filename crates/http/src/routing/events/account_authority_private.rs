@@ -153,6 +153,18 @@ pub(super) async fn admit_event(
             "the Account Authority private admission accepts only ak.device.authorize",
         ));
     }
+    if submission
+        .event
+        .payload
+        .get("authorization_binding_kind")
+        .and_then(|value| value.as_str())
+        != Some("accepted_device")
+        || submission != EventAdmissionSubmission::new(submission.event.clone())
+    {
+        return Err(AppError::param_invalid(
+            "private admission requires a bare accepted-device pairing Event",
+        ));
+    }
     let idempotency_key = req
         .headers()
         .get("idempotency-key")

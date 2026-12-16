@@ -603,19 +603,12 @@ pub(crate) async fn check_accept(
     let stored = locked_lifecycle(conn, realm_id, &payload.invite_id)
         .await?
         .ok_or_else(|| PersistenceError::NotFound("invite not found".to_owned()))?;
-    // `stored_field_matches_payload`, unconditional for accept: both absent,
-    // or both present and byte-equal.
-    let stored_invitee = directed_invitee(conn, realm_id, &payload.invite_id).await?;
-    if stored_invitee.as_ref() != Some(&payload.invitee_account_id) {
-        return Err(coded(
-            ConflictCode::InviteDirectedInviteeMismatch,
-            "invitee_account_id does not match the stored directed invitee",
-        ));
-    }
-    let invitee = stored_invitee.ok_or_else(|| corrupt("directed Invite has no stored target"))?;
+    let invitee = directed_invitee(conn, realm_id, &payload.invite_id)
+        .await?
+        .ok_or_else(|| corrupt("directed Invite has no stored target"))?;
     if event.actor_id.as_account_id() != Some(&invitee) {
         return Err(coded(
-            ConflictCode::FailedPrecondition,
+            ConflictCode::InviteDirectedInviteeMismatch,
             "only the directed invitee may accept the Invite",
         ));
     }
@@ -684,7 +677,10 @@ async fn commit_invite_accept(
         conn,
         realm_id,
         &payload.invite_id,
-        &payload.invitee_account_id,
+        event
+            .actor_id
+            .as_account_id()
+            .ok_or_else(|| corrupt("accepted Invite lacks Account"))?,
         commit,
     )
     .await

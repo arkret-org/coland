@@ -136,7 +136,11 @@ async fn derive(
     let Ok(tracker) = arkret_mls::MlsPublicGroupTracker::from_accepted_external(
         &bytes.info,
         &bytes.tree,
-        request.mls_group_id.as_str(),
+        request
+            .effective_scope
+            .canonical_mls_group_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
         request.target_epoch,
     ) else {
         return Ok(None);

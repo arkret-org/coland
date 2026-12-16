@@ -137,7 +137,7 @@ async fn private_inventory_scenario() {
     assert_eq!(stored(&target_pool, &fixture).await, None);
 
     let mut changed = archive.clone();
-    changed["owner_transfer_acceptances"][0]["signer_evidence_ref"] =
+    changed["owner_transfer_acceptances"][0]["signer_evidence_id"] =
         json!(fixture.w1.signer_evidence_ref().unwrap());
     reject_changed_inventory(&target, &manifest, changed).await;
     assert_eq!(stored(&target_pool, &fixture).await, None);

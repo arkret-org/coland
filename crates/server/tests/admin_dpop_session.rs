@@ -166,7 +166,7 @@ async fn grant_session(slug: &str, configure: impl FnOnce(&mut AppConfig)) -> Gr
             "device_binding": {
                 "device_id": device_id,
                 "authorization_event_id": authorization_event_id,
-                "model_generation_ref": 1,
+                "device_generation": 1,
             },
         }
     });
@@ -197,9 +197,6 @@ impl GrantSession {
 
     async fn get(&self, path: &str, headers: Option<&(String, String)>) -> (StatusCode, Value) {
         let mut request = TestClient::get(format!("http://server{path}"));
-        if path.starts_with(VIEWER_PATH) {
-            request = request;
-        }
         if let Some((authorization, dpop)) = headers {
             request = request
                 .add_header("authorization", authorization.clone(), true)

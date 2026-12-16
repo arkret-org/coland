@@ -60,6 +60,8 @@ pub(super) fn verify_forwarded_producer(
     source: &DidCoreId,
     event: &Event,
     evidence: Option<&ForwardAccountDeviceSignerEvidence>,
+    service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
     body_digest: &arkret_wire::Hash,
     now: DateTime<Utc>,
 ) -> ServiceResult<Option<ForwardedProducerDeviceEvidence>> {
@@ -79,7 +81,7 @@ pub(super) fn verify_forwarded_producer(
     };
     let verified =
         arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-            evidence,
+            (evidence, service_resolutions),
             event,
             source,
             &state.service_core_id(),
@@ -93,10 +95,54 @@ pub(super) fn verify_forwarded_producer(
                 error,
             )
         })?;
-    Ok(Some(ForwardedProducerDeviceEvidence::new(
-        evidence.clone(),
-        verified.into_fact(),
-    )?))
+    let fact = verified.into_fact();
+    arkret_wire::validate_endpoint_auth_dictionary(bundles, [&fact.endpoint_auth_bundle_id])
+        .map_err(wire_refusal)?;
+    let entry = bundles
+        .first()
+        .ok_or_else(|| temporarily_unavailable("missing forwarded user authority"))?;
+    let core = &evidence.device_projection_attestation.attestation;
+    let anchor = &entry
+        .bundle
+        .generation_entries
+        .last()
+        .ok_or_else(|| temporarily_unavailable("missing user generation"))?
+        .certificate;
+    let subject = entry
+        .bundle
+        .capability_certificates
+        .last()
+        .map(|c| c.endpoint_subject.clone())
+        .unwrap_or_else(|| arkret_wire::EndpointSubject::HumanDevice {
+            device_id: anchor.anchor_device_id.clone(),
+            signing_key: anchor.anchor_signing_key.clone(),
+            hpke_key: anchor.anchor_hpke_key.clone(),
+            algorithms: anchor.anchor_algorithms.clone(),
+        });
+    let hpke = arkret_canonical::decode_multibase_base58btc(core.hpke_key.as_str())
+        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+    if anchor.device_generation != core.authorized_generation_ref
+        || !matches!(&subject,arkret_wire::EndpointSubject::HumanDevice{device_id,signing_key,hpke_key,..} if device_id==&core.device_id && signing_key==&fact.key.public_key_base64url && hpke.strip_prefix(&[0xec,1]).is_some_and(|k|arkret_canonical::base64url_encode(k)==hpke_key.as_str()))
+    {
+        return Err(ServiceError::SchemaViolation(
+            "user endpoint differs from device attestation".into(),
+        ));
+    }
+    let pins = arkret_wire::EndpointAuthPins::default();
+    let verifier = arkret_identity::WebvhEndpointVerifier::new(entry, &core.account_id, now, &pins)
+        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+    arkret_signatures::endpoint_auth::verify_endpoint_auth_bundle(
+        entry,
+        &core.account_id,
+        &subject,
+        now,
+        &verifier,
+    )
+    .map_err(wire_refusal)?;
+    let mut retained =
+        ForwardedProducerDeviceEvidence::new(evidence.clone(), service_resolutions.to_vec(), fact)?;
+    retained.endpoint_auth_bundle = Some(entry.clone());
+    Ok(Some(retained))
 }
 
 pub(super) async fn resolve_forwarded_producer(
@@ -104,6 +150,8 @@ pub(super) async fn resolve_forwarded_producer(
     peer: &AuthenticatedPeerContext,
     event: &Event,
     device: Option<&ForwardAccountDeviceSignerEvidence>,
+    service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
     agent: Option<&arkret_models_identity::AgentProducerEvidence>,
     body_digest: &arkret_wire::Hash,
     now: DateTime<Utc>,
@@ -125,6 +173,8 @@ pub(super) async fn resolve_forwarded_producer(
         &peer.source_service_id,
         event,
         device,
+        service_resolutions,
+        bundles,
         body_digest,
         now,
     )? {
@@ -148,10 +198,25 @@ pub(super) async fn resolve_forwarded_producer(
                 error,
             )
         })?;
+        let [entry] = bundles else {
+            return Err(ServiceError::SchemaViolation(
+                "forwarded Agent requires one user certificate".into(),
+            ));
+        };
+        let verified = verified
+            .bind_endpoint_authority(entry.clone(), now)
+            .map_err(|e| {
+                ServiceError::protocol(e.error_code().unwrap_or(ErrorCode::SignatureInvalid), e)
+            })?;
         let key = verified.key().clone();
         return Ok((
             super::authority_self_event_unit::AdmittedProducer::ForwardedAgent(Box::new(verified)),
             key,
+        ));
+    }
+    if !bundles.is_empty() {
+        return Err(ServiceError::SchemaViolation(
+            "unrelated user authority for Service".into(),
         ));
     }
     if let Some(service) = resolve_service_producer(state, event).await? {
@@ -301,6 +366,7 @@ pub(crate) async fn admit_forwarded_event(
     now: DateTime<Utc>,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     let event = &request.event_submission.event;
+    super::authority_agent_pcr_genesis::refuse_standalone_birth(event)?;
     require_native_origin(state, peer, event).await?;
     request.validate().map_err(wire_refusal)?;
     let stream = event.stream_ref().map_err(wire_refusal)?;
@@ -363,6 +429,8 @@ pub(crate) async fn admit_forwarded_event(
         peer,
         event,
         request.producer_device_evidence.as_ref(),
+        &request.service_resolutions,
+        &request.endpoint_auth_bundles,
         request.producer_agent_evidence.as_ref(),
         &arkret_models_collaboration::authority_commit::authority_forward_body_digest(&request)
             .map_err(wire_refusal)?,
@@ -404,7 +472,11 @@ pub(crate) async fn admit_forwarded_event(
                 .content_backup_sources
                 .as_ref()
                 .and_then(|sources| sources.first())
-                .cloned(),
+                .cloned()
+                .map(|source| coland_storage::BoundContentBackupSource {
+                    source,
+                    service_resolutions: request.service_resolutions.clone(),
+                }),
             ..Default::default()
         },
     )
@@ -497,6 +569,8 @@ pub(crate) async fn admit_forwarded_mls(
         peer,
         event,
         request.producer_device_evidence.as_ref(),
+        &request.service_resolutions,
+        &request.endpoint_auth_bundles,
         request.producer_agent_evidence.as_ref(),
         &arkret_models_collaboration::authority_commit::authority_forward_body_digest(&request)
             .map_err(wire_refusal)?,
@@ -636,6 +710,41 @@ async fn fresh_device_request_inner(
         }
     };
     let Some(producer) = event.account_device_producer().map_err(wire_refusal)? else {
+        let (evidence, bundles) = match request {
+            PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => {
+                (&v.producer_agent_evidence, &mut v.endpoint_auth_bundles)
+            }
+            PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => {
+                (&v.producer_agent_evidence, &mut v.endpoint_auth_bundles)
+            }
+            _ => unreachable!("checked forward branch"),
+        };
+        bundles.clear();
+        if let Some(agent) = evidence {
+            let original = agent
+                .agent_authority_state_evidence
+                .state
+                .as_ref()
+                .ok_or_else(|| temporarily_unavailable("missing accepted Agent authorization"))?;
+            let controller = arkret_wire::AccountId::new(
+                original.authorization.controller_principal_id.clone(),
+                state.service_core_id(),
+            );
+            let entry = state
+                .persistence()
+                .endpoint_auth_bundle(
+                    &controller,
+                    &original.key_authorization_event.event_id,
+                    crate::wire::now(),
+                )
+                .await?;
+            if agent.endpoint_auth_bundle_id != entry.endpoint_auth_bundle_id {
+                return Err(temporarily_unavailable(
+                    "Agent endpoint changed while signing",
+                ));
+            }
+            bundles.push(entry);
+        }
         return Ok(());
     };
     if producer.account_id.station_id != state.service_core_id() {
@@ -647,15 +756,55 @@ async fn fresh_device_request_inner(
     let grant_scope =
         super::authority_agent_grant::prepare_owned_forward_scope(state, event, crate::wire::now())
             .await?;
-    let prepared = state
+    let (resolutions, has_backup) = match request {
+        PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => (
+            &mut v.service_resolutions,
+            v.content_backup_sources.is_some(),
+        ),
+        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => (
+            &mut v.service_resolutions,
+            v.content_backup_sources.is_some(),
+        ),
+        _ => unreachable!("checked branch"),
+    };
+    // A backup source already froze the issuer version hashed by the business
+    // transcript. Ordinary retries without a backup refresh the current root.
+    if !has_backup {
+        resolutions.clear();
+        resolutions.push(
+            crate::routing::system::service_resolution::current_authenticated_service_resolution(
+                state,
+            )
+            .await
+            .map_err(|e| temporarily_unavailable(e.message))?,
+        );
+    }
+    let mut prepared = state
         .persistence()
         .prepare_forward_request(request, destination, grant_scope.as_ref())
         .await?
         .ok_or_else(|| temporarily_unavailable("locked origin source is unavailable"))?;
-    let service_resolution =
-        crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
-            .await
-            .map_err(|e| temporarily_unavailable(e.message))?;
+    // The attached original participates in the same business digest as the
+    // authorization. Freeze it before signing and recheck the locked origin
+    // cut in retain_forward_request.
+    let id = prepared
+        .device
+        .endpoint_auth_bundle_id
+        .as_ref()
+        .ok_or_else(|| temporarily_unavailable("origin lacks an accepted user endpoint"))?;
+    let entry = state.persistence().endpoint_auth_bundle_by_id(id).await?;
+    prepared.device.event_authorization.forward_body_digest = match request {
+        PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => {
+            v.endpoint_auth_bundles = vec![entry];
+            arkret_models_collaboration::authority_commit::authority_forward_body_digest(v)
+        }
+        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => {
+            v.endpoint_auth_bundles = vec![entry];
+            arkret_models_collaboration::authority_commit::authority_forward_body_digest(v)
+        }
+        _ => unreachable!("checked forward branch"),
+    }
+    .map_err(wire_refusal)?;
     let attestation =
         arkret_signatures::device_projection::sign_forward_device_projection_attestation(
             prepared.device,
@@ -667,7 +816,7 @@ async fn fresh_device_request_inner(
         .map_err(wire_refusal)?;
     let evidence = ForwardAccountDeviceSignerEvidence {
         device_projection_attestation: attestation,
-        service_resolution,
+        service_resolution_index: 0,
     };
     match request {
         PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => {
@@ -689,6 +838,7 @@ pub(crate) async fn fresh_non_managed_device_evidence(
     event: &Event,
     destination: &DidCoreId,
     body_digest: &arkret_wire::Hash,
+    service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
 ) -> ServiceResult<Option<ForwardAccountDeviceSignerEvidence>> {
     let Some(producer) = event.account_device_producer().map_err(wire_refusal)? else {
         return Ok(None);
@@ -720,10 +870,6 @@ pub(crate) async fn fresh_non_managed_device_evidence(
     else {
         return Ok(None);
     };
-    let service_resolution =
-        crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
-            .await
-            .map_err(|error| temporarily_unavailable(error.message))?;
     let attestation =
         arkret_signatures::device_projection::sign_forward_device_projection_attestation(
             forward_core,
@@ -735,13 +881,13 @@ pub(crate) async fn fresh_non_managed_device_evidence(
         .map_err(wire_refusal)?;
     let evidence = ForwardAccountDeviceSignerEvidence {
         device_projection_attestation: attestation,
-        service_resolution,
+        service_resolution_index: 0,
     };
     // Same original PCR lock re-prepares every immutable field and checks the
     // fresh projection before retaining the complete signed origin root.
     state
         .persistence()
-        .retain_forward_current_signer_evidence(event, &evidence)
+        .retain_forward_current_signer_evidence(event, &evidence, service_resolutions)
         .await?;
     Ok(Some(evidence))
 }
@@ -905,7 +1051,20 @@ pub(crate) async fn fresh_producer_agent_evidence(
         crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
             .await
             .map_err(|_| temporarily_unavailable("Agent current issuer history is unavailable"))?;
+    let controller = arkret_wire::AccountId::new(
+        original.authorization.controller_principal_id.clone(),
+        state.service_core_id(),
+    );
+    let entry = state
+        .persistence()
+        .endpoint_auth_bundle(
+            &controller,
+            &original.key_authorization_event.event_id,
+            crate::wire::now(),
+        )
+        .await?;
     let evidence = AgentProducerEvidence {
+        endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id.clone(),
         authenticated_signer_evidence: signer,
         agent_authority_state_evidence: AgentAuthorityStateEvidence {
             schema: arkret_wire::NonEmptyString::new(
@@ -1167,10 +1326,6 @@ async fn content_backup_public_evidence(
     };
     let request = MlsMemberGroupStateMaterialReadRequestBody {
         effective_scope: event.scope_ref.clone(),
-        mls_group_id: event
-            .scope_ref
-            .canonical_mls_group_id()
-            .map_err(wire_refusal)?,
         epoch: group.epoch,
         group_state_event_id: group.current_mls_commit_event_ref.clone(),
         caller_actor_id: event.actual_signer().clone(),
@@ -1203,6 +1358,7 @@ pub(crate) async fn content_backup_sources(
     state: &AppState,
     destination: &DidCoreId,
     events: &[&Event],
+    service_resolutions: &mut Vec<arkret_models_identity::AuthenticatedServiceResolution>,
 ) -> ServiceResult<Option<Vec<arkret_models_collaboration::content_history::ContentBackupSource>>> {
     use ed25519_dalek::Signer as _;
     if events.is_empty() || events.len() > 2 {
@@ -1233,20 +1389,21 @@ pub(crate) async fn content_backup_sources(
         let signature = arkret_models_crypto::KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(method.as_str())
                 .map_err(temporarily_unavailable)?,
-            signature_algorithm: Some(
-                arkret_wire::NonEmptyString::new("Ed25519").map_err(temporarily_unavailable)?,
-            ),
+            signature_algorithm: None,
             signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
                 state.station_signing_key().as_ref().sign(&bytes).to_bytes(),
             ))
             .map_err(temporarily_unavailable)?,
         };
+        if service_resolutions.is_empty() {
+            service_resolutions.push(crate::routing::system::service_resolution::current_authenticated_service_resolution(state).await.map_err(|e|temporarily_unavailable(e.message))?);
+        }
         let source = arkret_models_collaboration::content_history::ContentBackupSource {
-            attestation:draft.into_attestation(signature).map_err(wire_refusal)?,
-            origin_resolution:crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
-                .await.map_err(|error| temporarily_unavailable(error.message))?,
+            attestation: draft.into_attestation(signature).map_err(wire_refusal)?,
+            service_resolution_index: 0,
         };
-        arkret::verify_content_backup_source_signature(&source).map_err(wire_refusal)?;
+        arkret::verify_content_backup_source_signature(&source, service_resolutions)
+            .map_err(wire_refusal)?;
         source
             .attestation
             .validate_at(crate::wire::now())
@@ -1276,13 +1433,21 @@ async fn forward_self_event_inner(
     if let Some(material) = &material {
         verify_mls_public_material(&submission.event, material)?;
     }
+    let mut service_resolutions = Vec::new();
     let mut request = PeerAuthorityForwardEventRequestBody {
+        endpoint_auth_bundles: Vec::new(),
         branch:
             arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: inner,
         mls_group_state_material: material,
-        content_backup_sources: content_backup_sources(state, governance, &[&submission.event])
-            .await?,
+        content_backup_sources: content_backup_sources(
+            state,
+            governance,
+            &[&submission.event],
+            &mut service_resolutions,
+        )
+        .await?,
+        service_resolutions,
         producer_device_evidence: None,
         producer_agent_evidence: None,
         successor_device_evidence: if submission.event.kind
@@ -1441,7 +1606,9 @@ pub(super) async fn forward_self_mls(
         verify_mls_public_material(&submission.commit_event, &public)?;
         None
     };
+    let mut service_resolutions = Vec::new();
     let mut request = PeerAuthorityForwardMlsRequestBody {
+        endpoint_auth_bundles: Vec::new(),
         branch:
             arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
         mls_submission: submission.clone().for_origin_forward(source),
@@ -1451,8 +1618,10 @@ pub(super) async fn forward_self_mls(
             state,
             governance,
             &[&submission.commit_event],
+            &mut service_resolutions,
         )
         .await?,
+        service_resolutions,
         producer_device_evidence: None,
         producer_agent_evidence: None,
     };
@@ -1810,12 +1979,12 @@ async fn recover_pending_mls_forward(
         ));
     }
     let probe = PeerAuthoritySubmitRequestBody::AuthorityForwardMls(probe);
-    let body = arkret_canonical::canonical_json_bytes(&probe)
-        .map_err(|error| ServiceError::internal(error.to_string()))?;
-    let response = crate::routing::federation::outbox::submit_authority_forward(
+    let (body, key) = forward_http_body(&probe)?;
+    let response = crate::routing::federation::outbox::submit_authority_forward_with_key(
         state,
         authority.service_id.as_str(),
         &body,
+        key,
     )
     .await
     .map_err(temporarily_unavailable)?;
@@ -1936,6 +2105,19 @@ fn forwarded_device(
     }
 }
 
+fn forward_http_body(
+    request: &PeerAuthoritySubmitRequestBody,
+) -> ServiceResult<(Vec<u8>, Option<&arkret_wire::UuidV7>)> {
+    match request {
+        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(submission) => {
+            arkret_canonical::canonical_json_bytes(&submission.http_body())
+                .map(|bytes| (bytes, Some(&submission.mls_submission.idempotency_key)))
+        }
+        _ => arkret_canonical::canonical_json_bytes(request).map(|bytes| (bytes, None)),
+    }
+    .map_err(|e| ServiceError::internal(e.to_string()))
+}
+
 async fn send_forward(
     state: &AppState,
     governance: &DidCoreId,
@@ -1967,18 +2149,18 @@ async fn send_forward(
                 crate::wire::now(),
             )
             .await?;
-        let body = arkret_canonical::canonical_json_bytes(frozen.as_ref())
-            .map_err(|error| ServiceError::internal(error.to_string()))?;
+        let (body, key) = forward_http_body(frozen.as_ref())?;
         if session.expires_at <= crate::wire::now() {
             return Err(ServiceError::protocol(
                 ErrorCode::AuthExpired,
                 "session expired before forwarding",
             ));
         }
-        let response = crate::routing::federation::outbox::submit_authority_forward(
+        let response = crate::routing::federation::outbox::submit_authority_forward_with_key(
             state,
             governance.as_str(),
             &body,
+            key,
         )
         .await
         .map_err(temporarily_unavailable)?;
@@ -2296,7 +2478,8 @@ pub(super) async fn prepare_control_source(
     }
     let transactional_origin = matches!(
         event.kind,
-        arkret_wire::EventKind::AgentKeyAuthorize
+        arkret_wire::EventKind::RealmCreate
+            | arkret_wire::EventKind::AgentKeyAuthorize
             | arkret_wire::EventKind::AgentKeyRevoke
             | arkret_wire::EventKind::SelfAgentPause
             | arkret_wire::EventKind::SelfAgentResume
@@ -2309,7 +2492,7 @@ pub(super) async fn prepare_control_source(
     {
         arkret_models_identity::AgentSignerDependency::AccountDevice {
             signer_resolution_evidence_ref: root.signer_evidence_ref().map_err(wire_refusal)?,
-            account_device_signer_evidence: root,
+            account_device_signer_evidence: root.into(),
         }
     } else if let Some(agent) = fresh_producer_agent_evidence(state, event).await? {
         arkret_models_identity::AgentSignerDependency::Agent {

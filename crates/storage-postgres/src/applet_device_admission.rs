@@ -377,7 +377,6 @@ pub(crate) async fn require_installation_source(
     };
     if binding.constraint_kind != GrantConstraintKind::AuthorityControl
         || binding.effect != GrantConstraintEffect::Allow
-        || binding.evaluation_class != Some(arkret_wire::EvaluationClass::GrantLocal)
         || binding.applet_id.as_ref() != Some(&registration.applet_id)
         || binding.registration_epoch.as_ref() != Some(&registration.registration_epoch)
         || binding.executed_by.as_ref() != Some(&service)

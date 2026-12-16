@@ -606,11 +606,11 @@ impl DeviceFixture {
                 );
                 34
             };
-            vote.proof.jws = arkret_signatures::Ed25519DetachedJwsSigner::from_seed(
+            vote.proof.signature = arkret_signatures::Ed25519DetachedJwsSigner::from_seed(
                 [seed; 32],
                 vote.proof.verification_method.as_str(),
             )
-            .sign_detached_jws(
+            .sign_raw_base64url(
                 &arkret_signatures::approval_signature::approval_signature_signing_bytes(vote)
                     .unwrap(),
             );
@@ -660,10 +660,10 @@ impl DeviceFixture {
                     &ed25519_dalek::SigningKey::from_bytes(&self.base.native.producer.did_key_seed),
                 )
                 .unwrap(),
-            service_resolution: self.service_resolution.clone(),
+            service_resolution_index: 0,
         };
         let request = arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody::new(
-            original.clone(), None, None, Some(evidence),
+            original.clone(), None, None, Some(evidence), vec![self.service_resolution.clone()],
         ).unwrap();
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
         let (_, fact) =
@@ -959,19 +959,13 @@ fn device_erasure_package(
     let scope = ErasureScope {
         storage_boundary: pending.storage_boundary,
         realm_id: None,
-        target_refs: vec![pending.principal_id.to_string()],
+        target_refs: None,
         retention_policy_id: None,
         service_scope: Some("account_status.erasure_execution".into()),
     };
     let trigger = ErasureTrigger::AccountStatusRecord {
         account_status_record_id: pending.triggering_status_record_id.clone(),
     };
-    let stub = serde_json::from_value(serde_json::json!({
-        "stub_schema":"ak.schema.erasure_verification_stub.v1",
-        "receipt_id":receipt_id,"trigger":trigger,"subject":subject,"scope":scope,
-        "completed_at":arkret_canonical::format_timestamp_canonical(at),
-    }))
-    .map_err(PersistenceError::database)?;
     let mut receipt = ErasureReceipt {
         receipt_id,
         trigger,
@@ -986,9 +980,7 @@ fn device_erasure_package(
             ErasedClass::DeviceSecrets,
             ErasedClass::ProjectionRows,
         ],
-        retained_stub_digest: Hash::new(arkret_canonical::canonical_sha256(&stub).unwrap())
-            .unwrap(),
-        retained_stub: None,
+        verification_linkage: None,
         legal_hold_ref: None,
         completed_at: at,
         issued_at: Some(at),
@@ -1011,23 +1003,13 @@ fn device_erasure_package(
         .unwrap();
     receipt.proofs.push(ErasureReceiptProof {
         verification_method: method.clone(),
-        payload_digest: receipt.canonical_payload_digest().unwrap(),
+
         signature: format!(
             "{protected}..{}",
             arkret_canonical::base64url_encode(signature.to_bytes())
         ),
-        extra: std::collections::BTreeMap::from([
-            ("scheme".into(), serde_json::json!("ed25519-detached-jws")),
-            (
-                "signature_input".into(),
-                serde_json::json!("rfc7515-detached-jws"),
-            ),
-        ]),
     });
-    let package = ErasureReceiptPackage {
-        receipt,
-        retained_stub: stub,
-    };
+    let package = ErasureReceiptPackage { receipt };
     package
         .validate_bindings()
         .map_err(PersistenceError::database)?;

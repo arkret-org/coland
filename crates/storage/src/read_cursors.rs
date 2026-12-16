@@ -1,4 +1,4 @@
-use arkret_models_collaboration::objects::read_receipts::{ReadCursor, ReadCursorMarker};
+use arkret_models_collaboration::objects::read_receipts::{BoundReadCursor, ReadCursorMarker};
 use arkret_wire::{AccountId, DidCoreId, Event, RealmId};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -9,7 +9,7 @@ use crate::{PersistenceResult, SelfProducerCommitGuard};
 /// `ak.private.read_cursor.v1` actor-private effect
 /// (actor-private-effects.md §3.4).
 ///
-/// The effect is owned by `payload.actor_id.account_id` at its Station and is
+/// The effect is owned by `event.actor_id.account_id` at its Station and is
 /// never a Realm current result: nothing here takes or reads a StreamCommit as
 /// the cursor's own head. The position Event's accepted Commit is read only to
 /// decide causal dominance and caller visibility.
@@ -22,8 +22,8 @@ pub struct ReadCursorAdvance {
     pub canonical_event_digest: Vec<u8>,
     /// The decoded payload; its actor, device and Realm are already bound to
     /// the envelope and the authenticated session.
-    pub cursor: ReadCursor,
-    /// The owning Account, `payload.actor_id.account_id`.
+    pub cursor: BoundReadCursor,
+    /// The owning Account, `event.actor_id.account_id`.
     pub owner: AccountId,
     /// The producer authorization pinned by the preflight and rechecked in the
     /// winner transaction. The self operation always pins one; only a storage

@@ -124,7 +124,7 @@ pub(super) async fn retain(
         .as_account_id()
         .ok_or_else(|| unavailable("requires a complete Account"))?;
     let account_json = serde_json::to_value(account).map_err(unavailable)?;
-    let admissions = sql_query("SELECT jsonb_build_object('admission_key',h.admission_key,'effective_scope',h.effective_scope,'genesis_event_ref',h.genesis_event_ref,'binding',h.binding,'first_source',h.first_source) AS payload FROM content_endpoint_admission_history h WHERE h.binding->'actor_id'=$1")
+    let admissions = sql_query("SELECT jsonb_build_object('admission_key',h.admission_key,'effective_scope',h.effective_scope,'genesis_event_id',h.genesis_event_ref,'binding',h.binding,'first_source',h.first_source) AS payload FROM content_endpoint_admission_history h WHERE h.binding->'actor_id'=$1")
         .bind::<Jsonb,_>(&actor_json).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for row in admissions {
         let binding: ContentEndpoint =
@@ -145,7 +145,7 @@ pub(super) async fn retain(
         let key = row.payload["admission_key"].clone();
         let locator = json!({
             "admission_key": key,
-            "genesis_event_ref": row.payload["genesis_event_ref"],
+            "genesis_event_id": row.payload["genesis_event_id"],
             "first_source": source,
         });
         put(conn, episode, "admission", &key, Some(&scope), locator).await?;
@@ -184,7 +184,7 @@ pub(super) async fn retain(
         let key = row.payload["evidence_ref"].clone();
         // The original and Service history remain in the durable native
         // archive; each episode pins their identity without copying the bytes.
-        let locator = json!({"evidence_ref": key, "event_ref": event.event_id});
+        let locator = json!({"evidence_ref": key, "event_id": event.event_id});
         put(
             conn,
             episode,
@@ -197,14 +197,14 @@ pub(super) async fn retain(
     }
     // Preserve all unsatisfied episodes, including those whose old leaves have
     // disappeared. This association does not restore their former read rights.
-    let predecessors = sql_query("SELECT jsonb_build_object('authorization_event_ref',authorization_event_ref,'replacement',replacement,'pcr_cut',pcr_cut) AS payload FROM content_recovery_episodes WHERE actor_id=$1 AND authorization_event_ref<>$2 AND security_completed_at IS NULL FOR SHARE")
+    let predecessors = sql_query("SELECT jsonb_build_object('authorization_event_id',authorization_event_ref,'replacement',replacement,'pcr_cut',pcr_cut) AS payload FROM content_recovery_episodes WHERE actor_id=$1 AND authorization_event_ref<>$2 AND security_completed_at IS NULL FOR SHARE")
         .bind::<Jsonb,_>(&actor_json).bind::<Text,_>(episode.replacement.authorization_event_ref.as_str())
         .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for row in predecessors {
         let replacement: ContentEndpoint =
             serde_json::from_value(row.payload["replacement"].clone()).map_err(unavailable)?;
         if replacement.actor_id != ActorId::account(account.clone())
-            || row.payload["authorization_event_ref"].as_str()
+            || row.payload["authorization_event_id"].as_str()
                 != Some(replacement.authorization_event_ref.as_str())
         {
             return Err(unavailable("predecessor has another episode or subject"));

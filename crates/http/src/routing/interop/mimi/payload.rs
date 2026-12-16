@@ -250,15 +250,18 @@ fn mimi_provider_directory_endpoints(
         .map_err(|error| AppError::internal(format!("directory service base: {error}")))?;
     let prefix = base.path().trim_end_matches('/');
     let mut operations = vec![
-        ("consent", Op::OpenMimiCommandRequestConsentV1),
-        ("identifier_query", Op::OpenMimiReadIdentifiersV1),
-        ("key_material", Op::OpenMimiExchangeRequestKeyMaterialV1),
-        ("notify", Op::OpenMimiCommandNotifyV1),
-        ("room_update", Op::OpenMimiCommandUpdateRoomV1),
-        ("submit_message", Op::OpenMimiCommandSubmitMessageV1),
+        ("consent", Op::PeerMimiConsentCommandRequestV1),
+        ("identifier_query", Op::OpenMimiIdentifierReadLookupV1),
+        ("key_material", Op::PeerMimiKeyMaterialExchangeRequestV1),
+        ("notify", Op::PeerMimiStrandCommandNotifyV1),
+        ("room_update", Op::PeerMimiStrandCommandUpdateV1),
+        ("submit_message", Op::PeerMimiMessageCommandSubmitV1),
     ];
     if !public_blob_refs.is_empty() {
-        operations.insert(4, ("proxy_download", Op::OpenMimiCommandProxyDownloadV1));
+        operations.insert(
+            4,
+            ("proxy_download", Op::PeerMimiMediaCommandProxyDownloadV1),
+        );
     }
     Ok(operations
         .into_iter()
@@ -372,11 +375,11 @@ mod directory_endpoint_tests {
             assert_eq!(rows.len(), 6);
             assert_eq!(
                 rows[0].relative_path,
-                format!("{prefix}/_arkret/open/mimi/consent/request")
+                format!("{prefix}/_arkret/peer/mimi/consents/request")
             );
             assert_eq!(
                 rows[2].relative_path,
-                format!("{prefix}/_arkret/open/mimi/key-material")
+                format!("{prefix}/_arkret/peer/mimi/key-material/request")
             );
             for row in rows {
                 let url = url::Url::parse(base)
@@ -416,7 +419,7 @@ mod directory_endpoint_tests {
             assert_eq!(
                 added[0].relative_path,
                 format!(
-                    "{}/_arkret/open/mimi/proxy-download",
+                    "{}/_arkret/peer/mimi/media/proxy-download",
                     url::Url::parse(base).unwrap().path().trim_end_matches('/')
                 )
             );

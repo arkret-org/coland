@@ -78,10 +78,11 @@ async fn authority_bundle_unknown_refuses_and_unavailable_remote_locator_fails_c
             .unwrap();
         let body =
             String::from_utf8(arkret_canonical::canonical_json_bytes(&request).unwrap()).unwrap();
-        let mut response = TestClient::post("http://server/_arkret/open/realm-authority/bundle")
-            .raw_json(body)
-            .send(&service(state.clone()))
-            .await;
+        let mut response =
+            TestClient::post("http://server/_arkret/open/realm-authority-bundles/resolve")
+                .raw_json(body)
+                .send(&service(state.clone()))
+                .await;
         let received_status = response.status_code;
         let problem: Value = response.take_json().await.unwrap();
         assert_eq!(received_status, Some(status), "{problem}");
@@ -230,7 +231,7 @@ async fn canonical_scan_withholds_redacted_message_without_skipping_commit() {
         json!({"object": {
             "schema": "ak.schema.strand.v1",
             "realm_id": realm_id,
-            "tracks": {"discussion": {"is_primary": true, "profile": "discussion"}},
+            "tracks": {"discussion": {"primary": true, "profile": "discussion"}},
             "metadata": {"title": "Redaction scan"},
             "state": "active",
             "created_by": initial.event.actor_id,

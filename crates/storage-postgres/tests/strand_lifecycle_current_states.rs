@@ -114,7 +114,7 @@ async fn create_for_actor(
         EventKind::StrandCreate,
         actor.clone(),
         json!({"object":{"schema":"ak.schema.strand.v1","realm_id":previous.event.require_realm_id().expect("Realm fixture"),
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":title},"state":"active","created_by":actor,
             "created_at":arkret_canonical::format_timestamp_canonical(at)}}),
         at,
@@ -719,17 +719,17 @@ async fn foreign_station_stage_request(
         previous.commit.committed_at + chrono::Duration::seconds(1),
     );
     let mut request = Box::pin(ordinary_realm::source_request(&origin_pool, request)).await;
-    let evidence = Box::pin(coland_http::test_fresh_producer_device_evidence(
+    let forward = Box::pin(coland_http::test_fresh_producer_forward_request(
         &origin,
         &request.authority_commit.event,
         &previous.expected_authority.service_id,
     ))
     .await
-    .unwrap()
     .unwrap();
+    let evidence = forward.producer_device_evidence.unwrap();
     let core = &evidence.device_projection_attestation.attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        &evidence,
+        (&evidence, &forward.service_resolutions),
         &request.authority_commit.event,
         &account.station_id,
         &previous.expected_authority.service_id,
@@ -743,8 +743,14 @@ async fn foreign_station_stage_request(
     request.authority_commit.commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
     request.authority_commit.commit.committed_at = core.attested_at;
     request.self_producer_guard = None;
-    request.forwarded_producer_evidence =
-        Some(coland_storage::ForwardedProducerDeviceEvidence::new(evidence, fact).unwrap());
+    request.forwarded_producer_evidence = Some(
+        coland_storage::ForwardedProducerDeviceEvidence::new(
+            evidence,
+            forward.service_resolutions,
+            fact,
+        )
+        .unwrap(),
+    );
     request.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
         request.authority_commit.event.clone(),
     ));

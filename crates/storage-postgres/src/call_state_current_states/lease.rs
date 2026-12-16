@@ -100,7 +100,7 @@ impl Leg<'_> {
         {
             return Ok(None);
         }
-        let rows=sql_query("SELECT binding->'authorization_event_ref' AS payload FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND current_event_ref=$2 AND actor_id=$3 AND binding->'endpoint'=$4 FOR SHARE")
+        let rows=sql_query("SELECT binding->'authorization_event_id' AS payload FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND current_event_ref=$2 AND actor_id=$3 AND binding->'endpoint'=$4 FOR SHARE")
  .bind::<Text,_>(&key).bind::<Text,_>(group.current_mls_commit_event_ref.as_str()).bind::<Jsonb,_>(json!(self.actor)).bind::<Jsonb,_>(json!(self.endpoint))
  .load::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         let [leaf] = rows.as_slice() else {

@@ -152,16 +152,18 @@ async fn executor(
             }
             Ok(CompensationExecutorSignerFact::AccountDevice(f))
         }
-        MembershipCompensationExecutorSource::ForwardedDevice(device) => {
+        MembershipCompensationExecutorSource::ForwardedDevice(device, resolutions) => {
             let digest =
                 authority_forward_body_digest(&PeerAuthorityForwardCompensationRequestBody {
+                    endpoint_auth_bundles: Vec::new(),
                     branch: AuthorityForwardBranch::AuthorityForward,
                     atomic_submission: unit.clone(),
                     producer_device_evidence: None,
+                    service_resolutions: resolutions.clone(),
                 })
                 .map_err(invalid)?;
             let f = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                device,event,&core.executor_service_id,local,&digest,event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(),at,
+                (device, resolutions),event,&core.executor_service_id,local,&digest,event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.digest_suite_code().digest_suite(),at,
             ).map_err(invalid)?;
             Ok(CompensationExecutorSignerFact::AccountDevice(f.into_fact()))
         }
@@ -273,7 +275,7 @@ pub(super) async fn commit(
         "join stream position",
     )?;
     let scope = crate::mls_group_current_states::scope_key(
-        &activation.receipt.commitment.reservation.effective_scope,
+        &activation.receipt.reservation.effective_scope,
     )?;
     #[derive(QueryableByName)]
     struct Cut {

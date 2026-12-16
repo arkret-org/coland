@@ -389,6 +389,9 @@ fn app_state_with_identity_and_stores(
     service_identity: DidCoreIdentityState,
     resolved_signing_seed: [u8; 32],
 ) -> AppState {
+    // Test instances share the same fixture key across restarts and pools.
+    coland_storage_postgres::install_push_storage_key(&[0xA9; 32])
+        .expect("install test-only push storage key");
     let serving_identity = service_identity
         .identity()
         .expect("fixture has a serving identity");
@@ -789,4 +792,45 @@ pub async fn native_control_source_footprint(
     let mut conn = pool.get().await.expect("fixture PG connection");
     diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM stream_commits),'sources',(SELECT count(*) FROM agent_origin_control_sources),'histories',(SELECT count(*) FROM agent_origin_commit_histories),'staging',(SELECT count(*) FROM agent_origin_control_source_candidates),'facts',(SELECT count(*) FROM agent_producer_signer_keys),'outbox',(SELECT count(*) FROM event_federation_outbox),'roots',(SELECT count(*) FROM account_device_signer_evidence),'gates',(SELECT count(*) FROM agent_origin_gate_intents),'forward',(SELECT count(*) FROM agent_origin_forward_evidence)) AS value")
         .get_result::<Counts>(&mut conn).await.expect("actual source footprint").value
+}
+
+/// Supply the authenticated Account Authority input to the persistence tests.
+/// Production ingress resolves and verifies this assertion key before storage.
+pub fn approve_test_rotation(
+    request: arkret_models_crypto::SecurityRotationTransactionCreateRequestBody,
+) -> arkret_models_crypto::SecurityRotationTransactionCreateRequestBody {
+    use ed25519_dalek::Signer as _;
+    let draft = request.approval_request(1).unwrap();
+    let issuer = request.account_id.station_id.clone();
+    let issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let mut approval = arkret_models_crypto::SecurityRotationAaApproval {
+        issuer_id: issuer.clone(),
+        station_id: issuer.clone(),
+        account_id: request.account_id.clone(),
+        authorizing_device_id: request.authorizing_device_id.clone(),
+        device_generation: 1,
+        transaction_id: request.transaction_id.clone(),
+        prepared_plan_digest: draft.prepared_plan_digest().clone(),
+        request_intent_digest: draft.derive_request_intent_digest(&issuer).unwrap(),
+        purpose: draft.purpose(),
+        execution_window_expires_at: None,
+        issued_at,
+        expires_at: issued_at + chrono::Duration::minutes(5),
+        verification_method: arkret_wire::DidUrl::new(format!(
+            "did:{}#rotation-authority",
+            issuer.as_str().strip_prefix("ak:did_core:").unwrap()
+        ))
+        .unwrap(),
+        signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 64]))
+            .unwrap(),
+    };
+    let key = ed25519_dalek::SigningKey::from_bytes(&[113; 32]);
+    let signature = key.sign(&approval.signing_bytes().unwrap());
+    approval.signature =
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(signature.to_bytes()))
+            .unwrap();
+    key.verifying_key()
+        .verify_strict(&approval.signing_bytes().unwrap(), &signature)
+        .unwrap();
+    request.with_aa_rotation_approval(approval).unwrap()
 }

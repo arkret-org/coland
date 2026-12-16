@@ -229,7 +229,7 @@ pub(crate) async fn admit(
         .transpose()?
         .unwrap_or_else(|| HolderQuarantine::new(at));
     value.validate_holder(holder).map_err(invalid)?;
-    let entry_digest=arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&json!({"account_id":holder,"source_id":body.notification_source_service_id,"idempotency_key":delivery.idempotency_key,"invite_event_id":delivery.invite_event.event_id})).map_err(invalid)?).map_err(invalid)?;
+    let entry_digest=arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&json!({"account_id":holder,"source_id":body.notification_source_service_id,"idempotency_key":prepared.idempotency_key(),"invite_event_id":delivery.invite_event.event_id})).map_err(invalid)?).map_err(invalid)?;
     if value
         .quarantine_entries
         .iter()
@@ -275,7 +275,7 @@ pub(crate) async fn admit(
             )
             .map_err(invalid)?,
             idempotency_key_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(
-                delivery.idempotency_key.as_bytes(),
+                prepared.idempotency_key().as_bytes(),
             ))
             .map_err(invalid)?,
         },

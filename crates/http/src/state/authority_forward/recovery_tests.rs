@@ -125,7 +125,8 @@ async fn foreign_request(
     let mut request = historical_human::request_for_event(joining, previous, event, at);
 
     let unsigned = arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody {
-        branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            endpoint_auth_bundles:Vec::new(),
+            service_resolutions:Vec::new(),branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(request.authority_commit.event.clone()),
         content_backup_sources: None,
         producer_device_evidence: None,
@@ -154,7 +155,7 @@ async fn foreign_request(
         "attestation predates the forwarded event"
     );
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        &evidence,
+        (&evidence, &forward.service_resolutions),
         &request.authority_commit.event,
         &joining.pcr.history.account.station_id,
         &governor.pcr.history.account.station_id,
@@ -168,8 +169,9 @@ async fn foreign_request(
     request.authority_commit.commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
     request.authority_commit.commit.committed_at = core.attested_at;
     request.self_producer_guard = None;
-    request.forwarded_producer_evidence =
-        Some(ForwardedProducerDeviceEvidence::new(evidence, fact).unwrap());
+    request.forwarded_producer_evidence = Some(
+        ForwardedProducerDeviceEvidence::new(evidence, forward.service_resolutions, fact).unwrap(),
+    );
     historical_human::seal_commit(
         &mut request.authority_commit.commit,
         &governor.pcr.history.station_did,
@@ -285,7 +287,8 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
                     arkret_canonical::canonical_sha256(
                         &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(
                             human.unit.submission.clone(),
-                        ),
+                        )
+                        .http_body(),
                     )
                     .unwrap()
                 } else {
@@ -305,12 +308,11 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
                 nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
             },
             proof: arkret_wire::ApprovalSignatureProof {
-                kind: arkret_wire::ApprovalSignatureProofKind::DetachedJws,
                 verification_method: method,
-                jws: String::new(),
+                signature: String::new(),
             },
         };
-        approval.proof.jws = signer.sign_detached_jws(
+        approval.proof.signature = signer.sign_raw_base64url(
             &arkret_signatures::approval_signature::approval_signature_signing_bytes(&approval)
                 .unwrap(),
         );
@@ -319,7 +321,8 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
         }
         human.unit.submission.events[1].approval_signatures = Some(vec![approval]);
         human.unit.exact_request_body = serde_json::to_vec(
-            &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(human.unit.submission.clone()),
+            &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(human.unit.submission.clone())
+                .http_body(),
         )
         .unwrap();
         let session = authenticated_context(&pool, &human).await;
@@ -331,7 +334,8 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
             let request =
                 SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(human.unit.submission.clone());
             let response = salvo::test::TestClient::post("http://server/_arkret/self/events")
-                .json(&serde_json::to_value(&request).unwrap())
+                .add_header("idempotency-key",human.unit.submission.idempotency_key.as_uuid().to_string(),true)
+                .json(&serde_json::to_value(&request.http_body()).unwrap())
                 .send(&http)
                 .await;
             assert_eq!(
@@ -339,15 +343,15 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
                 Some(salvo::http::StatusCode::UNAUTHORIZED)
             );
             let mut wrong = human.unit.submission.clone();
-            wrong.events[1].approval_signatures.as_mut().unwrap()[0].proof.jws = "eyJhbGciOiJFZDI1NTE5In0..bad".into();
+            wrong.events[1].approval_signatures.as_mut().unwrap()[0].proof.signature = "eyJhbGciOiJFZDI1NTE5In0..bad".into();
             let wrong_request = SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(wrong);
-            let wrong_body = serde_json::to_vec(&wrong_request).unwrap();
+            let wrong_body = serde_json::to_vec(&wrong_request.http_body()).unwrap();
             assert!(state.authority().submit_self(&session, wrong_request, &wrong_body).await.unwrap_err().to_string().contains("signature_invalid"));
             for item in &human.unit.submission.events {
                 assert!(state.authority_commits().committed_event(&item.event.event_id).await.unwrap().is_none());
             }
             let before = sql_fault_matrix::snapshot(&pool).await;
-            let mut null_carrier = serde_json::to_value(&request).unwrap();
+            let mut null_carrier = serde_json::to_value(&request.http_body()).unwrap();
             null_carrier["events"][0]["approval_signatures"] = serde_json::Value::Null;
             let null_body = serde_json::to_vec(&null_carrier).unwrap();
             let error = state.authority().submit_self(&session, request.clone(), &null_body).await.unwrap_err();
@@ -368,13 +372,13 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
                 }
                 let signer = arkret_signatures::Ed25519DetachedJwsSigner::from_seed([95; 32], vote.proof.verification_method.as_str());
                 let bytes = arkret_signatures::approval_signature::approval_signature_signing_bytes(vote).unwrap();
-                vote.proof.jws = signer.sign_detached_jws(&bytes);
+                vote.proof.signature = signer.sign_raw_base64url(&bytes);
                 vote.validate().unwrap();
-                arkret_signatures::Ed25519DetachedJwsVerifier::new().verify_detached_jws(&vote.proof.jws, &bytes,
+                arkret_signatures::proof::verify_ed25519_raw_transcript_signature(&bytes, &vote.proof.signature,
                     &arkret_signatures::PublicKeyMaterial::Ed25519Raw { bytes: signer.verifying_key().to_bytes().to_vec() }).unwrap();
                 let wrong_request = SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(wrong);
                 wrong_request.validate().unwrap();
-                let body = serde_json::to_vec(&wrong_request).unwrap();
+                let body = serde_json::to_vec(&wrong_request.http_body()).unwrap();
                 let error = state.authority().submit_self(&session, wrong_request, &body).await.unwrap_err();
                 let code = if case == 1 { "approval_required" } else { "signature_invalid" };
                 assert!(error.to_string().contains(code), "case {case}: {error}");
@@ -386,12 +390,12 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
                 vote.input.action = arkret_wire::CapabilityActionId::RealmAdmin;
                 let signer = arkret_signatures::Ed25519DetachedJwsSigner::from_seed([95; 32], vote.proof.verification_method.as_str());
                 let bytes = arkret_signatures::approval_signature::approval_signature_signing_bytes(vote).unwrap();
-                vote.proof.jws = signer.sign_detached_jws(&bytes);
-                arkret_signatures::Ed25519DetachedJwsVerifier::new().verify_detached_jws(&vote.proof.jws, &bytes,
+                vote.proof.signature = signer.sign_raw_base64url(&bytes);
+                arkret_signatures::proof::verify_ed25519_raw_transcript_signature(&bytes, &vote.proof.signature,
                     &arkret_signatures::PublicKeyMaterial::Ed25519Raw { bytes: signer.verifying_key().to_bytes().to_vec() }).unwrap();
                 let wrong = SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(wrong);
                 wrong.validate().unwrap();
-                let body = serde_json::to_vec(&wrong).unwrap();
+                let body = serde_json::to_vec(&wrong.http_body()).unwrap();
                 assert!(state.authority().submit_self(&session, wrong, &body).await.unwrap_err().to_string().contains("approval_nonce_reused"));
                 assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
             }
@@ -775,7 +779,8 @@ async fn accepted_forward_witness_recovery_scenario() {
             EventAdmissionSubmission::new(transaction.event.clone());
     }
     governor.unit.exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(governor.unit.submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(governor.unit.submission.clone())
+            .http_body(),
     )
     .unwrap();
     governor.admit(&governor_pool).await;
@@ -803,7 +808,7 @@ async fn accepted_forward_witness_recovery_scenario() {
         EventKind::StrandCreate,
         serde_json::json!({"object":{
             "schema":"ak.schema.strand.v1", "realm_id":previous.event.require_realm_id().unwrap(),
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"forward recovery fixture discussion"}, "state":"active",
             "created_by":owner, "created_at":arkret_canonical::format_timestamp_canonical(at)
         }}),
@@ -860,7 +865,7 @@ async fn accepted_forward_witness_recovery_scenario() {
             "resources":[{"kind":"realm","realm_id":previous.event.require_realm_id().unwrap()}],
             "issuer_authority_refs":[{
                 "kind":"realm_root","realm_id":previous.event.require_realm_id().unwrap(),
-                "authority_event_ref":root_cut.authority_event_ref,
+                "authority_event_id":root_cut.authority_event_ref,
                 "authority_generation":(root_generation).to_string()
             }],
             "issued_at":arkret_canonical::format_timestamp_canonical(grant_at)
@@ -889,7 +894,7 @@ async fn accepted_forward_witness_recovery_scenario() {
     admit_fixture_event(&governor_pool, grant.clone()).await;
     let previous = &grant.authority_commit;
     let mut join = scenario_future(|| foreign_request(&origin, &human, &governor, previous, EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,"membership":"join","reason":"real forward recovery membership"}))).await;
+        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_actor_id":actor,"membership":"join","reason":"real forward recovery membership"}))).await;
     seal_service_commit(&mut join.authority_commit.commit, &governor_state);
     admit_fixture_event(&governor_pool, join.clone()).await;
     let source = PgAuthorityCommitStore {
@@ -900,6 +905,7 @@ async fn accepted_forward_witness_recovery_scenario() {
     };
     store
         .install_committed_replica(&CommittedReplica {
+            endpoint_auth_bundle: None,
             join_admission_receipt_digest: None,
             local_service_id: human.pcr.history.account.station_id.clone(),
             authority: join.authority_commit.expected_authority.clone(),
@@ -1626,7 +1632,8 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
             EventAdmissionSubmission::new(transaction.event.clone());
     }
     governor.unit.exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(governor.unit.submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(governor.unit.submission.clone())
+            .http_body(),
     )
     .unwrap();
     governor.admit(&governor_pool).await;
@@ -1654,7 +1661,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
         EventKind::StrandCreate,
         serde_json::json!({"object":{
             "schema":"ak.schema.strand.v1", "realm_id":previous.event.require_realm_id().unwrap(),
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"forward recovery fixture discussion"}, "state":"active",
             "created_by":owner, "created_at":arkret_canonical::format_timestamp_canonical(at)
         }}),
@@ -1714,7 +1721,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
             "resources":[{"kind":"realm","realm_id":previous.event.require_realm_id().unwrap()}],
             "issuer_authority_refs":[{
                 "kind":"realm_root","realm_id":previous.event.require_realm_id().unwrap(),
-                "authority_event_ref":root_cut.authority_event_ref,
+                "authority_event_id":root_cut.authority_event_ref,
                 "authority_generation":(root_generation).to_string()
             }],
             "issued_at":arkret_canonical::format_timestamp_canonical(grant_at)
@@ -1745,7 +1752,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
         .unwrap();
     let previous = &grant.authority_commit;
     let mut join = scenario_future(|| async { foreign_request(&origin, &human, &governor, previous, EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,"membership":"join","reason":"real forward recovery membership"})).await }).await;
+        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_actor_id":actor,"membership":"join","reason":"real forward recovery membership"})).await }).await;
     seal_service_commit(&mut join.authority_commit.commit, &governor_state);
     scenario_future(|| async { uow.commit_event(join.clone()).await })
         .await
@@ -2104,7 +2111,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
         .unwrap();
     let mut bob_join = scenario_future(|| async { foreign_request(
         &origin, &bob, &governor, &gap.authority_commit, EventKind::MemberState,
-        serde_json::json!({"realm_id":realm,"member_id":bob_actor,"membership":"join","reason":"second hosted member"}),
+        serde_json::json!({"realm_id":realm,"member_actor_id":bob_actor,"membership":"join","reason":"second hosted member"}),
     ).await }).await;
     seal_service_commit(&mut bob_join.authority_commit.commit, &governor_state);
     scenario_future(|| async { uow.commit_event(bob_join.clone()).await })
@@ -2259,7 +2266,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
     // while its anchor is pending. It must not start a peer read or write.
     let replacement = scenario_future(|| async { foreign_request(
         &origin, &human, &governor, &join.authority_commit, EventKind::MemberState,
-        serde_json::json!({"realm_id":realm,"member_id":actor,"membership":"join","reason":"pending anchor replacement candidate"}),
+        serde_json::json!({"realm_id":realm,"member_actor_id":actor,"membership":"join","reason":"pending anchor replacement candidate"}),
     ).await }).await;
     {
         let mut connection = origin_pool.get().await.unwrap();
@@ -2393,11 +2400,13 @@ fn accepted_own_leave_scenario(
             governor.unit.submission.events[index] =
                 EventAdmissionSubmission::new(transaction.event.clone());
         }
-        governor.unit.exact_request_body =
-            serde_json::to_vec(&SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(
+        governor.unit.exact_request_body = serde_json::to_vec(
+            &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(
                 governor.unit.submission.clone(),
-            ))
-            .unwrap();
+            )
+            .http_body(),
+        )
+        .unwrap();
         governor.admit(&governor_pool).await;
         assert_eq!(
             source
@@ -2423,7 +2432,7 @@ fn accepted_own_leave_scenario(
             EventKind::StrandCreate,
             serde_json::json!({"object":{
                 "schema":"ak.schema.strand.v1", "realm_id":previous.event.require_realm_id().unwrap(),
-                "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+                "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
                 "metadata":{"title":"forward recovery fixture discussion"}, "state":"active",
                 "created_by":owner, "created_at":arkret_canonical::format_timestamp_canonical(at)
             }}),
@@ -2483,7 +2492,7 @@ fn accepted_own_leave_scenario(
                 "resources":[{"kind":"realm","realm_id":previous.event.require_realm_id().unwrap()}],
                 "issuer_authority_refs":[{
                     "kind":"realm_root","realm_id":previous.event.require_realm_id().unwrap(),
-                    "authority_event_ref":root_cut.authority_event_ref,
+                    "authority_event_id":root_cut.authority_event_ref,
                     "authority_generation":(root_generation).to_string()
                 }],
                 "issued_at":arkret_canonical::format_timestamp_canonical(grant_at)
@@ -2516,7 +2525,7 @@ fn accepted_own_leave_scenario(
             .unwrap();
         let previous = &grant.authority_commit;
         let mut join = scenario_future(|| async { foreign_request(&origin, &human, &governor, previous, EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":actor,"membership":"join","reason":"real forward recovery membership"})).await }).await;
+        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_actor_id":actor,"membership":"join","reason":"real forward recovery membership"})).await }).await;
         seal_service_commit(&mut join.authority_commit.commit, &governor_state);
         scenario_future(|| async { uow.commit_event(join.clone()).await })
             .await
@@ -2536,6 +2545,7 @@ fn accepted_own_leave_scenario(
         let commit = &join.authority_commit.commit;
         if let Some(opened) = pending {
             let opening = CommittedReplica {
+                endpoint_auth_bundle: None,
                 local_service_id: origin.service_core_id(),
                 authority: join.authority_commit.expected_authority.clone(),
                 historical_commit: None,
@@ -2560,7 +2570,7 @@ fn accepted_own_leave_scenario(
                     &governor,
                     &join.authority_commit,
                     EventKind::MemberState,
-                    serde_json::json!({"realm_id":realm,"member_id":actor,"membership":"leave"}),
+                    serde_json::json!({"realm_id":realm,"member_actor_id":actor,"membership":"leave"}),
                 )
             })
             .await;
@@ -2571,6 +2581,7 @@ fn accepted_own_leave_scenario(
             let ev = &terminal.authority_commit.event;
             let lc = &terminal.authority_commit.commit;
             let replica = CommittedReplica {
+                endpoint_auth_bundle: None,
                 event: ev.clone(),
                 commit: lc.clone(),
                 role: CommittedReplicaRole::OwnLeave,
@@ -2593,7 +2604,8 @@ fn accepted_own_leave_scenario(
                 .unwrap();
             let forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
                 arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody {
-                    branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            endpoint_auth_bundles:Vec::new(),
+            service_resolutions:terminal.forwarded_producer_evidence.as_ref().unwrap().service_resolutions.clone(),branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
                     event_submission: original,
                     producer_device_evidence: Some(terminal.forwarded_producer_evidence.as_ref().unwrap().evidence.clone()),
                     producer_agent_evidence: None, successor_device_evidence: None, mls_group_state_material: None, content_backup_sources: None,
@@ -2655,7 +2667,7 @@ fn accepted_own_leave_scenario(
                     &governor,
                     &terminal.authority_commit,
                     EventKind::MemberState,
-                    serde_json::json!({"realm_id":realm,"member_id":actor,"membership":"join"}),
+                    serde_json::json!({"realm_id":realm,"member_actor_id":actor,"membership":"join"}),
                 )
             })
             .await;
@@ -2664,6 +2676,7 @@ fn accepted_own_leave_scenario(
                 .await
                 .unwrap();
             let new_join = CommittedReplica {
+                endpoint_auth_bundle: None,
                 event: newer.authority_commit.event.clone(),
                 commit: newer.authority_commit.commit.clone(),
                 producer_signer_fact: newer.authority_commit.producer_signer_fact.clone(),
@@ -3001,7 +3014,7 @@ fn accepted_own_leave_scenario(
         // Author, sign and admit the real own leave on Gov; Origin keeps its frozen
         // request and the authentic original acceptance without yet installing it.
         let mut leave = scenario_future(|| async { foreign_request(&origin, &human, &governor, &final_parent,
-        EventKind::MemberState, serde_json::json!({"realm_id":realm,"member_id":actor,"membership":"leave","reason":"original own leave recovery"})).await }).await;
+        EventKind::MemberState, serde_json::json!({"realm_id":realm,"member_actor_id":actor,"membership":"leave","reason":"original own leave recovery"})).await }).await;
         seal_service_commit(&mut leave.authority_commit.commit, &governor_state);
         scenario_future(|| async { uow.commit_event(leave.clone()).await })
             .await
@@ -3248,7 +3261,7 @@ fn accepted_own_leave_scenario(
             &human,
             &join.authority_commit,
             EventKind::MemberState,
-            serde_json::json!({"realm_id":realm,"member_id":owner,"membership":"leave"}),
+            serde_json::json!({"realm_id":realm,"member_actor_id":owner,"membership":"leave"}),
             lc.committed_at,
         );
         assert!(

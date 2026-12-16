@@ -1,6 +1,5 @@
 //! Real PG and the production peer authority port with an authenticated peer
 //! context. Transport signature middleware is outside this test's boundary.
-use super::*;
 
 pub(super) async fn terminal_persistent_rows(
     pool: &coland_storage_postgres::PgPool,

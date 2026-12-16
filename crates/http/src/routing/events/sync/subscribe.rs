@@ -69,7 +69,12 @@ pub(super) async fn account_subscribe(depot: &mut Depot, req: &mut Request, res:
         .get_typed::<AppState>()
         .expect("state injected")
         .clone();
-    let body = match account_subscribe_query(req) {
+    let body = match subscription_body::<AccountSubscribeParameters>(req)
+        .await
+        .and_then(|body| {
+            body.validate().map_err(|e| e.to_string())?;
+            Ok(body)
+        }) {
         Ok(body) => body,
         Err(message) => {
             render_error(res, StatusCode::BAD_REQUEST, "param_invalid", &message);
@@ -775,7 +780,6 @@ pub(crate) fn account_checkpoint_frame(
         account_data: None,
 
         notifications: None,
-        partial: None,
         priority: None,
         reconnect_after_ms: None,
     }
@@ -797,7 +801,6 @@ pub(crate) fn account_catchup_complete_frame(
         account_data: None,
 
         notifications: None,
-        partial: None,
         priority: None,
         reconnect_after_ms: None,
     }
@@ -891,102 +894,28 @@ pub(crate) async fn account_subscribe_notification_should_wake(
     realm_id_accessible(state, &notification.realm_id, session).await
 }
 
-fn account_subscribe_query(req: &mut Request) -> Result<AccountSubscribeParameters, String> {
-    parse_account_subscribe_query(req.uri().query().unwrap_or_default())
+/// Both HTTP subscription selectors are closed JSON request bodies. Reject
+/// URL selectors and nulls which would silently become absent in an Option.
+pub(super) async fn subscription_body<T: serde::de::DeserializeOwned + serde::Serialize>(
+    req: &mut Request,
+) -> Result<T, String> {
+    if req.uri().query().is_some() {
+        return Err("subscription parameters belong in the JSON body".to_owned());
+    }
+    let bytes = req.payload().await.map_err(|error| error.to_string())?;
+    decode_parameters(bytes)
 }
 
-fn parse_account_subscribe_query(query: &str) -> Result<AccountSubscribeParameters, String> {
-    let mut values = BTreeMap::new();
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let name = decode_account_query_component(name)?;
-        let value = decode_account_query_component(value)?;
-        if !matches!(
-            name.as_str(),
-            "after" | "catchup" | "filter" | "realm_list_parameters" | "replace_filter"
-        ) {
-            return Err(format!("unsupported account subscribe parameter {name}"));
-        }
-        if values.insert(name, value).is_some() {
-            return Err("account subscribe parameters must appear exactly once".to_owned());
-        }
+fn decode_parameters<T: serde::de::DeserializeOwned + serde::Serialize>(
+    bytes: &[u8],
+) -> Result<T, String> {
+    let value: T = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let raw: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    if serde_json::to_value(&value).map_err(|error| error.to_string())? != raw {
+        return Err("invalid subscription parameter shape".to_owned());
     }
-    let filter = values
-        .remove("filter")
-        .map(|value| {
-            require_canonical_query_object(&value)?;
-            serde_json::from_str::<
-                arkret_models_collaboration::sync_frames::account_subscribe::AccountFilter,
-            >(&value)
-            .map_err(|error| format!("invalid account filter: {error}"))
-        })
-        .transpose()?;
-    let realm_list = values
-        .remove("realm_list_parameters")
-        .map(|value| {
-            require_canonical_query_object(&value)?;
-            serde_json::from_str::<
-                arkret_models_collaboration::sync_frames::account_subscribe::RealmListParameters,
-            >(&value)
-            .map_err(|error| format!("invalid Realm list request: {error}"))
-        })
-        .transpose()?;
-    let catchup = values
-        .remove("catchup")
-        .map(|value| {
-            value
-                .parse::<bool>()
-                .map_err(|_| "invalid catchup boolean".to_owned())
-        })
-        .transpose()?;
-    let replace_filter = values
-        .remove("replace_filter")
-        .map(|value| {
-            value
-                .parse::<bool>()
-                .map_err(|_| "invalid replace_filter boolean".to_owned())
-        })
-        .transpose()?;
-    let body = AccountSubscribeParameters {
-        after: values.remove("after"),
-        catchup,
-        filter,
-        realm_list_parameters: realm_list,
-        replace_filter,
-    };
-    body.validate().map_err(|error| error.to_string())?;
-    Ok(body)
-}
-
-pub(super) fn decode_account_query_component(value: &str) -> Result<String, String> {
-    let mut decoded = Vec::with_capacity(value.len());
-    let mut bytes = value.bytes();
-    while let Some(byte) = bytes.next() {
-        match byte {
-            b'%' => {
-                let high = bytes.next().and_then(|byte| (byte as char).to_digit(16));
-                let low = bytes.next().and_then(|byte| (byte as char).to_digit(16));
-                let (Some(high), Some(low)) = (high, low) else {
-                    return Err("invalid query percent encoding".to_owned());
-                };
-                decoded.push((high * 16 + low) as u8);
-            }
-            b'+' => decoded.push(b' '),
-            byte => decoded.push(byte),
-        }
-    }
-    String::from_utf8(decoded).map_err(|_| "account query must be UTF-8".to_owned())
-}
-
-fn require_canonical_query_object(value: &str) -> Result<(), String> {
-    let object: Value = serde_json::from_str(value).map_err(|error| error.to_string())?;
-    if !object.is_object()
-        || arkret_canonical::canonical_json_bytes(&object).map_err(|error| error.to_string())?
-            != value.as_bytes()
-    {
-        return Err("account query object must use canonical JSON".to_owned());
-    }
-    Ok(())
+    Ok(value)
 }
 
 pub(crate) async fn wait_for_account_projection_barrier(
@@ -1138,7 +1067,6 @@ fn account_reconnect_control_frame(
         account_data: None,
 
         notifications: None,
-        partial: None,
         priority: None,
         reconnect_after_ms: Some(reconnect_after_ms),
     }
@@ -1221,32 +1149,32 @@ mod account_query_tests {
     }
 
     #[test]
-    fn closed_query_preserves_empty_interest_and_rejects_ambiguous_encodings() {
-        let empty = parse_account_subscribe_query(
-            "filter=%7B%22realm_ids%22%3A%5B%5D%7D&realm_list_parameters=%7B%7D",
-        )
-        .unwrap();
+    fn closed_body_preserves_empty_interest_and_rejects_ambiguous_encodings() {
+        let parse = |bytes: &[u8]| {
+            let body: AccountSubscribeParameters = decode_parameters(bytes)?;
+            body.validate().map_err(|error| error.to_string())?;
+            Ok::<_, String>(body)
+        };
+        let empty = parse(br#"{"filter":{"realm_ids":[]},"realm_list_parameters":{}}"#).unwrap();
         assert_eq!(empty.filter.unwrap().realm_ids, Some(Vec::new()));
-        let bounded =
-            parse_account_subscribe_query("filter=%7B%22max_window_event_count%22%3A0%7D").unwrap();
+        let bounded = parse(br#"{"filter":{"max_window_event_count":0}}"#).unwrap();
         assert_eq!(bounded.filter.unwrap().max_window_event_count, Some(0));
-        for query in [
-            "filter.realm_ids=x",
-            "filter=%7B%7D&filter=%7B%7D",
-            "catchup=garbage",
-            "catchup=true&catchup=false",
-            "filter=%7B%22realm_ids%22%3Anull%7D",
-            "filter=%7B%22max_window_event_count%22%3A1%2C%22max_window_event_count%22%3A2%7D",
-            // The closed filter rejects the retired member.
-            "filter=%7B%22timeline_limit%22%3A20%7D",
-            "filter=%7B%22max_window_event_count%22%3A101%7D",
-            "filter=%7B%20%7D",
-            "filter=%FF",
-            "filter=%GG",
-            "realm_list_parameters=%7B%22limit%22%3A101%7D",
-            "replace_filter=true",
+        for body in [
+            r#"{"filter.realm_ids":"x"}"#,
+            r#"{"filter":{},"filter":{}}"#,
+            r#"{"catchup_requested":"garbage"}"#,
+            r#"{"catchup_requested":true,"catchup_requested":false}"#,
+            r#"{"filter":{"realm_ids":null}}"#,
+            r#"{"filter":{"max_window_event_count":1,"max_window_event_count":2}}"#,
+            r#"{"filter":{"timeline_limit":20}}"#,
+            r#"{"filter":{"max_window_event_count":101}}"#,
+            r#"{"filter":"{}"}"#,
+            r#"{"realm_list_parameters":{"limit":101}}"#,
+            r#"{"filter_replaced":true}"#,
+            r#"{"catchup_requested":false}"#,
+            r#"{"filter_replaced":true}"#,
         ] {
-            assert!(parse_account_subscribe_query(query).is_err(), "{query}");
+            assert!(parse(body.as_bytes()).is_err(), "{body}");
         }
     }
 }

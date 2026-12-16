@@ -20,13 +20,16 @@ pub(super) async fn prepare_remote_member_join(
         .realm_fanout_source
         .clone()
         .unwrap_or_else(|| arkret_wire::EventAdmissionSubmission::new(tx.event.clone()));
+    let service_resolution = historical_claim_issuer_resolution();
     let mut forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
         PeerAuthorityForwardEventRequestBody {
+            endpoint_auth_bundles: Vec::new(),
             branch: AuthorityForwardBranch::AuthorityForward,
             event_submission: submission.clone(),
             mls_group_state_material: None,
             content_backup_sources: None,
             producer_device_evidence: None,
+            service_resolutions: vec![service_resolution.clone()],
             producer_agent_evidence: None,
             successor_device_evidence: None,
         },
@@ -38,7 +41,7 @@ pub(super) async fn prepare_remote_member_join(
         .await
         .unwrap()
         .unwrap();
-    let service_resolution = historical_claim_issuer_resolution();
+
     let key = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
     let multibase =
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes());
@@ -51,11 +54,11 @@ pub(super) async fn prepare_remote_member_join(
         .unwrap();
     let evidence = arkret_models_identity::ForwardAccountDeviceSignerEvidence {
         device_projection_attestation: attestation,
-        service_resolution,
+        service_resolution_index: 0,
     };
     let core = &evidence.device_projection_attestation.attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        &evidence, &tx.event, &evidence.service_resolution.service_id, destination,
+        (&evidence, std::slice::from_ref(&service_resolution)), &tx.event, &service_resolution.service_id, destination,
         &core.event_authorization.forward_body_digest, arkret_canonical::DigestSuite::Sha256, core.attested_at,
     ).unwrap().into_fact();
     let PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(body) = &mut forward else {
@@ -69,8 +72,9 @@ pub(super) async fn prepare_remote_member_join(
     tx.producer_signer_fact = Some(fact.clone().into());
     ordinary_realm::seal_final_commit(&mut tx.commit);
     join.self_producer_guard = None;
-    join.forwarded_producer_evidence =
-        Some(ForwardedProducerDeviceEvidence::new(evidence, fact).unwrap());
+    join.forwarded_producer_evidence = Some(
+        ForwardedProducerDeviceEvidence::new(evidence, vec![service_resolution], fact).unwrap(),
+    );
     join.realm_fanout_source = Some(submission);
 }
 

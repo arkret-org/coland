@@ -288,10 +288,10 @@ pub(crate) async fn confirmed_pcr_generation(
                    (e.kind='ak.device.authorize' AND \
                     e.envelope->'payload'->>'authorization_binding_kind'='registration_anchor')) \
                 ORDER BY c.stream_position DESC LIMIT 1) AS latest_generation_stream_position, \
-               (SELECT jsonb_build_object('current_device_generation_ref', \
+               (SELECT jsonb_build_object('current_device_generation', \
                         CASE WHEN e.kind='ak.device.reanchor' \
                           THEN e.envelope->'payload'->'new_device_generation' \
-                          ELSE e.envelope->'payload'->'authorized_generation_ref' END) \
+                          ELSE e.envelope->'payload'->'authorized_device_generation' END) \
                 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
                 WHERE c.realm_id=p.realm_id AND \
                   (e.kind='ak.device.reanchor' OR \
@@ -324,7 +324,7 @@ pub(crate) async fn confirmed_pcr_generation(
             .as_object()
             .filter(|object| object.len() == 1)
             .ok_or_else(|| incomplete("PCR generation value is not closed"))?;
-        let current = object["current_device_generation_ref"]
+        let current = object["current_device_generation"]
             .as_u64()
             .filter(|value| *value > 0)
             .ok_or_else(|| incomplete("PCR generation value is invalid"))?;

@@ -95,7 +95,7 @@ async fn opaque_consent_request_does_not_create_a_pending_cell() {
     let alice_token = dev_token(&state, &app, &alice_fixture).await;
     let bob_token = dev_token(&state, &app, &bob_fixture).await;
 
-    let mut requested = TestClient::post("http://server/_arkret/self/consent/request")
+    let mut requested = TestClient::post("http://server/_arkret/self/consents/request")
         .add_header("Authorization", format!("Bearer {alice_token}"), true)
         .add_header(
             "Idempotency-Key",
@@ -118,7 +118,7 @@ async fn opaque_consent_request_does_not_create_a_pending_cell() {
         })
     );
 
-    let mut response = TestClient::get("http://server/_arkret/self/consent/results")
+    let mut response = TestClient::get("http://server/_arkret/self/consents")
         .add_header("Authorization", format!("Bearer {bob_token}"), true)
         .send(&app)
         .await;
@@ -162,6 +162,11 @@ async fn consent_command(
     event: arkret_wire::Event,
 ) -> (StatusCode, Value) {
     let operation = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
+    assert!(
+        arkret_wire::ServiceOperationId::from_wire(operation)
+            .unwrap()
+            .matches_http_request("POST", "/_arkret/self/events")
+    );
     let body =
         arkret_canonical::canonical_json_bytes(&arkret_wire::EventAdmissionSubmission::new(event))
             .unwrap();
@@ -237,7 +242,7 @@ fn signed_mimi_consent_wire_request(
     };
     use base64::Engine as _;
     use sha2::Digest as _;
-    let path = "/_arkret/open/mimi/consent/request";
+    let path = "/_arkret/peer/mimi/consents/request";
     let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
     let digest = format!(
         "sha-256=:{}:",
@@ -267,8 +272,8 @@ fn signed_mimi_consent_wire_request(
             headers: headers.clone(),
             body_digest: Some(digest),
         },
-        HttpSignatureScenario::MimiProviderV1,
-        &[],
+        HttpSignatureScenario::ServiceToServiceV1,
+        &["content-digest", "provider-id"],
         "sig1",
         state
             .service_verification_method("station-signing")
@@ -329,7 +334,7 @@ async fn explicit_four_scope_current_rejects_any_and_future_native_and_mimi_wire
             error.to_string().contains(rejected_scope),
             "replacement must fail its scope decoder: {error}"
         );
-        let mut native = TestClient::post("http://server/_arkret/self/consent/request")
+        let mut native = TestClient::post("http://server/_arkret/self/consents/request")
             .add_header("Authorization",format!("Bearer {token}"),true)
             .json(&serde_json::json!({"holder_account_id":holder.history.account,"consent_scope":rejected_scope}))
             .send(&app).await;
@@ -379,7 +384,7 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
     assert_eq!(admit_consent_fixture(&state, initial.clone()).await, first);
     let (status, _) = consent_command(&app, &other_token, initial.clone()).await;
     assert_ne!(status, StatusCode::OK);
-    let mut get = TestClient::get("http://server/_arkret/self/consent/results")
+    let mut get = TestClient::get("http://server/_arkret/self/consents")
         .add_header("Authorization", format!("Bearer {token}"), true)
         .send(&app)
         .await;
@@ -406,7 +411,7 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
     let closed = admit_consent_fixture(&state, empty).await;
     assert_eq!(closed["permission_scopes"], serde_json::json!([]));
     assert_eq!(admit_consent_fixture(&state, initial).await, first);
-    let mut listed = TestClient::get("http://server/_arkret/self/consent/results")
+    let mut listed = TestClient::get("http://server/_arkret/self/consents")
         .add_header("Authorization", format!("Bearer {token}"), true)
         .send(&app)
         .await;
@@ -414,7 +419,7 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
         listed.take_json().await.unwrap();
     assert_eq!(list.consents.len(), 1);
     assert!(list.consents[0].permission_scopes.is_empty());
-    let mut private = TestClient::get("http://server/_arkret/self/consent/results")
+    let mut private = TestClient::get("http://server/_arkret/self/consents")
         .add_header("Authorization", format!("Bearer {other_token}"), true)
         .send(&app)
         .await;

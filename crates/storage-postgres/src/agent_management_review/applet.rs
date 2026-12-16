@@ -285,7 +285,7 @@ pub(crate) async fn require_creation_preview(
         "request_id": candidate.request_id,
         "applet_id": candidate.applet_id,
         "effective_scope": candidate.creation_scope,
-        "registration_event_ref": candidate.registration_ref,
+        "registration_event_id": candidate.registration_ref,
         "authorization_ref": candidate.creation_authorization_ref,
         "service_id": candidate.service_id,
     });

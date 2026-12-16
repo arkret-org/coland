@@ -73,7 +73,7 @@ pub(crate) async fn ensure_realm_scope_target(
             present(
                 conn,
                 "SELECT EXISTS (SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
-                 WHERE c.realm_id=$1 AND c.commit_json->>'event_ref'=$2 AND c.stream_position<$3 \
+                 WHERE c.realm_id=$1 AND c.commit_json->>'event_id'=$2 AND c.stream_position<$3 \
                    AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=c.realm_id \
                    AND e.state='committed' AND e.envelope->'scope_ref'->>'kind'='realm') AS present",
                 realm_id,

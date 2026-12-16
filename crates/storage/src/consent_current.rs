@@ -250,6 +250,7 @@ pub trait ConsentCurrentStore: Send + Sync {
 /// command. It cannot be constructed by deserializing a caller-controlled flag.
 #[derive(Clone)]
 pub struct PreparedPrivateInviteDelivery {
+    idempotency_key: String,
     request_digest: Option<String>,
     native_command: Option<(
         AccountId,
@@ -259,7 +260,11 @@ pub struct PreparedPrivateInviteDelivery {
     constraints: Option<arkret_wire::ReceivePolicyConstraints>,
 }
 impl PreparedPrivateInviteDelivery {
+    pub fn idempotency_key(&self) -> &str {
+        &self.idempotency_key
+    }
     pub fn from_verified_native_receipt(
+        idempotency_key: &str,
         holder: &AccountId,
         command: &arkret_models_collaboration::consent_private::ConsentPrivateCommand,
         fact: &arkret_identity::account_device_signer_evidence::VerifiedAccountDeviceHistoricalSignerFact,
@@ -298,6 +303,7 @@ impl PreparedPrivateInviteDelivery {
         }
         Ok(Self {
             request_digest: None,
+            idempotency_key: idempotency_key.to_owned(),
             native_command: Some((holder.clone(), full_command)),
             locator_verified,
             constraints,

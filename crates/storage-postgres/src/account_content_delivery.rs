@@ -670,7 +670,7 @@ pub(crate) async fn current_source_in_connection(
             "current source stream belongs to another Realm",
         ));
     }
-    let row = sql_query("SELECT commit_json->>'event_ref' AS event_id FROM stream_commits WHERE realm_id=$1 AND commit_id=$2 AND stream_position=$3 AND stream_ref=$4")
+    let row = sql_query("SELECT commit_json->>'event_id' AS event_id FROM stream_commits WHERE realm_id=$1 AND commit_id=$2 AND stream_position=$3 AND stream_ref=$4")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(revision.commit_id.as_str())
         .bind::<diesel::sql_types::BigInt,_>(i64::try_from(revision.stream_position).map_err(PersistenceError::database)?)
         .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(stream).map_err(PersistenceError::database)?)
@@ -696,7 +696,7 @@ pub(crate) async fn current_source_by_revision_in_connection(
     realm: &arkret_wire::RealmId,
     revision: &arkret_wire::CurrentRevision,
 ) -> PersistenceResult<arkret_wire::Event> {
-    let row = sql_query("SELECT commit_json->>'event_ref' AS event_id FROM stream_commits WHERE realm_id=$1 AND commit_id=$2 AND stream_position=$3")
+    let row = sql_query("SELECT commit_json->>'event_id' AS event_id FROM stream_commits WHERE realm_id=$1 AND commit_id=$2 AND stream_position=$3")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(revision.commit_id.as_str())
         .bind::<diesel::sql_types::BigInt,_>(i64::try_from(revision.stream_position).map_err(PersistenceError::database)?)
         .get_result::<SourceEventRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
@@ -1343,8 +1343,12 @@ async fn acquire_remote_watch_delivery(
         source_stream_ref: Option<serde_json::Value>,
     }
     let (head, result) = match outcome {
-        arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody::Current { stream_head, current_state: result, .. } => (stream_head, Some(result)),
-        arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody::NeverWritten { stream_head, .. } => (stream_head, None),
+        coland_storage::WatchCellRead::Current {
+            stream_head,
+            current_state: result,
+            ..
+        } => (stream_head, Some(result)),
+        coland_storage::WatchCellRead::NeverWritten { stream_head, .. } => (stream_head, None),
     };
     let revoked = sql_query("SELECT EXISTS(SELECT 1 FROM member_state_current_states WHERE realm_id=$1 AND member_id=$2 AND membership<>'join') AS present")
         .bind::<Text,_>(request.realm_id.as_str()).bind::<Text,_>(actor.to_string())
@@ -2128,6 +2132,7 @@ async fn revalidate_projection_inputs_in_connection(
         };
         let (stream, revision) = match entry {
             Entry::Relation(row) => (&request.stream_ref, &row.revision),
+            Entry::StrandWatch(row) => (&request.stream_ref, &row.revision),
             Entry::MemberJoinOrigin(row) => (&request.stream_ref, &row.revision),
             Entry::Sidecar(row) => (&request.stream_ref, &row.revision),
             Entry::ModerationState(row) => (&request.stream_ref, &row.revision),
@@ -2232,11 +2237,15 @@ async fn revalidate_projection_inputs_in_connection(
         .await?
         .ok_or_else(|| unavailable("watch target current material is unavailable"))?;
         let (generation, head) = match outcome {
-            arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody::Current {
-                governance_generation, stream_head, ..
+            coland_storage::WatchCellRead::Current {
+                governance_generation,
+                stream_head,
+                ..
             }
-            | arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody::NeverWritten {
-                governance_generation, stream_head, ..
+            | coland_storage::WatchCellRead::NeverWritten {
+                governance_generation,
+                stream_head,
+                ..
             } => (*governance_generation, stream_head),
         };
         if material.governance_generation != generation

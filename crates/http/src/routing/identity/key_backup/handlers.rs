@@ -190,7 +190,7 @@ pub(super) async fn owned_key_backup_snapshot(
 pub(super) async fn put_key_backup(
     aa: AuthArgs,
     backup_id: PathParam<String>,
-    backup: JsonBody<KeyBackup>,
+    backup: JsonBody<arkret_models_crypto::KeyBackupUpload>,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<arkret_models_crypto::KeysBackupsReplaceOperationResponseBody> {
@@ -198,14 +198,14 @@ pub(super) async fn put_key_backup(
     if let Ok(device) = depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(
     ) {
-        return super::native::put(
-            state,
-            device,
-            &backup_id.into_inner(),
-            backup.into_inner(),
-            req,
-        )
-        .await;
+        let path = backup_id.into_inner();
+        let id = arkret_identifiers::BackupId::new(path.clone())
+            .map_err(|error| AppError::param_invalid(error.to_string()))?;
+        let backup = backup
+            .into_inner()
+            .bind_path(id)
+            .map_err(|error| AppError::param_invalid(error.to_string()))?;
+        return super::native::put(state, device, &path, backup, req).await;
     }
     let session = aa.authenticated_session(state, req).await?;
     let idempotency_principal_id = arkret_wire::DidCoreId::new(session.actor.clone())
@@ -236,10 +236,11 @@ pub(super) async fn put_key_backup(
                 "backup_id must be a ak:backup:<uuidv7> typed id: {error}"
             ))
         })?;
-    // The request body is now deserialized straight into the SDK `KeyBackup`
-    // type (matching `request_schema_ref: key-backup.schema.json`), so the
-    // OpenAPI request contract is strong rather than `Value`.
-    let backup = backup.into_inner();
+    // The signed envelope regains its sole backup_id from the protected path.
+    let backup = backup
+        .into_inner()
+        .bind_path(typed_backup_id.clone())
+        .map_err(|error| AppError::param_invalid(error.to_string()))?;
     let account_actor = local_backup_actor(state, &session.actor)?;
     if session.agent_session().is_some() {
         if backup.backup_id != typed_backup_id {
@@ -574,7 +575,7 @@ pub(super) async fn unlock_key_backup(
         return Err(error);
     }
     let deposit = backup
-        .pointer("/signature_proof/agent_authorization_event_ref")
+        .pointer("/signature_proof/agent_authorization_event_id")
         .is_some();
     if deposit
         && !matches!(
@@ -670,10 +671,10 @@ pub(super) async fn unlock_key_backup(
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.command.delete", tags("identity"))
+    salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.command.erase", tags("identity"))
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.keys.backups.command.delete.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.keys.backups.command.erase.v1"))]
 pub(super) async fn delete_key_backup(
     aa: AuthArgs,
     backup_id: PathParam<String>,
@@ -697,7 +698,7 @@ pub(super) async fn delete_key_backup(
         .await
         .map_err(|error| {
             AppError::param_invalid(format!(
-                "ak.self.keys.backups.command.delete.v1 request body is invalid: {error}"
+                "ak.self.keys.backups.command.erase.v1 request body is invalid: {error}"
             ))
         })?;
     // The closed `keys_backups_delete_proof` admits only the three high-risk
@@ -747,7 +748,7 @@ pub(super) async fn delete_key_backup(
     let now = chrono::Utc::now();
     let replay = coland_storage::IdempotencyRecord {
         authenticated_actor: authenticated_actor.clone(),
-        operation_id: "ak.self.keys.backups.command.delete".to_owned(),
+        operation_id: "ak.self.keys.backups.command.erase".to_owned(),
         idempotency_key: idempotency_key.clone(),
         request_hash: request_hash.clone(),
         response_status: 200,
@@ -795,7 +796,7 @@ pub(super) async fn delete_key_backup(
             "access_kind": "key_backup_delete",
             "backup_id": backup_id.clone(),
             "device_id": session.require_human_device_id(),
-            "backup_kind": backup.get("backup_kind").cloned().unwrap_or(Value::Null),
+            "backup_kind": arkret_models_crypto::BackupKind::SecretStorage,
             "series_id": backup.get("series_id").cloned().unwrap_or(Value::Null),
             "series_sequence": backup.get("series_sequence").cloned().unwrap_or(Value::Null),
             // Which of the three §7.8 authority branches carried this delete.
@@ -820,7 +821,7 @@ async fn accepted_delete_replay(
 ) -> Result<bool, AppError> {
     let record = state
         .jobs()
-        .scoped_idempotency_record(actor, "ak.self.keys.backups.command.delete", key)
+        .scoped_idempotency_record(actor, "ak.self.keys.backups.command.erase", key)
         .await
         .map_err(|error| {
             AppError::internal(format!("delete idempotency lookup failed: {error}"))

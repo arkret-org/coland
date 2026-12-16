@@ -1,8 +1,7 @@
 use arkret_identifiers::DidCoreId;
 use arkret_models_identity::{
-    OrganizationRegistrationChallenge, OrganizationRegistrationRefreshRequestBody,
-    OrganizationRegistrationResponseBody, OrganizationRegistrationRevokeRequestBody,
-    OrganizationRegistrationScope,
+    OrganizationRegistrationChallenge, OrganizationRegistrationResponseBody,
+    OrganizationRegistrationRevokeRequestBody, OrganizationRegistrationScope,
 };
 #[cfg(feature = "openapi")]
 use arkret_models_identity::{
@@ -15,7 +14,7 @@ use coland_services::organization_registration::{
     OrganizationRegistrationError, OrganizationRegistrationErrorCode,
     OrganizationRegistrationReceiptSigner,
 };
-use salvo::extract::{JsonBody, QueryParam};
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -139,12 +138,14 @@ pub(crate) async fn get(
     aa: AuthArgs,
     depot: &mut Depot,
     req: &mut Request,
-    organization_id: QueryParam<String, true>,
 ) -> JsonResult<OrganizationRegistrationResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let actor = aa.authenticated_session(state, req).await?.actor;
-    let organization_id = DidCoreId::new(organization_id.into_inner())
-        .map_err(|error| AppError::param_invalid(format!("invalid organization_id: {error}")))?;
+    let organization_id = DidCoreId::new(
+        req.param::<String>("organization_id")
+            .ok_or_else(|| AppError::param_invalid("missing organization_id"))?,
+    )
+    .map_err(|error| AppError::param_invalid(format!("invalid organization_id: {error}")))?;
     let current = state
         .organization_registrations()
         .current(&organization_id)
@@ -160,33 +161,6 @@ pub(crate) async fn get(
     }
     let mut outcome = current.expect("authorized current registration").outcome;
     outcome.created = false;
-    json_ok(outcome)
-}
-
-#[cfg_attr(
-    feature = "openapi",
-    salvo::oapi::endpoint(
-        operation_id = "ak.root.identity.organization_registration.command.refresh",
-        summary = "Refresh an external organization DID registration",
-        tags("organization_registration")
-    )
-)]
-#[cfg_attr(not(feature = "openapi"), salvo::handler)]
-pub(crate) async fn refresh(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-    body: JsonBody<OrganizationRegistrationRefreshRequestBody>,
-) -> JsonResult<OrganizationRegistrationResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let request = body.into_inner();
-    let current = require_registration_manager(state, &aa, req, &request.organization_id).await?;
-    let signer = CurrentReceiptSigner::from_state(state)?;
-    let outcome = state
-        .organization_registrations()
-        .refresh(request, &current, &signer, chrono::Utc::now())
-        .await
-        .map_err(map_error)?;
     json_ok(outcome)
 }
 

@@ -34,7 +34,7 @@ fn organization_request(
     let core = arkret_wire::project_did_to_core_id(&did).unwrap();
     let method = arkret_wire::DidUrl::new(format!("{did}#{multibase}")).unwrap();
     let mut raw = serde_json::json!({
-        "statement_id":uuid::Uuid::now_v7().to_string(), "realm_id":previous.event.require_realm_id().expect("Realm fixture"),
+        "statement_id":uuid::Uuid::now_v7().to_string(),
         "organization_id":core,"relationship":"governance","status":status,
         "control_scopes":scopes,"issued_at":arkret_canonical::format_timestamp_canonical(at),
         "authorization":{"issuer_id":core,"issuer_role":"organization","verification_method":method,
@@ -48,8 +48,11 @@ fn organization_request(
         }] = reference.into();
     }
     let mut payload: RealmOrganizationPayload = serde_json::from_value(raw).unwrap();
-    let bytes =
-        arkret_models_collaboration::realm_organization_statement_signing_bytes(&payload).unwrap();
+    let bytes = arkret_models_collaboration::realm_organization_statement_signing_bytes(
+        &previous.event.require_realm_id().expect("Realm fixture"),
+        &payload,
+    )
+    .unwrap();
     payload.authorization.proof = SignatureMaterial::NonEmptyString(
         arkret_wire::NonEmptyString::new(
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.sign(&bytes).to_bytes()),
@@ -192,7 +195,7 @@ async fn accepted_organization_scope_refuses_real_member_and_invite_join_with_ze
         &relationship.authority_commit,
         arkret_wire::EventKind::MemberState,
         joiner.clone(),
-        serde_json::json!({"member_id":joiner,"membership":"join"}),
+        serde_json::json!({"member_actor_id":joiner,"membership":"join"}),
         at,
     );
     let member = ordinary_realm::source_request(&pool, member).await;
@@ -351,7 +354,7 @@ async fn organization_writer_refuses_missing_or_false_proof_and_wrong_statement_
             &relationship.authority_commit,
             arkret_wire::EventKind::MemberState,
             joiner.clone(),
-            serde_json::json!({"member_id":joiner,"membership":"join"}),
+            serde_json::json!({"member_actor_id":joiner,"membership":"join"}),
             at,
         );
         let member = ordinary_realm::source_request(&pool, member).await;

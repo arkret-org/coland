@@ -292,7 +292,6 @@ fn agent_record(agent_id: &str, controller_principal_id: &str) -> AgentPrincipal
     let created_at = chrono::DateTime::parse_from_rfc3339("2026-06-11T00:00:00.000Z")
         .expect("fixture timestamp")
         .with_timezone(&chrono::Utc);
-    let controller_did = web_did(controller_principal_id);
     let mut record = AgentPrincipalRecord::new(
         agent_id.to_owned(),
         controller_principal_id.to_owned(),
@@ -452,10 +451,9 @@ fn runtime_approval_request_body(
         .encode(signing_key.verifying_key().as_bytes());
     let public_key = PublicKey {
         kty: arkret_wire::NonEmptyString::new("OKP").unwrap(),
-        kid: arkret_wire::NonEmptyString::new(verification_method).unwrap(),
+        verification_method: arkret_wire::DidUrl::new(verification_method).unwrap(),
         algorithm: arkret_wire::NonEmptyString::new("Ed25519").unwrap(),
         key: arkret_wire::Base64UrlString::new(encoded_public_key).unwrap(),
-        key_digest: None,
     };
     let agent_did = Did::new(agent.to_owned()).expect("agent DID");
     let agent_id = arkret_wire::project_did_to_core_id(&agent_did).unwrap();
@@ -1659,8 +1657,7 @@ pub(super) fn imported_scope_custody_fixture(
 fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
     use arkret_models_collaboration::agent_operations::{
         AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
-        AgentIssuerProjectionKind, AgentIssuerView, AgentRuntimeSelfProjectionKind,
-        AgentRuntimeSelfView, AgentVerifiedBirth,
+        AgentIssuerProjectionKind, AgentIssuerView, AgentRuntimeSelfView, AgentVerifiedBirth,
     };
 
     let mut record = agent_record(AGENT_CORE, CONTROLLER_CORE);
@@ -1686,12 +1683,12 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
     )
     .unwrap();
 
-    let controller_body = AgentGetResponseBody::Controller(AgentControllerView {
+    let controller_body = AgentGetResponseBody::Controller(Box::new(AgentControllerView {
         projection_kind: AgentControllerProjectionKind::Controller,
         agent: agent_projection_from_record(&record, AgentRuntimeState::Ready),
         grants: Vec::new(),
         key_state: Box::new(key_state),
-    });
+    }));
     let controller_json = serde_json::to_value(&controller_body).unwrap();
     assert_eq!(controller_json["projection_kind"], "controller");
     assert_eq!(controller_json["agent"]["agent_id"], AGENT_CORE);
@@ -1719,29 +1716,16 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
             authenticated_signer_evidence: evidence,
         };
 
-    let runtime_self_body = AgentGetResponseBody::RuntimeSelf(AgentRuntimeSelfView {
-        projection_kind: AgentRuntimeSelfProjectionKind::RuntimeSelf,
-        agent_account_id: agent_account_id.clone(),
-        principal_control_realm_id: realm_id.clone(),
-        verification_method: method,
-        authorized_event_ref: auth_event_ref.clone(),
-        current_signer_evidence: compact_evidence.clone(),
+    // A compact session coordinate is no longer a runtime self-check.
+    let incomplete = serde_json::json!({
+        "projection_kind":"runtime_self",
+        "agent_account_id":agent_account_id,
+        "principal_control_realm_id":realm_id,
+        "verification_method":method,
+        "authorized_event_id":auth_event_ref,
+        "current_signer_evidence":compact_evidence,
     });
-    let runtime_self_json = serde_json::to_value(&runtime_self_body).unwrap();
-    assert_eq!(runtime_self_json["projection_kind"], "runtime_self");
-    assert!(
-        runtime_self_json
-            .get("signer_resolution_evidence_ref")
-            .is_none()
-    );
-    assert!(
-        runtime_self_json["current_signer_evidence"]
-            .get("authenticated_signer_evidence")
-            .is_some()
-    );
-    assert!(runtime_self_json.get("key_state").is_none());
-    assert!(runtime_self_json.get("grants").is_none());
-
+    assert!(serde_json::from_value::<AgentRuntimeSelfView>(incomplete).is_err());
     let mut auth_event = crate::test_event::raw_event(
         arkret_wire::EventKind::AgentKeyAuthorize.as_str(),
         arkret_wire::ScopeRef::Realm {
@@ -1781,7 +1765,7 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
             signature: arkret_wire::Base64UrlString::new("A".repeat(86)).unwrap(),
         },
     };
-    let issuer_body = AgentGetResponseBody::Issuer(AgentIssuerView {
+    let issuer_body = AgentGetResponseBody::Issuer(Box::new(AgentIssuerView {
         projection_kind: AgentIssuerProjectionKind::Issuer,
         agent_account_id,
         controller_account_id,
@@ -1806,10 +1790,10 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
             ),
             requested_scope_digest: sample_hash(13),
         },
-    });
+    }));
     let issuer_json = serde_json::to_value(&issuer_body).unwrap();
     assert_eq!(issuer_json["projection_kind"], "issuer");
-    assert!(issuer_json.get("signer_resolution_evidence_ref").is_none());
+    assert!(issuer_json.get("signer_resolution_evidence_id").is_none());
     assert!(
         issuer_json["current_signer_evidence"]
             .get("authenticated_signer_evidence")

@@ -60,7 +60,7 @@ fn lift_operation(decision_id: &str, expected_commit_id: Value) -> Operation {
         arkret_wire::EventKind::ModerationDecisionLift,
         MOD_REALM,
         serde_json::json!({
-            "decision_ref": decision_id,
+            "decision_event_id": decision_id,
             "expected_commit_id": expected_commit_id,
             "target_ref": MOD_TARGET_REF,
         }),
@@ -211,7 +211,7 @@ fn review_resolution_replaces_all_matching_pending_assertions_in_one_step() {
         MOD_REALM,
         serde_json::json!({
             "issuer_id":"ak:did_core:web:mod.example","target_ref":MOD_TARGET_REF,
-            "decision_refs":[MOD_DECISION_ID,OTHER_DECISION_ID],
+            "decision_event_ids":[MOD_DECISION_ID,OTHER_DECISION_ID],
             "expected_commit_id":accepted_commit_id(),"request_canonical_digest":MOD_REQUEST_DIGEST,
             "resolution":"quarantine",
         }),

@@ -1063,7 +1063,7 @@ pub(crate) async fn read_in_connection(
     let key = arkret_wire::derive_agent_interaction_current_key(agent).map_err(invalid)?;
     // A projection cannot establish an already-public transition by itself.
     // Bind the whole value to the last accepted mode Event for this account.
-    sql_query("SELECT r.current_commit_id,r.current_stream_position,r.value FROM agent_interaction_current_states r JOIN stream_commits c ON c.realm_id=r.realm_id AND c.commit_id=r.current_commit_id AND c.stream_position=r.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.realm_id=c.realm_id AND e.state='committed' AND e.kind='ak.agent.interaction.set' WHERE r.realm_id=$1 AND r.current_key=$2 AND r.agent_account_id=$3 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND e.scope_ref=c.stream_ref AND e.envelope->'payload'->'agent_account_id'=$3 AND r.value=jsonb_build_object('controller_account_id',e.envelope->'payload'->'controller_account_id','interaction_mode',e.envelope->'payload'->'interaction_mode') AND NOT EXISTS(SELECT 1 FROM stream_commits newer JOIN canonical_events ne ON ne.pk=newer.event_pk AND ne.realm_id=newer.realm_id AND ne.state='committed' AND ne.kind='ak.agent.interaction.set' WHERE newer.realm_id=$1 AND newer.stream_ref=c.stream_ref AND newer.stream_position>c.stream_position AND ne.envelope->'payload'->'agent_account_id'=$3)")
+    sql_query("SELECT r.current_commit_id,r.current_stream_position,r.value FROM agent_interaction_current_states r JOIN stream_commits c ON c.realm_id=r.realm_id AND c.commit_id=r.current_commit_id AND c.stream_position=r.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.realm_id=c.realm_id AND e.state='committed' AND e.kind='ak.agent.interaction.set' WHERE r.realm_id=$1 AND r.current_key=$2 AND r.agent_account_id=$3 AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND e.scope_ref=c.stream_ref AND e.envelope->'payload'->'agent_account_id'=$3 AND r.value=jsonb_build_object('controller_account_id',e.envelope->'actor_id'->'account_id','interaction_mode',e.envelope->'payload'->'interaction_mode') AND NOT EXISTS(SELECT 1 FROM stream_commits newer JOIN canonical_events ne ON ne.pk=newer.event_pk AND ne.realm_id=newer.realm_id AND ne.state='committed' AND ne.kind='ak.agent.interaction.set' WHERE newer.realm_id=$1 AND newer.stream_ref=c.stream_ref AND newer.stream_position>c.stream_position AND ne.envelope->'payload'->'agent_account_id'=$3)")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(key).bind::<Jsonb,_>(json!(agent)).get_result(&mut *conn).await.optional().map_err(PersistenceError::database)
 }
 
@@ -1099,8 +1099,12 @@ pub(crate) async fn admit_in_connection(
     }
     let payload: AgentInteractionSetPayload =
         serde_json::from_value(json!(&event.payload)).map_err(invalid)?;
-    if event.actor_id.as_account_id() != Some(&payload.controller_account_id)
-        || event.executed_by.is_some()
+    let controller_account = event
+        .actor_id
+        .as_account_id()
+        .ok_or_else(|| denied("Agent mode requires the account controller"))?
+        .clone();
+    if event.executed_by.is_some()
         || event.applet_id.is_some()
         || event.producer_proof.is_none()
         || event.scope_ref
@@ -1118,7 +1122,7 @@ pub(crate) async fn admit_in_connection(
     }
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let controller = if payload.interaction_mode == AgentInteractionMode::Public
-        && forwarded_controller == Some(&payload.controller_account_id)
+        && forwarded_controller == Some(&controller_account)
     {
         governed_join_pair(
             conn,
@@ -1139,7 +1143,7 @@ pub(crate) async fn admit_in_connection(
         )
         .await?
     };
-    if controller.as_ref() != Some(&payload.controller_account_id) {
+    if controller.as_ref() != Some(&controller_account) {
         return Err(denied(
             "Agent ownership or member generation is not current",
         ));
@@ -1195,14 +1199,14 @@ pub(crate) async fn admit_in_connection(
             .transpose()
             .map_err(invalid)?
             .is_some_and(|value| {
-                value.controller_account_id == payload.controller_account_id
+                value.controller_account_id == controller_account
                     && value.interaction_mode == AgentInteractionMode::Public
             });
         if !already_public {
             crate::agent_management_admission::require_publish_in_connection(
                 conn,
                 &event_realm_id,
-                &payload.controller_account_id,
+                &controller_account,
                 &payload.agent_account_id,
                 commit.committed_at,
                 event,
@@ -1249,7 +1253,11 @@ pub(crate) async fn project_in_connection(
             stream_position: commit.stream_position,
         },
         &AgentInteractionCurrentValue {
-            controller_account_id: payload.controller_account_id,
+            controller_account_id: event
+                .actor_id
+                .as_account_id()
+                .ok_or_else(|| denied("Agent mode requires the account controller"))?
+                .clone(),
             interaction_mode: payload.interaction_mode,
         },
         commit.committed_at,
@@ -1275,7 +1283,7 @@ pub(crate) fn requires_shared_public_mode(event: &Event) -> bool {
         && event.executed_by.is_none()
         && serde_json::to_value(&event.payload)
             .ok()
-            .and_then(|p| p.get("member_id").cloned())
+            .and_then(|p| p.get("member_actor_id").cloned())
             == Some(json!(event.actor_id))
     {
         return false;

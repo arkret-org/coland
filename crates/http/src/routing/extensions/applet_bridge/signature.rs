@@ -11,7 +11,7 @@ use coland_http::error::AppError;
 use coland_http::http_signature;
 use salvo::prelude::*;
 
-use super::record::{applet_id_param, applet_record};
+use super::record::applet_id_param;
 use super::types::AppletRecord;
 use crate::state::AppState;
 
@@ -122,13 +122,13 @@ pub(crate) async fn verify_self_service_grant_read(
     req: &mut Request,
 ) -> Result<VerifiedAppletService, AppError> {
     if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
-        != Some(arkret_wire::ServiceOperationId::SelfAuthzGrantsReadEffectiveV1)
+        != Some(arkret_wire::ServiceOperationId::SelfAuthzEffectiveGrantReadResolveV1)
     {
         return Err(AppError::unauthenticated(
             "Service grant read operation differs",
         ));
     }
-    verify_self_service(state, req, true).await
+    verify_self_service(state, req, false).await
 }
 
 /// Transport authentication for the three registered native manager archive
@@ -144,7 +144,7 @@ pub(crate) async fn verify_native_backup_manager_service(
                 matches!(
                 *operation,
                 arkret_wire::ServiceOperationId::SelfKeysBackupsReadListV1
-                    | arkret_wire::ServiceOperationId::SelfKeysBackupsCommandIssueUnlockChallengeV1
+                    | arkret_wire::ServiceOperationId::SelfKeysBackupUnlockChallengeCommandIssueV1
                     | arkret_wire::ServiceOperationId::SelfKeysBackupsCommandUnlockV1
             )
             })
@@ -379,88 +379,6 @@ pub(super) async fn require_inbound_transaction_signature(
     }
 }
 
-/// Provision previews authenticate an installed Service without inventing the
-/// transaction delivery's mandatory idempotency header or delivery record.
-#[derive(Clone, Debug)]
-pub(super) struct VerifiedAppletProvisionService {
-    pub(super) body: arkret_models_integration::AppletBotPrepareRequestBody,
-    pub(super) install: AppletRecord,
-}
-
-#[handler]
-pub(super) async fn require_provision_preview_signature(
-    req: &mut Request,
-    depot: &mut Depot,
-    res: &mut Response,
-    ctrl: &mut FlowCtrl,
-) {
-    let verification = async {
-        if !inbound_transaction_signature_present(req) {
-            return Err(applet_signature_error_required(
-                "Applet preview requires RFC 9421 Service authentication",
-            ));
-        }
-        let state = depot
-            .get_typed::<AppState>()
-            .expect("state injected")
-            .clone();
-        let verified = verify_self_control_service(&state, req).await?;
-        let bytes = req
-            .payload()
-            .await
-            .map_err(|e| AppError::json_invalid(e.to_string()))?;
-        let body: serde_json::Value =
-            serde_json::from_slice(bytes).map_err(|e| AppError::json_invalid(e.to_string()))?;
-        let scope = signed_preview_scope(&body)?;
-        let service: arkret_wire::DidCoreId = serde_json::from_value(body["service_id"].clone())
-            .map_err(|e| AppError::schema_violation(e.to_string()))?;
-        if service != verified.service_id {
-            return Err(applet_signature_error_invalid(
-                "signed preview Service differs from its source",
-            ));
-        }
-        let applet = applet_id_param(req)?;
-        let install =
-            active_install_for_service_id(&state, verified.service_id.as_str(), &applet, &scope)
-                .await?
-                .ok_or_else(|| {
-                    AppError::capability_denied(
-                        "source Service has no active installation for this Applet and scope",
-                    )
-                    .with_wire_code("applet_registration_unauthorized")
-                })?;
-        let method =
-            applet_registration_verification_method(&install, verified.service_id.as_str())?;
-        if method != verified.verification_method.as_str() {
-            return Err(applet_signature_error_invalid(
-                "preview differs from the installed Service method",
-            ));
-        }
-        let body: arkret_models_integration::AppletBotPrepareRequestBody =
-            serde_json::from_value(body).map_err(|e| {
-                AppError::new(
-                    coland_http::error::ErrorCode::SchemaViolation,
-                    e.to_string(),
-                )
-            })?;
-        body.validate().map_err(|e| {
-            AppError::new(
-                coland_http::error::ErrorCode::SchemaViolation,
-                e.to_string(),
-            )
-        })?;
-        Ok(VerifiedAppletProvisionService { install, body })
-    }
-    .await;
-    match verification {
-        Ok(verified) => {
-            depot.insert_typed(verified);
-            ctrl.call_next(req, depot, res).await;
-        }
-        Err(error) => error.write(req, depot, res).await,
-    }
-}
-
 /// Inbound transaction-push per-delivery source-signature verification
 /// (`applet-integration.md` §7.3.1).
 ///
@@ -512,9 +430,11 @@ async fn verify_inbound_applet_service_signature(
         ));
     }
 
-    let policy =
-        SignatureVerificationPolicy::for_scenario(HttpSignatureScenario::AppletTransactionV1, &[])
-            .map_err(|e| applet_verification_error(HttpMessageVerificationError::Policy(e)))?;
+    let policy = SignatureVerificationPolicy::for_scenario(
+        HttpSignatureScenario::ServiceToServiceV1,
+        &["content-digest", "idempotency-key"],
+    )
+    .map_err(|e| applet_verification_error(HttpMessageVerificationError::Policy(e)))?;
     let signature_input = http_signature::preflight(req, body_bytes, &policy, true)?;
     if signature_input.label != "sig1" {
         return Err(applet_signature_error_invalid(
@@ -720,22 +640,6 @@ async fn verify_inbound_applet_service_signature(
     })
 }
 
-fn signed_preview_scope(body: &serde_json::Value) -> Result<arkret_wire::ScopeRef, AppError> {
-    let scope =
-        serde_json::from_value(body.pointer("/effective_scope").cloned().ok_or_else(|| {
-            AppError::schema_violation("signed preview requires effective_scope")
-        })?)
-        .map_err(|error| {
-            AppError::schema_violation(format!("invalid exact preview scope: {error}"))
-        })?;
-    if !matches!(scope, arkret_wire::ScopeRef::Realm { .. }) {
-        return Err(AppError::schema_violation(
-            "preview scope must be an exact Realm",
-        ));
-    }
-    Ok(scope)
-}
-
 fn inbound_transaction_signature_present(req: &Request) -> bool {
     req.headers().get("signature").is_some() && req.headers().get("signature-input").is_some()
 }
@@ -743,34 +647,6 @@ fn inbound_transaction_signature_present(req: &Request) -> bool {
 /// Find an active (non-revoked) effective install whose registration service
 /// DID equals `source_id`. The registration carries the service DID in
 /// its required SDK-owned installed package.
-async fn active_install_for_service_id(
-    state: &AppState,
-    source_id: &str,
-    applet_id: &str,
-    scope: &arkret_wire::ScopeRef,
-) -> Result<Option<AppletRecord>, AppError> {
-    // Existing PK is exactly (Applet, Service, full scope). Unsupported scopes
-    // had no matching row in the old scan, and must not become an internal error.
-    if !matches!(scope, arkret_wire::ScopeRef::Realm { .. }) {
-        return Ok(None);
-    }
-    Ok(applet_record(state, applet_id, source_id, scope)
-        .await?
-        .filter(|record| {
-            record.revoked_at.is_none()
-                && matches!(record.status.as_str(), "installed" | "partially_installed")
-                && record.identity.globally_fenced_at.is_none()
-                && record.applet_id.as_str() == applet_id
-                && record.package.service_id.as_str() == source_id
-                && record.effective_scope == *scope
-        }))
-}
-
-/// Resolve the verification method to verify the inbound signature against.
-///
-/// §7.3.1 anchor: the Applet registration `service_id`'s installed
-/// `webhook_signature_policy.key_ref` must name the source service DID's method and the
-/// installed auth metadata must accept the algorithm this verifier implements.
 pub(super) fn applet_registration_verification_method(
     install: &AppletRecord,
     source_id: &str,
@@ -817,7 +693,7 @@ pub(super) fn applet_delivery_authentication_record_digest(
     signature_input: &SignatureInput,
 ) -> Result<(serde_json::Value, String), AppError> {
     let record = serde_json::json!({
-        "operation_id": arkret_wire::ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1,
+        "operation_id": arkret_wire::ServiceOperationId::EDGE_APPLET_TRANSACTION_COMMAND_SUBMIT_V1,
         "direction": "applet_to_arkret_inbound",
         "source_id": source_id,
         "destination_id": destination_id,
@@ -929,33 +805,6 @@ mod tests {
         .expect_err("current-pair identity mismatch cannot derive any development fallback key");
         assert_eq!(error.wire_code(), "http_signature_invalid");
     }
-
-    #[test]
-    fn preview_requires_a_complete_scope_pointer() {
-        let realm = "ak:realm:AXTOWXiR0H0NRFksL2Dt7uYvlaNckYIqkzsoMPPxW5MH";
-        let scope = serde_json::json!({"kind":"realm","realm_id":realm});
-        assert_eq!(
-            serde_json::to_value(
-                signed_preview_scope(&serde_json::json!({"effective_scope":scope.clone()}))
-                    .unwrap()
-            )
-            .unwrap(),
-            scope
-        );
-        assert!(signed_preview_scope(&serde_json::json!({"effective_scope":realm})).is_err());
-        let wrong =
-            serde_json::json!({"effective_scope":{"kind":"realm_control","realm_id":realm}});
-        assert_eq!(
-            signed_preview_scope(&wrong).unwrap_err().wire_code(),
-            "schema_violation"
-        );
-        assert_eq!(
-            signed_preview_scope(&serde_json::json!({}))
-                .unwrap_err()
-                .wire_code(),
-            "schema_violation"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -965,8 +814,8 @@ mod delivery_freshness_tests {
     #[test]
     fn fresh_retry_window_passes_but_expired_signature_keeps_registered_401_code() {
         let policy = SignatureVerificationPolicy::for_scenario(
-            HttpSignatureScenario::AppletTransactionV1,
-            &[],
+            HttpSignatureScenario::ServiceToServiceV1,
+            &["content-digest", "idempotency-key"],
         )
         .unwrap();
         let input = |created, expires| {

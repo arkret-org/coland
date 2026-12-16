@@ -117,7 +117,7 @@ fn response_operation_on_strand(
                 "content": {
                     "kind": "ak.content.poll.response",
                     "body": "vote",
-                    "poll_response": {"poll_ref": POLL_ID, "selections": selections}
+                    "poll_response": {"poll_message_id": POLL_ID, "selections": selections}
                 }
             }),
         ),
@@ -259,7 +259,7 @@ fn poll_response_with_reply_does_not_materialize_timeline_or_reply_relation() {
             REALM_A,
             serde_json::json!({"strand_id":STRAND_A,"track_name":"discussion","reply_to_id":POLL_ID,
             "content":{"kind":"ak.content.poll.response","body":"vote",
-                "poll_response":{"poll_ref":POLL_ID,"selections":["yes"]}}}),
+                "poll_response":{"poll_message_id":POLL_ID,"selections":["yes"]}}}),
         ),
         2,
     );

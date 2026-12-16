@@ -3,9 +3,7 @@ use arkret_models_identity::{
     Handle as SdkHandle, HandleClaim as SdkHandleClaim, HandleClaimCore, HandleClaimStatus,
     HandleClaimVariant, HandleVisibility, handle_claim_proof_signing_bytes,
 };
-use arkret_wire::{
-    AccountId, Audience, Hash, PayloadProof, PayloadProofPurpose, SchemaId, proof_kind,
-};
+use arkret_wire::{AccountId, Audience, Hash, PayloadProof, PayloadProofPurpose, SchemaId};
 use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
 use serde_json::{Value, json};

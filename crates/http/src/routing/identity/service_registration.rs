@@ -4,11 +4,11 @@ use arkret_models_identity::service_identity::{
     CanonicalServiceUrl, ServiceRegistrationEnsureRequestBody, ServiceRegistrationKey,
     ServiceRegistrationReceipt, ServiceRegistrationResponseBody,
 };
-use arkret_wire::{DidCoreId, PayloadProof, ServiceKind, project_did_to_core_id, proof_kind};
+use arkret_wire::{DidCoreId, PayloadProof, project_did_to_core_id};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::identity::{DidDocumentState, DidLogEvent, ServiceRegistrationCommitResult};
-use salvo::extract::{JsonBody, QueryParam};
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
@@ -127,15 +127,22 @@ pub(crate) async fn ensure(
 pub(crate) async fn get(
     depot: &mut Depot,
     req: &mut Request,
-    service_kind: QueryParam<String, true>,
-    public_base_url: QueryParam<String, true>,
 ) -> JsonResult<ServiceRegistrationResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     require_embedded_webvh_registration_bearer(state, req)?;
-    let service_kind =
-        serde_json::from_value::<ServiceKind>(Value::String(service_kind.into_inner()))
-            .map_err(|error| AppError::param_invalid(format!("invalid service_kind: {error}")))?;
-    let public_base_url = CanonicalServiceUrl::new(public_base_url.into_inner())
+    if req.uri().query().is_some() {
+        return Err(AppError::param_invalid(
+            "service registration selectors belong in the body",
+        ));
+    }
+    let arkret_wire::ServiceRegistrationResolveRequestBody {
+        service_kind,
+        public_base_url,
+    } = req
+        .parse_json()
+        .await
+        .map_err(|_| AppError::param_invalid("invalid service registration selector"))?;
+    let public_base_url = CanonicalServiceUrl::new(public_base_url)
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
     let key = ServiceRegistrationKey::new(service_kind, public_base_url)
         .map_err(|error| AppError::param_invalid(error.to_string()))?;

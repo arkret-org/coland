@@ -246,7 +246,7 @@ fn bootstrap_unit_with_join_rule_for_station(
             "governance_station_id":station,
             "initial_join_rule":join_rule,
             "initial_history_access":history_access,
-            "initial_encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1",
+            "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1",
             "initial_discoverability":"invite_only"
         }}),
     );
@@ -289,7 +289,7 @@ fn bootstrap_unit_with_join_rule_for_station(
         ),
         (
             arkret_wire::EventKind::MemberState,
-            serde_json::json!({"realm_id":realm_id,"member_id":creator,"membership":"join"}),
+            serde_json::json!({"realm_id":realm_id,"member_actor_id":creator,"membership":"join"}),
         ),
     ];
     for (kind, payload) in kinds {
@@ -350,7 +350,7 @@ fn bootstrap_unit_with_join_rule_for_station(
             .collect(),
     };
     let exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(submission.clone()).http_body(),
     )
     .unwrap();
     OrdinaryRealmBootstrapCommitUnit {
@@ -752,7 +752,7 @@ pub async fn source_bootstrap(
         unit.submission.events[index] =
             arkret_wire::EventAdmissionSubmission::new(tx.event.clone());
     }
-    unit.exact_request_body = serde_json::to_vec(&arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone())).unwrap();
+    unit.exact_request_body = serde_json::to_vec(&arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()).http_body()).unwrap();
     unit
 }
 
@@ -836,7 +836,7 @@ async fn open_discussion_unit_inner(
         serde_json::json!({"object": {
             "schema":"ak.schema.strand.v1",
             "realm_id":realm_id,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Fixture discussion"},
             "state":"active",
             "created_by":creator,
@@ -933,7 +933,7 @@ pub async fn private_create(
           "initial_history_access":"since_join","initial_discoverability":"invite_only",
           "source_realm_id": project.event.require_realm_id().unwrap(),
           "encryption_mode":"mls_required",
-          "initial_encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1"
+          "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1"
         }}),
         at,
     );
@@ -970,7 +970,7 @@ pub fn attach_request(
         "version": version,
     });
     if let Some(predecessor) = predecessor {
-        payload["predecessor_event_ref"] = serde_json::json!(predecessor);
+        payload["predecessor_event_id"] = serde_json::json!(predecessor);
     }
     let mut event = event_for_actor(
         arkret_wire::EventKind::SidecarContextAttach,
@@ -1003,7 +1003,7 @@ pub async fn sidecar_project_strand(
         actor.clone(),
         serde_json::json!({"object":{
             "schema":"ak.schema.strand.v1","realm_id":project.event.require_realm_id().unwrap(),
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Sidecar context"},"state":"active","created_by":actor,
             "created_at":arkret_canonical::format_timestamp_canonical(at)
         }}),
@@ -1062,7 +1062,7 @@ pub async fn ensure_private(
         event.actor_id.clone(),
         serde_json::json!({"object":{
             "schema":"ak.schema.strand.v1","realm_id":realm_id,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Main"},"state":"active","created_by":event.actor_id,
             "created_at":arkret_canonical::format_timestamp_canonical(at)
         }}),
@@ -1098,8 +1098,8 @@ pub async fn submit_ensure(
 ) -> coland_storage::PersistenceResult<
     Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
 > {
-    use arkret_models_collaboration::sidecar_operations::SidecarEnsureRequestBody;
-    let body = SidecarEnsureRequestBody {
+    use arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry;
+    let body = SidecarEnsureJournalEntry {
         idempotency_key: arkret_wire::IdempotencyKey::new(uuid::Uuid::now_v7().to_string())
             .unwrap(),
         create_event: create.authority_commit.event.clone(),

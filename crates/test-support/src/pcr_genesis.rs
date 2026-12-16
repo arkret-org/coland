@@ -117,8 +117,6 @@ impl PcrGenesisFixture {
         let proof = arkret_signatures::webvh::sign_identity_creation_control_proof(
             UnsignedIdentityCreationControlProof::new(UnsignedIdentityCreationControlProofBody {
                 proof_kind: IdentityCreationControlProofKind::DidWebvhInceptionUpdateKey,
-                challenge_id: "fixture-challenge".to_owned(),
-                challenge: "fixture-challenge-value".to_owned(),
                 purpose: IdentityBindingPurpose::AccountBindingAndPcrGenesis,
                 account_subject: hash("fixture-account"),
                 principal_id: history.account.principal_id.clone(),
@@ -140,8 +138,6 @@ impl PcrGenesisFixture {
                 audience_id: station.clone(),
                 origin: WebOrigin::new("https://principal.example").unwrap(),
                 trust_domain: TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
-                issued_at: at,
-                expires_at: at + chrono::TimeDelta::minutes(5),
                 verification_key_multibase: arkret_canonical::ed25519_pubkey_to_did_key_multibase(
                     &ed25519_dalek::SigningKey::from_bytes(&root_seed)
                         .verifying_key()

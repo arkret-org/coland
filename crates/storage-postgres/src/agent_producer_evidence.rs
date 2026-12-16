@@ -19,6 +19,36 @@ pub(crate) async fn retain_in_connection(
             "Agent producer evidence differs from accepted Event".into(),
         ));
     }
+    let endpoint = producer.endpoint_authority().ok_or_else(|| {
+        PersistenceError::SchemaViolation("missing Agent certificate bundle".into())
+    })?;
+    let original = producer
+        .evidence()
+        .agent_authority_state_evidence
+        .state
+        .as_ref()
+        .ok_or_else(|| PersistenceError::SchemaViolation("missing Agent state".into()))?;
+    let controller = AccountId::new(
+        original.authorization.controller_principal_id.clone(),
+        producer.account().station_id.clone(),
+    );
+    let subject = endpoint
+        .bundle
+        .capability_certificates
+        .last()
+        .ok_or_else(|| PersistenceError::SchemaViolation("missing runtime capability".into()))?
+        .endpoint_subject
+        .clone();
+    crate::endpoint_authority::retain_remote_subject(
+        conn,
+        endpoint,
+        &controller,
+        subject,
+        &original.key_authorization_event.event_id,
+        commit.committed_at,
+    )
+    .await
+    .map_err(crate::PgTransactionError::into_persistence)?;
     retain_root(
         conn,
         &commit.commit_id,

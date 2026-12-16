@@ -258,7 +258,7 @@ impl ProjectionState {
                     successor_generation.to_string().into(),
                 );
                 root.insert(
-                    "authority_event_ref".to_owned(),
+                    "authority_event_id".to_owned(),
                     Value::String(operation.context.accepted_event_id.to_string()),
                 );
             }
@@ -550,7 +550,10 @@ impl ProjectionState {
         // The facet subject is the complete tagged actor key (including its
         // Station binding); the Realm is the facet map's other key half.
         if let Ok(actor) = serde_json::from_value::<arkret_wire::ActorId>(
-            payload.get("member_id").cloned().unwrap_or(Value::Null),
+            payload
+                .get("member_actor_id")
+                .cloned()
+                .unwrap_or(Value::Null),
         ) && let Ok(actor_key) = actor.canonical_key()
         {
             self.set_facet(

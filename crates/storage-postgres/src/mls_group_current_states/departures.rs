@@ -212,7 +212,7 @@ pub(super) async fn require_current_claim_generation(
         && source.leaf_allocation.is_none()
     {
         let original = sql_query(
-            "SELECT receipt->'commitment'->'reservation' AS payload
+            "SELECT receipt->'reservation' AS payload
             FROM mls_join_activations WHERE realm_id=$1 AND join_commit_id=$2",
         )
         .bind::<Text, _>(realm.as_str())
@@ -235,7 +235,12 @@ pub(super) async fn require_current_claim_generation(
         });
         if reservation.post_join_claim_max_count != Some(1)
             || reservation.effective_scope != proof.intended_scope
-            || reservation.mls_group_id != proof.mls_group_id
+            || reservation
+                .effective_scope
+                .canonical_mls_group_id()
+                .ok()
+                .as_ref()
+                != Some(&proof.mls_group_id)
             || reservation.issuer_station_id != proof.source_station_id
             || reservation.target.actor_id != proof.actor_id
             || reservation.target.endpoint != proof.endpoint

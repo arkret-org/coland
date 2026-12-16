@@ -424,7 +424,7 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
     // independent signature/admission paths are not replaced by this seed.
     sql_query("INSERT INTO realm_authority_root_current_states(realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref,current_commit_id,current_stream_position,updated_at) VALUES($1,$2,0,1,$3,$4,19,$5)")
         .bind::<Text,_>(start.require_realm_id().unwrap().as_str()).bind::<Jsonb,_>(json!(start.actor_id))
-        .bind::<Text,_>(root["authority_event_ref"].as_str().unwrap()).bind::<Text,_>(grant_commit.commit_id.as_str())
+        .bind::<Text,_>(root["authority_event_id"].as_str().unwrap()).bind::<Text,_>(grant_commit.commit_id.as_str())
         .bind::<Timestamptz,_>(grant_commit.committed_at).execute(&mut *conn).await.unwrap();
     sql_query("INSERT INTO capability_grant_current_states(realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value,updated_at) VALUES($1,$2,'active',$3,$4,$5,19,$6,$7)")
         .bind::<Text,_>(start.require_realm_id().unwrap().as_str()).bind::<Text,_>(artifact.recording_initiator_capability_ref.as_ref().unwrap().as_str())

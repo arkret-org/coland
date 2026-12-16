@@ -787,9 +787,7 @@ pub(super) async fn local_recovery_source(
             expires_at: now + chrono::Duration::minutes(5),
             signature: KeyOperationSignature {
                 kid: arkret_wire::NonEmptyString::new(method.clone()).map_err(schema)?,
-                signature_algorithm: Some(
-                    arkret_wire::NonEmptyString::new("Ed25519").map_err(schema)?,
-                ),
+                signature_algorithm: None,
                 signature: Base64UrlString::new("AA").map_err(schema)?,
             },
         },
@@ -1110,7 +1108,8 @@ async fn verify_welcomes(
                     && Some(&grant.target_membership_commit_id)
                         == proof.target_membership_commit_id.as_ref()
                     && grant.effective_scope == proof.intended_scope
-                    && grant.mls_group_id == proof.mls_group_id
+                    && grant.effective_scope.canonical_mls_group_id().ok().as_ref()
+                        == Some(&proof.mls_group_id)
                     && grant.committer.actor_id == event.actor_id
                     && grant.committer.verification_method.as_str() == producer_method.as_str()
                     && grant.issued_at <= proof.claimed_at
@@ -1268,7 +1267,7 @@ pub(super) async fn resolve_claim(
         .ok_or_else(|| failed_precondition("the original participant command is absent"))?;
     if original.service_binding.source_id != receipt.source_id
         || original.service_binding.destination_id != receipt.destination_id
-        || original.unsigned_request() != receipt.request
+        || outcome.validate_for_request(&original).is_err()
     {
         return Err(failed_precondition(
             "the original participant command differs from the claim",
@@ -1319,7 +1318,7 @@ pub(super) async fn resolve_claim(
     };
     arkret::verify_peer_keypackage_claim_receipt_signature(receipt, &resolution)
         .map_err(|error| failed_precondition(error.to_string()))?;
-    let request = &receipt.request;
+    let request = &original.unsigned_request();
     let group_id = event.scope_ref.canonical_mls_group_id().map_err(schema)?;
     let target_matches = match (
         &welcome.recipient_endpoint,

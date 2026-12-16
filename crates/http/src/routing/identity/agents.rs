@@ -1,9 +1,8 @@
 //! AKP-0008 / AKP-0009 — Agent provisioning + lifecycle surface.
 //!
-//! Implements the 11 agent HTTP operations gap-reported as missing
-//! in coland. The handlers below stand up the cross-project HTTP contract
-//! (codmin admin UI, inkson client, cotest journey vectors) ahead of the
-//! deep reducer logic.
+//! Provisioning accepts the signed controller declaration and Agent PCR
+//! genesis in a single command. The two streams, the private projection
+//! and the idempotency outcome become visible in the same transaction.
 //!
 //! Surfaces:
 //! - `POST   /_arkret/gate/account/agent-key-pair`               —
@@ -28,20 +27,18 @@ use arkret_identifiers::{BlobRef, DidCoreId, EventId, Hash, RealmId};
 use arkret_models_collaboration::agent_operations::{
     AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
     AgentIssuerProjectionKind, AgentIssuerView, AgentLifecycleState, AgentPage, AgentPresence,
-    AgentPresenceState, AgentProjection, AgentProvisionAwaitingControllerEvent,
-    AgentProvisionAwaitingControllerEventStatus, AgentProvisionAwaitingPcrGenesis,
-    AgentProvisionAwaitingPcrGenesisStatus, AgentProvisionComplete, AgentProvisionCompleteStatus,
-    AgentProvisionPreparePhase, AgentProvisionRequestBody, AgentProvisionResponseBody,
-    AgentReadiness, AgentReadinessBlocker, AgentReadinessState, AgentRuntimeSelfProjectionKind,
-    AgentRuntimeSelfView, AgentRuntimeState, AgentVerifiedBirth, KeyState,
+    AgentPresenceState, AgentProjection, AgentProvisionCompleteStatus, AgentProvisionRequestBody,
+    AgentProvisionResponseBody, AgentReadiness, AgentReadinessBlocker, AgentReadinessState,
+    AgentRuntimeSelfProjectionKind, AgentRuntimeSelfView, AgentRuntimeState, AgentVerifiedBirth,
+    KeyState,
 };
 use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
-use arkret_models_collaboration::governance::agent_artifacts::{AgentGrantView, PublicKey};
+use arkret_models_collaboration::governance::agent_artifacts::AgentGrantView;
 use arkret_models_collaboration::governance::agent_participation::{
     AgentParticipationResponseBody, AgentParticipationView, ParticipationBits,
     ParticipationNextReplaceInput, ParticipationScope,
 };
-use arkret_models_identity::validate_agent_slug;
+use arkret_models_identity::{AgentRuntimePublicKey as PublicKey, validate_agent_slug};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coland_http::error::AppError;
@@ -49,7 +46,6 @@ use coland_http::result::{JsonResult, json_ok};
 use coland_services::identity::{
     AgentPairingState as AgentPrincipalRecord, SessionIdentityState as SessionRecord,
 };
-use ed25519_dalek::Verifier as _;
 use salvo::extract::{JsonBody, PathParam};
 use salvo::http::StatusCode;
 use salvo::prelude::*;
@@ -59,7 +55,10 @@ use super::{AuthArgs, append_audit_log, now};
 use crate::state::AppState;
 
 mod dev_fanout;
-use dev_fanout::{require_controller_principal_control_realm, submit_provision_event};
+use dev_fanout::{
+    agent_provision_admission_error, prepare_provision_event,
+    require_controller_principal_control_realm,
+};
 
 mod common;
 pub(crate) use common::agent_grant_within_key_scope;

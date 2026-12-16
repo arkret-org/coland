@@ -407,6 +407,12 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     }
     let supervisor_persistence = bootstrap.persistence.clone();
     let supervisor_key_store = bootstrap.key_store.clone();
+    if let Some(store) = supervisor_key_store.as_ref() {
+        let mut candidate = [0_u8; 32];
+        getrandom::fill(&mut candidate)?;
+        let key = store.create_if_absent("coland.push.storage.v1", &candidate)?;
+        coland_storage_postgres::install_push_storage_key(key.as_slice())?;
+    }
     let resolution_commitment = bootstrap
         .resolution_commitment
         .clone()

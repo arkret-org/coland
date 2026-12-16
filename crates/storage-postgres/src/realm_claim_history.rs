@@ -50,6 +50,23 @@ pub(crate) async fn original(
     Ok(Some(request))
 }
 
+/// Recover only the exact private command whose digest the signed receipt covers.
+pub(crate) async fn verified_command(
+    conn: &mut AsyncPgConnection,
+    outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
+) -> PersistenceResult<arkret_models_crypto::KeyPackagesClaimRequestBody> {
+    let receipt = &outcome.claim_receipt;
+    let request = original(
+        conn,
+        receipt.claim_request_id.as_str(),
+        receipt.request_digest.as_str(),
+    )
+    .await?
+    .ok_or_else(|| invalid("original KeyPackage command unavailable"))?;
+    outcome.validate_for_request(&request).map_err(invalid)?;
+    Ok(request)
+}
+
 pub(crate) async fn lock_mutation(
     conn: &mut AsyncPgConnection,
     source_id: &str,
@@ -154,10 +171,11 @@ pub(crate) async fn read(
         serde_json::from_value(row.outcome).map_err(invalid)?;
     let resolution: AuthenticatedServiceResolution =
         serde_json::from_value(row.resolution).map_err(invalid)?;
+    let request = verified_command(conn, &outcome).await?;
     let receipt = &outcome.claim_receipt;
     if receipt.source_id.as_str() != source_id
         || receipt.claim_request_id.as_str() != claim_request_id
-        || receipt.request.target_actor_id.is_none()
+        || request.target_actor_id.is_none()
         || resolution.service_kind != "station"
     {
         return Err(invalid("frozen history belongs to another claim"));
@@ -165,8 +183,7 @@ pub(crate) async fn read(
     arkret::verify_keypackage_claim_outcome(&outcome, &resolution).map_err(invalid)?;
     crate::realm_management_history::require_issuer(
         conn,
-        receipt
-            .request
+        request
             .intended_scope
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?,

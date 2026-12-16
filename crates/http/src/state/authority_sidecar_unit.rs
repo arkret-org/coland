@@ -1,7 +1,7 @@
 //! Home-station admission of the two producer-signed private Events.
 
 use arkret_models_collaboration::sidecar_operations::{
-    SidecarEnsureRequestBody, SidecarEnsureResponseBody,
+    SidecarEnsureJournalEntry, SidecarEnsureResponseBody,
 };
 use coland_services::identity::SessionIdentityState;
 use coland_services::{ServiceError, ServiceResult};
@@ -11,7 +11,7 @@ use super::AppState;
 pub(crate) async fn commit_sidecar_ensure_unit(
     state: &AppState,
     session: &SessionIdentityState,
-    request: &SidecarEnsureRequestBody,
+    request: &SidecarEnsureJournalEntry,
 ) -> ServiceResult<Option<SidecarEnsureResponseBody>> {
     let method = arkret_wire::DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(

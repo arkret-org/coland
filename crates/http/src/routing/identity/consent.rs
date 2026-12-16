@@ -15,8 +15,8 @@ use crate::state::AppState;
 use crate::{JsonResult, json_ok};
 
 pub(super) fn router() -> Router {
-    Router::with_path("consent")
-        .push(Router::with_path("results").get(list_consents))
+    Router::with_path("consents")
+        .get(list_consents)
         .push(Router::with_path("request").post(request_consent))
 }
 

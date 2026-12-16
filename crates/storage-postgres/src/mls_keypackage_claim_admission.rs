@@ -577,7 +577,7 @@ async fn require_held_join(
         &actor,
         join,
         &request.service_binding.destination_id,
-        request.join_admission_receipt_digest.is_some() || request.leaf_allocation_digest.is_some(),
+        request.mls_join_admission_receipt.is_some() || request.leaf_allocation.is_some(),
     )
     .await
 }
@@ -672,7 +672,7 @@ fn require_reservation_window(
     let window = request
         .mls_join_admission_receipt
         .as_ref()
-        .map(|receipt| (receipt.issued_at, receipt.commitment.reservation.expires_at))
+        .map(|receipt| (receipt.receipt.issued_at, receipt.reservation.expires_at))
         .or_else(|| {
             request
                 .leaf_allocation
@@ -737,7 +737,7 @@ async fn freeze_leaf_allocation(
     let anchored = sql_query("SELECT jsonb_build_object('event',e.envelope,'genesis_at',genesis.stream_position,'join_at',j.stream_position) AS payload
         FROM stream_commits genesis JOIN canonical_events e ON e.pk=genesis.event_pk
         JOIN stream_commits j ON j.stream_key=genesis.stream_key JOIN canonical_events member ON member.pk=j.event_pk
-        WHERE genesis.stream_key=$1 AND genesis.commit_json->>'event_ref'=$2
+        WHERE genesis.stream_key=$1 AND genesis.commit_json->>'event_id'=$2
           AND e.kind='ak.mls.genesis' AND e.state='committed' AND j.commit_id=$3 AND member.state='committed'")
         .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)
         .bind::<Text,_>(grant.genesis_event_ref.as_str()).bind::<Text,_>(grant.target_membership_commit_id.as_str())
@@ -754,7 +754,7 @@ async fn freeze_leaf_allocation(
     let mut latest = (genesis_at >= join_at
         && founder["actor_id"] == actor
         && authority["endpoint"] == endpoint
-        && authority["authorization_event_ref"].as_str()
+        && authority["authorization_event_id"].as_str()
             == Some(grant.target.authorization_event_ref.as_str()))
     .then(|| arkret_wire::MlsReplacedLeaf {
         commit_event_ref: grant.genesis_event_ref.clone(),
@@ -837,12 +837,8 @@ pub(crate) async fn freeze_post_join_allocation(
     let Some(receipt) = &admission.request.mls_join_admission_receipt else {
         return Ok(());
     };
-    let r = &receipt.commitment.reservation;
-    let digest = admission
-        .request
-        .join_admission_receipt_digest
-        .as_ref()
-        .ok_or_else(|| denied("missing winning receipt digest"))?;
+    let r = &receipt.reservation;
+    let digest = arkret_canonical::canonical_sha256(receipt).map_err(denied)?;
     let join = admission
         .request
         .target_membership_commit_id
@@ -1200,7 +1196,7 @@ pub(crate) fn finalize_claim_ledger(
             .request
             .mls_join_admission_receipt
             .as_ref()
-            .map(|r| &r.commitment.reservation.target)
+            .map(|r| &r.reservation.target)
             .or_else(|| {
                 admission
                     .request
@@ -1227,7 +1223,7 @@ pub(crate) fn finalize_claim_ledger(
                 .as_ref()
                 .is_some_and(|receipt| {
                     arkret_mls::keypackage_ciphersuite_canonical_id(&row.key_package_bytes).ok()
-                        != Some(receipt.commitment.reservation.cipher_suite.as_str())
+                        != Some(receipt.reservation.cipher_suite.as_str())
                 })
         {
             return Err(denied(
@@ -1287,9 +1283,7 @@ pub(crate) fn require_outcome(
         || outcome.claim_request_id != admission.request.claim_request_id
         || outcome.claim_receipt.source_id != admission.request.service_binding.source_id
         || outcome.claim_receipt.destination_id != admission.request.service_binding.destination_id
-        || arkret_canonical::canonical_json_bytes(&outcome.claim_receipt.request).map_err(denied)?
-            != arkret_canonical::canonical_json_bytes(&admission.request.unsigned_request())
-                .map_err(denied)?
+        || outcome.validate_for_request(&admission.request).is_err()
     {
         return Err(denied("claim receipt differs from original exact command"));
     }
@@ -1310,9 +1304,9 @@ pub(crate) async fn require_stored_outcome(
     // ledger state after the original intent expires (section 9.2.3). Self
     // consumers deliver current material; neither mode changes the outcome.
     let material_read = match operation {
-        ServiceOperationId::SelfKeysKeypackagesReadClaimV1
+        ServiceOperationId::SelfKeysKeypackageClaimReadResolveV1
         | ServiceOperationId::SelfKeysKeypackagesCommandClaimV1 => true,
-        ServiceOperationId::PeerKeysKeypackagesReadClaimV1
+        ServiceOperationId::PeerKeysKeypackageClaimReadResolveV1
         | ServiceOperationId::PeerKeysKeypackagesCommandClaimV1 => false,
         _ => return Err(denied("claim delivery has no mounted consumer")),
     };
@@ -1328,11 +1322,11 @@ pub(crate) async fn require_stored_outcome(
         #[diesel(sql_type=Nullable<BigInt>)]
         claim_expires_at_unix_ms: Option<i64>,
     }
+    let request = crate::realm_claim_history::verified_command(conn, outcome).await?;
     let source = (operation == ServiceOperationId::SelfKeysKeypackagesCommandClaimV1)
         .then(|| {
             endpoints.iter().find(|endpoint| {
-                outcome.claim_receipt.request.requester_actor_id.as_ref()
-                    == Some(&endpoint.authority.actor_id)
+                request.requester_actor_id.as_ref() == Some(&endpoint.authority.actor_id)
             })
         })
         .flatten();
@@ -1461,7 +1455,6 @@ pub(crate) async fn require_stored_outcome(
     }
     for endpoint in endpoints {
         let actor = endpoint.authority.actor_id.clone();
-        let request = &outcome.claim_receipt.request;
         if request.requester_actor_id.as_ref() != Some(&endpoint.authority.actor_id)
             && !outcome.claims.iter().any(|claim| {
                 claim.actor_id == actor

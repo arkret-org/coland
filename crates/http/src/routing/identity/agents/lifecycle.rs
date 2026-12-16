@@ -1,28 +1,6 @@
 use super::*;
 
-const AGENT_PROVISION_ALLOCATION_TTL_HOURS: i64 = 24;
-const AGENT_PROVISION_ALLOCATION_DOMAIN: &str = "org.arkret.coland.agent_provision_allocation.v1";
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreparedAgentProvision {
-    outcome: AgentProvisionResponseBody,
-    controller_authority: arkret_wire::AccountId,
-    slug: String,
-    requested_scope: AgentKeyScope,
-}
-
-fn agent_provision_phase_key(
-    phase: &str,
-    operation_id: &arkret_wire::ProtocolOperationId,
-    idempotency_key: &arkret_wire::IdempotencyKey,
-) -> String {
-    format!(
-        "agent-provision:{phase}:{}:{}",
-        operation_id.as_str(),
-        idempotency_key.as_str()
-    )
-}
-
+const PROVISION_OPERATION: &str = "ak.self.agent.command.provision";
 fn agent_provision_request_hash(body: &AgentProvisionRequestBody) -> Result<String, AppError> {
     arkret_canonical::canonical_sha256(&serde_json::to_value(body).map_err(|error| {
         AppError::param_invalid(format!("Agent provision request invalid: {error}"))
@@ -31,151 +9,39 @@ fn agent_provision_request_hash(body: &AgentProvisionRequestBody) -> Result<Stri
     .map_err(|error| AppError::internal(format!("Agent provision request digest failed: {error}")))
 }
 
-fn allocation_binding(
-    controller_principal_id: &str,
-    operation_id: &arkret_wire::ProtocolOperationId,
-    idempotency_key: &arkret_wire::IdempotencyKey,
-    nonce: &str,
-) -> Result<Vec<u8>, AppError> {
-    arkret_canonical::canonical::canonical_json_bytes(&json!({
-        "domain": AGENT_PROVISION_ALLOCATION_DOMAIN,
-        "controller_principal_id": controller_principal_id,
-        "operation_id": operation_id,
-        "idempotency_key": idempotency_key,
-        "nonce": nonce,
-    }))
-    .map_err(|error| AppError::internal(format!("Agent allocation binding failed: {error}")))
-}
-
-fn issue_allocation_handle(
+async fn original_provision(
     state: &AppState,
-    controller_principal_id: &str,
-    operation_id: &arkret_wire::ProtocolOperationId,
-    idempotency_key: &arkret_wire::IdempotencyKey,
-) -> Result<arkret_wire::ProtocolOpaqueId, AppError> {
-    use ed25519_dalek::Signer as _;
-
-    let nonce = uuid::Uuid::now_v7().simple().to_string();
-    let binding = allocation_binding(
-        controller_principal_id,
-        operation_id,
-        idempotency_key,
-        &nonce,
-    )?;
-    let signing_key = state.station_signing_key();
-    let signature = signing_key.sign(&binding);
-    arkret_wire::ProtocolOpaqueId::new(format!(
-        "{nonce}.{}.{}",
-        URL_SAFE_NO_PAD.encode(signing_key.verifying_key().to_bytes()),
-        URL_SAFE_NO_PAD.encode(signature.to_bytes())
-    ))
-    .map_err(|error| AppError::internal(format!("generated allocation handle invalid: {error}")))
-}
-
-fn verify_allocation_handle(
-    controller_principal_id: &str,
-    operation_id: &arkret_wire::ProtocolOperationId,
-    idempotency_key: &arkret_wire::IdempotencyKey,
-    handle: &arkret_wire::ProtocolOpaqueId,
-) -> Result<(), AppError> {
-    let mut parts = handle.as_str().split('.');
-    let (Some(nonce), Some(encoded_public_key), Some(encoded_signature), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(crate::app_error!(
-            FailedPrecondition,
-            "Agent provision allocation handle is malformed",
-        )
-        .with_internal_reason("agent_provision_allocation_mismatch"));
-    };
-    let public_key_bytes = URL_SAFE_NO_PAD.decode(encoded_public_key).map_err(|_| {
-        crate::app_error!(
-            FailedPrecondition,
-            "Agent provision allocation handle public key is malformed",
-        )
-        .with_internal_reason("agent_provision_allocation_mismatch")
-    })?;
-    let public_key_bytes: [u8; 32] = public_key_bytes.try_into().map_err(|_| {
-        crate::app_error!(
-            FailedPrecondition,
-            "Agent provision allocation handle public key is malformed",
-        )
-        .with_internal_reason("agent_provision_allocation_mismatch")
-    })?;
-    let verifying_key =
-        ed25519_dalek::VerifyingKey::from_bytes(&public_key_bytes).map_err(|_| {
-            crate::app_error!(
-                FailedPrecondition,
-                "Agent provision allocation handle public key is malformed",
-            )
-            .with_internal_reason("agent_provision_allocation_mismatch")
-        })?;
-    let signature_bytes = URL_SAFE_NO_PAD.decode(encoded_signature).map_err(|_| {
-        crate::app_error!(
-            FailedPrecondition,
-            "Agent provision allocation handle signature is malformed",
-        )
-        .with_internal_reason("agent_provision_allocation_mismatch")
-    })?;
-    let signature = ed25519_dalek::Signature::from_slice(&signature_bytes).map_err(|_| {
-        crate::app_error!(
-            FailedPrecondition,
-            "Agent provision allocation handle signature is malformed",
-        )
-        .with_internal_reason("agent_provision_allocation_mismatch")
-    })?;
-    let binding = allocation_binding(
-        controller_principal_id,
-        operation_id,
-        idempotency_key,
-        nonce,
-    )?;
-    verifying_key.verify(&binding, &signature).map_err(|_| {
-        crate::app_error!(
-            FailedPrecondition,
-            "Agent provision allocation handle signature is invalid",
-        )
-        .with_internal_reason("agent_provision_allocation_mismatch")
-    })
-}
-
-async fn lookup_provision_allocation(
-    state: &AppState,
-    controller_principal_id: &str,
+    controller: &arkret_wire::AccountId,
     key: &str,
-) -> Result<Option<coland_services::jobs::IdempotencyState>, AppError> {
-    let controller_principal_id = DidCoreId::new(controller_principal_id.to_owned())
-        .map_err(|error| AppError::internal(format!("controller principal id invalid: {error}")))?;
-    state
+    hash: &str,
+) -> Result<Option<AgentProvisionResponseBody>, AppError> {
+    let original = state
         .jobs()
         .scoped_idempotency_record(
-            &arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                controller_principal_id,
-                state.service_core_id(),
-            )),
-            "ak.self.agent.command.provision",
+            &arkret_wire::ActorId::account(controller.clone()),
+            PROVISION_OPERATION,
             key,
         )
         .await
-        .map_err(|error| {
-            AppError::internal(format!("Agent provision allocation lookup failed: {error}"))
-        })
-}
-
-fn allocation_missing() -> AppError {
-    crate::app_error!(
-        FailedPrecondition,
-        "Agent provision commit has no active server allocation",
-    )
-    .with_internal_reason("agent_provision_allocation_missing")
-}
-
-fn allocation_mismatch() -> AppError {
-    crate::app_error!(
-        FailedPrecondition,
-        "Agent provision commit differs from its server allocation",
-    )
-    .with_internal_reason("agent_provision_allocation_mismatch")
+        .map_err(|err| {
+            AppError::internal(format!("Agent provision replay lookup failed: {err}"))
+        })?;
+    let Some(record) = original else {
+        return Ok(None);
+    };
+    if record.request_hash != hash {
+        return Err(AppError::conflict(
+            "Agent provision idempotency key was reused with different inputs",
+        ));
+    }
+    if record.response_status != i32::from(StatusCode::OK.as_u16()) {
+        return Err(AppError::internal(
+            "stored Agent provision status is inconsistent",
+        ));
+    }
+    serde_json::from_value(record.response_body)
+        .map(Some)
+        .map_err(|err| AppError::internal(format!("stored Agent provision outcome invalid: {err}")))
 }
 
 #[cfg_attr(
@@ -199,561 +65,242 @@ pub(super) async fn provision_agent(
     let session = aa.authenticated_session(state, req).await?;
     let controller_principal_id = session.actor.clone();
     let body = body.into_inner();
-    let requested_scope = match &body {
-        AgentProvisionRequestBody::Prepare(request) => &request.requested_scope,
-        AgentProvisionRequestBody::Commit(request) => &request.requested_scope,
-    };
-    validate_agent_runtime_provision_scope(requested_scope)?;
+
+    let idempotency_key = crate::routing::authority_commit::single_idempotency_key::<
+        arkret_wire::IdempotencyKey,
+    >(req)
+    .map_err(AppError::schema_violation)?
+    .ok_or_else(|| AppError::schema_violation("Agent provision requires Idempotency-Key"))?;
+    let controller_authority = arkret_wire::AccountId::new(
+        DidCoreId::new(controller_principal_id.clone())
+            .map_err(|e| AppError::internal(e.to_string()))?,
+        state.service_core_id(),
+    );
+    let actor =
+        crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
+    if actor != arkret_wire::ActorId::account(controller_authority.clone())
+        || session.human_device_id().is_none()
+    {
+        return Err(crate::app_error!(
+            FailedPrecondition,
+            "Agent provisioning requires the controller's authenticated human device"
+        ));
+    }
     let request_hash = agent_provision_request_hash(&body)?;
+    if let Some(original) = original_provision(
+        state,
+        &controller_authority,
+        idempotency_key.as_str(),
+        &request_hash,
+    )
+    .await?
+    {
+        res.status_code(StatusCode::OK);
+        return json_ok(original);
+    }
+    body.validate()
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    arkret_signatures::agent::verify_agent_provision(&body)
+        .map_err(|e| crate::app_error!(SignatureInvalid, e.to_string()))?;
+    let AgentProvisionRequestBody {
+        agent_id,
+        did,
+        principal_control_realm_id,
+        slug,
+        requested_scope,
+        provision_event,
+        genesis_event,
+    } = body.clone();
+    let did = arkret_wire::Did::new(did.as_str().to_owned())
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    validate_agent_runtime_provision_scope(&requested_scope)?;
     let now_utc = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
         chrono::Utc::now().timestamp_millis(),
     )
     .ok_or_else(|| AppError::internal("current agent provision timestamp is out of range"))?;
+    let prepared_slug = arkret_wire::string_profiles::prepare_agent_slug(&slug)
+        .map_err(|error| AppError::param_invalid(format!("slug is invalid: {error}")))?;
+    if prepared_slug != slug {
+        return Err(AppError::param_invalid(
+            "slug must already use the canonical agent-slug profile",
+        ));
+    }
+    validate_agent_slug(&slug)
+        .map_err(|error| AppError::param_invalid(format!("slug is invalid: {error}")))?;
+    let active_recovery_policy = state
+        .recovery_policies()
+        .active_policy(&controller_authority)
+        .await
+        .map_err(|error| {
+            AppError::internal(format!("controller recovery policy lookup failed: {error}"))
+        })?;
+    if active_recovery_policy.is_none() {
+        return Err(crate::app_error!(
+            FailedPrecondition,
+            "controller must accept a recovery policy before provisioning an Agent",
+        )
+        .with_internal_reason("recovery_policy_required"));
+    }
 
-    match body {
-        AgentProvisionRequestBody::Prepare(
-            arkret_models_collaboration::agent_operations::AgentProvisionPrepareRequestBody {
-                phase: _,
-                operation_id,
-                idempotency_key,
-                did,
-                controller_station_id,
-                slug,
-                requested_scope,
-            },
-        ) => {
-            let key = agent_provision_phase_key("prepare", &operation_id, &idempotency_key);
-            if let Some(record) =
-                lookup_provision_allocation(state, &controller_principal_id, &key).await?
-            {
-                if record.expires_at <= now_utc {
-                    state
-                        .jobs()
-                        .prune_expired_idempotency(now_utc)
-                        .await
-                        .map_err(|error| {
-                            AppError::internal(format!(
-                                "expired allocation cleanup failed: {error}"
-                            ))
-                        })?;
-                } else if record.request_hash != request_hash {
-                    return Err(AppError::conflict(
-                        "Agent provision prepare idempotency key was reused with different inputs",
-                    ));
-                } else {
-                    let prepared: PreparedAgentProvision =
-                        serde_json::from_value(record.response_body).map_err(|error| {
-                            AppError::internal(format!(
-                                "stored Agent provision allocation invalid: {error}"
-                            ))
-                        })?;
-                    return json_ok(prepared.outcome);
-                }
-            }
+    let controller_realm_now =
+        require_controller_principal_control_realm(state, &session, &controller_authority).await?;
+    let initial_resolution =
+        crate::routing::identity::agent_pcr::accepted_agent_initial_resolution(
+            state,
+            &did,
+            &controller_authority.principal_id,
+        )
+        .await?;
+    let requested_scope_digest = arkret_signatures::agent::agent_requested_scope_digest(
+        &agent_id,
+        &controller_authority.principal_id,
+        &requested_scope,
+    )
+    .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    let provision_event_id = provision_event.event.event_id.to_string();
+    let provision = prepare_provision_event(
+        state,
+        &session,
+        &controller_realm_now,
+        &agent_id,
+        &principal_control_realm_id,
+        &slug,
+        &requested_scope_digest,
+        &provision_event,
+    )
+    .await?;
+    let (genesis, origin) = state
+        .prepare_owned_agent_genesis(
+            &session,
+            &genesis_event,
+            &initial_resolution,
+            &requested_scope_digest,
+        )
+        .await
+        .map_err(crate::state::actor_private_refusal)?;
+    let requested_scope_value = serde_json::to_value(&requested_scope)
+        .map_err(|error| AppError::param_invalid(format!("requested_scope is invalid: {error}")))?;
+    let mut principal = AgentPrincipalRecord::new(
+        agent_id.to_string(),
+        controller_principal_id.clone(),
+        principal_control_realm_id.as_str().to_owned(),
+        AgentLifecycleState::Active,
+        now_utc,
+    );
+    principal.agent_slug = Some(slug.clone());
+    principal.requested_scope = Some(requested_scope_value);
+    let controller_account = state
+        .identities()
+        .find_account_by_actor(coland_services::identity::FindAccountByActorQuery {
+            account_id: controller_authority.clone(),
+        })
+        .await
+        .map_err(|error| AppError::internal(format!("controller account lookup failed: {error}")))?
+        .ok_or_else(|| AppError::internal("controller account is missing"))?;
+    principal.controller_account_pk = Some(controller_account.account_pk);
+    principal.recipient_id = Some(state.service_id().clone());
+    principal.provision_event_refs = Some(json!({
+        "provision_event_id": provision_event_id,
+        "operation_id": PROVISION_OPERATION,
+        "idempotency_key": idempotency_key,
 
-            let prepared_slug = arkret_wire::string_profiles::prepare_agent_slug(&slug)
-                .map_err(|error| AppError::param_invalid(format!("slug is invalid: {error}")))?;
-            if prepared_slug != slug {
-                return Err(AppError::param_invalid(
-                    "slug must already use the canonical agent-slug profile",
-                ));
-            }
-            validate_agent_slug(&slug)
-                .map_err(|error| AppError::param_invalid(format!("slug is invalid: {error}")))?;
-            let controller_principal_id =
-                DidCoreId::new(controller_principal_id.clone()).map_err(|error| {
-                    AppError::internal(format!("authenticated controller id is invalid: {error}"))
-                })?;
-            let controller_authority =
-                arkret_wire::AccountId::new(controller_principal_id.clone(), controller_station_id);
-            let active_recovery_policy = state
-                .recovery_policies()
-                .active_policy(&controller_authority)
-                .await
-                .map_err(|error| {
-                    AppError::internal(format!("controller recovery policy lookup failed: {error}"))
-                })?;
-            if active_recovery_policy.is_none() {
-                return Err(crate::app_error!(
-                    FailedPrecondition,
-                    "controller must accept a recovery policy before provisioning a Agent",
-                )
-                .with_internal_reason("recovery_policy_required"));
-            }
-            let controller_realm =
-                require_controller_principal_control_realm(state, &session, &controller_authority)
-                    .await?;
-            let mut existing = state
-                .agent_pairings()
-                .agents_for_controller(controller_principal_id.as_str())
-                .await
-                .map_err(|error| {
-                    AppError::internal(format!("agent slug conflict check failed: {error}"))
-                })?;
-            for record in &mut existing {
-                *record = lazily_expire_pairing(state, record.clone()).await?;
-                if record.agent_slug.as_deref() == Some(slug.as_str())
-                    && agent_record_is_materialized(record)
-                {
-                    let (_, _, lifecycle) =
-                        accepted_agent_key_authorization_snapshot(state, record).await?;
-                    // Name availability follows accepted terminal state, not a
-                    // possibly stale private lifecycle intent.
-                    record.state = lifecycle.ok_or_else(|| {
-                        pairing_failed_precondition("Agent accepted lifecycle is unavailable")
-                    })?;
-                }
-            }
-            if existing.iter().any(|record| {
-                record.agent_slug.as_deref() == Some(slug.as_str())
-                    && agent_record_reserves_selector_slug(record, &now_utc)
-            }) {
-                return Err(AppError::param_invalid(
-                    "slug is already bound to a recoverable agent for this controller",
-                ));
-            }
+        "commit_request_hash": request_hash,
+        "did": did,
+        "initial_resolution": initial_resolution,
+        "controller_authority": controller_authority,
+        "pcr_genesis_accepted": true,
+        "did_binding_accepted": true,
+    }));
+    let outcome = AgentProvisionResponseBody {
+        status: AgentProvisionCompleteStatus::Complete,
+        agent_id: agent_id.clone(),
+        did: body.did.clone(),
+        initial_resolution: initial_resolution.clone(),
+        principal_control_realm_id: principal_control_realm_id.clone(),
+        agent_account_id: arkret_wire::AccountId::new(
+            agent_id.clone(),
+            controller_authority.station_id.clone(),
+        ),
+        controller_account_id: controller_authority.clone(),
+        station_base_url: state.config().public_base_url.clone(),
+        auth_base_url: state
+            .config()
+            .account_authority_url
+            .clone()
+            .unwrap_or_else(|| state.config().public_base_url.clone()),
+    };
 
-            let agent_id = arkret_wire::project_did_to_core_id(&did).map_err(|error| {
-                AppError::param_invalid(format!("Agent did projection failed: {error}"))
-            })?;
-            let initial_resolution =
-                crate::routing::identity::agent_pcr::accepted_agent_initial_resolution(
-                    state,
-                    &did,
-                    &controller_principal_id,
-                )
-                .await?;
-            let allocation_handle = issue_allocation_handle(
+    let first_outcome = coland_services::jobs::IdempotencyState {
+        authenticated_actor: arkret_wire::ActorId::account(controller_authority.clone()),
+        operation_id: PROVISION_OPERATION.to_owned(),
+        idempotency_key: idempotency_key.as_str().to_owned(),
+        request_hash: request_hash.clone(),
+        response_status: i32::from(StatusCode::OK.as_u16()),
+        response_body: serde_json::to_value(outcome)
+            .map_err(|e| AppError::internal(e.to_string()))?,
+        created_at: now_utc,
+        expires_at: now_utc + chrono::Duration::hours(24),
+    };
+    let result = state
+        .persistence()
+        .admit_owned_agent_provision(coland_storage::OwnedAgentProvisionAdmissionWrite {
+            request: body,
+            provision,
+            genesis,
+            origin,
+            principal,
+            outcome: first_outcome,
+        })
+        .await;
+    let original = match result {
+        Ok(record) => record,
+        Err(error) => {
+            // A concurrent winner can commit after the initial lookup but before a
+            // serialization or PCR-head conflict. Resolve only the same request key.
+            if let Some(original) = original_provision(
                 state,
-                controller_principal_id.as_str(),
-                &operation_id,
-                &idempotency_key,
-            )?;
-            let outcome = AgentProvisionResponseBody::AwaitingControllerEvent(
-                AgentProvisionAwaitingControllerEvent {
-                    status: AgentProvisionAwaitingControllerEventStatus::AwaitingControllerEvent,
-                    agent_id,
-                    did,
-                    initial_resolution,
-                    controller_realm_id: RealmId::new(controller_realm).map_err(|error| {
-                        AppError::internal(format!("controller PCR id invalid: {error}"))
-                    })?,
-                    allocation_handle,
-                },
-            );
-            let prepared = PreparedAgentProvision {
-                outcome: outcome.clone(),
-                controller_authority,
-                slug,
-                requested_scope,
-            };
-            let preparation = coland_services::jobs::IdempotencyState {
-                authenticated_actor: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                    controller_principal_id.clone(),
-                    state.service_core_id(),
-                )),
-                operation_id: "ak.self.agent.command.provision".to_owned(),
-                idempotency_key: key.clone(),
-                request_hash: request_hash.clone(),
-                response_status: i32::from(StatusCode::OK.as_u16()),
-                response_body: serde_json::to_value(&prepared).map_err(|error| {
-                    AppError::internal(format!("Agent provision prepare outcome failed: {error}"))
-                })?,
-                created_at: now_utc,
-                expires_at: now_utc + chrono::Duration::hours(AGENT_PROVISION_ALLOCATION_TTL_HOURS),
-            };
-            let landed = state
-                .persistence()
-                .record_private_preparation(&preparation, None)
-                .await
-                .map_err(|error| crate::state::actor_private_refusal(error.into()))?;
-            if landed.request_hash != request_hash {
-                return Err(AppError::conflict(
-                    "Agent provision prepare lost a concurrent idempotency race",
-                ));
-            }
-            let landed: PreparedAgentProvision = serde_json::from_value(landed.response_body)
-                .map_err(|error| {
-                    AppError::internal(format!(
-                        "stored Agent provision allocation invalid: {error}"
-                    ))
-                })?;
-            json_ok(landed.outcome)
-        }
-        AgentProvisionRequestBody::Commit(
-            arkret_models_collaboration::agent_operations::AgentProvisionCommitRequestBody {
-                phase: _,
-                operation_id,
-                idempotency_key,
-                agent_id,
-                did,
-                principal_control_realm_id,
-                allocation_handle,
-                slug,
-                requested_scope,
-                provision_event,
-            },
-        ) => {
-            let prepare_key = agent_provision_phase_key("prepare", &operation_id, &idempotency_key);
-            let allocation =
-                lookup_provision_allocation(state, &controller_principal_id, &prepare_key)
-                    .await?
-                    .filter(|record| record.expires_at > now_utc)
-                    .ok_or_else(allocation_missing)?;
-            let prepared: PreparedAgentProvision =
-                serde_json::from_value(allocation.response_body.clone()).map_err(|error| {
-                    AppError::internal(format!(
-                        "stored Agent provision allocation invalid: {error}"
-                    ))
-                })?;
-            let AgentProvisionResponseBody::AwaitingControllerEvent(
-                AgentProvisionAwaitingControllerEvent {
-                    status: _,
-                    agent_id: allocated_agent_id,
-                    did: allocated_did,
-                    initial_resolution,
-                    controller_realm_id,
-                    allocation_handle: allocated_handle,
-                },
-            ) = prepared.outcome
-            else {
-                return Err(AppError::internal(
-                    "stored Agent provision prepare outcome has a terminal status",
-                ));
-            };
-            let expected_prepare = AgentProvisionRequestBody::Prepare(
-                arkret_models_collaboration::agent_operations::AgentProvisionPrepareRequestBody {
-                    phase: AgentProvisionPreparePhase::Prepare,
-                    operation_id: operation_id.clone(),
-                    idempotency_key: idempotency_key.clone(),
-                    did: did.clone(),
-                    controller_station_id: prepared.controller_authority.station_id.clone(),
-                    slug: slug.clone(),
-                    requested_scope: requested_scope.clone(),
-                },
-            );
-            if allocation.request_hash != agent_provision_request_hash(&expected_prepare)?
-                || allocated_agent_id != agent_id
-                || allocated_did != did
-                || allocated_handle != allocation_handle
-                || prepared.slug != slug
-                || prepared.requested_scope != requested_scope
-            {
-                return Err(allocation_mismatch());
-            }
-            verify_allocation_handle(
-                &controller_principal_id,
-                &operation_id,
-                &idempotency_key,
-                &allocation_handle,
-            )?;
-
-            let requested_scope_digest = arkret_signatures::agent::agent_requested_scope_digest(
-                &agent_id,
-                &prepared.controller_authority.principal_id,
-                &requested_scope,
-            )
-            .map_err(|error| {
-                AppError::internal(format!("requested_scope digest failed: {error}"))
-            })?;
-
-            let controller_realm_now = require_controller_principal_control_realm(
-                state,
-                &session,
-                &prepared.controller_authority,
-            )
-            .await?;
-            if controller_realm_id.as_str() != controller_realm_now {
-                return Err(allocation_mismatch());
-            }
-            let provision_payload =
-                arkret_models_collaboration::events_payloads::agent::AgentProvisionPayload::try_from(
-                    &provision_event.event,
-                )
-                .map_err(|error| AppError::param_invalid(error.to_string()))?;
-            provision_payload
-                .validate_envelope(&provision_event.event)
-                .map_err(|error| AppError::param_invalid(error.to_string()))?;
-            let controller_core_id = &prepared.controller_authority.principal_id;
-            if provision_event.event.actor_id
-                != arkret_wire::ActorId::account(prepared.controller_authority.clone())
-                || provision_event
-                    .event
-                    .require_realm_id()
-                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
-                    != controller_realm_id
-                || provision_payload.agent_id != agent_id
-                || &provision_payload.controller_principal_id != controller_core_id
-                || provision_payload.principal_control_realm_id != principal_control_realm_id
-                || provision_payload.agent_slug != slug
-                || provision_payload.requested_scope_digest != requested_scope_digest
-            {
-                return Err(AppError::param_invalid(
-                    "provision_event does not match its authenticated allocation",
-                ));
-            }
-
-            let requested_scope_value =
-                serde_json::to_value(&requested_scope).map_err(|error| {
-                    AppError::param_invalid(format!("requested_scope is invalid: {error}"))
-                })?;
-            let provision_event_id = provision_event.event.event_id.to_string();
-            let commit_key = agent_provision_phase_key("commit", &operation_id, &idempotency_key);
-            if let Some(record) =
-                lookup_provision_allocation(state, &controller_principal_id, &commit_key).await?
-            {
-                if record.request_hash != request_hash {
-                    return Err(AppError::conflict(
-                        "Agent provision commit idempotency key was reused with different inputs",
-                    ));
-                }
-                let outcome = serde_json::from_value(record.response_body).map_err(|error| {
-                    AppError::internal(format!(
-                        "stored Agent provision commit outcome invalid: {error}"
-                    ))
-                })?;
-                res.status_code(StatusCode::CREATED);
-                return json_ok(outcome);
-            }
-            let mut existing = state
-                .agent_pairings()
-                .agents_for_controller(&controller_principal_id)
-                .await
-                .map_err(|error| AppError::internal(format!("agent lookup failed: {error}")))?;
-            for record in &mut existing {
-                *record = lazily_expire_pairing(state, record.clone()).await?;
-                if record.agent_slug.as_deref() == Some(slug.as_str())
-                    && agent_record_is_materialized(record)
-                {
-                    let (_, _, lifecycle) =
-                        accepted_agent_key_authorization_snapshot(state, record).await?;
-                    // Name availability follows accepted terminal state, not a
-                    // possibly stale private lifecycle intent.
-                    record.state = lifecycle.ok_or_else(|| {
-                        pairing_failed_precondition("Agent accepted lifecycle is unavailable")
-                    })?;
-                }
-            }
-            let existing_record = existing
-                .iter()
-                .find(|record| record.id == agent_id.as_str())
-                .cloned();
-            if let Some(record) = existing_record.as_ref() {
-                let replay_matches = record.controller_principal_id == controller_principal_id
-                    && record.principal_control_realm_id == principal_control_realm_id.as_str()
-                    && record.agent_slug.as_deref() == Some(slug.as_str())
-                    && record.requested_scope.as_ref() == Some(&requested_scope_value)
-                    && record.provision_event_refs.as_ref().is_some_and(|refs| {
-                        refs.get("provision_event_id").and_then(Value::as_str)
-                            == Some(provision_event_id.as_str())
-                            && refs.get("commit_request_hash").and_then(Value::as_str)
-                                == Some(request_hash.as_str())
-                            && refs.get("operation_id").and_then(Value::as_str)
-                                == Some(operation_id.as_str())
-                            && refs.get("idempotency_key").and_then(Value::as_str)
-                                == Some(idempotency_key.as_str())
-                            && refs.get("allocation_handle").and_then(Value::as_str)
-                                == Some(allocation_handle.as_str())
-                    });
-                if !replay_matches {
-                    return Err(AppError::conflict(
-                        "Agent provision commit reuses an allocation with different inputs",
-                    ));
-                }
-            }
-            if existing_record.is_none()
-                && existing.iter().any(|record| {
-                    record.agent_slug.as_deref() == Some(slug.as_str())
-                        && agent_record_reserves_selector_slug(record, &now_utc)
-                })
-            {
-                return Err(AppError::param_invalid(
-                    "slug is already bound to a recoverable agent for this controller",
-                ));
-            }
-
-            let mut principal = if let Some(record) = existing_record {
-                record
-            } else {
-                let accepted_provision_event_id = submit_provision_event(
-                    state,
-                    &session,
-                    &controller_realm_now,
-                    &agent_id,
-                    &principal_control_realm_id,
-                    &slug,
-                    &requested_scope_digest,
-                    provision_event,
-                )
-                .await?;
-                debug_assert_eq!(accepted_provision_event_id, provision_event_id);
-
-                let mut principal = AgentPrincipalRecord::new(
-                    agent_id.to_string(),
-                    controller_principal_id.clone(),
-                    principal_control_realm_id.as_str().to_owned(),
-                    AgentLifecycleState::Active,
-                    allocation.created_at,
-                );
-                principal.agent_slug = Some(slug.clone());
-                principal.requested_scope = Some(requested_scope_value.clone());
-                principal.provision_event_refs = Some(json!({
-                    "provision_event_id": accepted_provision_event_id,
-                    "operation_id": operation_id,
-                    "idempotency_key": idempotency_key,
-                    "allocation_handle": allocation_handle,
-                    "commit_request_hash": request_hash,
-                    "did": did,
-                    "initial_resolution": initial_resolution,
-                    "controller_authority": prepared.controller_authority,
-                    "pcr_genesis_accepted": false,
-                    "did_binding_accepted": false,
-                }));
-                state
-                    .agent_pairings()
-                    .save_accepted_agent_projection(principal.clone())
-                    .await
-                    .map_err(|error| {
-                        AppError::internal(format!(
-                            "Agent provision reservation persist failed: {error}"
-                        ))
-                    })?;
-                principal
-            };
-
-            let Some(_pcr_genesis_accepted_at) =
-                crate::routing::identity::agent_pcr::agent_pcr_genesis_accepted_at(
-                    state,
-                    agent_id.as_str(),
-                    principal_control_realm_id.as_str(),
-                )
-                .await?
-            else {
-                return json_ok(AgentProvisionResponseBody::AwaitingPcrGenesis(
-                    AgentProvisionAwaitingPcrGenesis {
-                        status: AgentProvisionAwaitingPcrGenesisStatus::AwaitingPcrGenesis,
-                        agent_id,
-                        did,
-                        initial_resolution,
-                        principal_control_realm_id,
-                        allocation_handle,
-                    },
-                ));
-            };
-
-            if !crate::routing::identity::agent_pcr::agent_binding_is_accepted(
-                state,
-                &initial_resolution,
-                controller_principal_id.as_str(),
-                &principal_control_realm_id,
-                &requested_scope_digest,
+                &controller_authority,
+                idempotency_key.as_str(),
+                &request_hash,
             )
             .await?
             {
-                return Err(AppError::internal(
-                    "accepted Agent genesis has no verified birth binding",
-                ));
+                res.status_code(StatusCode::OK);
+                return json_ok(original);
             }
-            let controller_account = state
-                .identities()
-                .find_account_by_actor(coland_services::identity::FindAccountByActorQuery {
-                    account_id: prepared.controller_authority.clone(),
-                })
-                .await
-                .map_err(|error| {
-                    AppError::internal(format!("controller account lookup failed: {error}"))
-                })?
-                .ok_or_else(|| AppError::internal("controller account is missing"))?;
-            principal.controller_account_pk = Some(controller_account.account_pk);
-            principal.recipient_id = Some(state.service_id().clone());
-            principal.provision_event_refs = Some(json!({
-                "provision_event_id": provision_event_id,
-                "operation_id": operation_id,
-                "idempotency_key": idempotency_key,
-                "allocation_handle": allocation_handle,
-                "commit_request_hash": request_hash,
-                "did": did,
-                "initial_resolution": initial_resolution,
-                "controller_authority": prepared.controller_authority,
-                "pcr_genesis_accepted": true,
-                "did_binding_accepted": true,
-            }));
-            state
-                .agent_pairings()
-                .save_accepted_agent_projection(principal.clone())
-                .await
-                .map_err(crate::state::actor_private_refusal)?;
-            let outcome = AgentProvisionResponseBody::Complete(AgentProvisionComplete {
-                status: AgentProvisionCompleteStatus::Complete,
-                agent_id: agent_id.clone(),
-                did: did.clone(),
-                initial_resolution: initial_resolution.clone(),
-                principal_control_realm_id: principal_control_realm_id.clone(),
-                agent_account_id: arkret_wire::AccountId::new(
-                    agent_id.clone(),
-                    prepared.controller_authority.station_id.clone(),
-                ),
-                controller_account_id: prepared.controller_authority.clone(),
-                station_base_url: state.config().public_base_url.clone(),
-                auth_base_url: state
-                    .config()
-                    .account_authority_url
-                    .clone()
-                    .unwrap_or_else(|| state.config().public_base_url.clone()),
+            let code = error.conflict_code();
+            return Err(match error {
+                coland_storage::PersistenceError::SchemaViolation(message) => {
+                    AppError::schema_violation(message)
+                }
+                coland_storage::PersistenceError::Conflict(detail) => {
+                    agent_provision_admission_error(code, &detail)
+                }
+                other => AppError::internal(other.to_string()),
             });
-            let first_outcome = coland_services::jobs::IdempotencyState {
-                authenticated_actor: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                    DidCoreId::new(controller_principal_id.clone()).map_err(|error| {
-                        AppError::internal(format!("controller principal id invalid: {error}"))
-                    })?,
-                    state.service_core_id(),
-                )),
-                operation_id: "ak.self.agent.command.provision".to_owned(),
-                idempotency_key: commit_key,
-                request_hash,
-                response_status: i32::from(StatusCode::CREATED.as_u16()),
-                response_body: serde_json::to_value(&outcome).map_err(|error| {
-                    AppError::internal(format!("Agent provision commit outcome failed: {error}"))
-                })?,
-                created_at: now_utc,
-                expires_at: allocation.expires_at,
-            };
-            let original = state
-                .agent_pairings()
-                .commit_agent_pairing_preparation(principal, &first_outcome)
-                .await
-                .map_err(crate::state::actor_private_refusal)?;
-            let outcome: AgentProvisionResponseBody =
-                serde_json::from_value(original.response_body)
-                    .map_err(|error| AppError::internal(error.to_string()))?;
-            append_audit_log(
-                state,
-                Some(&session.actor),
-                arkret_wire::ServiceOperationId::SELF_AGENT_COMMAND_PROVISION_V1,
-                json!({
-                    "agent_id": agent_id,
-                    "controller_principal_id": controller_principal_id,
-                    "slug": slug,
-                    "principal_control_realm_id": principal_control_realm_id,
-                    "requested_scope_digest": requested_scope_digest,
-                    "provision_event_id": provision_event_id,
-                }),
-                "accepted",
-            )
-            .await;
-            res.status_code(StatusCode::CREATED);
-            json_ok(outcome)
         }
-    }
+    };
+    let outcome: AgentProvisionResponseBody = serde_json::from_value(original.response_body)
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    append_audit_log(
+        state,
+        Some(&session.actor),
+        arkret_wire::ServiceOperationId::SELF_AGENT_COMMAND_PROVISION_V1,
+        json!({
+            "agent_id": agent_id,
+            "controller_principal_id": controller_principal_id,
+            "slug": slug,
+            "principal_control_realm_id": principal_control_realm_id,
+            "requested_scope_digest": requested_scope_digest,
+            "provision_event_id": provision_event_id,
+        }),
+        "accepted",
+    )
+    .await;
+    res.status_code(StatusCode::OK);
+    json_ok(outcome)
 }
 
-/// `ak.self.agent.command.renew_pairing.v1` — re-open pairing for a bootstrap or
-/// a runtime-replacement agent (key-management.md §3.6.1). Both branches share
-/// the one-time-handle invariant (the fresh `pairing_request_id` +
-/// `pairing_code` replace the old tuple, which becomes permanently unresolvable
-/// through the same anti-enumeration lookup; the PRINCIPAL is not one-time):
-///
-/// - Bootstrap re-open (never-keyed agent): the derived runtime_state returns to
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
@@ -947,7 +494,7 @@ pub(super) async fn get_agent(
             .ok_or_else(|| AppError::internal("Agent PCR genesis resolution is unavailable"))?;
         let requested_scope_digest =
             crate::routing::identity::agent_pcr::requested_scope_digest_for_record(&record)?;
-        return json_ok(AgentGetResponseBody::Issuer(AgentIssuerView {
+        return json_ok(AgentGetResponseBody::Issuer(Box::new(AgentIssuerView {
             projection_kind: AgentIssuerProjectionKind::Issuer,
             agent_account_id,
             controller_account_id: view.key_state.controller_account_id,
@@ -961,7 +508,7 @@ pub(super) async fn get_agent(
                 genesis_event_ref: resolution.genesis_event.event_id,
                 requested_scope_digest,
             },
-        }));
+        })));
     }
 
     if let Some(agent_session) = session.as_ref().and_then(|s| s.agent_session()) {
@@ -992,14 +539,72 @@ pub(super) async fn get_agent(
                 "Agent current signer evidence is unavailable"
             )
         })?;
-        return json_ok(AgentGetResponseBody::RuntimeSelf(AgentRuntimeSelfView {
-            projection_kind: AgentRuntimeSelfProjectionKind::RuntimeSelf,
-            agent_account_id,
-            principal_control_realm_id: view.key_state.principal_control_realm_id,
-            verification_method: verification_method.clone(),
-            authorized_event_ref: agent_key_authorization_ref.clone(),
-            current_signer_evidence,
-        }));
+        let current_key_authorization =
+            view.key_state.current_key_authorization.ok_or_else(|| {
+                crate::app_error!(
+                    TemporarilyUnavailable,
+                    "missing current Agent authorization original"
+                )
+            })?;
+        let arkret_wire::CommittedEventView::Full(full) = current_key_authorization.as_ref() else {
+            return Err(crate::app_error!(
+                TemporarilyUnavailable,
+                "Agent authorization withheld"
+            ));
+        };
+        if full.event.event_id != *agent_key_authorization_ref
+            || full.commit.event_ref != full.event.event_id
+            || full.event.kind != arkret_wire::EventKind::AgentKeyAuthorize
+            || full.event.actor_id.as_account_id() != Some(&agent_account_id)
+            || full
+                .event
+                .executed_by
+                .as_ref()
+                .and_then(arkret_wire::ActorId::as_account_id)
+                != Some(&view.key_state.controller_account_id)
+        {
+            return Err(AppError::capability_denied(
+                "Agent holder authorization differs from its source",
+            ));
+        }
+        let entry = state
+            .persistence()
+            .endpoint_auth_bundle(
+                &view.key_state.controller_account_id,
+                agent_key_authorization_ref,
+                chrono::Utc::now(),
+            )
+            .await
+            .map_err(|_| {
+                crate::app_error!(TemporarilyUnavailable, "Agent endpoint proof unavailable")
+            })?;
+        let payload=arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(&full.event).map_err(|e| AppError::schema_violation(e.to_string()))?;
+        let leaf = entry
+            .bundle
+            .capability_certificates
+            .last()
+            .ok_or_else(|| AppError::capability_denied("missing runtime capability"))?;
+        if payload.endpoint_capability_cert.as_ref() != Some(leaf)
+            || &payload.verification_method != verification_method
+            || !matches!(&leaf.endpoint_subject,arkret_wire::EndpointSubject::OwnedAgentRuntime{agent_id,verification_method:method,signing_key,..} if agent_id==session_agent_id&&method==verification_method&&signing_key==&payload.public_key.key)
+        {
+            return Err(AppError::capability_denied(
+                "Agent capability differs from active authorization",
+            ));
+        }
+        return json_ok(AgentGetResponseBody::RuntimeSelf(Box::new(
+            AgentRuntimeSelfView {
+                current_key_authorization,
+                endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id.clone(),
+                endpoint_auth_bundles: [entry],
+                projection_kind: AgentRuntimeSelfProjectionKind::RuntimeSelf,
+                agent_account_id,
+                principal_control_realm_id: view.key_state.principal_control_realm_id,
+                verification_method: verification_method.clone(),
+                authorized_event_ref: agent_key_authorization_ref.clone(),
+                current_signer_evidence,
+            },
+        )));
     }
 
     // Surface every durable `active` grant so terminal deactivation can
@@ -1026,7 +631,7 @@ pub(super) async fn get_agent(
                 "agent grant snapshot serialization failed: {error}"
             ))
         })?;
-    json_ok(AgentGetResponseBody::Controller(view))
+    json_ok(AgentGetResponseBody::Controller(Box::new(view)))
 }
 
 /// Lazily clean up an agent whose open pairing window has elapsed. Pairing is

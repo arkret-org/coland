@@ -236,7 +236,7 @@ pub(crate) async fn input_in_connection(
     let start = if let Some(base) = &base {
         base.head.stream_position.saturating_add(1)
     } else {
-        let genesis=diesel::sql_query("SELECT c.commit_json,e.envelope FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_key=$1 AND c.commit_json->>'event_ref'=$2")
+        let genesis=diesel::sql_query("SELECT c.commit_json,e.envelope FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_key=$1 AND c.commit_json->>'event_id'=$2")
    .bind::<Text,_>(&key).bind::<Text,_>(group.genesis_event_ref.as_str()).get_result::<HistoryRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
         let Some(genesis) = genesis else {
             return Ok(None);

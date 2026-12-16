@@ -269,7 +269,7 @@ async fn require_complete_policy_stream(
          AND commit_json->'stream_ref'=stream_ref \
          AND commit_json->>'stream_position'=stream_position::text \
          AND commit_json->>'previous_commit_ref' IS NOT DISTINCT FROM previous_commit_ref \
-         AND commit_json->>'event_ref'=envelope->>'event_id' \
+         AND commit_json->>'event_id'=envelope->>'event_id' \
          AND ((stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND stream_position=0 \
                AND event_kind='ak.realm.create' \
                AND envelope->'scope_ref'=jsonb_build_object('kind','realm_genesis')) \
@@ -656,7 +656,7 @@ pub(crate) async fn authorization_object_scope_in_connection(
          JOIN canonical_events creation ON creation.realm_id=obj.realm_id AND creation.envelope->>'event_id'=$3 \
            AND creation.kind=$4 AND creation.state='committed' \
          JOIN stream_commits origin ON origin.event_pk=creation.pk AND origin.realm_id=obj.realm_id \
-           AND origin.commit_json->>'event_ref'=creation.envelope->>'event_id' \
+           AND origin.commit_json->>'event_id'=creation.envelope->>'event_id' \
            AND origin.stream_ref=creation.envelope->'scope_ref' \
          WHERE obj.realm_id=$1 AND obj.{column}=$2 FOR SHARE OF obj"
     )).bind::<Text,_>(realm.as_str()).bind::<Text,_>(&id).bind::<Text,_>(&event_id)
@@ -886,7 +886,7 @@ async fn check_policy_cas_in_connection(
         .await
         .map_err(PersistenceError::database)?;
     // An accepted byte-identical retry uses its durable result, not today's revision.
-    let replay = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.commit_json->>'event_ref'=$2 AND e.state='committed' AND e.envelope=$3) AS present")
+    let replay = sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.commit_json->>'event_id'=$2 AND e.state='committed' AND e.envelope=$3) AS present")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(event).map_err(schema)?)
         .get_result::<Present>(&mut *conn).await.map_err(PersistenceError::database)?.present;
@@ -992,7 +992,7 @@ async fn check_policy_cas_in_connection(
              FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1) \
              SELECT EXISTS(SELECT 1 FROM nodes WHERE stream_position<>expected_position \
              OR previous_commit_ref IS DISTINCT FROM predecessor OR state IS DISTINCT FROM 'committed' \
-             OR event_realm IS DISTINCT FROM $1 OR commit_json->>'event_ref' IS DISTINCT FROM envelope->>'event_id') AS present"
+             OR event_realm IS DISTINCT FROM $1 OR commit_json->>'event_id' IS DISTINCT FROM envelope->>'event_id') AS present"
         ).bind::<Text,_>(event_realm_id.as_str()).get_result::<Present>(&mut *conn)
             .await.map_err(PersistenceError::database)?.present;
         if unresolved {

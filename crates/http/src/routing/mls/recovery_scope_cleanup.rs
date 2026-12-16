@@ -248,7 +248,7 @@ impl OriginSigner {
     }
 }
 
-#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id="ak.self.mls.command.reconcile_recovery_scope",request_body=RequestBody,tags("mls.rs")))]
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id="ak.self.mls.recovery_scope.command.reconcile",request_body=RequestBody,tags("mls.rs")))]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn reconcile(
     aa: AuthArgs,
@@ -270,7 +270,7 @@ pub(super) async fn reconcile(
         let input = crate::routing::events::own_agent_operation(
             state,
             &session,
-            ServiceOperationId::SELF_MLS_COMMAND_RECONCILE_RECOVERY_SCOPE_V1,
+            ServiceOperationId::SELF_MLS_RECOVERY_SCOPE_COMMAND_RECONCILE_V1,
         )
         .await
         .map_err(|_| missing())?;
@@ -442,7 +442,7 @@ pub(super) async fn reconcile(
     }
 }
 
-#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id="ak.peer.mls.command.reconcile_recovery_scope",request_body=Source,tags("mls.rs")))]
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id="ak.peer.mls.recovery_scope.command.reconcile",request_body=Source,tags("mls.rs")))]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn reconcile_peer(
     depot: &mut Depot,

@@ -2,7 +2,7 @@
 //! Register under strand_position_authority after the shared grant gate lands.
 use arkret_wire::{
     ApprovalContext, ApprovalSignature, ApprovalSignatureInput, ApprovalSignatureProof,
-    ApprovalSignatureProofKind, ApprovalTarget, CapabilityActionId, Did, DidUrl, GrantId, Hash,
+    ApprovalTarget, CapabilityActionId, Did, DidUrl, GrantId, Hash,
 };
 
 use super::*;
@@ -73,12 +73,11 @@ fn proofs_for_action(
                     nonce: format!("grant-approval-nonce-128-bit-{seed}"),
                 },
                 proof: ApprovalSignatureProof {
-                    kind: ApprovalSignatureProofKind::DetachedJws,
                     verification_method: method,
-                    jws: String::new(),
+                    signature: String::new(),
                 },
             };
-            signature.proof.jws = signer.sign_detached_jws(
+            signature.proof.signature = signer.sign_raw_base64url(
                 &arkret_signatures::approval_signature::approval_signature_signing_bytes(
                     &signature,
                 )
@@ -119,7 +118,7 @@ fn signed_age(
             [70; 32],
             method.signature.proof.verification_method.as_str(),
         );
-        method.signature.proof.jws = signer.sign_detached_jws(
+        method.signature.proof.signature = signer.sign_raw_base64url(
             &arkret_signatures::approval_signature::approval_signature_signing_bytes(
                 &method.signature,
             )
@@ -189,7 +188,7 @@ async fn message_create_approval_transaction(pool: PgPool, setup: Box<GrantSetup
             &head, arkret_wire::EventKind::CapabilityGrant, &founder(),
             json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,
                 "issuer_id":actor,"subject":approver,"actions":["ak.message.create"],"resources":[target],"constraints":[],
-                "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_ref":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
+                "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
                 "issued_at":arkret_canonical::format_timestamp_canonical(at)}}), at,
         ))).await;
         uow.commit_event(grant.clone()).await.unwrap();
@@ -204,7 +203,7 @@ async fn message_create_approval_transaction(pool: PgPool, setup: Box<GrantSetup
                 {"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.message.create"],"not_before":arkret_canonical::format_timestamp_canonical(at)},
                 {"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.strand.move"],"not_before":arkret_canonical::format_timestamp_canonical(at + chrono::TimeDelta::hours(1))},
                 {"constraint_kind":"temporal","effect":"deny","applies_to_actions":["ak.message.create"],"not_before":arkret_canonical::format_timestamp_canonical(at + chrono::TimeDelta::hours(2))}],
-            "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_ref":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
+            "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
             "issued_at":arkret_canonical::format_timestamp_canonical(at)}}), at,
     ))).await;
     let grant_id = GrantId::from_event_id(&requirement.authority_commit.event.event_id);
@@ -386,7 +385,7 @@ async fn prepare_grant_setup(pool: &PgPool) -> GrantSetup {
             &founder(),
             json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,
             "issuer_id":actor,"subject":approver,"actions":["ak.strand.move"],"resources":[target],"constraints":[],
-            "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_ref":opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
+            "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
             "issued_at":arkret_canonical::format_timestamp_canonical(at)}}),
             at,
         ))).await;
@@ -401,7 +400,7 @@ async fn prepare_grant_setup(pool: &PgPool) -> GrantSetup {
         "issuer_id":actor,"subject":actor,"actions":["ak.strand.move"],"resources":[target],
         "constraints":[{"constraint_kind":"claim_based","constraint_subkind":"approval","effect":"require_review","approval_required":true,"approval_mode":"before_commit","approval_principal_ids":roster,"approval_threshold":"majority","timeout_ms":60000},
             {"constraint_kind":"temporal","effect":"allow","not_before":arkret_canonical::format_timestamp_canonical(at+chrono::TimeDelta::seconds(10))}],
-        "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_ref":opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
+        "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
         "issued_at":arkret_canonical::format_timestamp_canonical(at)}}),
         at,
     ))).await;
@@ -735,7 +734,7 @@ async fn ordinary_writer_approval_transaction(
             &head, arkret_wire::EventKind::CapabilityGrant, &founder(),
             json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,
                 "issuer_id":actor,"subject":approver,"actions":[action.as_str()],"resources":[target],"constraints":[],
-                "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_ref":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
+                "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
                 "issued_at":arkret_canonical::format_timestamp_canonical(at)}}), at,
         ))).await;
         uow.commit_event(grant.clone()).await.unwrap();
@@ -747,7 +746,7 @@ async fn ordinary_writer_approval_transaction(
             "issuer_id":actor,"subject":actor,"actions":[action.as_str()],"resources":[target],
             "constraints":[{"constraint_kind":"claim_based","constraint_subkind":"approval","effect":if alternative { "allow" } else { "require_review" },"approval_required":true,
                 "approval_mode":"before_commit","approval_principal_ids":roster,"approval_threshold":if scoped { json!(1) } else { json!("majority") },"timeout_ms":60000}],
-            "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_ref":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
+            "issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":setup.opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],
             "issued_at":arkret_canonical::format_timestamp_canonical(at)}}), at,
     ))).await;
     let grant_id = GrantId::from_event_id(&requirement.authority_commit.event.event_id);

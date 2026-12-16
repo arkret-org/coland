@@ -115,7 +115,7 @@ fn capability_grant_payload() -> Value {
         "issuer_authority_refs": [{
             "kind": "realm_root",
             "realm_id": TEST_REALM,
-            "authority_event_ref": "ak:event:AWBLVNs9HeoGO5lSMOgHAujzyX_u-d_6wfDWF_3lEM2J",
+            "authority_event_id": "ak:event:AWBLVNs9HeoGO5lSMOgHAujzyX_u-d_6wfDWF_3lEM2J",
             "authority_generation": "0"
         }]
     });
@@ -143,7 +143,7 @@ fn membership_target_reads_member_id() {
     ));
     let canonical = wire_operation(
         arkret_wire::EventKind::MemberState,
-        json!({"member_id": actor, "membership": "join"}),
+        json!({"member_actor_id": actor, "membership": "join"}),
     );
     assert_eq!(membership_target(&canonical), Some(actor));
 }

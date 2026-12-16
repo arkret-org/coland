@@ -127,6 +127,7 @@ mod applet_e2ee;
 mod applet_scope_profiles;
 mod call_participant_issuer_sources;
 mod call_state_current_states;
+mod endpoint_authority;
 #[cfg(test)]
 #[path = "../tests/support/historical_human.rs"]
 mod historical_human;
@@ -196,6 +197,8 @@ mod projection;
 mod publication_evidence;
 mod push;
 mod push_handoff;
+mod push_secrets;
+pub use push_secrets::install_push_storage_key;
 #[cfg(test)]
 mod read_capacity_tests;
 mod read_cursors;

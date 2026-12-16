@@ -15,10 +15,13 @@ pub(super) async fn mimi_protocol_directory(
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.open.mimi.read.provider_directory")
+    salvo::oapi::endpoint(operation_id = "ak.open.mimi.provider_directory.resource.get")
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.open.mimi.read.provider_directory.v1"))]
+#[tracing::instrument(
+    skip_all,
+    fields(op = "ak.open.mimi.provider_directory.resource.get.v1")
+)]
 pub(super) async fn mimi_provider_directory(
     depot: &mut Depot,
 ) -> JsonResult<arkret_models_collaboration::objects::interop::ProviderDirectory> {
@@ -27,13 +30,13 @@ pub(super) async fn mimi_provider_directory(
 }
 
 #[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
-    operation_id = "ak.open.mimi.exchange.request_key_material",
+    operation_id = "ak.peer.mimi.key_material.exchange.request",
     summary = "Request MIMI key material",
     request_body = arkret_models_crypto::KeyPackagesClaimRequestBody,
     tags("mimi")
 ))]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.open.mimi.exchange.request_key_material.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.mimi.key_material.exchange.request.v1"))]
 pub(super) async fn mimi_key_material(
     depot: &mut Depot,
     req: &mut Request,
@@ -50,13 +53,13 @@ pub(super) async fn mimi_key_material(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.open.mimi.command.update_room",
+        operation_id = "ak.peer.mimi.strand.command.update",
         summary = "Update a MIMI room",
         tags("mimi")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.update_room.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.mimi.strand.command.update.v1"))]
 pub(super) async fn mimi_room_update(
     strand_id: PathParam<String>,
     body: JsonBody<MimiRoomUpdateRequestBody>,
@@ -136,7 +139,7 @@ pub(super) async fn mimi_room_update(
         .map_err(|error| AppError::internal(format!("MIMI room state ref: {error}")))?;
     let _receipt = mimi_receipt(
         state,
-        arkret_wire::ServiceOperationId::OPEN_MIMI_COMMAND_UPDATE_ROOM_V1,
+        arkret_wire::ServiceOperationId::PEER_MIMI_STRAND_COMMAND_UPDATE_V1,
         &body,
         json!({
             "mimi_room_uri": mimi_room_uri(state, &room_id)?,
@@ -155,13 +158,13 @@ pub(super) async fn mimi_room_update(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.open.mimi.command.notify",
+        operation_id = "ak.peer.mimi.strand.command.notify",
         summary = "MIMI notify",
         tags("mimi")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.notify.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.mimi.strand.command.notify.v1"))]
 pub(super) async fn mimi_notify(
     strand_id: PathParam<String>,
     body: JsonBody<MimiNotifyRequestBody>,
@@ -216,13 +219,13 @@ pub(super) async fn mimi_notify(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.open.mimi.command.submit_message",
+        operation_id = "ak.peer.mimi.message.command.submit",
         summary = "Submit a MIMI message",
         tags("mimi")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.submit_message.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.mimi.message.command.submit.v1"))]
 pub(super) async fn mimi_room_message(
     strand_id: PathParam<String>,
     body: JsonBody<MimiSubmitMessageRequestBody>,
@@ -332,13 +335,13 @@ pub(super) async fn mimi_room_message(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.open.mimi.command.request_consent",
+        operation_id = "ak.peer.mimi.consent.command.request",
         summary = "Request MIMI consent",
         tags("mimi")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.request_consent.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.mimi.consent.command.request.v1"))]
 pub(super) async fn mimi_consent_request(
     aa: AuthArgs,
     body: JsonBody<MimiRequestConsentRequestBody>,
@@ -390,7 +393,7 @@ pub(super) async fn mimi_consent_request(
         })?;
     let _receipt = mimi_receipt(
         state,
-        arkret_wire::ServiceOperationId::OPEN_MIMI_COMMAND_REQUEST_CONSENT_V1,
+        arkret_wire::ServiceOperationId::PEER_MIMI_CONSENT_COMMAND_REQUEST_V1,
         &body_value,
         json!({
             "consent_grants_space_capability": false,
@@ -408,13 +411,13 @@ pub(super) async fn mimi_consent_request(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.open.mimi.command.update_consent",
+        operation_id = "ak.peer.mimi.consent.command.update",
         summary = "Update MIMI consent",
         tags("mimi")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.update_consent.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.mimi.consent.command.update.v1"))]
 pub(super) async fn mimi_consent_update(
     aa: AuthArgs,
     body: JsonBody<MimiUpdateConsentRequestBody>,
@@ -711,7 +714,7 @@ async fn verify_mimi_consent_requester_proof(
             || agent_id != actor.signing_principal_id()
             || session.agent_session().is_none_or(|agent| {
                 !agent.metadata.scopes.iter().any(|scope| {
-                    scope == arkret_wire::ServiceOperationId::OPEN_MIMI_COMMAND_REQUEST_CONSENT_V1
+                    scope == arkret_wire::ServiceOperationId::PEER_MIMI_CONSENT_COMMAND_REQUEST_V1
                 })
             })
             || record.state
@@ -787,41 +790,6 @@ async fn verify_mimi_consent_requester_proof(
         "MIMI consent request",
     )
     .await
-}
-
-/// Verify every proof carried by a MIMI identifier query.
-///
-/// `proofs` is `#[serde(default)]` on the wire; an empty vector stays valid.
-/// This family's `requester_id` is optional and the SDK transcript then omits
-/// `issuer` entirely, so when it is absent the only originator the request
-/// carries is the transport-authenticated source service and the proof must
-/// be signed by that service.
-async fn verify_mimi_identifier_query_proofs(
-    state: &AppState,
-    body: &MimiIdentifierQueryRequestBody,
-    source_id: &str,
-) -> Result<(), AppError> {
-    let issuer = body
-        .requester_id
-        .as_ref()
-        .map_or_else(|| source_id.to_owned(), ToString::to_string);
-    for proof in &body.proofs {
-        let binding = body.proof_binding_bytes(proof).map_err(|error| {
-            AppError::param_invalid(format!(
-                "MIMI identifier query proof binding is invalid: {error}"
-            ))
-            .with_reason_code(arkret_wire::ReasonCode::PROOF_INVALID)
-        })?;
-        verify_mimi_operation_proof(
-            state,
-            &binding,
-            proof,
-            MimiProofSigner::DidController(issuer.as_str()),
-            "MIMI identifier query",
-        )
-        .await?;
-    }
-    Ok(())
 }
 
 async fn verify_mimi_consent_update_authority(
@@ -1116,13 +1084,13 @@ pub(super) fn request_has_bearer_session(req: &Request) -> bool {
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.open.mimi.read.identifiers",
+        operation_id = "ak.open.mimi.identifier.read.lookup",
         summary = "Query MIMI identifiers",
         tags("mimi")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.open.mimi.read.identifiers.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.open.mimi.identifier.read.lookup.v1"))]
 pub(super) async fn mimi_identifiers_query(
     body: JsonBody<MimiIdentifierQueryRequestBody>,
     depot: &mut Depot,
@@ -1135,7 +1103,9 @@ pub(super) async fn mimi_identifiers_query(
     if let Some(message) = unsupported_mimi_draft(&body) {
         return Err(AppError::param_invalid(message).with_reason_code("mimi_draft_unsupported"));
     }
-    verify_mimi_identifier_query_proofs(state, &typed, &source_id).await?;
+    // Requester metadata is not an authority. The login-free lookup is bound to the authenticated
+    // source service.
+    tracing::trace!(source_service=%source_id, "authenticated MIMI identifier lookup");
     let identifiers = body
         .get("identifiers")
         .and_then(Value::as_array)
@@ -1172,7 +1142,7 @@ pub(super) async fn mimi_identifiers_query(
     }
     let _receipt = mimi_receipt(
         state,
-        arkret_wire::ServiceOperationId::OPEN_MIMI_READ_IDENTIFIERS_V1,
+        arkret_wire::ServiceOperationId::OPEN_MIMI_IDENTIFIER_READ_LOOKUP_V1,
         &body,
         json!({
             "contact_graph_exposed": false,
@@ -1181,22 +1151,19 @@ pub(super) async fn mimi_identifiers_query(
             "mapping_policy": "opaque_fail_closed"
         }),
     );
-    json_ok(MimiIdentifierQueryResponseBody {
-        matches,
-        proofs: Vec::new(),
-    })
+    json_ok(MimiIdentifierQueryResponseBody { matches })
 }
 
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.open.mimi.command.proxy_download",
+        operation_id = "ak.peer.mimi.media.command.proxy_download",
         summary = "Proxy a MIMI download",
         tags("mimi")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.proxy_download.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.mimi.media.command.proxy_download.v1"))]
 pub(super) async fn mimi_proxy_download(
     body: JsonBody<MimiProxyDownloadRequestBody>,
     depot: &mut Depot,
@@ -1256,9 +1223,7 @@ mod consent_proof_tests {
     use arkret_identifiers::{ConsentId, DeviceId, Did, DidCoreId, Hash, Hlc, RealmId, StrandId};
     use arkret_models_collaboration::mimi_operations::MimiConsentDecision;
     use arkret_models_collaboration::objects::mimi::{MimiIdentifier, MimiIdentifierKind};
-    use arkret_wire::{
-        Audience, EventAdmissionSubmission, EventKind, PayloadProof, ScopeRef, proof_kind,
-    };
+    use arkret_wire::{Audience, EventAdmissionSubmission, EventKind, PayloadProof, ScopeRef};
     use coland_http::error::ErrorCode;
     use coland_storage_postgres::Db;
 
@@ -1842,12 +1807,11 @@ mod consent_proof_tests {
         let mut envelope: KeyBackup = serde_json::from_value(json!({
             "backup_id":format!("ak:backup:{}",uuid::Uuid::now_v7()),
             "actor_id":arkret_wire::ActorId::account(account.clone()),
-            "backup_kind":"secret_storage","backup_version":"kb_1","created_at":arkret_canonical::format_timestamp_canonical(at),
+            "backup_version":"kb_1","created_at":arkret_canonical::format_timestamp_canonical(at),
             "series_id":new_series,"series_sequence":0,
-            "encryption":{"recipient_method":"secret_storage_key","recipient_key_ref":"backup-key","aead":{"name":"xchacha20_poly1305","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-            "domain_separation":{"subdomain":"secret_storage"},
+            "encryption":{"recipient_kind":"secret_storage_key","recipient_key_ref":"backup-key","aead":{"name":"xchacha20_poly1305","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
             "contents":[{"item_kind":"recovery_key_share","secret_id":"share"}],
-            "ciphertext":"AAAA","ciphertext_digest":"sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
+            "ciphertext":"AAAA",
             "signature_proof":{"device_id":authorizing_device,"verification_method":authorizer.verification_method,
                 "signature_algorithm":"Ed25519","signature":"AAAA",
                 "device_authorize_event_id":authorizer.authorization.authorization_ref.event_id}
@@ -1944,9 +1908,11 @@ mod consent_proof_tests {
         )
         .unwrap();
         let (mut resource, canonical_request) =
-            SecurityTransactionCreateRequestBody::SecurityRotation(request)
-                .into_rotation_resource(at)
-                .unwrap();
+            SecurityTransactionCreateRequestBody::SecurityRotation(
+                coland_test_support::approve_test_rotation(request),
+            )
+            .into_rotation_resource(at)
+            .unwrap();
         let transaction_id = resource.transaction_id().clone();
         state
             .security_transactions()
@@ -2699,48 +2665,6 @@ mod consent_proof_tests {
         body
     }
 
-    fn identifier_query_request(
-        state: &AppState,
-        requester_id: &DidCoreId,
-        method: &arkret_wire::DidUrl,
-    ) -> MimiIdentifierQueryRequestBody {
-        MimiIdentifierQueryRequestBody {
-            identifiers: vec![MimiIdentifier {
-                kind: MimiIdentifierKind::Handle,
-                identifier_commitment: Hash::new(format!("sha256:{}", "1".repeat(64))).unwrap(),
-            }],
-            requester_id: Some(requester_id.clone()),
-            privacy_profile: None,
-            proofs: vec![unsigned_request_proof(state, method)],
-        }
-    }
-
-    fn signed_identifier_query_request(
-        state: &AppState,
-        requester_id: &DidCoreId,
-        method: &arkret_wire::DidUrl,
-        signing_key: &ed25519_dalek::SigningKey,
-    ) -> MimiIdentifierQueryRequestBody {
-        let mut body = identifier_query_request(state, requester_id, method);
-        body.proofs[0].payload_digest = Some(body.payload_digest().unwrap());
-        let proof = body.proofs[0].clone();
-        let binding = body
-            .unsigned_proof_binding_bytes(&proof.unsigned())
-            .unwrap();
-        body.proofs[0].jws =
-            Some(arkret_signatures::jws::sign_jws_ed25519(&binding, signing_key).unwrap());
-        body
-    }
-
-    fn binding_context(binding: &[u8]) -> String {
-        serde_json::from_slice::<Value>(binding)
-            .unwrap()
-            .get("context")
-            .and_then(Value::as_str)
-            .expect("MIMI binding transcript carries a context")
-            .to_owned()
-    }
-
     fn assert_rejected_proof(error: &AppError) {
         assert_eq!(error.code, ErrorCode::ParamInvalid);
         assert_eq!(
@@ -2828,39 +2752,8 @@ mod consent_proof_tests {
         )
         .await
         .expect_err("DID key control cannot authorize an unproven remote Account");
-        verify_mimi_identifier_query_proofs(
-            &state,
-            &signed_identifier_query_request(&state, &requester_id, &method, &signing_key),
-            requester_id.as_str(),
-        )
-        .await
-        .expect("identifier query proof");
     }
 
-    #[tokio::test]
-    async fn request_families_bind_distinct_proof_contexts() {
-        let state = state();
-        let (signing_key, requester_id, method) = did_key_originator("mimi-context-separation");
-        let consent = signed_request_consent_request(&state, &requester_id, &method, &signing_key);
-        let query = signed_identifier_query_request(&state, &requester_id, &method, &signing_key);
-
-        let contexts = [
-            binding_context(&consent.proof_binding_bytes(&consent.proofs[0]).unwrap()),
-            binding_context(&query.proof_binding_bytes(&query.proofs[0]).unwrap()),
-        ];
-        let distinct: std::collections::BTreeSet<&String> = contexts.iter().collect();
-        assert_eq!(
-            distinct.len(),
-            contexts.len(),
-            "each MIMI request family must sign under its own registered context"
-        );
-    }
-
-    // Cross-family replay: the transplanted proof keeps the same signer, the
-    // same destination binding and the same freshness, and its
-    // `payload_digest` is re-pointed at the destination body so the SDK digest
-    // check cannot be what rejects it. The only remaining difference is the
-    // per-family context baked into the signed transcript.
     #[test]
     fn native_key_material_rejects_retired_mimi_request_carriers() {
         let state = state();
@@ -2877,72 +2770,35 @@ mod consent_proof_tests {
         })).is_err());
     }
 
-    #[tokio::test]
-    async fn request_consent_rejects_an_identifier_query_context_proof() {
+    #[test]
+    fn identifier_lookup_only_accepts_the_transport_authenticated_shape() {
         let state = state();
-        let (signing_key, requester_id, method) = did_key_originator("mimi-cross-family-query");
-        let query = signed_identifier_query_request(&state, &requester_id, &method, &signing_key);
-
-        let mut consent = request_consent_request(&state, &requester_id, &method);
-        let mut replayed = query.proofs[0].clone();
-        replayed.payload_digest = Some(consent.payload_digest().unwrap());
-        consent.proofs = vec![replayed];
-
-        let error = verify_mimi_request_consent_proofs(&state, &consent, None)
-            .await
-            .expect_err("an identifier-query context proof must not verify as a consent request");
-        assert_rejected_proof(&error);
-    }
-
-    #[tokio::test]
-    async fn identifier_query_rejects_a_consent_context_proof() {
-        let state = state();
-        let (signing_key, requester_id, method) =
-            did_key_originator("mimi-cross-family-consent-to-query");
-
-        let consent = signed_request_consent_request(&state, &requester_id, &method, &signing_key);
-        let mut query = identifier_query_request(&state, &requester_id, &method);
-        let mut replayed = consent.proofs[0].clone();
-        replayed.payload_digest = Some(query.payload_digest().unwrap());
-        query.proofs = vec![replayed];
-
-        let error = verify_mimi_identifier_query_proofs(&state, &query, requester_id.as_str())
-            .await
-            .expect_err("a consent context proof must not verify as an identifier query");
-        assert_rejected_proof(&error);
-    }
-
-    #[tokio::test]
-    async fn identifier_query_rejects_a_proof_outside_the_replay_window() {
-        let state = state();
-        let (signing_key, requester_id, method) = did_key_originator("mimi-replay-window");
-        let mut body = identifier_query_request(&state, &requester_id, &method);
-        body.proofs[0].created_at =
-            now() - Duration::seconds(MIMI_OPERATION_PROOF_WINDOW_SECONDS + 1);
-        body.proofs[0].payload_digest = Some(body.payload_digest().unwrap());
-        let proof = body.proofs[0].clone();
-        let binding = body
-            .unsigned_proof_binding_bytes(&proof.unsigned())
-            .unwrap();
-        body.proofs[0].jws =
-            Some(arkret_signatures::jws::sign_jws_ed25519(&binding, &signing_key).unwrap());
-
-        let error = verify_mimi_identifier_query_proofs(&state, &body, requester_id.as_str())
-            .await
-            .expect_err("a proof older than the replay window must fail closed");
-        assert_rejected_proof(&error);
-    }
-
-    #[tokio::test]
-    async fn identifier_query_proofs_stay_optional_on_the_wire() {
-        let state = state();
-        let (_signing_key, requester_id, method) = did_key_originator("mimi-optional-proofs");
-        let mut query = identifier_query_request(&state, &requester_id, &method);
-        query.proofs.clear();
-
-        verify_mimi_identifier_query_proofs(&state, &query, requester_id.as_str())
-            .await
-            .expect("identifier query proofs are serde-default and may be absent");
+        let (signer, requester, method) = did_key_originator("mimi-lookup-transport-only");
+        let query = MimiIdentifierQueryRequestBody {
+            identifiers: vec![MimiIdentifier {
+                kind: MimiIdentifierKind::Handle,
+                identifier_commitment: Hash::new(format!("sha256:{}", "1".repeat(64))).unwrap(),
+            }],
+            requester_id: Some(requester.clone()),
+            privacy_profile: None,
+        };
+        let consent = signed_request_consent_request(&state, &requester, &method, &signer);
+        let mut body = serde_json::to_value(&query).unwrap();
+        assert!(body.get("proofs").is_none());
+        assert!(serde_json::from_value::<MimiIdentifierQueryRequestBody>(body.clone()).is_ok());
+        assert!(serde_json::from_value::<MimiRequestConsentRequestBody>(body.clone()).is_err());
+        for proofs in [json!([]), json!(consent.proofs), json!(null)] {
+            body["proofs"] = proofs;
+            assert!(
+                serde_json::from_value::<MimiIdentifierQueryRequestBody>(body.clone()).is_err()
+            );
+        }
+        assert!(
+            serde_json::from_value::<MimiIdentifierQueryResponseBody>(
+                json!({"matches":[],"proofs":[]})
+            )
+            .is_err()
+        );
     }
 
     // Only a typed blob reference takes the in-protocol branch. A string that

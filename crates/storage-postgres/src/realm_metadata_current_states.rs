@@ -124,24 +124,21 @@ pub(crate) async fn commit_realm_schema_current_state_in_connection(
     let event_realm_id = require_realm_singleton_scope(event, commit, "realm_schema")?;
     let payload = EventPayloadExt::as_realm_schema(event).map_err(schema_violation)?;
     if !payload
-        .value
         .schema_refs
         .iter()
         .any(|id| id.as_str() == "ak.schema.realm.v1")
     {
         return Err(schema_violation(
-            "realm_schema value.schema_refs must include ak.schema.realm.v1",
+            "realm_schema schema_refs must include ak.schema.realm.v1",
         ));
     }
     let mut seen = std::collections::BTreeSet::new();
-    for id in &payload.value.schema_refs {
+    for id in &payload.schema_refs {
         if !seen.insert(id.as_str()) {
-            return Err(schema_violation(
-                "realm_schema value.schema_refs must be unique",
-            ));
+            return Err(schema_violation("realm_schema schema_refs must be unique"));
         }
     }
-    let value = serde_json::to_value(&payload.value).map_err(PersistenceError::database)?;
+    let value = serde_json::to_value(&payload).map_err(PersistenceError::database)?;
     upsert_realm_schema_in_connection(
         conn,
         &event_realm_id,
@@ -233,13 +230,8 @@ pub(crate) async fn commit_realm_search_policy_current_state_in_connection(
 
 fn validate_override_payload(
     payload: &ProfileRealmOverridePayload,
-    event_realm_id: &arkret_wire::RealmId,
+    _event_realm_id: &arkret_wire::RealmId,
 ) -> PersistenceResult<()> {
-    if payload.target_realm_id != *event_realm_id {
-        return Err(schema_violation(
-            "ak.profile.realm_override target_realm_id differs from Event realm_id",
-        ));
-    }
     payload.patch.validate().map_err(schema_violation)?;
     for (path, _) in payload.patch.iter() {
         let root = path.split('.').next().unwrap_or(path.as_str());

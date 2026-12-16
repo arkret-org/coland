@@ -98,7 +98,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
         .is_err()
     );
     capture(
-        Op::OpenIdentityReadResolutionV1,
+        Op::OpenPrincipalResolutionResourceGetV1,
         "GET",
         &path,
         None,
@@ -107,12 +107,12 @@ pub(super) async fn account_reads(fixture: &Fixture) {
     );
 
     let request = PrincipalResolutionAuditRequestBody::new(fixture.pcr.history.account.clone());
-    let path = "/_arkret/self/identity/resolution-audit/query";
+    let path = "/_arkret/self/identity/resolution-audits/list";
     let value = account_read(
         fixture,
         reqwest::Method::POST,
         path,
-        Op::SelfIdentityReadResolutionAuditV1,
+        Op::SelfIdentityResolutionAuditReadListV1,
         Some(json!(request)),
     )
     .await;
@@ -139,7 +139,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
         assert_eq!(&accepted.commit, commit);
     }
     capture(
-        Op::SelfIdentityReadResolutionAuditV1,
+        Op::SelfIdentityResolutionAuditReadListV1,
         "POST",
         path,
         Some(json!(request)),
@@ -148,7 +148,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
     );
 
     let request = ActorProfileResolveRequestBody::new(fixture.realm.clone(), vec![actor.clone()]);
-    let path = "/_arkret/self/actor-profiles/query";
+    let path = "/_arkret/self/actor-profiles/resolve";
     let value = account_read(
         fixture,
         reqwest::Method::POST,
@@ -232,7 +232,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
         .unwrap();
     assert_eq!(accepted.event, event);
     assert_eq!(written["commit"], json!(accepted.commit));
-    let path = "/_arkret/self/consent/results";
+    let path = "/_arkret/self/consents";
     let value = account_read(
         fixture,
         reqwest::Method::GET,
@@ -260,7 +260,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
 
     let media: arkret_models_collaboration::events_payloads::RealmMediaServicePayload = serde_json::from_value(json!({
         "value":{"service_id":fixture.state.service_core_id(),"foci":[{"focus_id":"native-read","focus_kind":"arkret_native",
-            "token_endpoint":format!("{base}/_arkret/self/rtc/token"),"connect_url":base}]}
+            "token_endpoint":format!("{base}/_arkret/self/rtc/media-tokens/issue"),"connect_url":base}]}
     })).unwrap();
     media.validate().unwrap();
     let event = fixture.admin_event(
@@ -286,7 +286,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
             .unwrap(),
         scope_ref: arkret_wire::ScopeRef::realm(fixture.realm.clone()),
     };
-    let path = "/_arkret/self/media-service-bindings/query";
+    let path = "/_arkret/self/media-service-bindings/resolve";
     let value = account_read(
         fixture,
         reqwest::Method::POST,

@@ -186,6 +186,8 @@ pub(crate) async fn scan_stream_for_actor_in_connection(
         crate::boxed_future(|| disclose_page_to_member(conn, page.committed_events, &caller_actor))
             .await?;
     Ok(AccountStreamScan::Page(StreamScanResponseBody {
+        endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(conn, &committed_events)
+            .await?,
         committed_events,
         ..page
     }))
@@ -792,7 +794,7 @@ async fn prior_join(
                 e.envelope->'payload'->>'membership' AS membership \
          FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE c.stream_key=$1 AND c.stream_position < $2 AND e.state='committed' AND ( \
-           (e.kind='ak.member.state' AND e.envelope->'payload'->'member_id'=$3::jsonb) \
+           (e.kind='ak.member.state' AND e.envelope->'payload'->'member_actor_id'=$3::jsonb) \
            OR (e.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND e.envelope->'actor_id'=$3::jsonb)) \
          ORDER BY c.stream_position DESC LIMIT 1",
     )
@@ -1017,7 +1019,7 @@ async fn peer_holds_full_event(
                 .and_then(serde_json::Value::as_str),
             Some("leave" | "ban")
         )
-        && let Some(target) = event.payload.get("member_id")
+        && let Some(target) = event.payload.get("member_actor_id")
     {
         let member: ActorId =
             serde_json::from_value(target.clone()).map_err(PersistenceError::database)?;
@@ -1201,7 +1203,7 @@ pub(crate) async fn committed_event_for_member_in_connection(
         (commit, Some(event))
     } else if let Some(row) = sql_query(
         "SELECT commit_json FROM stream_commits \
-         WHERE event_pk IS NULL AND commit_json->>'event_ref'=$1",
+         WHERE event_pk IS NULL AND commit_json->>'event_id'=$1",
     )
     .bind::<Text, _>(event_id.as_str())
     .get_result::<ChainNodeRow>(&mut *conn)
@@ -1536,6 +1538,11 @@ pub(crate) async fn scan_stream_for_peer(
             }
         }
         let outcome = arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody {
+            endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(
+                conn,
+                &committed_events,
+            )
+            .await?,
             committed_events,
             readable_floor: page.readable_floor,
             truncated: page.truncated,

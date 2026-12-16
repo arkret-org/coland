@@ -241,13 +241,13 @@ async fn completed_erasure(
          AND (e.envelope#>>'{payload,subject,subject_ref}'=$3 OR \
               e.envelope#>'{payload,scope,target_refs}' ? $3) \
          UNION ALL \
-         SELECT response_body#>'{package,receipt}' AS value FROM idempotency_keys \
+         SELECT response_body#>'{package}' AS value FROM idempotency_keys \
          WHERE operation_id=$4 AND authenticated_actor=$1 \
          AND idempotency_key LIKE 'erasure-receipt:lookup:%' \
          AND response_body#>>'{acceptance,status}' IN ('accepted','duplicate') \
-         AND response_body#>>'{package,receipt,issuer_id}'=$2 \
-         AND (response_body#>>'{package,receipt,subject,subject_ref}'=$3 OR \
-              response_body#>'{package,receipt,scope,target_refs}' ? $3)",
+         AND response_body#>>'{package,issuer_id}'=$2 \
+         AND (response_body#>>'{package,subject,subject_ref}'=$3 OR \
+              response_body#>'{package,scope,target_refs}' ? $3)",
     )
     .bind::<Jsonb, _>(actor)
     .bind::<Text, _>(station.as_str())
@@ -269,13 +269,45 @@ async fn completed_erasure(
                     .scope
                     .target_refs
                     .iter()
+                    .flatten()
                     .any(|target| target == reference.as_str()))
         {
             receipt
-                .validate_proof_payload_digests()
+                .validate_minimal()
                 .map_err(PersistenceError::database)?;
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+pub(super) async fn store(
+    pool: &PgPool,
+    digest: &[u8; 32],
+    grant: &coland_storage::BlobPresignGrant,
+    purge_after: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<()> {
+    let mut conn = pg_conn(pool).await?;
+    sql_query("WITH expired AS (DELETE FROM blob_presign_grants WHERE purge_after < now())
+        INSERT INTO blob_presign_grants(token_digest, authorization_record, purge_after) VALUES ($1, $2, $3)")
+        .bind::<diesel::sql_types::Binary, _>(digest.as_slice())
+        .bind::<Jsonb, _>(serde_json::to_value(grant).map_err(PersistenceError::database)?)
+        .bind::<diesel::sql_types::Timestamptz, _>(purge_after)
+        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    Ok(())
+}
+
+pub(super) async fn lookup(
+    pool: &PgPool,
+    digest: &[u8; 32],
+) -> PersistenceResult<Option<coland_storage::BlobPresignGrant>> {
+    let mut conn = pg_conn(pool).await?;
+    sql_query("SELECT authorization_record AS value FROM blob_presign_grants WHERE token_digest=$1")
+        .bind::<diesel::sql_types::Binary, _>(digest.as_slice())
+        .get_result::<JsonValue>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+        .map(|row| serde_json::from_value(row.value).map_err(PersistenceError::database))
+        .transpose()
 }

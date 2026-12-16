@@ -766,7 +766,7 @@ fn strand_placement_before_realm_mls_activation() {
                 "stage": "draft",
                 "tracks": {
                     "discussion": {
-                        "is_primary": true,
+                        "primary": true,
                         "profile": "discussion"
                     }
                 },

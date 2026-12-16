@@ -23,7 +23,12 @@ pub(crate) fn owner_by_ref_error(
             }
             other => ErrorCode::from_wire(other.as_str()).map_or_else(
                 || AppError::internal(error.to_string()),
-                |code| AppError::new(code, "the snapshot archive request could not be completed"),
+                |code| {
+                    AppError::from_rejection(
+                        code,
+                        "the snapshot archive request could not be completed",
+                    )
+                },
             ),
         };
     }
@@ -98,11 +103,13 @@ pub(crate) async fn account_is_joined_member(
         .list_realm_streams_for_account(&realm_id, account, &state.service_core_id())
         .await
     {
-        Ok(coland_storage::AccountRealmStreamList::Listed(streams)) => Ok(streams.iter().any(|row|
-            matches!(&row.stream_ref, arkret_wire::StreamRef::Realm { realm_id: source } if source == &realm_id)
-        )),
+        Ok(coland_storage::AccountRealmStreamList::Listed(streams)) => Ok(streams
+            .iter()
+            .any(|row| matches!(row.stream_kind, arkret_wire::RealmStreamKind::Realm))),
         Ok(coland_storage::AccountRealmStreamList::NotVisible) => Ok(false),
-        Ok(coland_storage::AccountRealmStreamList::Unproved(reason)) => Err(snapshot_unavailable(reason)),
+        Ok(coland_storage::AccountRealmStreamList::Unproved(reason)) => {
+            Err(snapshot_unavailable(reason))
+        }
         Err(error) => Err(coland_http::error::AppError::internal(error.to_string())),
     }
 }
@@ -204,9 +211,9 @@ pub(crate) async fn native_snapshot(
     };
     let realm_id = stream.require_realm_id().map_err(|_| hidden())?.clone();
     let operation = if reference.is_some() {
-        arkret_wire::CapabilityActionId::SELF_REALM_STATE_SNAPSHOT_READ_BY_REF_V1
+        arkret_wire::CapabilityActionId::SELF_REALM_STATE_SNAPSHOT_RESOURCE_GET_V1
     } else {
-        arkret_wire::CapabilityActionId::SELF_REALM_STATE_SNAPSHOT_READ_MANIFEST_HEAD_V1
+        arkret_wire::CapabilityActionId::SELF_REALM_STATE_SNAPSHOT_HEAD_READ_RESOLVE_V1
     };
     if device.operation.as_str() != operation
         || device.authority.governance_service_id != state.service_core_id()

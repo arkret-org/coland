@@ -17,7 +17,7 @@ BEGIN
  INSERT INTO canonical_events(id,digest_suite,digest,actor_id,scope_ref,kind,canonical_bytes,envelope,state,committed_at)
  VALUES (decode('01','hex')||sha256('join'),1,sha256('join'),'actor',project,'ak.member.state','join',
   jsonb_build_object('payload',jsonb_build_object('agent_controller_binding',
-    jsonb_build_object('controller_account_id',controller),'member_id',agent)),'committed',now()) RETURNING pk INTO pk_id;
+    jsonb_build_object('controller_account_id',controller),'member_actor_id',agent)),'committed',now()) RETURNING pk INTO pk_id;
  INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,governance_generation,event_pk,commit_json,committed_at)
  VALUES ('joined',project->>'realm_id','project',project,0,0,pk_id,'{}',now());
  INSERT INTO agent_status_current_states VALUES ('pcr','status','agent',agent,'joined',0,'"active"',now());

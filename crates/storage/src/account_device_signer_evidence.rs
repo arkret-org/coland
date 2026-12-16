@@ -18,7 +18,9 @@ pub struct PreparedAccountDeviceForwardSource {
 /// and historical replay relies on the Commit and the authority chain.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ForwardedProducerDeviceEvidence {
+    pub endpoint_auth_bundle: Option<arkret_wire::EndpointAuthBundleEntry>,
     pub evidence: arkret_models_identity::ForwardAccountDeviceSignerEvidence,
+    pub service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
     pub producer_signer_fact:
         arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
     pub evidence_ref: SignerEvidenceRef,
@@ -28,11 +30,14 @@ impl ForwardedProducerDeviceEvidence {
     /// Address the complete object exactly as the evidence ref rule requires.
     pub fn new(
         evidence: arkret_models_identity::ForwardAccountDeviceSignerEvidence,
+        service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
         producer_signer_fact: arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
     ) -> PersistenceResult<Self> {
-        let evidence_ref = forwarded_producer_device_evidence_ref(&evidence)?;
+        let evidence_ref = forwarded_producer_device_evidence_ref(&evidence, &service_resolutions)?;
         Ok(Self {
+            endpoint_auth_bundle: None,
             evidence,
+            service_resolutions,
             evidence_ref,
             producer_signer_fact,
         })
@@ -44,9 +49,13 @@ impl ForwardedProducerDeviceEvidence {
 /// or a signature-verification operation.
 pub fn forwarded_producer_device_evidence_ref(
     evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
+    service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
 ) -> PersistenceResult<SignerEvidenceRef> {
-    let bytes = arkret_canonical::canonical::canonical_json_bytes(evidence)
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    let bytes = arkret_canonical::canonical::canonical_json_bytes(&ForwardEvidenceArchive {
+        evidence: evidence.clone(),
+        service_resolutions: service_resolutions.to_vec(),
+    })
+    .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     SignerEvidenceRef::new(format!(
         "ak:signer_evidence:sha256:{}",
         arkret_canonical::canonical::sha256_hex(bytes),
@@ -142,6 +151,7 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
         &self,
         event: &arkret_wire::Event,
         evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
+        service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
     ) -> PersistenceResult<SignerEvidenceRef>;
 
     async fn retain_current(
@@ -156,4 +166,12 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
         device: &DeviceId,
         reference: &SignerEvidenceRef,
     ) -> PersistenceResult<Option<AccountDeviceSignerEvidence>>;
+}
+
+/// Private archive retaining the exact dictionary referenced by a signed forward.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardEvidenceArchive {
+    pub evidence: arkret_models_identity::ForwardAccountDeviceSignerEvidence,
+    pub service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
 }

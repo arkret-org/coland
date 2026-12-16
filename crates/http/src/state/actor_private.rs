@@ -57,7 +57,7 @@ pub(crate) async fn admit_account_data_set(
                 revision,
                 payload: value,
                 tombstone: payload.tombstone,
-                updated_at: payload.updated_at.unwrap_or(event.created_at),
+                updated_at: event.created_at,
             },
             expected_revision: payload.expected_server_revision,
             conflict_code: "cas_conflict".to_owned(),

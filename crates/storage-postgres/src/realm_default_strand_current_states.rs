@@ -127,9 +127,6 @@ pub(crate) async fn commit_realm_default_strand_current_state_in_connection(
             serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    if payload.realm_id != event_realm_id {
-        return Err(conflict("default Strand payload names a different Realm"));
-    }
     let sidecar_primary = diesel::sql_query(
         "SELECT value->>'primary_strand_id' AS target FROM sidecar_current_states WHERE sidecar_id=$1 FOR SHARE",
     )

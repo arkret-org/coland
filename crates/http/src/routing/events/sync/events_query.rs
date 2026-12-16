@@ -5,10 +5,10 @@
 
 use super::*;
 
-/// `ak.self.committed_event.stream.subscribe.v1` at `GET /_arkret/self/committed-events/subscribe`.
-/// Each NDJSON line is a formal committed-event subscription frame. An opaque
-/// continuation covers independent signed Commit identities and readable floors;
-/// notifications only wake a fresh authorized durable scan.
+/// `ak.self.committed_event.stream.subscribe.v1` at `POST
+/// /_arkret/self/committed-events/subscribe`. Each NDJSON line is a formal committed-event
+/// subscription frame. An opaque continuation covers independent signed Commit identities and
+/// readable floors; notifications only wake a fresh authorized durable scan.
 #[handler]
 #[tracing::instrument(skip_all, fields(op = "ak.self.committed_event.stream.subscribe.v1"))]
 pub(crate) async fn events_subscribe(depot: &mut Depot, req: &mut Request, res: &mut Response) {
@@ -519,71 +519,61 @@ mod tests {
     }
 }
 
-fn snapshot_stream(query: &str) -> Result<arkret_wire::StreamRef, coland_http::error::AppError> {
-    use coland_http::error::AppError;
-    let invalid = || AppError::param_invalid("expected one canonical stream_ref");
-    let mut pairs = url::form_urlencoded::parse(query.as_bytes());
-    let (key, value) = pairs
-        .next()
-        .ok_or_else(|| AppError::param_missing("stream_ref is required"))?;
-    if key != "stream_ref" || pairs.next().is_some() {
-        return Err(invalid());
-    }
-    let stream: arkret_wire::StreamRef = serde_json::from_str(&value).map_err(|_| invalid())?;
-    if stream.realm_id().is_none()
-        || arkret_canonical::canonical::canonical_json_string(&stream).map_err(|_| invalid())?
-            != value
-    {
-        return Err(invalid());
-    }
-    Ok(stream)
+async fn issued_snapshot_stream(
+    state: &AppState,
+    actor: &arkret_wire::ActorId,
+    id: &arkret_wire::RealmSnapshotId,
+) -> Result<arkret_wire::StreamRef, coland_http::error::AppError> {
+    state
+        .authority_commits()
+        .issued_snapshot_stream(actor, id)
+        .await
+        .map_err(|err| coland_http::error::AppError::internal(err.to_string()))?
+        .ok_or_else(|| crate::app_error!(RealmStateSnapshotUnavailable, "snapshot unavailable",))
 }
 
 #[test]
-fn snapshot_stream_requires_one_closed_canonical_selector() {
+fn snapshot_head_requires_one_closed_stream_selector() {
     let id = "ak:realm:ATdMSXE70ijF1u9M9PvT4WFuWRgKpqVf-tiHDAD-_stf";
-    let encode = |value: &str| {
-        url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("stream_ref", value)
-            .finish()
-    };
+    let decode = |body| serde_json::from_value::<arkret_wire::SnapshotHeadRequestBody>(body);
     for kind in ["realm", "realm_control"] {
-        let query = encode(&format!(r#"{{"kind":"{kind}","realm_id":"{id}"}}"#));
-        let stream = snapshot_stream(&query).unwrap();
-        assert_eq!(stream.require_realm_id().unwrap().as_str(), id);
-        assert!(snapshot_stream(&format!("{query}&{query}")).is_err());
-        assert!(snapshot_stream(&format!("{query}&realm_id={id}")).is_err());
+        let stream = serde_json::json!({"kind":kind,"realm_id":id});
+        assert!(decode(serde_json::json!({"stream_ref":stream})).is_ok());
+        assert!(decode(serde_json::json!({"stream_ref":stream,"realm_id":id})).is_err());
     }
-    let legacy_private = r#"{"kind":"realm","realm_id":"ak:realm:invalid"}"#;
-    assert!(snapshot_stream(&encode(legacy_private)).is_err());
-    assert!(snapshot_stream(&encode(r#"{"kind":"sidecar","realm_id":"invalid"}"#)).is_err());
-    assert!(snapshot_stream("").is_err());
-    assert!(snapshot_stream(&format!("realm_id={id}")).is_err());
-    assert!(snapshot_stream(&encode(&format!(r#"{{"realm_id":"{id}","kind":"realm"}}"#))).is_err());
-    assert!(
-        snapshot_stream(&encode(&format!(
-            r#"{{"extra":1,"kind":"realm","realm_id":"{id}"}}"#
-        )))
-        .is_err()
-    );
-    assert!(snapshot_stream(&encode(r#"{"kind":"realm","realm_id":"invalid"}"#)).is_err());
+    assert!(decode(serde_json::json!({})).is_err());
+    assert!(decode(serde_json::json!({"stream_ref":{"kind":"sidecar","realm_id":id}})).is_err());
 }
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.self.realm_state_snapshot.read.manifest_head")
+    salvo::oapi::endpoint(operation_id = "ak.self.realm_state_snapshot.head.read.resolve")
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(
     skip_all,
-    fields(op = "ak.self.realm_state_snapshot.read.manifest_head.v1")
+    fields(op = "ak.self.realm_state_snapshot.head.read.resolve.v1")
 )]
 pub(super) async fn realm_state_snapshot_head(
     depot: &mut Depot,
     req: &mut Request,
 ) -> coland_http::result::GuardedJsonResult<arkret_wire::RealmStateSnapshot> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let stream = snapshot_stream(req.uri().query().unwrap_or_default())?;
+    if req.uri().query().is_some() {
+        return Err(coland_http::error::AppError::param_invalid(
+            "unexpected snapshot query",
+        ));
+    }
+    let body: arkret_wire::SnapshotHeadRequestBody = req
+        .parse_json()
+        .await
+        .map_err(|_| coland_http::error::AppError::param_invalid("invalid snapshot selector"))?;
+    let stream = body.stream_ref;
+    if stream.realm_id().is_none() {
+        return Err(coland_http::error::AppError::param_invalid(
+            "expected Realm stream",
+        ));
+    }
     if let Ok(device) = depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(
     ) {
@@ -599,7 +589,7 @@ pub(super) async fn realm_state_snapshot_head(
         })?;
     crate::routing::events::require_agent_session_scope(
         &session,
-        arkret_wire::ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_MANIFEST_HEAD_V1,
+        arkret_wire::ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_HEAD_READ_RESOLVE_V1,
     )?;
     let actor =
         crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
@@ -651,10 +641,10 @@ pub(super) async fn realm_state_snapshot_head(
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.self.realm_state_snapshot.read.by_ref")
+    salvo::oapi::endpoint(operation_id = "ak.self.realm_state_snapshot.resource.get")
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.realm_state_snapshot.read.by_ref.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.realm_state_snapshot.resource.get.v1"))]
 pub(super) async fn realm_state_snapshot_by_ref(
     depot: &mut Depot,
     req: &mut Request,
@@ -664,10 +654,16 @@ pub(super) async fn realm_state_snapshot_by_ref(
         .param::<String>("snapshot_id")
         .and_then(|value| arkret_wire::RealmSnapshotId::new(value).ok())
         .ok_or_else(|| coland_http::error::AppError::param_invalid("invalid snapshot_id"))?;
-    let stream = snapshot_stream(req.uri().query().unwrap_or_default())?;
+    if req.uri().query().is_some() {
+        return Err(coland_http::error::AppError::param_invalid(
+            "unexpected snapshot query",
+        ));
+    }
     if let Ok(device) = depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(
     ) {
+        let stream =
+            issued_snapshot_stream(state, &device.authority.actor_id, &snapshot_id).await?;
         return crate::routing::realm_state_snapshot::native_snapshot(
             state,
             device,
@@ -685,7 +681,7 @@ pub(super) async fn realm_state_snapshot_by_ref(
         })?;
     crate::routing::events::require_agent_session_scope(
         &session,
-        arkret_wire::ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_BY_REF_V1,
+        arkret_wire::ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_RESOURCE_GET_V1,
     )?;
     // The registered error mapping sends every authorization failure of the
     // exact read through the universal `capability_denied` surface; absent or
@@ -698,6 +694,7 @@ pub(super) async fn realm_state_snapshot_by_ref(
     let actor =
         crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
     let account = actor.as_account_id().ok_or_else(denied)?;
+    let stream = issued_snapshot_stream(state, &actor, &snapshot_id).await?;
     if state
         .authority_commits()
         .is_private_snapshot_stream(&stream)

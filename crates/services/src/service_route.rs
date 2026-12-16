@@ -81,7 +81,7 @@ impl ResolvedServiceRoute {
         }
         for operation_id in [
             ServiceOperationId::EdgePushCommandNotifyV1,
-            ServiceOperationId::EdgePushCommandApplyRegistrationV1,
+            ServiceOperationId::EdgePushRegistrationCommandApplyV1,
         ] {
             let required_bundle = operation_bundles_for_service_kind(ServiceKind::PushGateway)
                 .find(|bundle| bundle.contains(operation_id, BindingKind::HttpJson))
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn push_gateway_handoff_requires_both_generated_role_bundles() {
         let notify = push_bundle_id(ServiceOperationId::EdgePushCommandNotifyV1);
-        let handoff = push_bundle_id(ServiceOperationId::EdgePushCommandApplyRegistrationV1);
+        let handoff = push_bundle_id(ServiceOperationId::EdgePushRegistrationCommandApplyV1);
         resolved_route_with_capabilities(
             ServiceKind::PushGateway,
             vec![notify.clone(), handoff.clone()],
@@ -527,7 +527,7 @@ mod tests {
     fn push_gateway_handoff_rejects_a_verified_route_with_the_wrong_role() {
         let bundles = vec![
             push_bundle_id(ServiceOperationId::EdgePushCommandNotifyV1),
-            push_bundle_id(ServiceOperationId::EdgePushCommandApplyRegistrationV1),
+            push_bundle_id(ServiceOperationId::EdgePushRegistrationCommandApplyV1),
         ];
         let error = resolved_route_with_capabilities(ServiceKind::Station, bundles)
             .require_push_gateway_registration_handoff()

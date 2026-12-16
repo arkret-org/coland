@@ -290,6 +290,19 @@ impl AuthorityProtocolPort for AppState {
         super::authority_managed_device::submit(self, metadata, authority, request).await
     }
 
+    async fn submit_peer_forward_direct(
+        &self,
+        peer: &AuthenticatedPeerContext,
+        request:Box<arkret_models_collaboration::authority_commit::PeerAuthorityForwardDirectConversationRequestBody>,
+    ) -> ServiceResult<
+        arkret_models_collaboration::authority_commit::DirectConversationFoundingAcceptanceOutcome,
+    > {
+        Box::pin(super::authority_direct_conversation::forward::accept(
+            self, peer, request,
+        ))
+        .await
+    }
+
     async fn submit_peer_forward_compensation(
         &self,
         peer: &AuthenticatedPeerContext,
@@ -539,6 +552,7 @@ impl AuthorityProtocolPort for AppState {
             .validate()
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
         let event = &request.event;
+        super::authority_agent_pcr_genesis::refuse_standalone_birth(event)?;
         super::authority_forward::refuse_bare_mls_commit(event)?;
         super::authority_self_event_unit::validate_replay_event_identity(event)?;
         refuse_actor_private_event(&event.kind)?;
@@ -703,16 +717,7 @@ impl AuthorityProtocolPort for AppState {
                 commit: record.commit,
             });
         }
-        // The Agent PCR genesis is executed by the controller on the Agent's
-        // behalf; its unit verifies that delegated producer itself.
-        if super::authority_agent_pcr_genesis::is_agent_pcr_genesis(event) {
-            return crate::boxed_future(|| {
-                super::authority_agent_pcr_genesis::submit_self_agent_pcr_genesis(
-                    self, session, &request,
-                )
-            })
-            .await;
-        }
+
         // Controller-executed key renewals, revocations and Agent Profiles are decided
         // by the Agent control unit.
         if matches!(

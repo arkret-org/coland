@@ -974,6 +974,23 @@ async fn accountability_result_at(
 
 #[async_trait::async_trait]
 impl coland_storage::ActorProfileStore for PgActorProfileStore {
+    async fn admit_owned_agent_provision(
+        &self,
+        write: coland_storage::OwnedAgentProvisionAdmissionWrite,
+    ) -> PersistenceResult<coland_storage::IdempotencyRecord> {
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            sql_query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                .execute(&mut *conn)
+                .await?;
+            crate::agents::admit_owned_agent_in_connection(conn, write).await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
     async fn admit_profile(
         &self,
         write: ActorProfileAdmissionWrite,

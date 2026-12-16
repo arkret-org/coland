@@ -126,6 +126,112 @@ impl FaultInjectingStore {
 }
 
 impl PersistenceStore for FaultInjectingStore {
+    fn verify_and_store_remote_endpoint_bundle<'a>(
+        &'a self,
+        entry: &'a arkret_wire::EndpointAuthBundleEntry,
+        account: &'a arkret_wire::AccountId,
+        device: &'a arkret_wire::DeviceId,
+        authorization: &'a arkret_wire::EventId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = coland_storage::PersistenceResult<()>> + Send + 'a>,
+    > {
+        self.inner.verify_and_store_remote_endpoint_bundle(
+            entry,
+            account,
+            device,
+            authorization,
+            at,
+        )
+    }
+    fn endpoint_auth_bundle_by_id<'a>(
+        &'a self,
+        id: &'a arkret_wire::EndpointAuthBundleId,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = coland_storage::PersistenceResult<
+                        arkret_wire::EndpointAuthBundleEntry,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        self.inner.endpoint_auth_bundle_by_id(id)
+    }
+    fn register_endpoint_reconfirmation<'a>(
+        &'a self,
+        candidate: &'a arkret_wire::EndpointCapabilityProposal,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = coland_storage::PersistenceResult<
+                        coland_storage::EndpointReconfirmation,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        self.inner.register_endpoint_reconfirmation(candidate, at)
+    }
+    fn endpoint_reconfirmation<'a>(
+        &'a self,
+        account: &'a arkret_wire::AccountId,
+        subject: &'a arkret_wire::EndpointSubject,
+        candidate_digest: Option<&'a arkret_wire::Hash>,
+        candidate_pop_signature: Option<&'a arkret_wire::Base64UrlString>,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = coland_storage::PersistenceResult<
+                        coland_storage::EndpointReconfirmation,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        self.inner.endpoint_reconfirmation(
+            account,
+            subject,
+            candidate_digest,
+            candidate_pop_signature,
+            at,
+        )
+    }
+    fn current_endpoint_auth_bundle<'a>(
+        &'a self,
+        account: &'a arkret_wire::AccountId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = coland_storage::PersistenceResult<arkret_wire::EndpointAuthBundle>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        self.inner.current_endpoint_auth_bundle(account, at)
+    }
+    fn endpoint_auth_bundle<'a>(
+        &'a self,
+        account: &'a arkret_wire::AccountId,
+        authorization: &'a arkret_wire::EventId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = coland_storage::PersistenceResult<
+                        arkret_wire::EndpointAuthBundleEntry,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        self.inner.endpoint_auth_bundle(account, authorization, at)
+    }
+
     fn authority_commits(&self) -> &dyn coland_storage::AuthorityCommitStore {
         self.inner.authority_commits()
     }

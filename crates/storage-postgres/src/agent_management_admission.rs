@@ -739,7 +739,7 @@ fn management_selector_coverage(
     realm: &RealmId,
     action: Option<CapabilityActionId>,
 ) -> PersistenceResult<Coverage> {
-    use arkret_wire::{ResourceMatchScope as Match, ResourceSelectorKind as Kind};
+    use arkret_wire::ResourceSelectorKind as Kind;
     if selector.realm_id.as_ref().is_some_and(|id| id != realm) {
         return Ok(Coverage::None);
     }
@@ -781,10 +781,7 @@ fn management_selector_coverage(
         return Ok(Coverage::Part);
     }
     let broad = grant.kind == Kind::Realm
-        || matches!(
-            grant.match_scope,
-            Some(Match::Subtree | Match::Children | Match::RealmWide)
-        );
+        || matches!(grant.space_id, Some(arkret_wire::SpaceSelectorId::All));
     let reference = match selector.kind {
         PolicyResourceKind::Strand => grant.strand_id.as_ref().map(ToString::to_string),
         PolicyResourceKind::Space => grant.space_id.as_ref().map(ToString::to_string),
@@ -1721,10 +1718,10 @@ mod session_content_tests {
 
     fn details() -> Map<String, Value> {
         json!({"controller_principal_id":"ak:did_core:web:controller.example",
-            "agent_key_authorization_ref":"ak:event:AZ6GqZWWvnQ2KFwbBD-MenomzWNz-31MUAuKzBXIP0zv",
+            "agent_key_authorization_event_id":"ak:event:AZ6GqZWWvnQ2KFwbBD-MenomzWNz-31MUAuKzBXIP0zv",
             "realm_ids":[REALM],"strand_ids":[STRAND],"resources":{"realm_ids":[REALM],"strand_ids":[STRAND]},
             "constraints":{"allowed_tracks":["discussion"],"allowed_data_labels":[],"allowed_endpoints":[],"allowed_strand_ids":[STRAND]},
-            "capability_grant_refs":[],"policy_refs":[]}).as_object().unwrap().clone()
+            "capability_grant_ids":[],"policy_refs":[]}).as_object().unwrap().clone()
     }
 
     fn target(realm: &str) -> WireResourceSelector {

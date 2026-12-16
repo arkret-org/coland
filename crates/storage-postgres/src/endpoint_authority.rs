@@ -1,0 +1,1809 @@
+//! Immutable projections of accepted user endpoint certificates. All mutations
+//! occur in the PCR event transaction under an account scoped advisory lock.
+use arkret_models_collaboration::events_payloads::{
+    DeviceAuthorizationBindingKind, DeviceAuthorizePayload,
+};
+use arkret_signatures::PublicKeyMaterial;
+use arkret_signatures::endpoint_auth::{
+    AuthorityStatement, EndpointAuthorityVerifier, verify_endpoint_auth_bundle,
+};
+use arkret_wire::{
+    AccountGenerationCert, AccountId, DeviceId, EndpointAuthBundle, EndpointAuthBundleEntry,
+    EndpointAuthBundleId, EndpointAuthorityMethod, EndpointAuthorityProof, EndpointCapabilityCert,
+    EndpointGenerationEntry, EndpointRecoveryPolicyCore, EndpointSubject, Event, EventId,
+    RecoveryMethod, ResolutionMethodHistoryEvidence, WireError,
+};
+use chrono::{DateTime, Utc};
+use coland_storage::{PersistenceError, PersistenceResult};
+use diesel::sql_query;
+use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
+use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use serde::{Deserialize, Serialize};
+
+use crate::{PgPool, pg_conn};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device_authorization_history::DeviceHistoryFixture;
+
+    #[tokio::test]
+    async fn delegated_device_requires_both_fresh_signatures_and_cannot_replay_after_renewal() {
+        use arkret_models_collaboration::events_payloads::DeviceOrPrincipalRef;
+
+        use crate::device_authorization_history::{
+            DeviceAuthorizationSpec, device, possession_with,
+        };
+        let lease = crate::TestDatabase::lease().await;
+        let mut conn = pg_conn(&lease.pool()).await.unwrap();
+        let fixture =
+            DeviceHistoryFixture::new(arkret_wire::Did::new("did:web:station.example").unwrap());
+        let at = fixture.commits[1].committed_at;
+        authorize_device(
+            &mut conn,
+            &fixture.events[1],
+            at,
+            Some(&fixture.registration_anchor),
+        )
+        .await
+        .unwrap();
+        let issue = |when| {
+            possession_with(
+                &fixture.account,
+                DeviceAuthorizationSpec {
+                    device_id: device(2),
+                    signing_seed: [82; 32],
+                    hpke_seed: [3; 32],
+                    authorized_by: DeviceOrPrincipalRef::DeviceId(
+                        fixture.founding_device_id.clone(),
+                    ),
+                    not_before: when,
+                    expires_at: Some(when + chrono::Duration::days(30)),
+                    binding: DeviceAuthorizationBindingKind::AcceptedDevice,
+                    authorized_generation_ref: 1,
+                    applet_id: None,
+                },
+            )
+        };
+        let signed = |p: &DeviceAuthorizePayload| {
+            fixture.event(
+                arkret_wire::EventKind::DeviceAuthorize,
+                serde_json::to_value(p).unwrap(),
+            )
+        };
+        let first = at + chrono::Duration::seconds(1);
+        let second = first + chrono::Duration::seconds(1);
+        let original = issue(first);
+        let replacement = issue(second);
+        for candidate in [true, false] {
+            let mut invalid = original.clone();
+            let cert = invalid.endpoint_capability_cert.as_mut().unwrap();
+            let other = replacement.endpoint_capability_cert.as_ref().unwrap();
+            if candidate {
+                cert.candidate_pop_signature = other.candidate_pop_signature.clone()
+            } else {
+                cert.issuer_signature = other.issuer_signature.clone()
+            }
+            assert!(
+                authorize_device(&mut conn, &signed(&invalid), first, None)
+                    .await
+                    .is_err()
+            );
+        }
+        let a = signed(&original);
+        let b = signed(&replacement);
+        authorize_device(&mut conn, &a, first, None).await.unwrap();
+        authorize_device(&mut conn, &b, second, None).await.unwrap();
+        assert!(authorize_device(&mut conn, &a, second, None).await.is_err());
+        assert!(
+            resolve_in_connection(&mut conn, &fixture.account, &a.event_id, second)
+                .await
+                .is_err()
+        );
+        let before = resolve_in_connection(&mut conn, &fixture.account, &a.event_id, first)
+            .await
+            .unwrap();
+        let current = resolve_in_connection(&mut conn, &fixture.account, &b.event_id, second)
+            .await
+            .unwrap();
+        assert_ne!(
+            before.endpoint_auth_bundle_id,
+            current.endpoint_auth_bundle_id
+        );
+        use arkret_signatures::endpoint_auth::{
+            generation_certificate_input, sign_endpoint_input, sign_generation_anchor_pop,
+        };
+        let third = second + chrono::Duration::seconds(1);
+        let mut recovered = possession_with(
+            &fixture.account,
+            DeviceAuthorizationSpec {
+                device_id: device(3),
+                signing_seed: [83; 32],
+                hpke_seed: [4; 32],
+                authorized_by: DeviceOrPrincipalRef::Principal(
+                    fixture.account.principal_id.clone(),
+                ),
+                not_before: third,
+                expires_at: None,
+                binding: DeviceAuthorizationBindingKind::PcrRecovery,
+                authorized_generation_ref: 2,
+                applet_id: None,
+            },
+        );
+        let old = &current.bundle.generation_entries[0].certificate;
+        let cert = recovered.account_generation_cert.as_mut().unwrap();
+        cert.initial_recovery_policy = old.initial_recovery_policy.clone();
+        cert.previous_generation_cert_digest =
+            Some(Hash::new(arkret_canonical::canonical_sha256(old).unwrap()).unwrap());
+        cert.previous_policy_digest = Some(
+            Hash::new(arkret_canonical::canonical_sha256(&old.initial_recovery_policy).unwrap())
+                .unwrap(),
+        );
+        sign_generation_anchor_pop(cert, &[83; 32]).unwrap();
+        cert.authority_proof.signatures = vec![
+            sign_endpoint_input(&generation_certificate_input(cert).unwrap(), &[70; 32]).unwrap(),
+        ];
+        recovered.device_signature = serde_json::from_value(
+            serde_json::to_value(
+                sign_endpoint_input(
+                    &recovered
+                        .device_possession_signature_input(&fixture.account)
+                        .unwrap(),
+                    &[83; 32],
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let recovery = signed(&recovered);
+        authorize_device(&mut conn, &recovery, third, None)
+            .await
+            .unwrap();
+        assert!(
+            resolve_in_connection(&mut conn, &fixture.account, &b.event_id, third)
+                .await
+                .is_err()
+        );
+        drop(conn);
+        let pool = lease.pool();
+        let subject = current
+            .bundle
+            .capability_certificates
+            .last()
+            .unwrap()
+            .endpoint_subject
+            .clone();
+        let propose = |time| EndpointCapabilityProposal {
+            account_id: fixture.account.clone(),
+            device_generation: 2,
+            issuer_device_id: device(3),
+            endpoint_subject: subject.clone(),
+            delegation_depth: 1,
+            not_before: time,
+            expires_at: time + chrono::Duration::days(5),
+        };
+        let proposal = propose(third);
+        let pending = register_reconfirmation(&pool, &proposal.clone().into(), third)
+            .await
+            .unwrap();
+        assert!(pending.candidate_pop_signature.is_none());
+        assert!(
+            pending
+                .current_endpoint_auth_bundle
+                .capability_certificates
+                .is_empty()
+        );
+        assert_eq!(
+            pending
+                .current_endpoint_auth_bundle
+                .generation_entries
+                .len(),
+            2
+        );
+        let signature = sign_endpoint_input(&proposal.signing_input().unwrap(), &[82; 32]).unwrap();
+        let forged = sign_endpoint_input(&proposal.signing_input().unwrap(), &[83; 32]).unwrap();
+        assert!(
+            reconfirmation(
+                &pool,
+                &fixture.account,
+                &subject,
+                Some(&pending.candidate_digest),
+                Some(&forged),
+                third
+            )
+            .await
+            .is_err()
+        );
+        let accepted = reconfirmation(
+            &pool,
+            &fixture.account,
+            &subject,
+            Some(&pending.candidate_digest),
+            Some(&signature),
+            third,
+        )
+        .await
+        .unwrap();
+        assert_eq!(accepted.candidate_pop_signature.as_ref(), Some(&signature));
+        let early = third + chrono::Duration::seconds(900);
+        assert!(
+            register_reconfirmation(&pool, &propose(early).into(), early)
+                .await
+                .is_err()
+        );
+        let later = third + chrono::Duration::seconds(901);
+        assert!(
+            reconfirmation(&pool, &fixture.account, &subject, None, None, later)
+                .await
+                .is_err()
+        );
+        let next = register_reconfirmation(&pool, &propose(later).into(), later)
+            .await
+            .unwrap();
+        assert_ne!(pending.candidate_digest, next.candidate_digest);
+        assert!(next.candidate_pop_signature.is_none());
+        assert!(
+            reconfirmation(
+                &pool,
+                &fixture.account,
+                &subject,
+                Some(&next.candidate_digest),
+                Some(&signature),
+                later
+            )
+            .await
+            .is_err()
+        );
+        let fresh = propose(later);
+        let pop = sign_endpoint_input(&fresh.signing_input().unwrap(), &[82; 32]).unwrap();
+        reconfirmation(
+            &pool,
+            &fixture.account,
+            &subject,
+            Some(&next.candidate_digest),
+            Some(&pop),
+            later,
+        )
+        .await
+        .unwrap();
+        let proof = fresh.clone().with_candidate_pop(pop.clone()).unwrap();
+        let counter = sign_endpoint_input(
+            &proof.issuer_signing_input(&fresh, later).unwrap(),
+            &[83; 32],
+        )
+        .unwrap();
+        let issuer = next
+            .current_endpoint_auth_bundle
+            .generation_entries
+            .last()
+            .unwrap();
+        let cert = proof
+            .finish(
+                &fresh,
+                later,
+                &issuer.certificate.anchor_signing_key,
+                counter,
+            )
+            .unwrap();
+        let mut final_payload = replacement.clone();
+        final_payload.authorization_binding_kind = DeviceAuthorizationBindingKind::Reconfirmation;
+        final_payload.authorized_by = DeviceOrPrincipalRef::DeviceId(device(3));
+        final_payload.authorized_generation_ref = 2;
+        final_payload.not_before = later;
+        final_payload.expires_at = Some(Some(cert.expires_at));
+        final_payload.device_signature =
+            serde_json::from_value(serde_json::to_value(pop).unwrap()).unwrap();
+        final_payload.endpoint_capability_cert = Some(cert);
+        final_payload.pairing_proof_context = None;
+        final_payload.pairing_challenge_transcript_digest = None;
+        arkret_signatures::verify_device_authorize_possession(&final_payload, &fixture.account)
+            .unwrap();
+        let approved = signed(&final_payload);
+        let mut conn = pg_conn(&pool).await.unwrap();
+        authorize_device(&mut conn, &approved, later, None)
+            .await
+            .unwrap();
+        let restored =
+            resolve_in_connection(&mut conn, &fixture.account, &approved.event_id, later)
+                .await
+                .unwrap();
+        assert_eq!(restored.bundle.capability_certificates.len(), 1);
+        assert_ne!(
+            restored.endpoint_auth_bundle_id,
+            current.endpoint_auth_bundle_id
+        );
+        assert!(
+            authorize_device(&mut conn, &approved, later, None)
+                .await
+                .is_err()
+        );
+        drop(conn);
+        assert!(
+            reconfirmation(&pool, &fixture.account, &subject, None, None, later)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn founding_authority_is_immutable_and_revocation_preserves_historical_proof() {
+        let lease = crate::TestDatabase::lease().await;
+        let mut conn = pg_conn(&lease.pool()).await.unwrap();
+        let fixture =
+            DeviceHistoryFixture::new(arkret_wire::Did::new("did:web:station.example").unwrap());
+        let event = &fixture.events[1];
+        let account = &fixture.account;
+        let at = fixture.commits[1].committed_at;
+        assert!(authorize_device(&mut conn, event, at, None).await.is_err());
+        authorize_device(&mut conn, event, at, Some(&fixture.registration_anchor))
+            .await
+            .unwrap();
+        let entry = resolve_in_connection(&mut conn, account, &event.event_id, at)
+            .await
+            .unwrap();
+        let id = &entry.endpoint_auth_bundle_id;
+        assert_eq!(by_id_in_connection(&mut conn, id).await.unwrap(), entry);
+        assert!(
+            resolve_in_connection(&mut conn, account, &fixture.events[0].event_id, at)
+                .await
+                .is_err()
+        );
+        assert!(
+            authorize_device(&mut conn, event, at, Some(&fixture.registration_anchor))
+                .await
+                .is_err()
+        );
+        let publication = arkret_models_crypto::RecoveryPolicySetPayload {
+            policy_id: fixture.initial_policy.policy_id.clone(),
+            value: fixture.initial_policy.clone(),
+            recovery_policy_cert: None,
+        };
+        let disclosure = fixture.event(
+            arkret_wire::EventKind::PolicySet,
+            serde_json::to_value(&publication).unwrap(),
+        );
+        let mut altered = publication.clone();
+        altered.value.cooldown_ms = Some(0);
+        assert!(
+            policy(&mut conn, &disclosure, account, &altered, at)
+                .await
+                .is_err()
+        );
+        let mut successor = publication.clone();
+        successor.value.policy_revision = 2;
+        assert!(
+            policy(&mut conn, &disclosure, account, &successor, at)
+                .await
+                .is_err()
+        );
+        policy(&mut conn, &disclosure, account, &publication, at)
+            .await
+            .unwrap();
+        assert_eq!(
+            resolve_in_connection(&mut conn, account, &event.event_id, at)
+                .await
+                .unwrap(),
+            entry
+        );
+        let later = at + chrono::Duration::seconds(1);
+        let revoke = fixture.event(arkret_wire::EventKind::DeviceRevoke,serde_json::json!({"device_id":fixture.founding_device_id,"revoked_by":account.principal_id,
+        "revoked_at":arkret_canonical::format_timestamp_canonical(later),"reason":"security_rotation"}));
+        suspend(
+            &mut conn,
+            &revoke,
+            account,
+            &fixture.founding_device_id,
+            later,
+        )
+        .await
+        .unwrap();
+        assert!(
+            resolve_in_connection(&mut conn, account, &event.event_id, later)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            resolve_in_connection(&mut conn, account, &event.event_id, at)
+                .await
+                .unwrap(),
+            entry
+        );
+        assert_eq!(by_id_in_connection(&mut conn, id).await.unwrap(), entry);
+    }
+}
+
+fn invalid(e: impl std::fmt::Display) -> PersistenceError {
+    PersistenceError::SchemaViolation(format!("endpoint authority: {e}"))
+}
+fn reject(e: impl std::fmt::Display) -> WireError {
+    WireError::Protocol(format!("endpoint authority: {e}"))
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grant {
+    authorization: EventId,
+    generation: u64,
+    subject: EndpointSubject,
+    path: Vec<EndpointCapabilityCert>,
+    valid_from: DateTime<Utc>,
+    valid_until: Option<DateTime<Utc>>,
+    suspended_at: Option<DateTime<Utc>>,
+}
+
+impl Grant {
+    fn same_runtime(&self, replacement: &EndpointSubject) -> bool {
+        matches!((&self.subject, replacement),
+            (EndpointSubject::OwnedAgentRuntime {agent_id:a, key_id:k, signing_key:s, verification_method:m, ..},
+             EndpointSubject::OwnedAgentRuntime {agent_id:b, key_id:l, signing_key:t, verification_method:n, ..})
+            if (a,k,s,m)==(b,l,t,n))
+    }
+
+    fn active(&self, at: DateTime<Utc>) -> bool {
+        self.valid_from <= at
+            && self.valid_until.is_none_or(|end| end > at)
+            && self.suspended_at.is_none_or(|end| end > at)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ledger {
+    root: EndpointAuthBundle,
+    grants: Vec<Grant>,
+}
+#[derive(diesel::QueryableByName)]
+struct Snapshot {
+    #[diesel(sql_type=BigInt)]
+    revision: i64,
+    #[diesel(sql_type=Timestamptz)]
+    accepted_at: DateTime<Utc>,
+    #[diesel(sql_type=Jsonb)]
+    state: serde_json::Value,
+    #[diesel(sql_type=Text)]
+    state_digest: String,
+}
+#[derive(diesel::QueryableByName)]
+struct Original {
+    #[diesel(sql_type=Jsonb)]
+    original: serde_json::Value,
+}
+
+async fn snapshot(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    at: DateTime<Utc>,
+    write: bool,
+) -> PersistenceResult<Option<(i64, Ledger)>> {
+    if write {
+        let key = arkret_canonical::canonical_json_string(account).map_err(invalid)?;
+        sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 2159))")
+            .bind::<Text, _>(key)
+            .execute(conn)
+            .await
+            .map_err(PersistenceError::database)?;
+    }
+    let rows = sql_query(
+        "SELECT revision, accepted_at, state, state_digest FROM endpoint_authority_history
+         WHERE principal_id=$1
+         AND station_id=$2
+         AND ($3 OR accepted_at<=$4)
+         ORDER BY revision DESC LIMIT 1",
+    )
+    .bind::<Text, _>(account.principal_id.as_str())
+    .bind::<Text, _>(account.station_id.as_str())
+    .bind::<diesel::sql_types::Bool, _>(write)
+    .bind::<Timestamptz, _>(at)
+    .load::<Snapshot>(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    let Some(row) = rows.into_iter().next() else {
+        return Ok(None);
+    };
+    if row.accepted_at > at
+        || row.state_digest != arkret_canonical::canonical_sha256(&row.state).map_err(invalid)?
+    {
+        return Err(invalid("ledger digest or time fence mismatch"));
+    }
+    let ledger: Ledger = serde_json::from_value(row.state).map_err(invalid)?;
+    if &ledger.root.account_id != account || !ledger.root.capability_certificates.is_empty() {
+        return Err(invalid("account mismatch"));
+    }
+    ledger.root.validate_shape().map_err(invalid)?;
+    Ok(Some((row.revision, ledger)))
+}
+
+pub(crate) async fn resolve(
+    pool: &PgPool,
+    account: &AccountId,
+    authorization: &EventId,
+    at: DateTime<Utc>,
+) -> PersistenceResult<EndpointAuthBundleEntry> {
+    let mut conn = pg_conn(pool).await?;
+    resolve_in_connection(&mut conn, account, authorization, at).await
+}
+pub(crate) async fn resolve_in_connection(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    authorization: &EventId,
+    at: DateTime<Utc>,
+) -> PersistenceResult<EndpointAuthBundleEntry> {
+    let (_, ledger) = snapshot(conn, account, at, false)
+        .await?
+        .ok_or_else(|| invalid("no accepted account generation"))?;
+    let grant = ledger
+        .grants
+        .iter()
+        .find(|g| &g.authorization == authorization)
+        .ok_or_else(|| invalid("unknown endpoint authorization"))?;
+    ledger.verified_entry(grant, at)
+}
+pub(crate) async fn by_id(
+    pool: &PgPool,
+    id: &EndpointAuthBundleId,
+) -> PersistenceResult<EndpointAuthBundleEntry> {
+    let mut conn = pg_conn(pool).await?;
+    by_id_in_connection(&mut conn, id).await
+}
+pub(crate) async fn by_id_in_connection(
+    conn: &mut AsyncPgConnection,
+    id: &EndpointAuthBundleId,
+) -> PersistenceResult<EndpointAuthBundleEntry> {
+    let row = sql_query(
+        "SELECT original FROM endpoint_authority_bundles
+         WHERE bundle_id=$1
+         UNION SELECT original FROM endpoint_remote_bundles
+         WHERE bundle_id=$1",
+    )
+    .bind::<Text, _>(id.as_str())
+    .get_result::<Original>(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    let entry: EndpointAuthBundleEntry = serde_json::from_value(row.original).map_err(invalid)?;
+    entry.validate_content_address().map_err(invalid)?;
+    if &entry.endpoint_auth_bundle_id != id {
+        return Err(invalid("stored bundle ID differs"));
+    }
+    Ok(entry)
+}
+const INSERT_AUTHORITY_HISTORY: &str = "
+    INSERT INTO endpoint_authority_history(principal_id, station_id, revision, accepted_at, source_event_id, state, state_digest)
+    VALUES($1,$2,$3,$4,$5,$6,$7)";
+
+impl Ledger {
+    fn generation(&self) -> PersistenceResult<u64> {
+        self.root
+            .generation_entries
+            .last()
+            .map(|g| g.certificate.device_generation)
+            .ok_or_else(|| invalid("missing generation"))
+    }
+    fn verified_entry(
+        &self,
+        grant: &Grant,
+        at: DateTime<Utc>,
+    ) -> PersistenceResult<EndpointAuthBundleEntry> {
+        if grant.generation != self.generation()? || !grant.active(at) {
+            return Err(invalid("inactive endpoint"));
+        }
+        let mut bundle = self.root.clone();
+        bundle.capability_certificates = grant.path.clone();
+        let entry = EndpointAuthBundleEntry {
+            endpoint_auth_bundle_id: bundle.content_id().map_err(invalid)?,
+            bundle,
+        };
+        let pins = arkret_wire::EndpointAuthPins::default();
+        let shared =
+            arkret_identity::WebvhEndpointVerifier::new(&entry, &self.root.account_id, at, &pins)
+                .map_err(invalid)?;
+        let verifier = AcceptedVerifier {
+            shared,
+            ledger: self,
+        };
+        verify_endpoint_auth_bundle(&entry, &self.root.account_id, &grant.subject, at, &verifier)
+            .map_err(invalid)?;
+        Ok(entry)
+    }
+    async fn persist(
+        &self,
+        conn: &mut AsyncPgConnection,
+        event: &Event,
+        at: DateTime<Utc>,
+        revision: i64,
+    ) -> PersistenceResult<()> {
+        let account = &self.root.account_id;
+        let state = serde_json::to_value(self).map_err(invalid)?;
+        let digest = arkret_canonical::canonical_sha256(&state).map_err(invalid)?;
+        sql_query(INSERT_AUTHORITY_HISTORY)
+            .bind::<Text, _>(account.principal_id.as_str())
+            .bind::<Text, _>(account.station_id.as_str())
+            .bind::<BigInt, _>(
+                revision
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("revision exhausted"))?,
+            )
+            .bind::<Timestamptz, _>(at)
+            .bind::<Text, _>(event.event_id.as_str())
+            .bind::<Jsonb, _>(state)
+            .bind::<Text, _>(digest)
+            .execute(conn)
+            .await
+            .map_err(PersistenceError::database)?;
+        let current = self.generation()?;
+        for grant in &self.grants {
+            if grant.generation != current
+                || !grant.active(at)
+                || grant.path.iter().any(|cert| cert.expires_at <= at)
+            {
+                continue;
+            }
+            let entry = self.verified_entry(grant, at)?;
+            let original = serde_json::to_value(&entry).map_err(invalid)?;
+            let written = sql_query(
+                "INSERT INTO endpoint_authority_bundles(bundle_id, original, source_event_id)
+         VALUES($1,$2,$3)
+         ON CONFLICT(bundle_id)
+         DO UPDATE SET original=EXCLUDED.original
+         WHERE endpoint_authority_bundles.original=EXCLUDED.original",
+            )
+            .bind::<Text, _>(entry.endpoint_auth_bundle_id.as_str())
+            .bind::<Jsonb, _>(original)
+            .bind::<Text, _>(event.event_id.as_str())
+            .execute(conn)
+            .await
+            .map_err(PersistenceError::database)?;
+            if written != 1 {
+                return Err(invalid("conflicting bundle original"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn subject_device(s: &EndpointSubject) -> Option<&DeviceId> {
+    if let EndpointSubject::HumanDevice { device_id, .. } = s {
+        Some(device_id)
+    } else {
+        None
+    }
+}
+
+struct AcceptedVerifier<'a> {
+    shared: arkret_identity::WebvhEndpointVerifier<'a>,
+    ledger: &'a Ledger,
+}
+impl EndpointAuthorityVerifier for AcceptedVerifier<'_> {
+    fn verify_control_history(
+        &self,
+        account: &AccountId,
+        history: &ResolutionMethodHistoryEvidence,
+    ) -> arkret_wire::Result<()> {
+        self.shared.verify_control_history(account, history)
+    }
+    fn verify_generation_fence(&self, cert: &AccountGenerationCert) -> arkret_wire::Result<()> {
+        self.shared.verify_generation_fence(cert)
+    }
+    fn verify_policy_fence(
+        &self,
+        account: &AccountId,
+        policy: &EndpointRecoveryPolicyCore,
+    ) -> arkret_wire::Result<()> {
+        self.shared.verify_policy_fence(account, policy)
+    }
+    fn verify_device_at(
+        &self,
+        account: &AccountId,
+        generation: u64,
+        device: &DeviceId,
+        at: DateTime<Utc>,
+    ) -> arkret_wire::Result<()> {
+        self.shared
+            .verify_device_at(account, generation, device, at)?;
+        if !self.ledger.grants.iter().any(|g| {
+            g.generation == generation && subject_device(&g.subject) == Some(device) && g.active(at)
+        }) {
+            return Err(reject("device authority inactive"));
+        }
+        Ok(())
+    }
+    fn authorized_keys(
+        &self,
+        account: &AccountId,
+        statement: AuthorityStatement<'_>,
+        previous: Option<&EndpointRecoveryPolicyCore>,
+        proof: &EndpointAuthorityProof,
+    ) -> arkret_wire::Result<Vec<PublicKeyMaterial>> {
+        let (at, generation) = match &statement {
+            AuthorityStatement::Generation(cert) => (
+                cert.issued_at,
+                cert.device_generation
+                    .checked_sub(1)
+                    .ok_or_else(|| reject("zero generation"))?,
+            ),
+            AuthorityStatement::Policy(cert) => (cert.policy.not_before, cert.device_generation),
+        };
+        if previous.is_none()
+            && (generation != 0 || proof.method != EndpointAuthorityMethod::DidRoot)
+        {
+            return Err(reject("initial authorization requires DID update keys"));
+        }
+        for witness in &proof.device_witnesses {
+            if !self.ledger.grants.iter().any(|g| {
+                g.generation == generation
+                    && g.active(at)
+                    && g.path == *witness
+                    && subject_device(&g.subject).is_some()
+            }) {
+                return Err(reject("quorum witness not accepted"));
+            }
+        }
+        self.shared
+            .authorized_keys(account, statement, previous, proof)
+    }
+}
+
+pub(crate) async fn authorize_device(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    at: DateTime<Utc>,
+    anchor: Option<&arkret_models_identity::PrincipalRegistrationAnchor>,
+) -> PersistenceResult<()> {
+    let account = event
+        .actor_id
+        .as_account_id()
+        .ok_or_else(|| invalid("not an account"))?;
+    let p: DeviceAuthorizePayload =
+        serde_json::from_value(serde_json::to_value(&event.payload).map_err(invalid)?)
+            .map_err(invalid)?;
+    let signing_key = arkret_canonical::decode_ed25519_multibase(
+        p.device_public_key_did
+            .as_str()
+            .strip_prefix("did:key:")
+            .ok_or_else(|| invalid("missing did:key"))?,
+    )
+    .map_err(invalid)?;
+    let hpke =
+        arkret_canonical::decode_multibase_base58btc(p.hpke_key.as_str()).map_err(invalid)?;
+    let key = hpke
+        .strip_prefix(&[0xec, 0x01])
+        .filter(|bytes| bytes.len() == 32)
+        .ok_or_else(|| invalid("invalid X25519 multikey"))?;
+    let subject = EndpointSubject::HumanDevice {
+        device_id: p.device_id.clone(),
+        signing_key: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+            signing_key,
+        ))
+        .map_err(invalid)?,
+        hpke_key: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(key))
+            .map_err(invalid)?,
+        algorithms: p.algorithms.iter().map(|v| v.as_str().to_owned()).collect(),
+    };
+    let previous = snapshot(conn, account, at, true).await?;
+    let (revision, mut ledger) = match (previous, anchor) {
+        (
+            None,
+            Some(arkret_models_identity::PrincipalRegistrationAnchor::WebvhRegistration {
+                normalized_did_document,
+                log_entries,
+                witness_records,
+                ..
+            }),
+        ) if p.authorization_binding_kind == DeviceAuthorizationBindingKind::RegistrationAnchor => {
+            let history = arkret_identity::build_webvh_method_history_evidence(
+                normalized_did_document,
+                log_entries
+                    .iter()
+                    .map(serde_json::to_value)
+                    .collect::<Result<_, _>>()
+                    .map_err(invalid)?,
+                witness_records
+                    .iter()
+                    .map(serde_json::to_value)
+                    .collect::<Result<_, _>>()
+                    .map_err(invalid)?,
+            )
+            .map_err(invalid)?;
+            (
+                0,
+                Ledger {
+                    root: EndpointAuthBundle {
+                        service_resolutions: Vec::new(),
+                        account_id: account.clone(),
+                        did_webvh_control_proof: history,
+                        generation_entries: Vec::new(),
+                        capability_certificates: Vec::new(),
+                    },
+                    grants: Vec::new(),
+                },
+            )
+        }
+        (Some(old), None) => old,
+        _ => return Err(invalid("missing or conflicting registration anchor")),
+    };
+    let path = match (
+        p.authorization_binding_kind,
+        p.account_generation_cert,
+        p.endpoint_capability_cert,
+    ) {
+        (
+            DeviceAuthorizationBindingKind::RegistrationAnchor
+            | DeviceAuthorizationBindingKind::PcrRecovery,
+            Some(cert),
+            None,
+        ) => {
+            if cert.issued_at != p.not_before
+                || cert.account_id != *account
+                || cert.device_generation != p.authorized_generation_ref
+                || cert.device_generation
+                    != u64::try_from(ledger.root.generation_entries.len()).map_err(invalid)? + 1
+            {
+                return Err(invalid("generation or issuance mismatch"));
+            }
+            append_service_history(
+                conn,
+                &mut ledger.root,
+                &cert.authority_proof,
+                cert.issued_at,
+            )
+            .await?;
+            ledger
+                .root
+                .generation_entries
+                .push(EndpointGenerationEntry {
+                    certificate: cert,
+                    policy_updates: Vec::new(),
+                });
+            Vec::new()
+        }
+        (
+            DeviceAuthorizationBindingKind::AcceptedDevice
+            | DeviceAuthorizationBindingKind::Reconfirmation,
+            None,
+            Some(cert),
+        ) => {
+            let reconfirmation =
+                p.authorization_binding_kind == DeviceAuthorizationBindingKind::Reconfirmation;
+            let survivor = ledger
+                .grants
+                .iter()
+                .rev()
+                .find(|g| subject_device(&g.subject) == Some(&p.device_id))
+                .is_some_and(|g| g.generation < p.authorized_generation_ref);
+            if reconfirmation != survivor {
+                return Err(invalid("wrong device authorization branch for survivor"));
+            }
+            if !matches!(&p.authorized_by,arkret_models_collaboration::events_payloads::DeviceOrPrincipalRef::DeviceId(issuer) if issuer==&cert.issuer_device_id)
+                || cert.device_generation != p.authorized_generation_ref
+                || ledger.generation()? != p.authorized_generation_ref
+                || cert.not_before != p.not_before
+                || p.expires_at.flatten() != Some(cert.expires_at)
+            {
+                return Err(invalid("device window differs"));
+            }
+            validate_frozen_approval(conn, &cert, at, reconfirmation).await?;
+            ledger.delegation(cert, at)?
+        }
+        _ => return Err(invalid("wrong certificate branch")),
+    };
+    let grant = Grant {
+        authorization: event.event_id.clone(),
+        generation: p.authorized_generation_ref,
+        subject,
+        path,
+        valid_from: p.not_before,
+        valid_until: p.expires_at.flatten(),
+        suspended_at: None,
+    };
+    let renewing = ledger.replace_device(&grant, at)?;
+    ledger.insert_grant(grant, at, renewing)?;
+    ledger.persist(conn, event, at, revision).await
+}
+impl Ledger {
+    fn delegation(
+        &self,
+        cert: EndpointCapabilityCert,
+        at: DateTime<Utc>,
+    ) -> PersistenceResult<Vec<EndpointCapabilityCert>> {
+        let issuer = self
+            .grants
+            .iter()
+            .find(|g| {
+                g.generation == cert.device_generation
+                    && subject_device(&g.subject) == Some(&cert.issuer_device_id)
+                    && g.active(at)
+                    && g.active(cert.not_before)
+            })
+            .ok_or_else(|| invalid("unknown or inactive issuer"))?;
+        self.verified_entry(issuer, at)?;
+        let mut path = issuer.path.clone();
+        path.push(cert);
+        Ok(path)
+    }
+    // A fresh candidate PoP and issuer signature are checked by insert_grant.
+    // Neither a stale certificate nor an approval by a former parent can be
+    // carried through a generation change. Preserve every previous cut.
+    fn replace_device(&mut self, grant: &Grant, at: DateTime<Utc>) -> PersistenceResult<bool> {
+        let Some(device) = subject_device(&grant.subject) else {
+            return Ok(false);
+        };
+        let Some(prior) = self
+            .grants
+            .iter()
+            .rev()
+            .find(|g| subject_device(&g.subject) == Some(device))
+        else {
+            return Ok(false);
+        };
+        if prior.subject != grant.subject
+            || prior.suspended_at.is_some()
+            || grant.path.is_empty()
+            || prior.valid_from >= grant.valid_from
+            || prior.generation > grant.generation
+            || prior.generation == grant.generation && (prior.path.is_empty() || !prior.active(at))
+        {
+            return Err(invalid(
+                "device replacement requires a fresh, independently approved active identity",
+            ));
+        }
+        let previous = prior.generation;
+        for existing in &mut self.grants {
+            if existing.generation == previous
+                && existing.suspended_at.is_none()
+                && (subject_device(&existing.subject) == Some(device)
+                    || existing.path.iter().any(|c| &c.issuer_device_id == device))
+            {
+                existing.suspended_at = Some(at);
+            }
+        }
+        Ok(true)
+    }
+
+    fn insert_grant(
+        &mut self,
+        grant: Grant,
+        at: DateTime<Utc>,
+        renewal: bool,
+    ) -> PersistenceResult<()> {
+        if let Some(previous) = self
+            .grants
+            .iter()
+            .rev()
+            .find(|g| g.subject.signing_key() == grant.subject.signing_key())
+        {
+            if !renewal
+                || previous.suspended_at != Some(at)
+                || (previous.subject != grant.subject && !previous.same_runtime(&grant.subject))
+            {
+                return Err(invalid("duplicate key or endpoint"));
+            }
+        }
+        self.grants.push(grant);
+        self.verified_entry(
+            self.grants.last().ok_or_else(|| invalid("missing grant"))?,
+            at,
+        )?;
+        Ok(())
+    }
+}
+
+pub(crate) async fn policy(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    account: &AccountId,
+    p: &arkret_models_crypto::RecoveryPolicySetPayload,
+    at: DateTime<Utc>,
+) -> PersistenceResult<()> {
+    let (revision, mut ledger) = snapshot(conn, account, at, true)
+        .await?
+        .ok_or_else(|| invalid("no accepted account generation"))?;
+    let value = &p.value;
+    let generation = ledger.generation()?;
+    let current = ledger
+        .root
+        .generation_entries
+        .last()
+        .ok_or_else(|| invalid("missing account generation"))?;
+    // The first PCR publication discloses the signed policy already committed
+    // by the founding root. Only a successor advances the certificate chain.
+    let core = match &p.recovery_policy_cert {
+        None if generation == 1
+            && current.policy_updates.is_empty()
+            && value.policy_revision == 1
+            && value.supersedes_id.is_none() =>
+        {
+            &current.certificate.initial_recovery_policy
+        }
+        Some(cert) if cert.account_id == *account && cert.device_generation == generation => {
+            &cert.policy
+        }
+        _ => return Err(invalid("missing or mismatched recovery policy certificate")),
+    };
+    let custody = if value
+        .methods
+        .iter()
+        .any(|m| matches!(m, RecoveryMethod::TrustedRecoveryService { .. }))
+    {
+        arkret_wire::EndpointCustodyMode::EnterpriseCustodial
+    } else {
+        arkret_wire::EndpointCustodyMode::SelfCustodial
+    };
+    if value.account_id != *account
+        || p.policy_id != value.policy_id
+        || core.policy_revision != value.policy_revision
+        || core.policy_digest.as_str()
+            != arkret_canonical::canonical_sha256(value).map_err(invalid)?
+        || core.custody_mode != custody
+        || core.methods != value.methods
+        || core.cooldown_ms != value.cooldown_ms.unwrap_or(0)
+        || core.not_before != value.not_before.unwrap_or(value.issued_at)
+        || core.expires_at != value.expires_at
+        || core.not_before > at
+    {
+        return Err(invalid("policy projection differs"));
+    }
+    if let Some(cert) = &p.recovery_policy_cert {
+        append_service_history(
+            conn,
+            &mut ledger.root,
+            &cert.authority_proof,
+            cert.policy.not_before,
+        )
+        .await?;
+        ledger
+            .root
+            .generation_entries
+            .last_mut()
+            .ok_or_else(|| invalid("empty history"))?
+            .policy_updates
+            .push(cert.clone());
+    }
+    let current = ledger.generation()?;
+    let anchor = ledger
+        .grants
+        .iter()
+        .find(|g| g.generation == current && g.path.is_empty())
+        .ok_or_else(|| invalid("no current anchor"))?;
+    ledger.verified_entry(anchor, at)?;
+    ledger.persist(conn, event, at, revision).await
+}
+
+pub(crate) async fn suspend(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    account: &AccountId,
+    device: &DeviceId,
+    at: DateTime<Utc>,
+) -> PersistenceResult<()> {
+    let Some((revision, mut ledger)) = snapshot(conn, account, at, true).await? else {
+        return Ok(());
+    };
+    let generation = ledger.generation()?;
+    let anchor = &ledger
+        .root
+        .generation_entries
+        .last()
+        .ok_or_else(|| invalid("missing generation"))?
+        .certificate
+        .anchor_device_id;
+    let mut changed = false;
+    for g in &mut ledger.grants {
+        if g.generation == generation
+            && g.suspended_at.is_none()
+            && (device == anchor
+                || subject_device(&g.subject) == Some(device)
+                || g.path.iter().any(|c| &c.issuer_device_id == device))
+        {
+            g.suspended_at = Some(at);
+            changed = true
+        }
+    }
+    if changed {
+        ledger.persist(conn, event, at, revision).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn agent(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    controller: &AccountId,
+    at: DateTime<Utc>,
+) -> PersistenceResult<()> {
+    use arkret_models_collaboration::events_payloads::agent::{
+        AgentKeyAuthorizePayload, AgentKeyRevokePayload,
+    };
+    let (revision, mut ledger) = snapshot(conn, controller, at, true)
+        .await?
+        .ok_or_else(|| invalid("missing controller generation"))?;
+    let generation = ledger.generation()?;
+    let value = serde_json::to_value(&event.payload).map_err(invalid)?;
+    match event.kind {
+        arkret_wire::EventKind::AgentKeyAuthorize => {
+            let p: AgentKeyAuthorizePayload = serde_json::from_value(value).map_err(invalid)?;
+            let cert = p
+                .endpoint_capability_cert
+                .ok_or_else(|| invalid("missing runtime certificate"))?;
+            let subject = cert.endpoint_subject.clone();
+            let EndpointSubject::OwnedAgentRuntime {
+                agent_id,
+                key_id,
+                verification_method,
+                signing_key,
+                agent_key_scope_digest,
+            } = &subject
+            else {
+                return Err(invalid("not an Agent capability"));
+            };
+            if agent_id != &p.agent_id
+                || key_id.as_str() != p.key_id.as_str()
+                || verification_method != &p.verification_method
+                || signing_key != &p.public_key.key
+                || agent_key_scope_digest.as_str()
+                    != arkret_canonical::canonical_sha256(&p.agent_key_scope).map_err(invalid)?
+                || cert.not_before != p.issued_at
+                || Some(cert.expires_at) != p.expires_at
+                || p.accountable_principal_id != controller.principal_id
+            {
+                return Err(invalid("Agent capability binding differs"));
+            }
+            let survivor = ledger
+                .grants
+                .iter()
+                .rev()
+                .find(|g| g.subject.signing_key() == subject.signing_key())
+                .is_some_and(|g| g.generation < generation);
+            validate_frozen_approval(conn, &cert, at, survivor).await?;
+            let path = ledger.delegation(cert, at)?;
+            let mut renewal = false;
+            for g in &mut ledger.grants {
+                let superseded = p
+                    .supersedes
+                    .iter()
+                    .any(|s| s.authorized_event_ref == g.authorization);
+                // Agent key dots remain current across a controller reanchor until
+                // explicitly superseded or revoked. This does not reactivate the
+                // previous generation for producing Events.
+                let active = g.suspended_at.is_none()
+                    && matches!(&g.subject,EndpointSubject::OwnedAgentRuntime{agent_id:previous,..} if previous==agent_id);
+                if active != superseded {
+                    return Err(invalid(
+                        "Agent replacement does not cover the exact active authorizations",
+                    ));
+                }
+                let survivor = g.generation < generation
+                    && g.suspended_at.is_none()
+                    && g.same_runtime(&subject);
+                if superseded || survivor {
+                    renewal |= g.same_runtime(&subject) && p.issued_at > g.valid_from;
+                    g.suspended_at = Some(at)
+                }
+            }
+            ledger.insert_grant(
+                Grant {
+                    authorization: event.event_id.clone(),
+                    generation,
+                    subject,
+                    path,
+                    valid_from: p.issued_at,
+                    valid_until: p.expires_at,
+                    suspended_at: None,
+                },
+                at,
+                renewal,
+            )?;
+        }
+        arkret_wire::EventKind::AgentKeyRevoke => {
+            let p: AgentKeyRevokePayload = serde_json::from_value(value).map_err(invalid)?;
+            for g in &mut ledger.grants {
+                if g.generation == generation
+                    && g.suspended_at.is_none()
+                    && matches!(&g.subject,EndpointSubject::OwnedAgentRuntime{agent_id,key_id,..} if *agent_id==p.agent_id && key_id.as_str()==p.key_id.as_str())
+                {
+                    g.suspended_at = Some(at)
+                }
+            }
+        }
+        _ => return Err(invalid("unexpected Agent event")),
+    }
+    ledger.persist(conn, event, at, revision).await
+}
+
+pub(crate) async fn cache_remote(
+    pool: &PgPool,
+    entry: &EndpointAuthBundleEntry,
+    account: &AccountId,
+    device: &DeviceId,
+    authorization: &EventId,
+    at: DateTime<Utc>,
+) -> PersistenceResult<()> {
+    use crate::{AsyncConnection, PgTransactionError};
+    let mut conn = pg_conn(pool).await?;
+    conn.transaction::<_, PgTransactionError, _>(async |conn| {
+        retain_remote(conn, entry, account, device, authorization, at).await
+    })
+    .await
+    .map_err(PgTransactionError::into_persistence)
+}
+const RETAIN_REMOTE: &str = "
+    INSERT INTO endpoint_remote_bundles(bundle_id, account_key, authorization_ref, original, observed_at)
+    VALUES($1,$2,$3,$4,$5)
+    ON CONFLICT(bundle_id)
+    DO UPDATE SET observed_at=GREATEST(endpoint_remote_bundles.observed_at,EXCLUDED.observed_at)
+    WHERE endpoint_remote_bundles.original=EXCLUDED.original
+    AND endpoint_remote_bundles.authorization_ref=EXCLUDED.authorization_ref";
+
+pub(crate) async fn retain_remote(
+    conn: &mut AsyncPgConnection,
+    entry: &EndpointAuthBundleEntry,
+    account: &AccountId,
+    device: &DeviceId,
+    authorization: &EventId,
+    at: DateTime<Utc>,
+) -> Result<(), crate::PgTransactionError> {
+    let anchor = &entry
+        .bundle
+        .generation_entries
+        .last()
+        .ok_or_else(|| invalid("empty generation history"))?
+        .certificate;
+    let subject = match entry.bundle.capability_certificates.last() {
+        Some(cert) => cert.endpoint_subject.clone(),
+        None => EndpointSubject::HumanDevice {
+            device_id: anchor.anchor_device_id.clone(),
+            signing_key: anchor.anchor_signing_key.clone(),
+            hpke_key: anchor.anchor_hpke_key.clone(),
+            algorithms: anchor.anchor_algorithms.clone(),
+        },
+    };
+    if subject_device(&subject) != Some(device) {
+        return Err(invalid("remote device differs").into());
+    }
+
+    retain_remote_subject(conn, entry, account, subject, authorization, at).await
+}
+
+pub(crate) async fn retain_remote_subject(
+    conn: &mut AsyncPgConnection,
+    entry: &EndpointAuthBundleEntry,
+    account: &AccountId,
+    subject: EndpointSubject,
+    authorization: &EventId,
+    at: DateTime<Utc>,
+) -> Result<(), crate::PgTransactionError> {
+    let account_key = arkret_canonical::canonical_json_string(account).map_err(invalid)?;
+    let original = serde_json::to_value(entry).map_err(invalid)?;
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,2159))")
+        .bind::<Text, _>(&account_key)
+        .execute(conn)
+        .await?;
+    let prev = sql_query(
+        "SELECT original FROM endpoint_remote_bundles
+         WHERE account_key=$1
+         ORDER BY observed_at DESC, revision DESC LIMIT 1",
+    )
+    .bind::<Text, _>(&account_key)
+    .load::<Original>(conn)
+    .await?;
+    let mut pins = arkret_wire::EndpointAuthPins::default();
+    if let Some(row) = prev.into_iter().next() {
+        let prior: EndpointAuthBundleEntry =
+            serde_json::from_value(row.original).map_err(invalid)?;
+        prior.validate_content_address().map_err(invalid)?;
+        pins.advance(&prior).map_err(invalid)?;
+    }
+    let verifier =
+        arkret_identity::WebvhEndpointVerifier::new(entry, account, at, &pins).map_err(invalid)?;
+    verify_endpoint_auth_bundle(entry, account, &subject, at, &verifier).map_err(invalid)?;
+    pins.advance(entry).map_err(invalid)?;
+    let affected = sql_query(RETAIN_REMOTE)
+        .bind::<Text, _>(entry.endpoint_auth_bundle_id.as_str())
+        .bind::<Text, _>(&account_key)
+        .bind::<Text, _>(authorization.as_str())
+        .bind::<Jsonb, _>(&original)
+        .bind::<Timestamptz, _>(at)
+        .execute(conn)
+        .await?;
+    if affected != 1 {
+        return Err(invalid("conflicting peer endpoint original").into());
+    }
+    Ok(())
+}
+
+pub(crate) async fn stream_bundles(
+    conn: &mut AsyncPgConnection,
+    events: &[arkret_wire::CommittedEventView],
+) -> PersistenceResult<Vec<EndpointAuthBundleEntry>> {
+    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    let mut ids = std::collections::BTreeSet::new();
+    for view in events {
+        if let arkret_wire::CommittedEventView::Full(full) = view
+            && full.commit.producer_signer_fact_digest.is_some()
+        {
+            let fact = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+                conn,
+                &full.event,
+                &full.commit,
+            )
+            .await?
+            .ok_or_else(|| invalid("missing committed producer source"))?;
+            match fact {
+                Fact::AccountDevice(fact) => {
+                    ids.insert(fact.endpoint_auth_bundle_id);
+                }
+                Fact::AgentRuntime(fact) => {
+                    ids.insert(fact.endpoint_auth_bundle_id);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut entries = Vec::with_capacity(ids.len());
+    for id in ids {
+        entries.push(by_id_in_connection(conn, &id).await?)
+    }
+    Ok(entries)
+}
+
+/// Verify the certificate at the covering Commit, independent of current
+/// account status. A previously seen later authorization remains the fence.
+const RETAIN_REPLICA: &str = "
+    INSERT INTO endpoint_remote_bundles(bundle_id, account_key, authorization_ref, original, observed_at)
+    VALUES($1,$2,$3,$4,$5)
+    ON CONFLICT(bundle_id)
+    DO UPDATE SET original=EXCLUDED.original
+    WHERE endpoint_remote_bundles.original=EXCLUDED.original
+    AND endpoint_remote_bundles.authorization_ref=EXCLUDED.authorization_ref";
+
+pub(crate) async fn verify_replica(
+    conn: &mut AsyncPgConnection,
+    replica: &coland_storage::CommittedReplica,
+) -> Result<(), crate::PgTransactionError> {
+    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    let Some((fact, id)) = replica
+        .producer_signer_fact
+        .as_ref()
+        .and_then(|f| Some((f, f.user_bundle_id()?)))
+    else {
+        if replica.endpoint_auth_bundle.is_some() {
+            return Err(invalid("unrelated replica endpoint evidence").into());
+        }
+        return Ok(());
+    };
+    let cached;
+    let entry = if let Some(entry) = &replica.endpoint_auth_bundle {
+        entry
+    } else {
+        cached = by_id_in_connection(conn, id).await?;
+        &cached
+    };
+    if &entry.endpoint_auth_bundle_id != id {
+        return Err(invalid("replica certificate ID differs").into());
+    }
+    let account = &entry.bundle.account_id;
+    let anchor = &entry
+        .bundle
+        .generation_entries
+        .last()
+        .ok_or_else(|| invalid("missing historical generation"))?
+        .certificate;
+    let subject = entry
+        .bundle
+        .capability_certificates
+        .last()
+        .map(|c| c.endpoint_subject.clone())
+        .unwrap_or_else(|| EndpointSubject::HumanDevice {
+            device_id: anchor.anchor_device_id.clone(),
+            signing_key: anchor.anchor_signing_key.clone(),
+            hpke_key: anchor.anchor_hpke_key.clone(),
+            algorithms: anchor.anchor_algorithms.clone(),
+        });
+    let authorization =
+        match (fact, &subject) {
+            (
+                Fact::AccountDevice(f),
+                EndpointSubject::HumanDevice {
+                    device_id,
+                    signing_key,
+                    ..
+                },
+            ) if f.actor.as_account_id() == Some(account)
+                && &f.device_id == device_id
+                && &f.key.public_key_base64url == signing_key =>
+            {
+                &f.key.authorization_ref.event_id
+            }
+            (
+                Fact::AgentRuntime(f),
+                EndpointSubject::OwnedAgentRuntime {
+                    agent_id,
+                    verification_method,
+                    signing_key,
+                    ..
+                },
+            ) if f.actor_id.as_account_id().is_some_and(|a| {
+                &a.principal_id == agent_id && a.station_id == account.station_id
+            }) && &f.verification_method == verification_method
+                && f.public_key_base64url == signing_key.as_str() =>
+            {
+                &f.authorization_event_ref
+            }
+            _ => return Err(invalid("replica signer and user certificate differ").into()),
+        };
+    let at = replica.commit.committed_at;
+    let key = arkret_canonical::canonical_json_string(account).map_err(invalid)?;
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,2159))")
+        .bind::<Text, _>(&key)
+        .execute(conn)
+        .await?;
+    let mut pins = arkret_wire::EndpointAuthPins::default();
+    let earlier = sql_query(
+        "SELECT original FROM endpoint_remote_bundles
+         WHERE account_key=$1
+         AND observed_at<=$2
+         ORDER BY observed_at DESC, revision DESC LIMIT 1",
+    )
+    .bind::<Text, _>(&key)
+    .bind::<Timestamptz, _>(at)
+    .load::<Original>(conn)
+    .await?;
+    if let Some(row) = earlier.into_iter().next() {
+        pins.advance(&serde_json::from_value(row.original).map_err(invalid)?)
+            .map_err(invalid)?;
+    }
+    let verifier =
+        arkret_identity::WebvhEndpointVerifier::new(entry, account, at, &pins).map_err(invalid)?;
+    verify_endpoint_auth_bundle(entry, account, &subject, at, &verifier).map_err(invalid)?;
+    pins.advance(entry).map_err(invalid)?;
+    let later = sql_query(
+        "SELECT original FROM endpoint_remote_bundles
+         WHERE account_key=$1
+         AND observed_at>$2
+         ORDER BY observed_at, revision LIMIT 1",
+    )
+    .bind::<Text, _>(&key)
+    .bind::<Timestamptz, _>(at)
+    .load::<Original>(conn)
+    .await?;
+    if let Some(row) = later.into_iter().next() {
+        pins.advance(&serde_json::from_value(row.original).map_err(invalid)?)
+            .map_err(invalid)?;
+    }
+    let written = sql_query(RETAIN_REPLICA)
+        .bind::<Text, _>(id.as_str())
+        .bind::<Text, _>(&key)
+        .bind::<Text, _>(authorization.as_str())
+        .bind::<Jsonb, _>(serde_json::to_value(entry).map_err(invalid)?)
+        .bind::<Timestamptz, _>(at)
+        .execute(conn)
+        .await?;
+    if written != 1 {
+        return Err(invalid("replica endpoint archive conflict").into());
+    }
+    Ok(())
+}
+
+use arkret_signatures::endpoint_auth::candidate::EndpointCapabilityProposal;
+use arkret_wire::{Base64UrlString, EndpointCapabilityProposal as WireCandidate, Hash};
+use coland_storage::EndpointReconfirmation;
+
+#[derive(diesel::QueryableByName)]
+struct ReconfirmationRow {
+    #[diesel(sql_type=Jsonb)]
+    candidate: serde_json::Value,
+    #[diesel(sql_type=Text)]
+    candidate_digest: String,
+    #[diesel(sql_type=diesel::sql_types::Nullable<Text>)]
+    candidate_pop_signature: Option<String>,
+}
+
+pub(crate) async fn current_bundle(
+    pool: &PgPool,
+    account: &AccountId,
+    at: DateTime<Utc>,
+) -> PersistenceResult<EndpointAuthBundle> {
+    let mut conn = pg_conn(pool).await?;
+    let (_, ledger) = snapshot(&mut conn, account, at, false)
+        .await?
+        .ok_or_else(|| invalid("missing recovery history"))?;
+    let generation = ledger.generation()?;
+    let anchor = ledger
+        .grants
+        .iter()
+        .find(|g| g.generation == generation && g.path.is_empty())
+        .ok_or_else(|| invalid("current generation lacks anchor"))?;
+    // The independently checked immutable prefix remains available for recovery
+    // after the anchor was suspended. It never authorizes an operational read.
+    ledger.root.validate_shape().map_err(invalid)?;
+    if !ledger.root.capability_certificates.is_empty() || anchor.generation != generation {
+        return Err(invalid("invalid recovery prefix"));
+    }
+    Ok(ledger.root)
+}
+
+pub(crate) async fn register_reconfirmation(
+    pool: &PgPool,
+    candidate: &WireCandidate,
+    at: DateTime<Utc>,
+) -> PersistenceResult<EndpointReconfirmation> {
+    exchange(
+        pool,
+        &candidate.account_id,
+        &candidate.endpoint_subject,
+        Some(candidate),
+        None,
+        at,
+    )
+    .await
+}
+pub(crate) async fn reconfirmation(
+    pool: &PgPool,
+    account: &AccountId,
+    subject: &EndpointSubject,
+    digest: Option<&Hash>,
+    pop: Option<&Base64UrlString>,
+    at: DateTime<Utc>,
+) -> PersistenceResult<EndpointReconfirmation> {
+    let signed = match (digest, pop) {
+        (Some(d), Some(p)) => Some((d, p)),
+        (None, None) => None,
+        _ => return Err(invalid("incomplete candidate confirmation")),
+    };
+    exchange(pool, account, subject, None, signed, at).await
+}
+
+const FREEZE_EXCHANGE: &str = "
+    INSERT INTO endpoint_reconfirmations(account_key, generation, subject_digest, candidate, candidate_digest)
+    VALUES($1,$2,$3,$4,$5)
+    ON CONFLICT(account_key, generation, subject_digest)
+    DO UPDATE SET candidate=EXCLUDED.candidate,
+    candidate_digest=EXCLUDED.candidate_digest,
+    candidate_pop_signature=CASE WHEN endpoint_reconfirmations.candidate=EXCLUDED.candidate
+    THEN endpoint_reconfirmations.candidate_pop_signature ELSE NULL END
+    WHERE (endpoint_reconfirmations.candidate=EXCLUDED.candidate
+    AND endpoint_reconfirmations.candidate_digest=EXCLUDED.candidate_digest)
+    OR (endpoint_reconfirmations.candidate->>'not_before')::timestamptz + interval '900 seconds' < $6
+    OR (endpoint_reconfirmations.candidate->>'expires_at')::timestamptz <= $6";
+
+const LOAD_EXCHANGE: &str = "
+    SELECT candidate, candidate_digest, candidate_pop_signature FROM endpoint_reconfirmations
+    WHERE account_key=$1
+    AND generation=$2
+    AND subject_digest=$3 FOR UPDATE";
+
+const STORE_CONFIRMATION: &str = "
+    UPDATE endpoint_reconfirmations SET candidate_pop_signature=$4
+    WHERE account_key=$1
+    AND generation=$2
+    AND subject_digest=$3";
+
+async fn exchange(
+    pool: &PgPool,
+    account: &AccountId,
+    subject: &EndpointSubject,
+    proposal: Option<&WireCandidate>,
+    signed: Option<(&Hash, &Base64UrlString)>,
+    at: DateTime<Utc>,
+) -> PersistenceResult<EndpointReconfirmation> {
+    use crate::{AsyncConnection, PgTransactionError};
+    let mut conn = pg_conn(pool).await?;
+    conn.transaction::<_, PgTransactionError, _>(async |conn| {
+        let (_, ledger) = snapshot(conn, account, at, true)
+            .await?
+            .ok_or_else(|| invalid("missing current generation"))?;
+        let generation = ledger.generation()?;
+        let previous = ledger
+            .grants
+            .iter()
+            .rev()
+            .find(|g| g.subject.signing_key() == subject.signing_key())
+            .ok_or_else(|| invalid("unknown survivor"))?;
+        if generation <= 1
+            || previous.generation + 1 != generation
+            || previous.suspended_at.is_some()
+            || previous.subject != *subject
+            || previous.path.is_empty()
+            || matches!(subject, EndpointSubject::EphemeralSession { .. })
+        {
+            return Err(invalid("survivor is not eligible for reconfirmation").into());
+        }
+        let account_key = arkret_canonical::canonical_json_string(account).map_err(invalid)?;
+        let subject_digest = arkret_canonical::canonical_sha256(subject).map_err(invalid)?;
+        let generation_key = i64::try_from(generation).map_err(invalid)?;
+        if let Some(candidate) = proposal {
+            EndpointCapabilityProposal::from(candidate.clone())
+                .validate_exchange(at, generation)
+                .map_err(invalid)?;
+            let original = serde_json::to_value(candidate).map_err(invalid)?;
+            let digest = EndpointCapabilityProposal::from(candidate.clone())
+                .digest()
+                .map_err(invalid)?;
+            let written = sql_query(FREEZE_EXCHANGE)
+                .bind::<Text, _>(&account_key)
+                .bind::<BigInt, _>(generation_key)
+                .bind::<Text, _>(&subject_digest)
+                .bind::<Jsonb, _>(original)
+                .bind::<Text, _>(digest.as_str())
+                .bind::<Timestamptz, _>(at)
+                .execute(conn)
+                .await?;
+            if written != 1 {
+                return Err(
+                    PersistenceError::Conflict("different pending reconfirmation".into()).into(),
+                );
+            }
+        }
+        let row = sql_query(LOAD_EXCHANGE)
+            .bind::<Text, _>(&account_key)
+            .bind::<BigInt, _>(generation_key)
+            .bind::<Text, _>(&subject_digest)
+            .load::<ReconfirmationRow>(conn)
+            .await?
+            .pop()
+            .ok_or_else(|| invalid("no pending reconfirmation"))?;
+        let candidate: WireCandidate = serde_json::from_value(row.candidate).map_err(invalid)?;
+        let frozen = EndpointCapabilityProposal::from(candidate.clone());
+        frozen.validate_exchange(at, generation).map_err(invalid)?;
+        let digest = frozen.digest().map_err(invalid)?;
+        if candidate.account_id != *account
+            || candidate.device_generation != generation
+            || candidate.endpoint_subject != *subject
+            || digest.as_str() != row.candidate_digest
+        {
+            return Err(invalid("candidate identity differs").into());
+        }
+        let issuer = ledger
+            .grants
+            .iter()
+            .rev()
+            .find(|g| {
+                g.generation == generation
+                    && subject_device(&g.subject) == Some(&candidate.issuer_device_id)
+                    && g.active(at)
+                    && g.active(candidate.not_before)
+            })
+            .ok_or_else(|| invalid("issuer is not active"))?;
+        ledger.verified_entry(issuer, at)?;
+        if issuer.path.len() >= 2
+            || issuer.path.len() + 1 != candidate.delegation_depth as usize
+            || issuer
+                .valid_until
+                .is_some_and(|end| end < candidate.expires_at)
+        {
+            return Err(invalid("issuer cannot approve candidate window").into());
+        }
+        let mut pop = row
+            .candidate_pop_signature
+            .map(Base64UrlString::new)
+            .transpose()
+            .map_err(invalid)?;
+        if let Some((expected, signature)) = signed {
+            if &digest != expected || pop.as_ref().is_some_and(|p| p != signature) {
+                return Err(invalid("conflicting candidate proof").into());
+            }
+            frozen
+                .clone()
+                .with_candidate_pop(signature.clone())
+                .map_err(invalid)?
+                .verify()
+                .map_err(invalid)?;
+            if pop.is_none() {
+                sql_query(STORE_CONFIRMATION)
+                    .bind::<Text, _>(&account_key)
+                    .bind::<BigInt, _>(generation_key)
+                    .bind::<Text, _>(&subject_digest)
+                    .bind::<Text, _>(signature.as_str())
+                    .execute(conn)
+                    .await?;
+                pop = Some(signature.clone());
+            }
+        }
+        if let Some(signature) = &pop {
+            frozen
+                .with_candidate_pop(signature.clone())
+                .map_err(invalid)?
+                .verify()
+                .map_err(invalid)?;
+        }
+        Ok(EndpointReconfirmation {
+            candidate,
+            candidate_digest: digest,
+            current_endpoint_auth_bundle: ledger.root,
+            candidate_pop_signature: pop,
+        })
+    })
+    .await
+    .map_err(PgTransactionError::into_persistence)
+}
+
+async fn validate_frozen_approval(
+    conn: &mut AsyncPgConnection,
+    cert: &EndpointCapabilityCert,
+    at: DateTime<Utc>,
+    required: bool,
+) -> PersistenceResult<()> {
+    let proposal = EndpointCapabilityProposal {
+        account_id: cert.account_id.clone(),
+        device_generation: cert.device_generation,
+        issuer_device_id: cert.issuer_device_id.clone(),
+        delegation_depth: cert.delegation_depth,
+        endpoint_subject: cert.endpoint_subject.clone(),
+        not_before: cert.not_before,
+        expires_at: cert.expires_at,
+    };
+    proposal
+        .validate_exchange(at, cert.device_generation)
+        .map_err(invalid)?;
+    let account_key = arkret_canonical::canonical_json_string(&cert.account_id).map_err(invalid)?;
+    let subject_digest =
+        arkret_canonical::canonical_sha256(&cert.endpoint_subject).map_err(invalid)?;
+    let rows = sql_query(
+        "DELETE FROM endpoint_reconfirmations
+         WHERE account_key=$1
+         AND generation=$2
+         AND subject_digest=$3 RETURNING candidate, candidate_digest, candidate_pop_signature",
+    )
+    .bind::<Text, _>(account_key)
+    .bind::<BigInt, _>(i64::try_from(cert.device_generation).map_err(invalid)?)
+    .bind::<Text, _>(subject_digest)
+    .load::<ReconfirmationRow>(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if required && rows.is_empty() {
+        return Err(invalid("missing pending reconfirmation"));
+    }
+    if let Some(row) = rows.as_slice().first() {
+        if row.candidate != serde_json::to_value(&proposal).map_err(invalid)?
+            || row.candidate_digest != proposal.digest().map_err(invalid)?.as_str()
+            || row.candidate_pop_signature.as_deref() != Some(cert.candidate_pop_signature.as_str())
+        {
+            return Err(invalid(
+                "certificate does not match the confirmed frozen candidate",
+            ));
+        }
+    }
+    Ok(())
+}
+
+// A service cache is only a source of immutable method history. No current
+// service key, PCR challenge or session credential enters the user bundle.
+async fn append_service_history(
+    conn: &mut AsyncPgConnection,
+    root: &mut EndpointAuthBundle,
+    proof: &EndpointAuthorityProof,
+    at: DateTime<Utc>,
+) -> PersistenceResult<()> {
+    if proof.method != EndpointAuthorityMethod::TrustedRecoveryService {
+        return Ok(());
+    }
+    let [kid] = proof.signer_kids.as_slice() else {
+        return Err(invalid("expected one recovery service signer"));
+    };
+    let (did, _) = kid
+        .as_str()
+        .split_once('#')
+        .ok_or_else(|| invalid("missing recovery method fragment"))?;
+    let id = arkret_wire::project_did_to_core_id(&arkret_wire::Did::new(did).map_err(invalid)?)
+        .map_err(invalid)?;
+    let rows = sql_query(
+        "SELECT h.evidence AS original FROM service_resolution_histories h
+         JOIN service_method_states s USING (service_id, service_kind)
+         WHERE h.service_id=$1
+         AND NOT EXISTS(SELECT 1 FROM service_resolution_fork_quarantine q
+         WHERE q.service_id=h.service_id) FOR SHARE OF h, s",
+    )
+    .bind::<Text, _>(id.as_str())
+    .load::<Original>(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    let [row] = rows.as_slice() else {
+        return Err(invalid("missing or ambiguous recovery service history"));
+    };
+    let resolution: arkret_models_identity::AuthenticatedServiceResolution =
+        serde_json::from_value(row.original.clone()).map_err(invalid)?;
+    arkret_identity::authenticated_service_document_at(&resolution, &id, at).map_err(invalid)?;
+    root.service_resolutions.retain(|row| row.service_id != id);
+    root.service_resolutions.push(resolution.into());
+    root.service_resolutions
+        .sort_by(|a, b| a.service_id.as_str().cmp(b.service_id.as_str()));
+    Ok(())
+}

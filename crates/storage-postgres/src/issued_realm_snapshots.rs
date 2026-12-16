@@ -2776,6 +2776,43 @@ pub(crate) async fn prune_in_connection(
     Ok(i64::try_from(reservations).is_ok_and(|rows| rows >= batch) || issuances >= batch)
 }
 
+/// Locate only a snapshot previously issued to the caller. The subsequent
+/// exact read still rechecks live disclosure at its own transaction cut.
+pub(crate) async fn issued_snapshot_stream(
+    pool: &PgPool,
+    actor: &arkret_wire::ActorId,
+    snapshot_id: &arkret_wire::RealmSnapshotId,
+) -> PersistenceResult<Option<arkret_wire::StreamRef>> {
+    let mut conn = pg_conn(pool).await?;
+    let Some(row) = sql_query(
+        "SELECT s.snapshot_json FROM realm_state_snapshots s
+ JOIN realm_state_snapshot_issuances i USING(snapshot_id)
+ WHERE s.snapshot_id=$1 AND i.account_id=$2 AND s.snapshot_json->>'realm_id'=s.realm_id",
+    )
+    .bind::<Text, _>(snapshot_id.as_str())
+    .bind::<Text, _>(actor_key(actor)?)
+    .get_result::<SnapshotJsonRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    else {
+        return Ok(None);
+    };
+    let snapshot: arkret_wire::RealmStateSnapshot =
+        serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
+    if snapshot.snapshot_id != *snapshot_id || derived_snapshot_id(&snapshot)? != *snapshot_id {
+        return Err(PersistenceError::Internal("snapshot index mismatch".into()));
+    }
+    Ok(snapshot
+        .history_basis
+        .map(|basis| basis.stream_ref)
+        .or_else(|| {
+            snapshot
+                .realm_id
+                .map(|realm_id| arkret_wire::StreamRef::Realm { realm_id })
+        }))
+}
+
 fn actor_key(actor: &arkret_wire::ActorId) -> PersistenceResult<String> {
     match actor {
         arkret_wire::ActorId::Account { account_id } => account_key(account_id),

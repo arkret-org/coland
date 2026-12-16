@@ -455,12 +455,11 @@ impl AgentStore for PgAgentStore {
     async fn management_review_request(
         &self,
         caller: &arkret_wire::ActorId,
-        request: &arkret_models_integration::management_review::ManagementReviewRequestBody,
+        request: &coland_storage::management_review::ManagementReviewRequestBody,
         producer: Option<&coland_storage::SelfProducerCommitGuard>,
         current: &coland_storage::ManagementReviewCurrent,
         _at: chrono::DateTime<Utc>,
-    ) -> PersistenceResult<arkret_models_integration::management_review::ManagementReviewResponseBody>
-    {
+    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -476,11 +475,10 @@ impl AgentStore for PgAgentStore {
     async fn management_review_status(
         &self,
         caller: &arkret_wire::ActorId,
-        request: &arkret_models_integration::management_review::ManagementReviewLookupRequestBody,
+        request: &coland_storage::management_review::ManagementReviewLookupRequestBody,
         current: &coland_storage::ManagementReviewCurrent,
         _at: chrono::DateTime<Utc>,
-    ) -> PersistenceResult<arkret_models_integration::management_review::ManagementReviewResponseBody>
-    {
+    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -540,12 +538,11 @@ impl AgentStore for PgAgentStore {
     async fn management_review_decide(
         &self,
         caller: &arkret_wire::ActorId,
-        request: &arkret_models_integration::management_review::ManagementReviewDecisionRequestBody,
+        request: &coland_storage::management_review::ManagementReviewDecisionRequestBody,
         methods: &[coland_storage::ApprovalHistoricalMethod],
         current: &coland_storage::ManagementReviewCurrent,
         _at: chrono::DateTime<Utc>,
-    ) -> PersistenceResult<arkret_models_integration::management_review::ManagementReviewResponseBody>
-    {
+    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -682,89 +679,7 @@ impl AgentStore for PgAgentStore {
     ) -> PersistenceResult<coland_storage::IdempotencyRecord> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            let owner = accepted_controller_account(
-                conn,
-                &principal.id,
-                &principal.principal_control_realm_id,
-            )
-            .await?;
-            if primary.authenticated_actor != arkret_wire::ActorId::account(owner.clone())
-                || primary.operation_id != "ak.self.agent.command.provision"
-            {
-                return Err(PersistenceError::SchemaViolation(
-                    "Agent pairing preparation differs from its actual owner".into(),
-                )
-                .into());
-            }
-            crate::pcr_private_authority::require_active_account_owner(conn, &owner).await?;
-            let identity = arkret_canonical::canonical_json_string(&(
-                &primary.authenticated_actor,
-                &primary.operation_id,
-                &primary.idempotency_key,
-            ))
-            .map_err(PersistenceError::database)?;
-            sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                .bind::<Text, _>(identity)
-                .execute(&mut *conn)
-                .await?;
-            if let Some(original) = crate::idempotency::preparation_record(conn, primary).await? {
-                if original.request_hash != primary.request_hash {
-                    return Err(PersistenceError::Conflict(
-                        "duplicate_conflict: Agent pairing preparation changed request".into(),
-                    )
-                    .into());
-                }
-                return Ok(original);
-            }
-            let outcome: arkret_models_collaboration::agent_operations::AgentProvisionResponseBody =
-                serde_json::from_value(primary.response_body.clone())
-                    .map_err(PersistenceError::database)?;
-            let arkret_models_collaboration::agent_operations::AgentProvisionResponseBody::Complete(
-                outcome,
-            ) = outcome
-            else {
-                return Err(PersistenceError::SchemaViolation(
-                    "Agent pairing preparation is not a complete provision outcome".into(),
-                )
-                .into());
-            };
-            if outcome.agent_id.as_str() != principal.id
-                || outcome.principal_control_realm_id.as_str()
-                    != principal.principal_control_realm_id
-                || outcome.agent_account_id.principal_id != outcome.agent_id
-                || outcome.agent_account_id.station_id != outcome.controller_account_id.station_id
-                || outcome.controller_account_id.principal_id.as_str()
-                    != principal.controller_principal_id
-                || primary.authenticated_actor.as_account_id()
-                    != Some(&outcome.controller_account_id)
-                || principal.pairing_request_id.is_some()
-                || principal.pairing_code.is_some()
-                || principal.pairing_expires_at.is_some()
-            {
-                return Err(PersistenceError::SchemaViolation(
-                    "Agent pairing private row differs from its first outcome".into(),
-                )
-                .into());
-            }
-            crate::idempotency::record_idempotency_in_connection(conn, primary).await?;
-            let original = crate::idempotency::preparation_record(conn, primary)
-                .await?
-                .ok_or_else(|| {
-                    PersistenceError::Internal("Agent pairing preparation was not stored".into())
-                })?;
-            if original.request_hash != primary.request_hash {
-                return Err(PersistenceError::Conflict(
-                    "duplicate_conflict: Agent pairing preparation changed request".into(),
-                )
-                .into());
-            }
-            if original.response_status != primary.response_status
-                || original.response_body != primary.response_body
-            {
-                return Ok(original);
-            }
-            write_agent_principal(conn, principal, &owner).await?;
-            Ok(original)
+            finish_provision_in_connection(conn, principal, primary).await
         })
         .await
         .map_err(PgTransactionError::into_persistence)
@@ -1304,4 +1219,234 @@ impl AgentStore for PgAgentStore {
         .await
         .map_err(PgTransactionError::into_persistence)
     }
+}
+
+async fn finish_provision_in_connection(
+    conn: &mut super::AsyncPgConnection,
+    principal: AgentPrincipalRecord,
+    primary: &coland_storage::IdempotencyRecord,
+) -> Result<coland_storage::IdempotencyRecord, PgTransactionError> {
+    let owner =
+        accepted_controller_account(conn, &principal.id, &principal.principal_control_realm_id)
+            .await?;
+    if primary.authenticated_actor != arkret_wire::ActorId::account(owner.clone())
+        || primary.operation_id != "ak.self.agent.command.provision"
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "Agent pairing preparation differs from its actual owner".into(),
+        )
+        .into());
+    }
+    crate::pcr_private_authority::require_active_account_owner(conn, &owner).await?;
+    let identity = arkret_canonical::canonical_json_string(&(
+        &primary.authenticated_actor,
+        &primary.operation_id,
+        &primary.idempotency_key,
+    ))
+    .map_err(PersistenceError::database)?;
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind::<Text, _>(identity)
+        .execute(&mut *conn)
+        .await?;
+    if let Some(original) = crate::idempotency::preparation_record(conn, primary).await? {
+        if original.request_hash != primary.request_hash {
+            return Err(PersistenceError::Conflict(
+                "duplicate_conflict: Agent pairing preparation changed request".into(),
+            )
+            .into());
+        }
+        return Ok(original);
+    }
+    let outcome: arkret_models_collaboration::agent_operations::AgentProvisionResponseBody =
+        serde_json::from_value(primary.response_body.clone())
+            .map_err(PersistenceError::database)?;
+    if outcome.agent_id.as_str() != principal.id
+        || outcome.principal_control_realm_id.as_str() != principal.principal_control_realm_id
+        || outcome.agent_account_id.principal_id != outcome.agent_id
+        || outcome.agent_account_id.station_id != outcome.controller_account_id.station_id
+        || outcome.controller_account_id.principal_id.as_str() != principal.controller_principal_id
+        || primary.authenticated_actor.as_account_id() != Some(&outcome.controller_account_id)
+        || principal.pairing_request_id.is_some()
+        || principal.pairing_code.is_some()
+        || principal.pairing_expires_at.is_some()
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "Agent pairing private row differs from its first outcome".into(),
+        )
+        .into());
+    }
+    crate::idempotency::record_idempotency_in_connection(conn, primary).await?;
+    let original = crate::idempotency::preparation_record(conn, primary)
+        .await?
+        .ok_or_else(|| {
+            PersistenceError::Internal("Agent pairing preparation was not stored".into())
+        })?;
+    if original.request_hash != primary.request_hash {
+        return Err(PersistenceError::Conflict(
+            "duplicate_conflict: Agent pairing preparation changed request".into(),
+        )
+        .into());
+    }
+    if original.response_status != primary.response_status
+        || original.response_body != primary.response_body
+    {
+        return Ok(original);
+    }
+    write_agent_principal(conn, principal, &owner).await?;
+    Ok(original)
+}
+
+pub(crate) async fn admit_owned_agent_in_connection(
+    conn: &mut super::AsyncPgConnection,
+    write: coland_storage::OwnedAgentProvisionAdmissionWrite,
+) -> Result<coland_storage::IdempotencyRecord, PgTransactionError> {
+    use coland_storage::{
+        AgentPcrGenesisAdmissionOutcome, AgentProvisionAdmissionOutcome,
+        OwnedAgentProvisionAdmissionWrite,
+    };
+    let OwnedAgentProvisionAdmissionWrite {
+        request,
+        provision,
+        genesis,
+        origin,
+        principal,
+        outcome,
+    } = write;
+    let controller = outcome.authenticated_actor.as_account_id().ok_or_else(|| {
+        PersistenceError::SchemaViolation("Agent provision requires a controller account".into())
+    })?;
+    let hash = arkret_canonical::canonical_sha256(&request).map_err(PersistenceError::database)?;
+    if outcome.operation_id != "ak.self.agent.command.provision"
+        || outcome.response_status != 200
+        || hash != outcome.request_hash
+        || provision.commit.event.actor_id != outcome.authenticated_actor
+        || genesis.commit.event.executed_by.as_ref() != Some(&outcome.authenticated_actor)
+        || request.agent_id.as_str() != principal.id
+        || principal.agent_slug.as_deref() != Some(request.slug.as_str())
+        || principal.requested_scope.as_ref()
+            != Some(
+                &serde_json::to_value(&request.requested_scope)
+                    .map_err(PersistenceError::database)?,
+            )
+        || request.principal_control_realm_id.as_str() != principal.principal_control_realm_id
+        || request.provision_event.approval_signatures.is_some()
+        || request.genesis_event.approval_signatures.is_some()
+        || arkret_canonical::canonical_json_bytes(&request.provision_event.event)
+            .map_err(PersistenceError::database)?
+            != arkret_canonical::canonical_json_bytes(&provision.commit.event)
+                .map_err(PersistenceError::database)?
+        || arkret_canonical::canonical_json_bytes(&request.genesis_event.event)
+            .map_err(PersistenceError::database)?
+            != arkret_canonical::canonical_json_bytes(&genesis.commit.event)
+                .map_err(PersistenceError::database)?
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "Agent provision declaration, proofs and projection must agree".into(),
+        )
+        .into());
+    }
+    crate::pcr_private_authority::require_active_account_owner(conn, controller).await?;
+    let identity = arkret_canonical::canonical_json_string(&(
+        &outcome.authenticated_actor,
+        &outcome.operation_id,
+        &outcome.idempotency_key,
+    ))
+    .map_err(PersistenceError::database)?;
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind::<Text, _>(identity)
+        .execute(&mut *conn)
+        .await?;
+    if let Some(original) = crate::idempotency::preparation_record(conn, &outcome).await? {
+        if original.request_hash != outcome.request_hash {
+            return Err(PersistenceError::Conflict(
+                "duplicate_conflict: Agent provision request differs".into(),
+            )
+            .into());
+        }
+        return Ok(original);
+    }
+    let recovery_policy=sql_query("SELECT TRUE AS present FROM recovery_policies p JOIN policy_current_states c
+        ON c.policy_id=('ak:policy:' || p.id::text) AND c.current_commit_id=(p.acceptance_basis #>> '{}')
+        AND c.value=p.raw_payload WHERE p.principal_id=$1 AND p.station_id=$2
+        ORDER BY p.version DESC,p.accepted_at DESC LIMIT 1 FOR SHARE OF p,c")
+        .bind::<Text,_>(controller.principal_id.as_str()).bind::<Text,_>(controller.station_id.as_str())
+        .get_result::<crate::ExistsRow>(&mut *conn).await.optional()?;
+    if recovery_policy.is_none() {
+        return Err(PersistenceError::Conflict(
+            "failed_precondition: accepted controller recovery policy required".into(),
+        )
+        .into());
+    }
+    arkret_signatures::agent::verify_agent_provision(&request)
+        .map_err(|err| PersistenceError::SchemaViolation(err.to_string()))?;
+    provision
+        .commit
+        .validate()
+        .map_err(|err| PersistenceError::SchemaViolation(err.to_string()))?;
+    genesis
+        .commit
+        .validate()
+        .map_err(|err| PersistenceError::SchemaViolation(err.to_string()))?;
+    let response: arkret_models_collaboration::agent_operations::AgentProvisionResponseBody =
+        serde_json::from_value(outcome.response_body.clone())
+            .map_err(PersistenceError::database)?;
+    let initial = genesis
+        .commit
+        .event
+        .payload
+        .get("object")
+        .and_then(|obj| obj.get("initial_resolution"));
+    let refs = principal.provision_event_refs.as_ref().ok_or_else(|| {
+        PersistenceError::SchemaViolation("Agent provision projection is missing".into())
+    })?;
+    if response.did.as_str() != request.did.as_str()
+        || initial
+            != Some(
+                &serde_json::to_value(&response.initial_resolution)
+                    .map_err(PersistenceError::database)?,
+            )
+        || refs.get("initial_resolution") != initial
+        || refs.get("did").and_then(Value::as_str) != Some(request.did.as_str())
+        || refs.get("provision_event_id").and_then(Value::as_str)
+            != Some(provision.commit.event.event_id.as_str())
+        || refs.get("pcr_genesis_accepted").and_then(Value::as_bool) != Some(true)
+        || refs.get("did_binding_accepted").and_then(Value::as_bool) != Some(true)
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "Agent projection differs from the two signed originals".into(),
+        )
+        .into());
+    }
+    // The second admission reads the four provisional rows through this
+    // same connection. A duplicate outside this key is not a continuation.
+    if let AgentProvisionAdmissionOutcome::Duplicate(_) =
+        crate::agent_provisioning::admit_agent_provision_in_connection(conn, &provision).await?
+    {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: Agent provision already declared",
+            coland_storage::ConflictCode::AgentProvisioningAlreadyDeclared
+        ))
+        .into());
+    }
+    let (dependency, history) = origin;
+    crate::agent_origin::stage_control_source_in_connection(
+        conn,
+        &arkret_wire::CommittedEventFullView {
+            event: genesis.commit.event.clone(),
+            commit: genesis.commit.commit.clone(),
+        },
+        &dependency,
+        &history,
+    )
+    .await?;
+    if let AgentPcrGenesisAdmissionOutcome::Duplicate(_) =
+        crate::agent_pcr_genesis::admit_agent_pcr_genesis_in_connection(conn, &genesis).await?
+    {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: Agent PCR already declared",
+            coland_storage::ConflictCode::AgentPcrGenesisDeclarationConflict
+        ))
+        .into());
+    }
+    finish_provision_in_connection(conn, principal, &outcome).await
 }

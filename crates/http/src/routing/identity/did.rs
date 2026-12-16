@@ -3,11 +3,11 @@
 //! Surfaces:
 //! - `GET  /_arkret/root/identity/describe`     — service identity capability descriptor
 //! - `POST /_arkret/root/identity/resolve`      — resolve a DID via SDK + local store
-//! - `GET  /_arkret/root/identity/document`     — fetch the locally-cached DID document
-//! - `GET  /_arkret/root/identity/log`          — return the local key log for a DID
+//! - `GET  /_arkret/root/identity/documents/resolve`     — fetch the locally-cached DID document
+//! - `GET  /_arkret/root/identity/logs`          — return the local key log for a DID
 //! - `GET  /webvh/{local_id}/did.json` — embedded webvh DID document
 //! - `GET  /webvh/{local_id}/did.jsonl` — embedded webvh log
-//! - `POST /_arkret/root/identity/submit-did-operation` — submit a DID operation
+//! - `POST /_arkret/root/identity/did-operations` — submit a DID operation
 //! - `GET  /_arkret/root/identity/receipts`     — issuer receipts for the local key log
 //!
 //! Long-term DID state is accessed through the identity application service; the

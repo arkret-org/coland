@@ -25,7 +25,7 @@ async fn post_original_completion(
     bytes: &[u8],
     created: i64,
 ) -> (StatusCode, Value, String) {
-    let path = "/_arkret/edge/applet/transactions";
+    let path = "/_arkret/edge/applets/transactions";
     let target = format!("{}{path}", task.endpoint.trim_end_matches('/'));
     let url = url::Url::parse(&target).unwrap();
     let digest = content_digest_header(bytes);
@@ -48,8 +48,8 @@ async fn post_original_completion(
     };
     let signature = sign_http_message_for_scenario(
         &parts,
-        HttpSignatureScenario::AppletTransactionV1,
-        &[],
+        HttpSignatureScenario::ServiceToServiceV1,
+        &["content-digest", "idempotency-key"],
         "sig1",
         fixture
             .state

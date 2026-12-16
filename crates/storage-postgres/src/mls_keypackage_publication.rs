@@ -148,7 +148,7 @@ async fn require_current(
         Some(&policies),
         &arkret_policy::applet_management::AppletManagementContext {
             device_control: Some(
-                arkret_wire::ServiceOperationId::SelfKeysKeypackagesUploadCreateV1,
+                arkret_wire::ServiceOperationId::SelfKeysKeypackagesCommandUploadV1,
             ),
             realm_id: scope
                 .require_realm_id()
@@ -244,15 +244,15 @@ pub(crate) async fn require_native_publication(
     {
         return Err(denied("publication differs from the original signed entry"));
     }
-    let input =
-        arkret_models_crypto::keypackages_upload_signing_input(&body.unsigned()).map_err(denied)?;
-    arkret_signatures::keypackages::verify_keypackage_signing_input(
-        &guard.authority.public_key,
-        body.endpoint_signature.kid.as_str(),
-        &input,
-        &body.endpoint_signature,
-    )
-    .map_err(denied)?;
+    if !body.endpoint_auth_bundles.is_empty()
+        || arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(&record.key_package_bytes)
+            .map_err(denied)?
+            .is_some()
+    {
+        return Err(denied("managed publication cannot carry a user bundle"));
+    }
+    // require_current checks both original RFC 9420 signatures, the
+    // credential and the active managed Device under the publication lock.
     require_current(conn, record, guard, expires_at, Some(body)).await?;
     if body.mls_group_id.is_none() && body.strand_id.is_none() {
         return Err(denied("publication has no original signed resource target"));

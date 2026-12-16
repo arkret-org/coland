@@ -173,7 +173,7 @@ async fn non_event_grant_revoke_installation(fixture: &Fixture, unit: &AppletFor
     let (status, value) = boxed_step(|| {
         fixture.admin_post(
             &preview_path,
-            arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_COMMAND_PREVIEW_V1,
+            arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_READ_PREVIEW_V1,
             &preview_body,
             None,
         )

@@ -333,7 +333,7 @@ pub(crate) async fn owned_source_in_connection(
          WHERE m.realm_id=$1 AND m.member_id=ANY($2) AND m.membership='join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id) \
            AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',$1) \
            AND e.realm_id=$1 AND e.scope_ref=c.stream_ref \
-           AND c.commit_json->>'event_ref'=e.envelope->>'event_id' \
+           AND c.commit_json->>'event_id'=e.envelope->>'event_id' \
          ORDER BY m.member_id{}",
         if lock { " FOR SHARE OF m" } else { "" }
     ))
@@ -432,7 +432,7 @@ async fn confirmed_resource_scope(
     target
         .validate()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    if target.realm_id.as_ref() != Some(realm) || target.match_scope.is_some() {
+    if target.realm_id.as_ref() != Some(realm) || target.validate().is_err() {
         return Ok(None);
     }
     match target.kind {
@@ -440,7 +440,11 @@ async fn confirmed_resource_scope(
             realm_id: realm.clone(),
         })),
         Kind::Space => {
-            let Some(id) = target.space_id.as_ref() else {
+            let Some(id) = target
+                .space_id
+                .as_ref()
+                .and_then(arkret_wire::SpaceSelectorId::exact)
+            else {
                 return Ok(None);
             };
             let row = sql_query("SELECT s.value FROM space_current_states s JOIN stream_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) AND s.realm_id=$1 AND s.space_id=$2")
@@ -981,7 +985,7 @@ impl RealmAuthorizationCut {
                 FROM capability_grant_current_states g JOIN stream_commits c ON c.commit_id=g.current_commit_id
                 AND c.realm_id=g.realm_id AND c.stream_position=g.current_stream_position AND c.stream_ref=g.current_stream_ref
                 JOIN canonical_events e ON e.pk=c.event_pk AND e.realm_id=g.realm_id
-                AND e.envelope->>'event_id'=g.current_event_id AND c.commit_json->>'event_ref'=g.current_event_id
+                AND e.envelope->>'event_id'=g.current_event_id AND c.commit_json->>'event_id'=g.current_event_id
                 WHERE g.realm_id=$1 AND g.grant_id=ANY($2) AND g.status='active' AND c.stream_ref->>'kind'='realm'
                 AND e.kind='ak.capability.grant' AND e.state='committed'")
                 .bind::<Text, _>(realm_id.as_str()).bind::<diesel::sql_types::Array<Text>, _>(budget_ids)
@@ -4494,7 +4498,7 @@ impl RealmAuthorizationCut {
         }
         if event.kind == EventKind::RsvpSet {
             facts.object_kind = Some("strand".to_owned());
-            facts.strand_id = payload_id("event_ref");
+            facts.strand_id = payload_id("event_strand_id");
             if let Some(strand_id) = facts
                 .strand_id
                 .as_deref()
@@ -4856,7 +4860,7 @@ mod operation_fact_tests {
         let root_event = event(0x70);
         let parent_id = GrantId::from_event_id(&event(0x71));
         let child_id = GrantId::from_event_id(&event(0x72));
-        let root_ref = json!({"kind":"realm_root","realm_id":realm,"authority_event_ref":root_event,"authority_generation":"0"});
+        let root_ref = json!({"kind":"realm_root","realm_id":realm,"authority_event_id":root_event,"authority_generation":"0"});
         let parent:CapabilityGrant=serde_json::from_value(json!({"id":parent_id,"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":owner,"subject":service,"actions":["ak.message.create","ak.event.read"],"resources":[{"kind":"realm","realm_id":realm}],"constraints":[{"constraint_kind":"authority_control","effect":"allow","authority_regrant_allowed":false,"max_authority_depth":0}],"issuer_authority_refs":[root_ref],"authority_depth":1,"authority_root_ref":root_ref,"issued_at":"2026-09-21T00:00:00.000Z","status":"active"})).unwrap();
         let mut child:CapabilityGrant=serde_json::from_value(json!({"id":child_id,"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":service,"subject":actor,"actions":["ak.message.create","ak.event.read"],"resources":[{"kind":"realm","realm_id":realm}],"constraints":[{"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.event.read"],"expires_at":"2026-09-22T00:00:00.000Z"}],"issuer_authority_refs":[{"kind":"grant","grant_id":parent_id}],"authority_depth":2,"authority_root_ref":root_ref,"issued_at":"2026-09-21T00:00:00.000Z","status":"active"})).unwrap();
         let target = WireResourceSelector::realm(realm.clone());
@@ -5080,7 +5084,7 @@ mod operation_fact_tests {
         let controller = account("ak:did_core:web:controller.example");
         let root_event =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x51; 32]);
-        let root_ref = json!({"kind":"realm_root","realm_id":realm,"authority_event_ref":root_event,"authority_generation":"0"});
+        let root_ref = json!({"kind":"realm_root","realm_id":realm,"authority_event_id":root_event,"authority_generation":"0"});
         let grant_id = GrantId::from_event_id(&arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
             [0x52; 32],
@@ -5166,7 +5170,7 @@ mod operation_fact_tests {
         let parent = id(21);
         let child = id(22);
         let root = json!({"kind":"realm_root","realm_id":realm,
-            "authority_event_ref":arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[23;32]),"authority_generation":"0"});
+            "authority_event_id":arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[23;32]),"authority_generation":"0"});
         let grant: CapabilityGrant = serde_json::from_value(json!({
             "id":child,"schema":"ak.schema.capability.v1","realm_id":realm,
             "issuer_id":actor,"subject":actor,"actions":["ak.realm.actor.audit"],"resources":[target],
@@ -5223,7 +5227,7 @@ mod operation_fact_tests {
             controller_actor_id: cut.actor.clone(),
             controller_epoch: 0,
             authority_generation: 0,
-            authority_event_ref: serde_json::from_value(root["authority_event_ref"].clone())
+            authority_event_ref: serde_json::from_value(root["authority_event_id"].clone())
                 .unwrap(),
         });
         assert_eq!(

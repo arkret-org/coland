@@ -840,7 +840,7 @@ mod tests {
             "000000009948",
             alice.clone(),
             EventKind::RsvpSet,
-            json!({"event_ref": STRAND}),
+            json!({"event_strand_id": STRAND}),
         );
         assert!(rsvp.plan(&basis).is_empty());
     }

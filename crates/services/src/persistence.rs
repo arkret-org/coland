@@ -34,6 +34,71 @@ pub struct PersistenceHandle {
 }
 
 impl PersistenceHandle {
+    pub async fn register_endpoint_reconfirmation(
+        &self,
+        candidate: &arkret_wire::EndpointCapabilityProposal,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<coland_storage::EndpointReconfirmation> {
+        self.persistence
+            .register_endpoint_reconfirmation(candidate, at)
+            .await
+    }
+    pub async fn endpoint_reconfirmation(
+        &self,
+        account: &arkret_wire::AccountId,
+        subject: &arkret_wire::EndpointSubject,
+        candidate_digest: Option<&arkret_wire::Hash>,
+        candidate_pop_signature: Option<&arkret_wire::Base64UrlString>,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<coland_storage::EndpointReconfirmation> {
+        self.persistence
+            .endpoint_reconfirmation(
+                account,
+                subject,
+                candidate_digest,
+                candidate_pop_signature,
+                at,
+            )
+            .await
+    }
+    pub async fn current_endpoint_auth_bundle(
+        &self,
+        account: &arkret_wire::AccountId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<arkret_wire::EndpointAuthBundle> {
+        self.persistence
+            .current_endpoint_auth_bundle(account, at)
+            .await
+    }
+    pub async fn endpoint_auth_bundle(
+        &self,
+        account: &arkret_wire::AccountId,
+        authorization: &arkret_wire::EventId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<arkret_wire::EndpointAuthBundleEntry> {
+        self.persistence
+            .endpoint_auth_bundle(account, authorization, at)
+            .await
+    }
+    pub async fn endpoint_auth_bundle_by_id(
+        &self,
+        id: &arkret_wire::EndpointAuthBundleId,
+    ) -> PersistenceResult<arkret_wire::EndpointAuthBundleEntry> {
+        self.persistence.endpoint_auth_bundle_by_id(id).await
+    }
+    pub async fn verify_and_store_remote_endpoint_bundle(
+        &self,
+        entry: &arkret_wire::EndpointAuthBundleEntry,
+        account: &arkret_wire::AccountId,
+        device: &arkret_wire::DeviceId,
+        authorization: &arkret_wire::EventId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<()> {
+        self.persistence
+            .verify_and_store_remote_endpoint_bundle(entry, account, device, authorization, at)
+            .await
+    }
+
     pub async fn require_private_account_owner(
         &self,
         account: &arkret_wire::AccountId,
@@ -47,12 +112,11 @@ impl PersistenceHandle {
     pub async fn management_review_request(
         &self,
         caller: &arkret_wire::ActorId,
-        request: &arkret_models_integration::management_review::ManagementReviewRequestBody,
+        request: &coland_storage::management_review::ManagementReviewRequestBody,
         producer: Option<&coland_storage::SelfProducerCommitGuard>,
         current: &coland_storage::ManagementReviewCurrent,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<arkret_models_integration::management_review::ManagementReviewResponseBody>
-    {
+    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         self.persistence
             .agents()
             .management_review_request(caller, request, producer, current, at)
@@ -61,11 +125,10 @@ impl PersistenceHandle {
     pub async fn management_review_status(
         &self,
         caller: &arkret_wire::ActorId,
-        request: &arkret_models_integration::management_review::ManagementReviewLookupRequestBody,
+        request: &coland_storage::management_review::ManagementReviewLookupRequestBody,
         current: &coland_storage::ManagementReviewCurrent,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<arkret_models_integration::management_review::ManagementReviewResponseBody>
-    {
+    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         self.persistence
             .agents()
             .management_review_status(caller, request, current, at)
@@ -96,12 +159,11 @@ impl PersistenceHandle {
     pub async fn management_review_decide(
         &self,
         caller: &arkret_wire::ActorId,
-        request: &arkret_models_integration::management_review::ManagementReviewDecisionRequestBody,
+        request: &coland_storage::management_review::ManagementReviewDecisionRequestBody,
         methods: &[coland_storage::ApprovalHistoricalMethod],
         current: &coland_storage::ManagementReviewCurrent,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<arkret_models_integration::management_review::ManagementReviewResponseBody>
-    {
+    ) -> PersistenceResult<coland_storage::management_review::ManagementReviewResponseBody> {
         self.persistence
             .agents()
             .management_review_decide(caller, request, methods, current, at)
@@ -554,10 +616,11 @@ impl PersistenceHandle {
         &self,
         event: &arkret_wire::Event,
         evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
+        service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
     ) -> PersistenceResult<arkret_wire::SignerEvidenceRef> {
         self.persistence
             .account_device_signer_evidence()
-            .retain_forward_current(event, evidence)
+            .retain_forward_current(event, evidence, service_resolutions)
             .await
     }
 
@@ -652,10 +715,15 @@ impl PersistenceHandle {
         &self,
         submission: &coland_storage::ActorPrivateEventSubmission,
     ) -> PersistenceResult<coland_storage::ActorPrivateEventSubmitResult> {
-        self.persistence
-            .actor_private_events()
-            .submit(submission)
-            .await
+        let store = self.persistence.actor_private_events();
+        if matches!(
+            submission.effect,
+            coland_storage::ActorPrivateEventEffect::DevicePushRoute(_)
+        ) {
+            store.replay(submission).await
+        } else {
+            store.submit(submission).await
+        }
     }
 
     /// The owner's durable read cursor winners.
@@ -674,6 +742,16 @@ impl PersistenceHandle {
         write: coland_storage::ActorProfileAdmissionWrite,
     ) -> PersistenceResult<coland_storage::ActorProfileAdmissionOutcome> {
         self.persistence.actor_profiles().admit_profile(write).await
+    }
+
+    pub async fn admit_owned_agent_provision(
+        &self,
+        write: coland_storage::OwnedAgentProvisionAdmissionWrite,
+    ) -> PersistenceResult<coland_storage::IdempotencyRecord> {
+        self.persistence
+            .actor_profiles()
+            .admit_owned_agent_provision(write)
+            .await
     }
 
     /// Admit one controller-signed `ak.agent.provision` through its
@@ -1430,6 +1508,24 @@ impl PersistenceHandle {
             .await?)
     }
 
+    pub async fn frozen_push_registration(
+        &self,
+        source: &arkret_wire::DidCoreId,
+        id: &arkret_models_integration::PushRegistrationId,
+        digest: &arkret_wire::Hash,
+    ) -> crate::ServiceResult<
+        Option<(
+            arkret_identifiers::PushTargetId,
+            Option<chrono::DateTime<chrono::Utc>>,
+        )>,
+    > {
+        Ok(self
+            .persistence
+            .push_registration_handoffs()
+            .frozen_registration(source, id, digest)
+            .await?)
+    }
+
     pub async fn push_registration_by_id(
         &self,
         source: &arkret_wire::DidCoreId,
@@ -1521,6 +1617,7 @@ impl PersistenceHandle {
         local_route: &coland_storage::PushRegistrationHandoffRouteLocator,
         device_authorization: &coland_storage::DeviceRevocationGateSelector,
         client_input_digest: &arkret_wire::Hash,
+        submission: &coland_storage::ActorPrivateEventSubmission,
         request: &arkret::PushRegistrationHandoffRequestBody,
         session_revocation_ref: Option<&str>,
         now: chrono::DateTime<chrono::Utc>,
@@ -1528,7 +1625,8 @@ impl PersistenceHandle {
         Ok(self
             .persistence
             .push_registration_handoffs()
-            .ensure_desired_intent(
+            .ensure_bound_intent(
+                Some(submission),
                 source_station_id,
                 local_route,
                 device_authorization,
@@ -1545,13 +1643,21 @@ impl PersistenceHandle {
         account_id: &arkret_wire::AccountId,
         device_id: &arkret_wire::DeviceId,
         installation: Option<&str>,
+        submission: Option<&coland_storage::ActorPrivateEventSubmission>,
         cutoff: Option<chrono::DateTime<chrono::Utc>>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> crate::ServiceResult<Vec<coland_storage::PushRegistrationHandoffIntentRecord>> {
         Ok(self
             .persistence
             .push_registration_handoffs()
-            .begin_public_push_unregistration(account_id, device_id, installation, cutoff, now)
+            .begin_bound_unregistration(
+                submission,
+                account_id,
+                device_id,
+                installation,
+                cutoff,
+                now,
+            )
             .await?)
     }
 
@@ -1716,6 +1822,18 @@ impl PersistenceHandle {
         Ok(())
     }
 
+    pub async fn complete_invite_dispatch(
+        &self,
+        expected: &coland_storage::IdempotencyRecord,
+        completed: &coland_storage::IdempotencyRecord,
+        delivery: &coland_storage::FederationOutboxRecord,
+    ) -> crate::ServiceResult<bool> {
+        Ok(self
+            .persistence
+            .idempotency_keys()
+            .complete_invite_dispatch(expected, completed, delivery)
+            .await?)
+    }
     pub async fn complete_idempotency_reservation(
         &self,
         expected: &coland_storage::IdempotencyRecord,

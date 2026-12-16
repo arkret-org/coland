@@ -90,7 +90,7 @@ async fn accepted_row(
     }
     sql_query(
         "SELECT commit_json,NULL::jsonb AS envelope FROM stream_commits \
-         WHERE event_pk IS NULL AND commit_json->>'event_ref'=$1",
+         WHERE event_pk IS NULL AND commit_json->>'event_id'=$1",
     )
     .bind::<Text, _>(event_ref.as_str())
     .get_result::<CommitRow>(&mut *conn)
@@ -464,7 +464,10 @@ pub(crate) async fn read(
     };
     let selector = MemberMlsTargetSelector {
         effective_scope: request.effective_scope.clone(),
-        mls_group_id: request.mls_group_id.clone(),
+        mls_group_id: request
+            .effective_scope
+            .canonical_mls_group_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?,
         group_state_event_id: Some(request.group_state_event_id.clone()),
         group_state_epoch: Some(request.epoch),
         caller_actor_id,

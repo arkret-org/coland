@@ -81,11 +81,11 @@ pub async fn accept_revoke(
         BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
     let digest = |bytes: &[u8]| Hash::new(arkret_canonical::sha256_digest(bytes)).unwrap();
     let mut backup:KeyBackup=serde_json::from_value(serde_json::json!({
-        "backup_id":format!("ak:backup:{}",uuid::Uuid::now_v7()),"actor_id":arkret_wire::ActorId::account(account.clone()),"backup_kind":"secret_storage","backup_version":"kb_1",
+        "backup_id":format!("ak:backup:{}",uuid::Uuid::now_v7()),"actor_id":arkret_wire::ActorId::account(account.clone()),"backup_version":"kb_1",
         "created_at":arkret_canonical::format_timestamp_canonical(at),"series_id":series,"series_sequence":0,
-        "encryption":{"recipient_method":"secret_storage_key","recipient_key_ref":"backup-key","aead":{"name":"xchacha20_poly1305","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-        "domain_separation":{"subdomain":"secret_storage"},"contents":[{"item_kind":"recovery_key_share","secret_id":"share"}],
-        "ciphertext":"AAAA","ciphertext_digest":digest(&[0,0,0]),
+        "encryption":{"recipient_kind":"secret_storage_key","recipient_key_ref":"backup-key","aead":{"name":"xchacha20_poly1305","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
+        "contents":[{"item_kind":"recovery_key_share","secret_id":"share"}],
+        "ciphertext":"AAAA",
         "signature_proof":{"device_id":device,"verification_method":authorizer.verification_method,"signature_algorithm":"Ed25519","signature":"AA","device_authorize_event_id":authorizer.authorization.authorization_ref.event_id}
     })).unwrap();
     backup.signature_proof.signature = Base64UrlString::new(arkret_canonical::base64url_encode(
@@ -167,10 +167,11 @@ pub async fn accept_revoke(
         }],
     )
     .unwrap();
-    let (initial, canonical_request) =
-        SecurityTransactionCreateRequestBody::SecurityRotation(request)
-            .into_rotation_resource(at)
-            .unwrap();
+    let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
+        coland_test_support::approve_test_rotation(request),
+    )
+    .into_rotation_resource(at)
+    .unwrap();
     let transactions = PgSecurityTransactionStore { pool: pool.clone() };
     let mut proposed = transactions
         .create(SecurityTransactionRecord {

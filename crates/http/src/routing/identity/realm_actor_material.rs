@@ -6,7 +6,7 @@ use salvo::prelude::*;
 use crate::state::AppState;
 
 pub(crate) fn router() -> Router {
-    Router::with_path("realm-actors/material").post(read)
+    Router::with_path("realm-actors/material/resolve").post(read)
 }
 
 #[handler]
@@ -43,7 +43,7 @@ async fn read_material(
     req: &mut Request,
     depot: &Depot,
 ) -> Result<arkret_models_integration::RealmActorMaterialResponseBody, AppError> {
-    let operation = arkret_wire::ServiceOperationId::SelfRealmActorReadMaterialV1;
+    let operation = arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1;
     if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
         != Some(operation)
     {

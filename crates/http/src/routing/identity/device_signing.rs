@@ -99,6 +99,7 @@ pub(crate) async fn current_device_authorization(
     let authorization_binding_kind = match authorization.authorization_binding_kind {
         arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::RegistrationAnchor => "registration_anchor",
         arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::AcceptedDevice => "accepted_device",
+        arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::Reconfirmation => "reconfirmation",
         arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::PcrRecovery => "pcr_recovery",
         arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::RealmManagedDelegation => "realm_managed_delegation",
     };
@@ -157,7 +158,7 @@ pub(crate) struct ProjectedDevicePayload {
     pub algorithms: Option<Vec<String>>,
     #[serde(default)]
     pub device_authorize_event_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, rename = "authorized_device_generation")]
     pub authorized_generation_ref: Option<u64>,
 }
 
@@ -418,7 +419,7 @@ mod tests {
             "algorithms": ["ak.mls.v1"],
             "device_key_algorithm": "Ed25519",
             "authorized_by": "ak:did_core:web:alice.example",
-            "authorized_generation_ref": 1,
+            "authorized_device_generation": 1,
             "not_before": "2026-09-01T00:00:00.000Z",
             "authorization_binding_kind": "registration_anchor",
             "device_signature": "c2ln"

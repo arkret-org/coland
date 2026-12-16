@@ -80,7 +80,7 @@ fn verification_method_rooted_in(verification_method: &str, root: &str) -> bool 
 /// The provision unit's refusals: both declaration uniqueness checks are
 /// `failed_precondition` with their registered reason; signer, schema and
 /// head refusals share the PCR self-Event mapping.
-fn agent_provision_admission_error(
+pub(super) fn agent_provision_admission_error(
     code: Option<coland_storage::ConflictCode>,
     detail: &str,
 ) -> AppError {
@@ -94,13 +94,9 @@ fn agent_provision_admission_error(
     }
 }
 
-/// Validate and admit the single controller-authored provisioning fact.
-///
-/// The containing Event proof is the only signature. The controller-PCR
-/// provision unit verifies the signing device at the locked cut and writes
-/// the four typed results with the Commit, or nothing.
+/// Prepare the controller PCR append without publishing a partial provision.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn submit_provision_event(
+pub(super) async fn prepare_provision_event(
     state: &AppState,
     session: &SessionRecord,
     controller_realm_id: &str,
@@ -108,8 +104,8 @@ pub(super) async fn submit_provision_event(
     principal_control_realm_id: &arkret_wire::RealmId,
     agent_slug: &str,
     requested_scope_digest: &arkret_wire::Hash,
-    submission: arkret_wire::EventAdmissionSubmission,
-) -> Result<String, AppError> {
+    submission: &arkret_wire::EventAdmissionSubmission,
+) -> Result<coland_storage::AgentProvisionAdmissionWrite, AppError> {
     let event = &submission.event;
     let payload =
         arkret_models_collaboration::events_payloads::agent::AgentProvisionPayload::try_from(event)
@@ -133,8 +129,8 @@ pub(super) async fn submit_provision_event(
         || payload.agent_slug != agent_slug
         || payload.requested_scope_digest != *requested_scope_digest
     {
-        return Err(AppError::param_invalid(
-            "provision_event does not match the authenticated allocation",
+        return Err(AppError::schema_violation(
+            "provision_event does not match the authenticated declaration",
         ));
     }
     if submission.approval_signatures.is_some() {
@@ -142,7 +138,7 @@ pub(super) async fn submit_provision_event(
             "provision_event carries no approval signatures",
         ));
     }
-    let event_id = event.event_id.to_string();
+
     let committed_at = chrono::Utc::now();
     let method = arkret_wire::DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
@@ -166,20 +162,10 @@ pub(super) async fn submit_provision_event(
             }
             error => agent_provision_admission_error(error.conflict_code(), error.detail()),
         })?;
-    state
-        .persistence()
-        .admit_agent_provision(coland_storage::AgentProvisionAdmissionWrite {
-            commit: transaction,
-            queued_at: committed_at,
-        })
-        .await
-        .map_err(|error| match error {
-            coland_storage::PersistenceError::SchemaViolation(detail) => {
-                AppError::schema_violation(detail)
-            }
-            error => agent_provision_admission_error(error.conflict_code(), &error.to_string()),
-        })?;
-    Ok(event_id)
+    Ok(coland_storage::AgentProvisionAdmissionWrite {
+        commit: transaction,
+        queued_at: committed_at,
+    })
 }
 
 /// Admit an already validated, controller-signed Agent PCR control Event

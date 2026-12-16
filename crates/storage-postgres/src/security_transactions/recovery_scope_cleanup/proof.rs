@@ -44,14 +44,14 @@ pub(super) fn retire(
     let mut body = json!({"state":state,"replacement":auth.replacement,"inventory_digest":auth.inventory_digest,
         "inventory_entry_digest":arkret_canonical::canonical_sha256(entry).map_err(unavailable)?,
         "request_digest":auth.intent_digest().map_err(unavailable)?,"effective_scope":entry.effective_scope,
-        "genesis_event_ref":entry.genesis_event_ref,"governance_station_id":governor.service,
+        "genesis_event_id":entry.genesis_event_ref,"governance_station_id":governor.service,
         "governance_generation":governor.generation,"scope_cut":scope_cut,"group_state_ref":group_state,
         "epoch":epoch.to_string(),"nonce_base64url":auth.nonce_base64url,
         "attested_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),"verification_method":governor.method});
     if let Some(terminal_ref) = terminal {
         let mut bytes = b"ak.mls.scope_terminal_source.v1\n".to_vec();
         bytes.extend(arkret_canonical::canonical_json_bytes(&json!({"effective_scope":entry.effective_scope,
-            "genesis_event_ref":entry.genesis_event_ref,"terminal_event_ref":terminal_ref,"nonce_base64url":auth.nonce_base64url})).map_err(unavailable)?);
+            "genesis_event_id":entry.genesis_event_ref,"terminal_event_ref":terminal_ref,"nonce_base64url":auth.nonce_base64url})).map_err(unavailable)?);
         body["terminal_source_digest"] = json!(arkret_canonical::sha256_digest(bytes));
     } else {
         body["remaining_old_leaf_count"] = json!(0);
@@ -114,7 +114,7 @@ pub(crate) fn verify_original_retirement(
     .map_err(unavailable)?;
     let encoded = serde_json::to_value(&cleanup.retirement_proof).map_err(unavailable)?;
     if encoded["effective_scope"] != json!(a.inventory_entry.effective_scope)
-        || encoded["genesis_event_ref"] != json!(a.inventory_entry.genesis_event_ref)
+        || encoded["genesis_event_id"] != json!(a.inventory_entry.genesis_event_ref)
         || encoded["replacement"] != json!(a.replacement)
         || encoded["inventory_digest"] != json!(a.inventory_digest)
         || encoded["inventory_entry_digest"]
@@ -245,7 +245,7 @@ pub(super) async fn verify_held(
         let (upstream, event_cut) = original_in_scope(conn, &terminal.event_id, scope).await?;
         let mut bytes = b"ak.mls.scope_terminal_source.v1\n".to_vec();
         bytes.extend(arkret_canonical::canonical_json_bytes(&json!({"effective_scope":scope,
-            "genesis_event_ref":source.attestation.inventory_entry.genesis_event_ref,"terminal_event_ref":terminal,"nonce_base64url":source.attestation.nonce_base64url})).map_err(unavailable)?);
+            "genesis_event_id":source.attestation.inventory_entry.genesis_event_ref,"terminal_event_ref":terminal,"nonce_base64url":source.attestation.nonce_base64url})).map_err(unavailable)?);
         if upstream.kind != EventKind::RealmTombstone
             || event_cut.commit_id != terminal.commit_id
             || event_cut.stream_ref != terminal.stream_ref

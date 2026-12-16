@@ -733,6 +733,7 @@ impl CommittedAgent {
         );
         create.birth_anchor_assertion = Some(
             arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+                requested_scope_digest: requested_scope_digest.clone(),
                 signature_algorithm: "Ed25519".to_owned(),
                 signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
             },
@@ -889,25 +890,68 @@ impl CommittedAgent {
         let verification_method =
             arkret_wire::DidUrl::new(format!("{agent_did}#agent-runtime")).unwrap();
         let key_id = arkret_wire::NonEmptyString::new(verification_method.as_str()).unwrap();
+        use arkret_signatures::endpoint_auth::candidate::EndpointCapabilityProposal;
+        use arkret_signatures::endpoint_auth::sign_endpoint_input;
+        let expires_at = at + chrono::Duration::days(30);
+        let proposal = EndpointCapabilityProposal {
+            account_id: controller.account.clone(),
+            device_generation: 1,
+            delegation_depth: 1,
+            issuer_device_id: controller.founding_device_id.clone(),
+            endpoint_subject: arkret_wire::EndpointSubject::OwnedAgentRuntime {
+                agent_id: agent_id.clone(),
+                key_id: arkret_wire::AgentKeyId::new(key_id.as_str()).unwrap(),
+                verification_method: verification_method.clone(),
+                signing_key: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                    runtime.verifying_key().to_bytes(),
+                ))
+                .unwrap(),
+                agent_key_scope_digest: arkret_wire::Hash::new(
+                    arkret_canonical::canonical_sha256(&requested_scope).unwrap(),
+                )
+                .unwrap(),
+            },
+            not_before: at,
+            expires_at,
+        };
+        let proof = proposal
+            .clone()
+            .with_candidate_pop(
+                sign_endpoint_input(&proposal.signing_input().unwrap(), &AGENT_RUNTIME_SEED)
+                    .unwrap(),
+            )
+            .unwrap();
+        let counter = sign_endpoint_input(
+            &proof.issuer_signing_input(&proposal, at).unwrap(),
+            &controller.founding_device_signing_seed,
+        )
+        .unwrap();
+        let issuer =
+            ed25519_dalek::SigningKey::from_bytes(&controller.founding_device_signing_seed);
+        let issuer_key = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+            issuer.verifying_key().to_bytes(),
+        ))
+        .unwrap();
+        let cert = proof.finish(&proposal, at, &issuer_key, counter).unwrap();
         let payload = AgentKeyAuthorizePayload {
+            endpoint_capability_cert: Some(cert),
             agent_id,
             key_id: key_id.clone(),
             verification_method: verification_method.clone(),
-            public_key: arkret_models_collaboration::governance::agent_artifacts::PublicKey {
+            public_key: arkret_models_identity::AgentRuntimePublicKey {
                 kty: arkret_wire::NonEmptyString::new("OKP").unwrap(),
-                kid: key_id.clone(),
+                verification_method: verification_method.clone(),
                 algorithm: arkret_wire::NonEmptyString::new("Ed25519").unwrap(),
                 key: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
                     runtime.verifying_key().as_bytes(),
                 ))
                 .unwrap(),
-                key_digest: None,
             },
             accountable_principal_id: controller.account.principal_id.clone(),
             agent_key_scope: requested_scope.clone(),
             audience: vec![station.to_string()],
             issued_at: at,
-            expires_at: None,
+            expires_at: Some(expires_at),
             supersedes: Vec::new(),
             revocation_check_ref: None,
             runtime_attestation: None,
@@ -1423,7 +1467,7 @@ async fn controller_agent_discussion(
         creator.clone(),
         serde_json::json!({"object":{
             "schema":"ak.schema.strand.v1", "realm_id":realm_id,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Fixture discussion"}, "state":"active",
             "created_by":creator, "created_at":arkret_canonical::format_timestamp_canonical(at)
         }}),
@@ -1592,7 +1636,6 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             .expect("admit the controller-bound Agent membership");
         let mode = arkret_models_collaboration::agent_interaction::AgentInteractionSetPayload {
             agent_account_id: agent.agent_account.clone(),
-            controller_account_id: agent.controller.account.clone(),
             interaction_mode:
                 arkret_models_collaboration::agent_interaction::AgentInteractionMode::Public,
             expected_commit_id: None,
@@ -1767,7 +1810,8 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
         );
 
         let mls =
-            mls_public_fixture::MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
+            mls_public_fixture::MlsFixture::new(pool.clone(), &discussion.head.authority_commit)
+                .await;
         let genesis_payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
             serde_json::from_value(mls.genesis_payload(&realm_id, at)).unwrap();
         let creator_leaf_authority = &genesis_payload.creator_leaf_authority;

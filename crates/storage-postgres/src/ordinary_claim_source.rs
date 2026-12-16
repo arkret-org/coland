@@ -53,7 +53,7 @@ struct Source {
 /// cannot discard an unresolved result or reset a reservation's backoff.
 fn allocation_slot(request: &KeyPackagesClaimRequestBody) -> PersistenceResult<Option<String>> {
     let tuple = if let Some(receipt) = &request.mls_join_admission_receipt {
-        let reservation = &receipt.commitment.reservation;
+        let reservation = &receipt.reservation;
         serde_json::json!([
             "join",
             reservation.issuer_station_id,
@@ -185,7 +185,7 @@ pub(crate) async fn prepare(
         }
         require_window(request, transport_expires_at)?;
         if let Some(receipt) = &request.mls_join_admission_receipt {
-            let r = &receipt.commitment.reservation;
+            let r = &receipt.reservation;
             let registered = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM mls_join_receipt_attempts a
                 JOIN mls_join_receipt_journals j USING(issuer_station_id,admission_id)
                 WHERE a.issuer_station_id=$1 AND a.admission_id=$2 AND a.claim_request_id=$3 AND j.receipt=$4 AND j.compensation_terminal_certificate IS NULL)) AS payload")
@@ -213,7 +213,7 @@ pub(crate) async fn prepare(
             return Err(PersistenceError::Conflict("temporarily_unavailable: retry original claim source".into()).into());
         }
         if let Some(receipt) = &request.mls_join_admission_receipt {
-            let r = &receipt.commitment.reservation;
+            let r = &receipt.reservation;
             let join = request.target_membership_commit_id.as_ref().ok_or_else(|| denied("missing membership commit"))?;
             crate::mls_keypackage_claim_admission::require_current_generation(
                 conn, &r.realm_id, &r.target.actor_id, join, &station, true,

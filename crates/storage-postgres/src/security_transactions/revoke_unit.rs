@@ -111,7 +111,7 @@ pub(super) async fn commit_revoke_command_terminal_in_connection(
     let plan = &resource.prepared_plan;
     if dot.commit_id != proposal.covering_commit_id.as_str()
         || accepted.commit_json["commit_id"].as_str() != Some(proposal.covering_commit_id.as_str())
-        || accepted.commit_json["event_ref"].as_str() != Some(proposal.proposal_event_id.as_str())
+        || accepted.commit_json["event_id"].as_str() != Some(proposal.proposal_event_id.as_str())
         || accepted.envelope
             != serde_json::to_value(&plan.revoke_unit.request.event)
                 .map_err(PersistenceError::database)?

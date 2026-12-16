@@ -8,13 +8,18 @@ async fn epoch_transaction(
 ) -> (StatusCode, Value) {
     let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
     let digest = content_digest_header(&bytes);
-    let path = "/_arkret/edge/applet/transactions";
+    let path = "/_arkret/edge/applets/transactions";
     let url = format!(
         "{}{path}",
         fixture.state.config().public_base_url.trim_end_matches('/')
     );
     let parsed = Url::parse(&url).unwrap();
-    let operation = arkret_wire::ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1;
+    let operation = arkret_wire::ServiceOperationId::EDGE_APPLET_TRANSACTION_COMMAND_SUBMIT_V1;
+    assert!(
+        arkret_wire::ServiceOperationId::from_wire(operation)
+            .unwrap()
+            .matches_http_request("POST", path)
+    );
     let parts = SignedRequestParts {
         method: "POST".into(),
         target_uri: url.clone(),
@@ -34,8 +39,8 @@ async fn epoch_transaction(
     };
     let signed = sign_http_message_for_scenario(
         &parts,
-        HttpSignatureScenario::AppletTransactionV1,
-        &[],
+        HttpSignatureScenario::ServiceToServiceV1,
+        &["content-digest", "idempotency-key"],
         "sig1",
         package.webhook_signature_policy.key_ref.as_str(),
         chrono::Utc::now().timestamp(),

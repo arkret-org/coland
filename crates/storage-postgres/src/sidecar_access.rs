@@ -348,7 +348,7 @@ pub(crate) async fn admission(
         arkret_wire::EventId::new(row.event_id).map_err(PersistenceError::database)?;
     let confirmed: arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload =
         serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
-    let installed=sql_query("SELECT value->'genesis_event_ref' AS payload FROM mls_group_current_states WHERE value->'effective_scope'=$1")
+    let installed=sql_query("SELECT value->'genesis_event_id' AS payload FROM mls_group_current_states WHERE value->'effective_scope'=$1")
         .bind::<Jsonb,_>(serde_json::json!(stream))
         .get_result::<crate::JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(row) = installed {

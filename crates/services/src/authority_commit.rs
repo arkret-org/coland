@@ -19,9 +19,6 @@ use arkret_models_collaboration::exact_current_state::{
     ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
 };
 use arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput;
-use arkret_models_collaboration::strand_watch_operations::{
-    StrandWatchCurrentRequestBody, StrandWatchCurrentResponseBody,
-};
 use arkret_wire::{
     AuthoritySubmitResponseBody, CommitStreamHead, DetachedSignatureContext, DidCoreId, DidUrl,
     Event, EventAdmissionSubmission, MlsCommitSubmission, RealmAuthorityBundle,
@@ -35,7 +32,7 @@ use coland_storage::{
     AuthorityCommitStore, AuthorityCommitTransaction, AuthorityCommitWriteOutcome,
     CurrentRealmAuthority, ForwardAttemptStatus, OrdinaryRealmBootstrapCommitOutcome,
     OrdinaryRealmBootstrapCommitUnit, PcrGenesisCommitOutcome, PcrGenesisCommitUnit,
-    QueuedEventRecord, SelfProducerCommitGuard,
+    QueuedEventRecord, SelfProducerCommitGuard, WatchCellKey, WatchCellRead,
 };
 use ed25519_dalek::SigningKey;
 pub use mls_roster::{MlsRosterAuthorityApplicationRead, MlsRosterAuthorityPreflight};
@@ -548,6 +545,25 @@ impl AuthorityCommitApplication {
             .store()
             .realm_asset_privacy_policy_current(realm)
             .await?)
+    }
+
+    pub async fn store_blob_presign_grant(
+        &self,
+        digest: &[u8; 32],
+        grant: &coland_storage::BlobPresignGrant,
+        purge_after: chrono::DateTime<chrono::Utc>,
+    ) -> ServiceResult<()> {
+        Ok(self
+            .store()
+            .store_blob_presign_grant(digest, grant, purge_after)
+            .await?)
+    }
+
+    pub async fn blob_presign_grant(
+        &self,
+        digest: &[u8; 32],
+    ) -> ServiceResult<Option<coland_storage::BlobPresignGrant>> {
+        Ok(self.store().blob_presign_grant(digest).await?)
     }
 
     pub async fn check_blob_presign(
@@ -1086,15 +1102,23 @@ impl AuthorityCommitApplication {
         verification_method: DidUrl,
         signing_key: &SigningKey,
         committed_at: DateTime<Utc>,
+        forwarded: Option<&coland_storage::DirectForwardAdmission>,
     ) -> ServiceResult<coland_storage::DirectConversationFoundingCommitUnit> {
         let mut previous_head: Option<CommitStreamHead> = None;
         let mut transactions = Vec::with_capacity(4);
-        for submitted in &submission.events {
-            let producer_signer_fact = self
-                .store()
-                .prepare_account_device_signer_fact(&submitted.event, committed_at)
-                .await?
-                .map(Into::into);
+        for (index, submitted) in submission.events.iter().enumerate() {
+            let producer_signer_fact = match forwarded.map(|admission| &admission.producers[index])
+            {
+                Some(coland_storage::DirectForwardProducer::Device(source)) => {
+                    Some(source.producer_signer_fact.clone().into())
+                }
+                Some(coland_storage::DirectForwardProducer::Agent(_)) => None,
+                None => self
+                    .store()
+                    .prepare_account_device_signer_fact(&submitted.event, committed_at)
+                    .await?
+                    .map(Into::into),
+            };
             let commit = build_signed_event_commit(
                 &submitted.event,
                 authority,
@@ -1127,6 +1151,51 @@ impl AuthorityCommitApplication {
             submission,
             transactions,
         })
+    }
+
+    pub async fn direct_forward_device_bundle_id(
+        &self,
+        event: &arkret_wire::Event,
+        at: DateTime<Utc>,
+    ) -> ServiceResult<arkret_wire::EndpointAuthBundleId> {
+        self.store()
+            .prepare_account_device_signer_fact(event, at)
+            .await?
+            .map(|fact| fact.endpoint_auth_bundle_id)
+            .ok_or_else(|| {
+                ServiceError::protocol(
+                    arkret_wire::ErrorCode::DependencyMissing,
+                    "missing founding device authority",
+                )
+            })
+    }
+
+    pub async fn direct_forward_intent(
+        &self,
+        intent: &coland_storage::DirectForwardKey,
+        candidate: Option<&[u8]>,
+    ) -> ServiceResult<Option<Vec<u8>>> {
+        Ok(self
+            .store()
+            .direct_forward_intent(intent, candidate)
+            .await?)
+    }
+    pub async fn direct_forward_replay(
+        &self,
+        origin: &coland_storage::DirectForwardKey,
+    ) -> ServiceResult<Option<[arkret_wire::StreamCommit; 4]>> {
+        Ok(self.store().direct_forward_replay(origin).await?)
+    }
+    pub async fn admit_forwarded_direct_founding(
+        &self,
+        unit: &coland_storage::DirectConversationFoundingCommitUnit,
+        admission: &coland_storage::DirectForwardAdmission,
+        queued_at: DateTime<Utc>,
+    ) -> ServiceResult<coland_storage::DirectConversationFoundingCommitOutcome> {
+        Ok(self
+            .store()
+            .admit_forwarded_direct_founding(unit, admission, queued_at)
+            .await?)
     }
 
     /// Admit a prepared Direct Conversation founding unit in one transaction.
@@ -1783,8 +1852,58 @@ impl AuthorityCommitApplication {
                     AgentRuntimeHistoricalSignerFact, AgentRuntimeHistoricalSignerFactKind,
                 };
                 let endpoint = &source.attestation.replacement;
+                let original = self
+                    .persistence
+                    .committed_event(&endpoint.authorization_event_ref)
+                    .await?
+                    .ok_or_else(|| {
+                        ServiceError::SchemaViolation(
+                            "missing accepted runtime authorization".into(),
+                        )
+                    })?;
+                let controller = original
+                    .event
+                    .executed_by
+                    .as_ref()
+                    .and_then(arkret_wire::ActorId::as_account_id)
+                    .ok_or_else(|| {
+                        ServiceError::SchemaViolation("missing Agent controller".into())
+                    })?;
+                let entry = self
+                    .persistence
+                    .endpoint_auth_bundle(
+                        controller,
+                        &endpoint.authorization_event_ref,
+                        committed_at,
+                    )
+                    .await?;
+                let Some(arkret_wire::EndpointSubject::OwnedAgentRuntime {
+                    agent_id,
+                    verification_method: method,
+                    signing_key,
+                    ..
+                }) = entry
+                    .bundle
+                    .capability_certificates
+                    .last()
+                    .map(|c| &c.endpoint_subject)
+                else {
+                    return Err(ServiceError::SchemaViolation(
+                        "expected Agent endpoint".into(),
+                    ));
+                };
+                if !endpoint.actor_id.as_account_id().is_some_and(|a| {
+                    &a.principal_id == agent_id && a.station_id == controller.station_id
+                }) || method != verification_method
+                    || signing_key.as_str() != endpoint.signature_key_base64url
+                {
+                    return Err(ServiceError::SchemaViolation(
+                        "runtime recovery endpoint differs".into(),
+                    ));
+                }
                 let fact =
                     HistoricalProducerSignerFact::AgentRuntime(AgentRuntimeHistoricalSignerFact {
+                        endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id,
                         kind: AgentRuntimeHistoricalSignerFactKind::AgentRuntime,
                         event_ref: event.event_id.clone(),
                         actor_id: endpoint.actor_id.clone(),
@@ -2424,7 +2543,7 @@ impl AuthorityCommitApplication {
 
     pub async fn commit_sidecar_ensure(
         &self,
-        request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureRequestBody,
+        request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry,
         guards: [coland_storage::SelfProducerCommitGuard; 2],
         verification_method: DidUrl,
         signing_key: &SigningKey,
@@ -3022,6 +3141,13 @@ impl AuthorityCommitApplication {
     /// Snapshot to `account` in a single durable cut held by the store. The
     /// signature is made with the Station's current service method only while
     /// that cut proves `issuer` holds the Realm's governing term.
+    pub async fn issued_snapshot_stream(
+        &self,
+        actor: &arkret_wire::ActorId,
+        id: &arkret_wire::RealmSnapshotId,
+    ) -> ServiceResult<Option<arkret_wire::StreamRef>> {
+        Ok(self.store().issued_snapshot_stream(actor, id).await?)
+    }
     pub async fn issue_realm_state_snapshot_for_account(
         &self,
         realm_id: &arkret_wire::RealmId,
@@ -3660,7 +3786,7 @@ impl AuthorityCommitApplication {
         Ok(scan)
     }
 
-    /// `ak.self.realm.read.streams.v1`: stream set, heads and floors at one
+    /// `ak.self.realm_stream.read.list.v1`: stream set, heads and floors at one
     /// governing read cut. See
     /// [`coland_storage::AuthorityCommitStore::list_realm_streams_for_account`].
     pub async fn list_realm_streams_for_account(
@@ -3797,10 +3923,10 @@ impl AuthorityCommitApplication {
     /// `ak.self.strand.watch.read.current.v1` at one governing read cut.
     pub async fn strand_watch_current_for_account(
         &self,
-        request: &StrandWatchCurrentRequestBody,
+        request: &WatchCellKey,
         account: &arkret_wire::AccountId,
         issuer: &DidCoreId,
-    ) -> ServiceResult<coland_storage::SelfExactCurrentRead<StrandWatchCurrentResponseBody>> {
+    ) -> ServiceResult<coland_storage::SelfExactCurrentRead<WatchCellRead>> {
         let read = self
             .store()
             .strand_watch_current_for_account(request, account, issuer)
@@ -4022,19 +4148,17 @@ impl AuthorityCommitApplication {
                 "handoff requires the complete exact installed authority history".into(),
             ));
         }
-        let management: arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest =
-            serde_json::from_value(
-                request.private_state.clone().ok_or_else(|| {
-                    crate::ServiceError::SchemaViolation(
-                        "private_state manifest is required".into(),
-                    )
-                })?,
-            )
-            .map_err(|error| {
-                crate::ServiceError::SchemaViolation(format!(
-                    "invalid private_state manifest: {error}"
-                ))
-            })?;
+        let source = request.private_state.as_ref().ok_or_else(|| {
+            crate::ServiceError::SchemaViolation("private_state manifest is required".into())
+        })?;
+        let management =
+            arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
+                realm_id: source.realm_id.clone(),
+                governance_generation: source.governance_generation,
+                final_stream_heads_digest: source.final_stream_heads_digest.clone(),
+                nonce: source.nonce.clone(),
+                state_digest: source.state_digest.clone(),
+            };
         self.store()
             .install_handoff_with_private_state(
                 &request.handoff,
@@ -4219,11 +4343,7 @@ impl AuthorityCommitApplication {
             genesis_commit,
             producer_signer_fact,
             authority_transitions,
-            current_generation: authority.generation,
-            current_service_id: authority.service_id.clone(),
             current_route_record,
-            realm_stream_head: realm_stream_head.clone(),
-            bundle_issued_at: issued_at,
             current_assertion,
         };
         bundle
@@ -4231,7 +4351,7 @@ impl AuthorityCommitApplication {
             .map_err(|error| ServiceError::Internal(error.to_string()))?;
         if self.store().current_authority(&request.realm_id).await? != Some(authority)
             || self.store().stream_head(&stream_ref).await?
-                != Some(bundle.realm_stream_head.clone())
+                != Some(bundle.current_assertion.realm_stream_head.clone())
         {
             return Ok(None);
         }
@@ -4435,6 +4555,14 @@ pub trait AuthorityProtocolPort: Send + Sync {
         ))
     }
 
+    async fn submit_peer_forward_direct(
+        &self,
+        peer: &AuthenticatedPeerContext,
+        request:Box<arkret_models_collaboration::authority_commit::PeerAuthorityForwardDirectConversationRequestBody>,
+    ) -> ServiceResult<
+        arkret_models_collaboration::authority_commit::DirectConversationFoundingAcceptanceOutcome,
+    >;
+
     async fn submit_peer_forward_compensation(
         &self,
         peer: &AuthenticatedPeerContext,
@@ -4488,6 +4616,13 @@ pub trait AuthorityProtocolPort: Send + Sync {
                 return Err(crate::ServiceError::internal(
                     "authority_forward is dispatched before whole-request validation",
                 ));
+            }
+            PeerAuthoritySubmitRequestBody::AuthorityForwardDirectConversation(value) => {
+                let outcome = self.submit_peer_forward_direct(peer, value).await?;
+                PeerAuthoritySubmitResponseBody::AuthorityForward(PeerAuthorityForwardResponseBody {
+                    branch: AuthorityForwardBranch::AuthorityForward,
+                    response_body: arkret_models_collaboration::authority_commit::ForwardedAuthorityResponseBody::DirectConversationFounding(Box::new(outcome)),
+                })
             }
             PeerAuthoritySubmitRequestBody::AuthorityForwardCompensation(value) => {
                 let outcome = self.submit_peer_forward_compensation(peer, value).await?;

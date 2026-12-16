@@ -2,8 +2,6 @@ use arkret_event_draft::EventPayloadExt as _;
 
 use super::*;
 
-const IDENTITY_CREATION_CONTROL_PROOF_MAX_FUTURE_SKEW_SECONDS: i64 = 30;
-
 mod ghost_provision;
 pub(in crate::routing) use ghost_provision::{applet_committed_ref, submit_applet_authoring_unit};
 
@@ -685,17 +683,11 @@ async fn validate_identity_creation_control_proof(
     request: &arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput,
 ) -> Result<(), SubmitOneError> {
     let proof = &request.identity_creation_control_proof;
-    let now = Utc::now();
-    // The complete historical registration evidence carries no freshness gate
-    // against this receiver's clock: its `accepted_at` is the relaying
-    // Authority's registry acceptance instant, not a claim about now.
-    if !identity_creation_control_proof_window_valid(proof.issued_at, proof.expires_at, now)
-        || proof.audience_id.as_str() != state.service_id().as_str()
-    {
+    if proof.audience_id.as_str() != state.service_id().as_str() {
         return Err(SubmitOneError::new(
             StatusCode::UNAUTHORIZED,
             "signature_invalid",
-            "identity creation control proof is expired or has the wrong audience",
+            "identity creation control proof has the wrong audience",
         ));
     }
     let validated_anchor = arkret_identity::validate_principal_registration_anchor(
@@ -734,16 +726,6 @@ async fn validate_identity_creation_control_proof(
         )
     })?;
     Ok(())
-}
-
-fn identity_creation_control_proof_window_valid(
-    issued_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
-    now: DateTime<Utc>,
-) -> bool {
-    issued_at <= now + Duration::seconds(IDENTITY_CREATION_CONTROL_PROOF_MAX_FUTURE_SKEW_SECONDS)
-        && expires_at > now
-        && expires_at - issued_at <= Duration::minutes(5)
 }
 
 mod value;

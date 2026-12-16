@@ -11,8 +11,7 @@
 //! All persistence access is mediated by `GovernanceService`.
 
 use arkret_models_collaboration::governance::erasure::{
-    ErasureAttemptOutcome, ErasureFanoutStatus, ErasureReceipt, ErasureStorageBoundary,
-    ErasureSubjectKind,
+    ErasureAttemptOutcome, ErasureReceipt, ErasureStorageBoundary, ErasureSubjectKind,
 };
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
@@ -82,7 +81,7 @@ async fn audit_erasure_receipts(
     // unauthenticated; we don't restrict cross-actor reads because the
     // receipt list is the auditable surface (see method doc above).
     let _session = admin.session()?;
-    let mut receipts = state
+    let receipts = state
         .event_queries()
         .canonical_events()
         .await
@@ -281,7 +280,6 @@ pub async fn append_audit_log(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
     use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
     use arkret_models_collaboration::governance::erasure::{
@@ -320,17 +318,13 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                target_refs: Vec::new(),
+                target_refs: None,
                 retention_policy_id: None,
                 service_scope: None,
             },
             outcome: ErasureAttemptOutcome::Completed,
             erased_classes: vec![ErasedClass::ProjectionRows],
-            retained_stub_digest: arkret_identifiers::Hash::new(
-                "sha256:aa67f34cd4e055246b8a73abe15734c39945b5c0e2e5693c00cada4e13d93e59",
-            )
-            .unwrap(),
-            retained_stub: None,
+            verification_linkage: None,
             legal_hold_ref: None,
             completed_at: recorded_at,
             issued_at: Some(recorded_at),
@@ -339,12 +333,7 @@ mod tests {
                     "did:webvh:z6mkfixtureissuerstation:issuer.example#key-1".to_owned(),
                 )
                 .unwrap(),
-                payload_digest: arkret_identifiers::Hash::new(
-                    "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-                )
-                .unwrap(),
                 signature: "receipt-signature-base64url-placeholder".to_owned(),
-                extra: BTreeMap::new(),
             }],
         };
         let payload = serde_json::to_value(receipt).unwrap();

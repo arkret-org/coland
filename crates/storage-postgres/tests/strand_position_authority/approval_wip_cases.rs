@@ -1,8 +1,7 @@
 //! Included by strand_position_authority for its accepted Board/List harness.
 use arkret_wire::{
     ApprovalContext, ApprovalSignature, ApprovalSignatureInput, ApprovalSignatureProof,
-    ApprovalSignatureProofKind, ApprovalTarget, CapabilityActionId, CurrentRevision, Did, DidUrl,
-    Hash,
+    ApprovalTarget, CapabilityActionId, CurrentRevision, Did, DidUrl, Hash,
 };
 
 use super::*;
@@ -42,12 +41,11 @@ fn vote(
             nonce: nonce.to_owned(),
         },
         proof: ApprovalSignatureProof {
-            kind: ApprovalSignatureProofKind::DetachedJws,
             verification_method: method,
-            jws: String::new(),
+            signature: String::new(),
         },
     };
-    signature.proof.jws = signer.sign_detached_jws(
+    signature.proof.signature = signer.sign_raw_base64url(
         &arkret_signatures::approval_signature::approval_signature_signing_bytes(&signature)
             .unwrap(),
     );
@@ -132,7 +130,7 @@ async fn prepare_wip_setup(pool: &PgPool) -> WipSetup {
         &list.authority_commit,
         arkret_wire::EventKind::StrandCreate,
         &founder(),
-        json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,"tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},"metadata":{"title":"Second reviewed"},"state":"active","created_by":actor,"created_at":arkret_canonical::format_timestamp_canonical(at)}}),
+        json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,"tracks":{"discussion":{"primary":true,"profile":"discussion"}},"metadata":{"title":"Second reviewed"},"state":"active","created_by":actor,"created_at":arkret_canonical::format_timestamp_canonical(at)}}),
         at,
     ))).await;
     let second_id = arkret_wire::StrandId::from_event_id(&second.authority_commit.event.event_id);
@@ -220,7 +218,7 @@ async fn qualify_wip_review(pool: &PgPool, setup: &WipSetup) -> coland_storage::
         &first.authority_commit,
         arkret_wire::EventKind::CapabilityGrant,
         &founder(),
-        json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":actor,"subject":approver,"actions":["ak.space.update"],"resources":[arkret_wire::WireResourceSelector::space(realm.clone(),list_id.clone())],"constraints":[{"constraint_kind":"kind_restriction","effect":"allow","allowed_space_kinds":["board"]}],"issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_ref":opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],"issued_at":arkret_canonical::format_timestamp_canonical(at)}}),
+        json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":actor,"subject":approver,"actions":["ak.space.update"],"resources":[arkret_wire::WireResourceSelector::space(realm.clone(),list_id.clone())],"constraints":[{"constraint_kind":"kind_restriction","effect":"allow","allowed_space_kinds":["board"]}],"issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],"issued_at":arkret_canonical::format_timestamp_canonical(at)}}),
         at,
     ))).await;
     uow.commit_event(grant.clone()).await.unwrap();
@@ -263,7 +261,7 @@ async fn qualify_wip_review(pool: &PgPool, setup: &WipSetup) -> coland_storage::
         &grant.authority_commit,
         arkret_wire::EventKind::CapabilityGrant,
         &founder(),
-        json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":actor,"subject":approver,"actions":["ak.space.update"],"resources":[arkret_wire::WireResourceSelector::space(realm.clone(),list_id.clone())],"constraints":[{"constraint_kind":"kind_restriction","effect":"allow","allowed_space_kinds":["list"]}],"issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_ref":opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],"issued_at":arkret_canonical::format_timestamp_canonical(at)}}),
+        json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_id":actor,"subject":approver,"actions":["ak.space.update"],"resources":[arkret_wire::WireResourceSelector::space(realm.clone(),list_id.clone())],"constraints":[{"constraint_kind":"kind_restriction","effect":"allow","allowed_space_kinds":["list"]}],"issuer_authority_refs":[{"kind":"realm_root","realm_id":realm,"authority_event_id":opened.unit.transactions[0].event.event_id,"authority_generation":"0"}],"issued_at":arkret_canonical::format_timestamp_canonical(at)}}),
         at,
     ))).await;
     uow.commit_event(grant.clone()).await.unwrap();
@@ -360,7 +358,7 @@ async fn list_wip_review_transaction(pool: PgPool, setup: Box<WipSetup>) {
             .verification_method
             .as_str(),
     );
-    stale.methods[0].signature.proof.jws = signer.sign_detached_jws(
+    stale.methods[0].signature.proof.signature = signer.sign_raw_base64url(
         &arkret_signatures::approval_signature::approval_signature_signing_bytes(
             &stale.methods[0].signature,
         )

@@ -122,7 +122,7 @@ async fn prepared_group_from_discussion(
             "group_info_ref":blobs[0].blob_ref,"ratchet_tree_ref":blobs[1].blob_ref,
             "creator_leaf_authority":{
                 "leaf_signature_key_base64url":endpoint.signature_key_base64url,
-                "endpoint":endpoint.endpoint,"authorization_event_ref":endpoint.authorization_event_ref
+                "endpoint":endpoint.endpoint,"authorization_event_id":endpoint.authorization_event_ref
             },"governance_binding":binding,
             "created_at":arkret_canonical::format_timestamp_canonical(at)
         }),
@@ -166,7 +166,7 @@ async fn current_binding(pool: &PgPool, request: &EventCommitRequest) -> Content
 
 async fn endpoint_history(pool: &PgPool, actor: &ActorId) -> Vec<Value> {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('effective_scope',effective_scope,'genesis_event_ref',genesis_event_ref,'binding',binding,'first_source',first_source) AS payload FROM content_endpoint_admission_history WHERE binding->'actor_id'=$1 ORDER BY admission_key")
+    diesel::sql_query("SELECT jsonb_build_object('effective_scope',effective_scope,'genesis_event_id',genesis_event_ref,'binding',binding,'first_source',first_source) AS payload FROM content_endpoint_admission_history WHERE binding->'actor_id'=$1 ORDER BY admission_key")
         .bind::<Jsonb, _>(serde_json::to_value(actor).unwrap())
         .get_results::<BindingRow>(&mut *conn).await.unwrap()
         .into_iter().map(|row| row.payload).collect()
@@ -298,7 +298,7 @@ async fn native_history_request_refuses_wrong_leaf_cut_low_order_and_invalid_win
                     json!("ak:device:019a0000-0000-7000-8000-000000000099")
             }
             "authorization" => {
-                payload["recipient"]["authorization_event_ref"] = json!(base.event.event_id)
+                payload["recipient"]["authorization_event_id"] = json!(base.event.event_id)
             }
             "actor" => {
                 payload["recipient"]["actor_id"]["account_id"]["principal_id"] =
@@ -390,7 +390,7 @@ async fn independent_mls_leaf_key_binds_to_native_device_and_survives_member_upd
         serde_json::to_value(&prepared.endpoint).unwrap()
     );
     assert_eq!(
-        history[0]["genesis_event_ref"],
+        history[0]["genesis_event_id"],
         json!(prepared.request.authority_commit.event.event_id)
     );
     assert_eq!(
@@ -738,7 +738,7 @@ async fn mismatched_sidecar_creator(
             "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
             "group_info_ref":blobs[0].blob_ref,"ratchet_tree_ref":blobs[1].blob_ref,
             "creator_leaf_authority":{"leaf_signature_key_base64url":declared.signature_key_base64url,
-                "endpoint":declared.endpoint,"authorization_event_ref":declared.authorization_event_ref},
+                "endpoint":declared.endpoint,"authorization_event_id":declared.authorization_event_ref},
             "governance_binding":binding,
             "created_at":arkret_canonical::format_timestamp_canonical(at)
         }),
@@ -1158,15 +1158,16 @@ fn encrypted_message_with_blob_refs(
     )
     .authority_commit
     .event;
-    let content = ContentContext {
-        root_context: context.clone(),
+    let content = arkret_models_crypto::ContentKdfContext {
         root_ref: content_root_ref(root, context).unwrap(),
         purpose: ContentPurpose::EventBody,
         encryption_scheme: arkret_wire::EncryptedPayloadScheme::EpochContentAead,
         encryption_algorithm: ContentEncryptionAlgorithm::Aes128Gcm,
         producer: prepared.endpoint.clone(),
         content_key_salt: salt.to_owned(),
-    };
+    }
+    .resolve(context.clone())
+    .unwrap();
     let key = derive_content_key(root, &content).unwrap();
     let commitment = content_key_commitment(&content, &key).unwrap();
     let protection = ContentProtection {
@@ -1202,12 +1203,12 @@ fn encrypted_message_with_blob_refs(
     let envelope = EncryptedEnvelope {
         version: "1.0".into(),
         content_type: header.content_type,
-        encryption_scheme: content.encryption_scheme,
+        encryption_scheme: content.encryption_scheme.clone(),
         encryption_context: EncryptedEnvelopeEncryptionContext::EpochContent {
             epoch: context.epoch,
             group_state_ref: context.group_state_ref.clone(),
             content_key_salt: salt.into(),
-            root_ref: content.root_ref,
+            root_ref: content.root_ref.clone(),
             key_commitment: commitment,
             protection,
             routing_context: None,
@@ -1384,9 +1385,14 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
         .unwrap();
     assert_eq!(source.event_ref, event.event_id);
     assert_eq!(source.producer, prepared.endpoint);
+    let proof = event.producer_proof.as_ref().unwrap();
     assert_eq!(
-        source.event_original_digest.as_str(),
-        arkret_canonical::canonical_sha256(&event).unwrap()
+        source.producer_verification_method,
+        proof.verification_method
+    );
+    assert_eq!(
+        Some(source.producer_signature.as_str()),
+        proof.effective_detached_jws().unwrap().rsplit('.').next()
     );
     assert!(source.expires_at <= package_expires);
     assert!(source.expires_at > source.attested_at);

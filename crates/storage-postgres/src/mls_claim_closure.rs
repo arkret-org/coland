@@ -117,8 +117,8 @@ async fn permanently_invalidated(
             JOIN stream_commits d ON d.stream_key=j.stream_key AND d.stream_position>j.stream_position
             JOIN canonical_events de ON de.pk=d.event_pk
             WHERE j.commit_id=$1 AND je.realm_id=$2 AND je.kind='ak.member.state' AND je.state='committed'
-            AND je.envelope#>'{payload,member_id}'=$3 AND je.envelope#>>'{payload,membership}'='join'
-            AND de.kind='ak.member.state' AND de.state='committed' AND de.envelope#>'{payload,member_id}'=$3
+            AND je.envelope#>'{payload,member_actor_id}'=$3 AND je.envelope#>>'{payload,membership}'='join'
+            AND de.kind='ak.member.state' AND de.state='committed' AND de.envelope#>'{payload,member_actor_id}'=$3
             AND de.envelope#>>'{payload,membership}' IN ('leave','ban')) AS present")
             .bind::<Text,_>(join.as_str()).bind::<Text,_>(proof.intended_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(serde_json::json!(proof.actor_id))
             .get_result::<Presence>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -139,7 +139,7 @@ async fn permanently_invalidated(
              OR (b.kind='ak.agent.key.authorize' AND b.envelope#>'{payload,supersedes}' @> $4))) AS present")
             .bind::<Binary,_>(proof.authorization_event_ref.token_bytes().to_vec())
             .bind::<Text,_>(proof.actor_id.signing_principal_id().as_str()).bind::<Text,_>(verification_method.as_str())
-            .bind::<Jsonb,_>(serde_json::json!([{"authorized_event_ref":proof.authorization_event_ref}]))
+            .bind::<Jsonb,_>(serde_json::json!([{"authorized_event_id":proof.authorization_event_ref}]))
             .get_result::<Presence>(&mut *conn).await.map_err(PersistenceError::database)?;
         if ended.present {
             return Ok(true);
@@ -208,12 +208,16 @@ pub(crate) async fn freeze(
             .bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(digest).get_result::<JsonPayloadRow>(&mut *conn)
             .await.optional()? else {return Ok(())};
         let batch:KeyPackagesClaimResponseBody=serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
-        batch.validate_shape().map_err(PersistenceError::database)?;
+        let intent_row = sql_query("SELECT request_body AS payload FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3 FOR SHARE")
+.bind::<Text,_>(source).bind::<Text,_>(request).bind::<Text,_>(digest)
+.get_result::<JsonPayloadRow>(&mut *conn).await?;
+let intent: arkret_models_crypto::KeyPackagesClaimRequestBody=serde_json::from_value(intent_row.payload).map_err(PersistenceError::database)?;
+batch.validate_for_request(&intent).map_err(PersistenceError::database)?;
         let at=arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
         let original=&batch.claim_receipt;
         if original.source_id.as_str()!=source || original.claim_request_id.as_str()!=request || original.request_digest.as_str()!=digest
             || at < original.expires_at+chrono::Duration::minutes(10) {return Ok(())}
-        if let Some(actor) = original.request.target_actor_id.as_ref().and_then(arkret_wire::ActorId::as_realm_actor_id) {
+        if let Some(actor) = intent.target_actor_id.as_ref().and_then(arkret_wire::ActorId::as_realm_actor_id) {
             let authority = sql_query("SELECT to_jsonb(service_id) AS payload FROM realm_authorities WHERE realm_id=$1 FOR SHARE")
                 .bind::<Text,_>(actor.realm_id.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional()?;
             if authority.is_none_or(|row| row.payload != issuer.as_str()) ||
@@ -242,7 +246,7 @@ pub(crate) async fn freeze(
         let value=serde_json::to_value(&receipt).map_err(PersistenceError::database)?;
         // Terminal queries redact the allocation. Exact consume replay still
         // needs the original claim and its independent issuance history.
-        if original.request.target_actor_id.as_ref().and_then(arkret_wire::ActorId::as_realm_actor_id).is_some() {
+        if intent.target_actor_id.as_ref().and_then(arkret_wire::ActorId::as_realm_actor_id).is_some() {
             let moved = sql_query("UPDATE realm_claim_issuer_histories h SET closed_claim_outcome=c.outcome
                 FROM peer_keypackage_claims c WHERE h.source_id=$1 AND h.claim_request_id=$2
                 AND c.source_id=h.source_id AND c.claim_request_id=h.claim_request_id

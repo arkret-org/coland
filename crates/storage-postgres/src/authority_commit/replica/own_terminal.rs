@@ -61,7 +61,7 @@ pub(super) async fn receive(
         "SELECT e.pk, f.terminal_outcome_json->'commit' AS accepted
         FROM authority_forward_attempts f JOIN canonical_events e ON e.pk=f.event_pk
         WHERE e.id=$1 AND e.envelope=$2 AND f.original_submission_json=$3
-          AND f.peer_request_json->>'branch'='authority_forward'
+          AND f.peer_request_json->>'submission_kind'='authority_forward'
           AND f.peer_request_json->'event_submission'=$4
           AND f.peer_request_json->'producer_device_evidence' IS NOT NULL FOR SHARE OF f",
     )

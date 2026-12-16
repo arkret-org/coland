@@ -73,11 +73,11 @@ pub(super) async fn joined_agent() -> (OriginFixture, AppState, arkret_wire::Rea
         arkret_wire::ActorId::account(owner.account.clone()),
         serde_json::json!({
             "realm_id": realm,
-            "member_id": arkret_wire::ActorId::account(fixture.agent.clone()),
+            "member_actor_id": arkret_wire::ActorId::account(fixture.agent.clone()),
             "membership": "join",
             "agent_controller_binding": {
                 "controller_account_id": owner.account,
-                "controller_membership_generation_ref": joined_owner.event.event_id,
+                "controller_membership_generation_event_id": joined_owner.event.event_id,
             },
         }),
         head.commit.committed_at,

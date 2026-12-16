@@ -48,7 +48,7 @@ impl Handler for OperationBindingMiddleware {
             return;
         };
         let operation = if binding_kind == arkret_wire::BindingKind::Tus {
-            Some(arkret_wire::ServiceOperationId::SelfBlobUploadCreateV1)
+            Some(arkret_wire::ServiceOperationId::SelfBlobCommandUploadV1)
         } else {
             arkret_wire::ServiceOperationId::from_http_request(method, path)
         };
@@ -317,8 +317,9 @@ fn arkret_protocol_router(conformance_harness_enabled: bool) -> Router {
                 .push(events::router())
                 // self/streams/scan (ak.self.committed_event.read.scan.v1).
                 .push(authority_commit::self_router())
+                .push(identity::reconfirmation::self_router())
                 // self/realms/{realm_id}/streams, self/current-state/exact,
-                // self/strands/watch/current, self/media-service-bindings/query.
+                // self/media-service-bindings/resolve.
                 .push(self_current_reads::router())
                 .push(call_admission::self_router())
                 // self/authz/*. (Owner-scoped policy
@@ -357,7 +358,8 @@ fn arkret_protocol_router(conformance_harness_enabled: bool) -> Router {
                 .push(system::open_router())
                 .push(invites::open_router())
                 .push(identity::device_pairing_open::open_router())
-                // open/realm-authority/bundle (ak.open.realm_authority.read.bundle.v1).
+                // open/realm-authority-bundles/resolve
+                // (ak.open.realm_authority_bundle.read.resolve.v1).
                 .push(authority_commit::open_router()),
         )
         // `find` — directory discovery surface.
@@ -577,8 +579,8 @@ mod tests {
     /// ledger revocation to Coauth, while exact hard logout stays on Coland.
     /// These are not an implementation backlog for the bare Coland router.
     const SERVED_BY_ACCOUNT_AUTHORITY: &[arkret_wire::ServiceOperationId] = &[
-        arkret_wire::ServiceOperationId::GateAccountCommandPairDeviceV1,
-        arkret_wire::ServiceOperationId::GateAccountCommandRevokeSessionV1,
+        arkret_wire::ServiceOperationId::GateAccountDevicePairingCommandApproveV1,
+        arkret_wire::ServiceOperationId::GateAccountSessionGrantCommandRevokeV1,
     ];
 
     /// `service-surface.md` §3: Describe advertises only bundles this
@@ -635,7 +637,7 @@ mod tests {
         let state = AppState::new(crate::config::AppConfig::test_default(), Db { pool: None });
         for operation in [
             arkret_wire::ServiceOperationId::PeerCommittedEventReadScanV1,
-            arkret_wire::ServiceOperationId::SelfEventsReadDeliveryStatusV1,
+            arkret_wire::ServiceOperationId::SelfCommittedEventDeliveryStatusResourceGetV1,
         ] {
             assert!(
                 locally_advertises(&state, operation, arkret_wire::BindingKind::HttpJson),
@@ -684,7 +686,7 @@ mod tests {
         let realm = "ak:realm:AUGIFvQctz4TjQTmvvO4Wdy-xdc5XP2ZnJ5Qpbh4s8Ru";
         for (operation, request) in [
             (
-                arkret_wire::ServiceOperationId::SELF_REALM_READ_STREAMS_V1,
+                arkret_wire::ServiceOperationId::SELF_REALM_STREAM_READ_LIST_V1,
                 TestClient::get(format!("http://server/_arkret/self/realms/{realm}/streams")),
             ),
             (
@@ -693,13 +695,8 @@ mod tests {
                     .json(&serde_json::json!({})),
             ),
             (
-                arkret_wire::ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1,
-                TestClient::post("http://server/_arkret/self/strands/watch/current")
-                    .json(&serde_json::json!({})),
-            ),
-            (
                 arkret_wire::ServiceOperationId::SELF_MEDIA_SERVICE_BINDING_READ_RESOLVE_V1,
-                TestClient::post("http://server/_arkret/self/media-service-bindings/query")
+                TestClient::post("http://server/_arkret/self/media-service-bindings/resolve")
                     .json(&serde_json::json!({})),
             ),
         ] {
@@ -727,7 +724,7 @@ mod tests {
     async fn peer_watch_current_is_advertised_and_reaches_the_signature_gate() {
         use salvo::test::{ResponseExt as _, TestClient};
         let state = AppState::new(crate::config::AppConfig::test_default(), Db { pool: None });
-        let operation = arkret_wire::ServiceOperationId::PeerStrandWatchReadCurrentV1;
+        let operation = arkret_wire::ServiceOperationId::PeerCurrentStateReadExactV1;
         assert!(locally_advertises(
             &state,
             operation,
@@ -737,9 +734,10 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:remote-watch-reader.example").unwrap();
         let destination = state.service_core_id();
         let domain = state.config().trust_domain.to_string();
-        let body = serde_json::json!({"realm_id":"ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19", "strand_id":"ak:strand:AdP2S6y0Ms7yp9-GNvXZ3sVfvTEo8mtnV3G_RfApIOn0", "watcher_actor_id":arkret_wire::ActorId::account(arkret_wire::AccountId::new(source.clone(),source.clone()))});
+        let account = arkret_wire::AccountId::new(source.clone(), source.clone());
+        let body = serde_json::json!({"realm_id":"ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19","requester_account_id":account,"selector":{"kind":"strand_watch","strand_id":"ak:strand:AdP2S6y0Ms7yp9-GNvXZ3sVfvTEo8mtnV3G_RfApIOn0","watcher_actor_id":arkret_wire::ActorId::account(account.clone())}});
         let service = crate::service(state);
-        let mut response = TestClient::post("http://server/_arkret/peer/strands/watch/current")
+        let mut response = TestClient::post("http://server/_arkret/peer/current-state/exact")
             .add_header("Source-Service-ID", source.as_str(), true)
             .add_header("Destination-Service-ID", destination.as_str(), true)
             .add_header("Source-Trust-Domain", &domain, true)

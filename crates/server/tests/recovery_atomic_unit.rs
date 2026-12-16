@@ -55,7 +55,7 @@ fn own_claim_intent(fixture: &Fixture) -> KeyPackagesClaimRequestBody {
         "intended_realm_id": realm,
         "effective_scope": scope,
         "mls_group_id": scope.canonical_mls_group_id().unwrap(),
-        "claim_purpose": "realm_membership",
+        "claim_kind": "realm_membership",
         "required_capabilities": ["ak.content.v1"],
         "expires_at": arkret_canonical::format_timestamp_canonical(at + chrono::Duration::minutes(4)),
         "service_binding": {"source_id": history.account.station_id, "destination_id": history.account.station_id},
@@ -65,7 +65,7 @@ fn own_claim_intent(fixture: &Fixture) -> KeyPackagesClaimRequestBody {
             "requester_device_id": history.founding_device_id,
             "device_authorize_event_id": original.event_id,
             "signed_at": arkret_canonical::format_timestamp_canonical(at),
-            "signature": {"kid": history.device_verification_method, "signature_algorithm": "Ed25519", "signature": "AA"},
+            "signature": {"verification_method": history.device_verification_method, "signature": "AA"},
         },
     })).unwrap();
     let bytes = keypackage_claim_authorization_signing_bytes(
@@ -137,7 +137,7 @@ async fn recovery_freezes_unresolved_claims_without_fabricating_prepared_invento
     {
         assert_eq!(row["source_kind"], kind);
         assert_eq!(
-            row["authorization_event_ref"],
+            row["authorization_event_id"],
             json!(fixture.write.commits[1].event.event_id)
         );
         assert_eq!(row["effective_scope"], json!(request.intended_scope));
@@ -261,7 +261,7 @@ fn forward_genesis(fixture: &Fixture, replacement: bool) -> Event {
         "creator_leaf_authority": {
             "leaf_signature_key_base64url": arkret_canonical::base64url_encode(SigningKey::from_bytes(&seed).verifying_key().as_bytes()),
             "endpoint": {"kind": "device", "device_id": device},
-            "authorization_event_ref": authorization,
+            "authorization_event_id": authorization,
         },
         "governance_binding": binding,
         "created_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())),
@@ -743,21 +743,8 @@ async fn fixture_with_damage(
     let now =
         chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
     let expires = now + chrono::TimeDelta::minutes(15);
-    let policy_id = PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
-    let mut policy: RecoveryPolicy = serde_json::from_value(json!({
-        "schema": "ak.schema.recovery_policy.v1", "policy_id": policy_id,
-        "account_id": account, "policy_revision": 1, "supersedes_id": null,
-        "trust_domain": "ak:trust_domain:fixture.example",
-        "issued_at": arkret_canonical::format_timestamp_canonical(now),
-        "signature_proof": {"verification_method": pcr.history.device_verification_method,
-                      "signature_algorithm": "Ed25519", "signature": "AA"},
-        "methods": [{"kind": "did_root"}]
-    }))
-    .unwrap();
-    policy.signature_proof.signature = signature(
-        pcr.history.founding_device_signing_seed,
-        &recovery_policy_signature_transcript_bytes(&policy).unwrap(),
-    );
+    let policy = pcr.history.initial_policy.clone();
+    let policy_id = policy.policy_id.clone();
     let policy_event = pcr.history.event(
         EventKind::PolicySet,
         json!({"policy_id": policy_id, "value": policy}),
@@ -807,6 +794,25 @@ async fn fixture_with_damage(
             applet_id: None,
         },
     );
+    let original: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+        serde_json::from_value(serde_json::to_value(&pcr.history.events[1].payload).unwrap())
+            .unwrap();
+    let old = original.account_generation_cert.unwrap();
+    let replacement = authorize_payload.account_generation_cert.as_mut().unwrap();
+    replacement.initial_recovery_policy = old.initial_recovery_policy.clone();
+    replacement.previous_generation_cert_digest = Some(hash(&old));
+    replacement.previous_policy_digest = Some(hash(&old.initial_recovery_policy));
+    use arkret_signatures::endpoint_auth::{
+        generation_certificate_input, sign_endpoint_input, sign_generation_anchor_pop,
+    };
+    sign_generation_anchor_pop(replacement, &replacement_seed).unwrap();
+    replacement.authority_proof.signatures = vec![
+        sign_endpoint_input(
+            &generation_certificate_input(replacement).unwrap(),
+            &[70; 32],
+        )
+        .unwrap(),
+    ];
     // Re-sign the possession transcript after binding this unique session.
     authorize_payload.recovery_session_id = Some(session_id.clone());
     authorize_payload.device_signature = SignatureMaterial::NonEmptyString(
@@ -922,7 +928,7 @@ async fn fixture_with_damage(
         .await
         .unwrap();
     let reanchor_payload = DeviceReanchorPayload {
-        account_id: account.clone(),
+        account_generation_cert: authorize_payload.account_generation_cert.clone(),
         recovery_authority_kind: RecoveryAuthorityKind::PcrPolicy,
         recovery_policy_id: policy_id.clone(),
         recovery_policy_revision: 1,
@@ -1344,10 +1350,19 @@ async fn assert_recovery_original_has_immutable_signer(slot: usize) {
         selector: returned,
         key,
         accepted_at,
+        endpoint_auth_bundle_id,
     }) = outcome
     else {
         panic!("accepted recovery original {slot} lacks its immutable historical signer");
     };
+    let bundle = fixture
+        .state
+        .test_persistence()
+        .endpoint_auth_bundle_by_id(&endpoint_auth_bundle_id)
+        .await
+        .unwrap();
+    bundle.validate_content_address().unwrap();
+    assert_eq!(bundle.bundle.account_id, *account);
     assert_eq!(returned, selector);
     assert_eq!(key.authorization_ref, coordinate(authorization));
     assert_eq!(key.revision.commit_id, authorization.commit.commit_id);
@@ -1436,10 +1451,19 @@ async fn recovery_policy_retains_its_immutable_historical_signer_after_replaceme
         selector: returned,
         key,
         accepted_at,
+        endpoint_auth_bundle_id,
     }) = outcome
     else {
         panic!("accepted recovery policy lost its original signer after the old Device was fenced");
     };
+    let bundle = fixture
+        .state
+        .test_persistence()
+        .endpoint_auth_bundle_by_id(&endpoint_auth_bundle_id)
+        .await
+        .unwrap();
+    bundle.validate_content_address().unwrap();
+    assert_eq!(bundle.bundle.account_id, *account);
     assert_eq!(returned, selector);
     let founding = &fixture.pcr.unit.transactions[1];
     assert_eq!(key.authorization_ref.event_id, founding.event.event_id);
@@ -1621,7 +1645,7 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
         }],
         timeout_ms: None,
     };
-    let mut response = http_common::TestClient::post("http://server/_arkret/self/keys/query")
+    let mut response = http_common::TestClient::post("http://server/_arkret/self/keys/lookup")
         .add_header("authorization", format!("Bearer {token}"), true)
         .json(&request)
         .send(&http_common::app_from_state(fixture.state.clone()))
@@ -1663,6 +1687,7 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
         fixture.pcr.history.commits.last().unwrap(),
     ));
     let historical_request = arkret_models_identity::SignerKeysQueryRequestBody {
+        known_endpoint_bundle_ids: Vec::new(),
         request_id: format!("ak:request:{}", uuid::Uuid::now_v7())
             .parse()
             .unwrap(),
@@ -1672,7 +1697,7 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
         queries,
     };
     let mut historical_response =
-        http_common::TestClient::post("http://server/_arkret/self/signer-keys/query")
+        http_common::TestClient::post("http://server/_arkret/self/signer-keys/resolve")
             .add_header("authorization", format!("Bearer {token}"), true)
             .add_header("content-type", "application/json", true)
             .body(arkret_canonical::canonical_json_bytes(&historical_request).unwrap())
@@ -1684,8 +1709,12 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
         Some(salvo::http::StatusCode::OK),
         "{historical_body}"
     );
-    let historical: arkret_models_identity::SignerKeyQueryResponseBody =
-        serde_json::from_value(historical_body).unwrap();
+    let historical = serde_json::from_value::<
+        arkret_models_identity::signer_key_operations::SignerKeyQueryResponseWire,
+    >(historical_body)
+    .unwrap()
+    .bind(&historical_request)
+    .unwrap();
     historical
         .validate_for_request(&historical_request)
         .unwrap();
@@ -1825,7 +1854,7 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
     assert_eq!(recovered["verification_state"], "verified");
     assert_eq!(recovered["verification_source"], "recovery");
 
-    let mut reopened = http_common::TestClient::post("http://server/_arkret/self/keys/query")
+    let mut reopened = http_common::TestClient::post("http://server/_arkret/self/keys/lookup")
         .add_header("authorization", format!("Bearer {token}"), true)
         .json(&request)
         .send(&http_common::app_from_state(fixture.state.clone()))

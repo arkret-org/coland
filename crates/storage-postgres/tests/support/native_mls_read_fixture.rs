@@ -17,7 +17,6 @@ pub(super) async fn peer_mls_reads(
         full_manifest_digest: None,
 
         effective_scope: accepted.event.scope_ref.clone(),
-        mls_group_id: accepted.event.scope_ref.canonical_mls_group_id().unwrap(),
         target_commit_event_ref: accepted.event.event_id.clone(),
         target_epoch: group.epoch(),
         caller_actor_id: ActorId::account(recipient.pcr.history.account.clone()),
@@ -27,7 +26,7 @@ pub(super) async fn peer_mls_reads(
         recipient,
         reqwest::Method::POST,
         arkret_wire::peer_operation_paths::PATH_SELF_MLS_ROSTER_AUTHORITY,
-        Op::SelfMlsReadRosterAuthorityV1,
+        Op::SelfMlsRosterAuthorityReadResolveV1,
         Some(json!(request)),
     )
     .await;
@@ -40,7 +39,7 @@ pub(super) async fn peer_mls_reads(
             recipient,
             governor,
             arkret_wire::peer_operation_paths::PATH_PEER_MLS_ROSTER_AUTHORITY,
-            Op::PeerMlsReadRosterAuthorityV1,
+            Op::PeerMlsRosterAuthorityReadResolveV1,
             &json!(next),
         )
         .await;
@@ -89,7 +88,7 @@ pub(super) async fn peer_mls_reads(
         recipient,
         governor,
         arkret_wire::peer_operation_paths::PATH_PEER_MLS_GROUP_STATE_MATERIAL,
-        Op::PeerMlsReadGroupStateMaterialV1,
+        Op::PeerMlsGroupStateMaterialReadResolveV1,
         &json!(material_request),
     )
     .await;
@@ -125,7 +124,7 @@ pub(super) async fn peer_mls_reads(
     assert_eq!(target.commit, accepted.commit);
     let originals = json!({"genesis":accepted_original(&genesis),"target":accepted_original(&target),"pages":pages,"governance_resolution":resolution});
     capture(
-        Op::PeerMlsReadRosterAuthorityV1,
+        Op::PeerMlsRosterAuthorityReadResolveV1,
         "POST",
         arkret_wire::peer_operation_paths::PATH_PEER_MLS_ROSTER_AUTHORITY,
         Some(json!(peer_request)),
@@ -133,7 +132,7 @@ pub(super) async fn peer_mls_reads(
         originals.clone(),
     );
     capture(
-        Op::PeerMlsReadGroupStateMaterialV1,
+        Op::PeerMlsGroupStateMaterialReadResolveV1,
         "POST",
         arkret_wire::peer_operation_paths::PATH_PEER_MLS_GROUP_STATE_MATERIAL,
         Some(json!(material_request)),

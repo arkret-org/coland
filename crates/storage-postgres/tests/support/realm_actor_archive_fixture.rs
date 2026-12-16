@@ -337,7 +337,7 @@ pub(super) async fn fixture_archive_inventory(
     for signature in signatures {
         let document = arkret_identity::authenticated_service_document_at(
             &resolution,
-            &bundle.current_service_id,
+            &bundle.current_assertion.current_service_id,
             signature.created_at,
         )
         .unwrap();
@@ -345,7 +345,7 @@ pub(super) async fn fixture_archive_inventory(
             .unwrap();
         assert_eq!(
             arkret_wire::project_did_to_core_id(&did).unwrap(),
-            bundle.current_service_id
+            bundle.current_assertion.current_service_id
         );
         arkret_identity::validate_verification_method_relationship(
             &document,
@@ -398,11 +398,11 @@ pub(super) async fn fixture_archive_inventory(
         let signature = &original.commit.signature;
         assert_eq!(
             arkret_wire::detached_signature_service_id(signature).unwrap(),
-            bundle.current_service_id,
+            bundle.current_assertion.current_service_id,
         );
         let document = arkret_identity::authenticated_service_document_at(
             &resolution,
-            &bundle.current_service_id,
+            &bundle.current_assertion.current_service_id,
             signature.created_at,
         )
         .unwrap();
@@ -635,7 +635,7 @@ async fn fixture_backup_recovery_toggle(
         let permission=fixture.admin_event(EventKind::CapabilityGrant,ScopeRef::Realm{realm_id:fixture.realm.clone()},json!({"grant":{
             "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_id":admin,"subject":admin,
             "actions":["ak.realm.actor.manage"],"resources":[{"kind":"realm_actor","actor_id":actor}],"constraints":[],
-            "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_ref":fixture.authority_event_ref,"authority_generation":"0"}],
+            "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
             "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
         }}));
         let grant = arkret_wire::GrantId::from_event_id(&permission.event_id);

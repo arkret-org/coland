@@ -132,9 +132,7 @@ impl Pending {
     ) -> PersistenceResult<DeviceMessageRecord> {
         let marker: ReadCursorMarker =
             serde_json::from_value(self.outcome.clone()).map_err(PersistenceError::database)?;
-        if marker.actor_id.as_account_id() != Some(account)
-            || marker.device_id.as_str() == binding.device_id
-        {
+        if marker.device_id.as_str() == binding.device_id {
             return Err(PersistenceError::SchemaViolation(
                 "unbound read cursor update".into(),
             ));
@@ -223,7 +221,7 @@ pub(super) async fn binding_for_read(
     let pending = sql_query(
         "SELECT p.winning_event_id, e.outcome, p.queue_capacity \
          FROM read_cursor_device_updates p \
-         JOIN actor_private_events e ON e.event_id=p.winning_event_id \
+         JOIN actor_private_events e ON e.event_id=p.winning_event_id AND e.actor_id=$6 AND e.kind='ak.read_cursor.advance' \
          JOIN devices d ON d.actor_id=p.recipient AND d.device_id=p.device_id \
          WHERE p.recipient=$1 AND p.device_id=$2 AND p.recipient_device_authorization=$3 \
            AND d.station_id=$5 AND d.revoked_at IS NULL AND d.verification_state='verified' \
@@ -234,6 +232,7 @@ pub(super) async fn binding_for_read(
     .bind::<Jsonb, _>(&binding)
     .bind::<BigInt, _>(limit.min(1001) as i64)
     .bind::<Text, _>(account.station_id.as_str())
+ .bind::<Text,_>(arkret_wire::ActorId::account(account.clone()).to_string())
     .load::<Pending>(&mut *conn)
     .await?;
     if pending.is_empty() {

@@ -20,7 +20,7 @@ pub(super) async fn prepare_boundary_current_source(
     let mut event = fixture.admin_event(EventKind::StrandCreate, scope, json!({"object":{
         "schema":"ak.schema.strand.v1","realm_id":fixture.realm,
         "schema_refs":["ak.schema.calendar_event.v1"],
-        "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+        "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
         "metadata":{"title":"Boundary current source before native membership","fields":{"calendar":{
             "start":"2026-10-19","end":"2026-10-20","timezone":"Etc/UTC","tzdb_version":"2025a","all_day":true,"status":"confirmed"}}},
         "state":"active","created_by":ActorId::account(fixture.pcr.history.account.clone()),
@@ -80,16 +80,21 @@ async fn boundary_native_response(
     if let Some(value) = &body {
         headers.push(("content-type".into(), "application/json".into()));
         headers.push(("content-digest".into(), digest.clone().unwrap()));
-        let id = value
-            .get("claim_request_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-        headers.push(("idempotency-key".into(), id));
-        covered.extend(["content-digest", "idempotency-key"]);
+        covered.push("content-digest");
+        if operation.descriptor().idempotency_mechanism == Some("idempotency_key") {
+            let id = value
+                .get("claim_request_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+            headers.push(("idempotency-key".into(), id));
+            covered.push("idempotency-key");
+        }
     }
+    let verb = if body.is_some() { "POST" } else { "GET" };
+    assert!(operation.matches_http_request(verb, url.path()));
     let parts = SignedRequestParts {
-        method: if body.is_some() { "POST" } else { "GET" }.into(),
+        method: verb.into(),
         target_uri: uri.clone(),
         authority: url[url::Position::BeforeHost..url::Position::AfterPort].into(),
         path: path.into(),
@@ -154,6 +159,8 @@ async fn boundary_publish_human(fixture: &Fixture) -> arkret_wire::KeyPackageRef
             &history.founding_device_signing_seed,
         )),
     )
+    .unwrap()
+    .with_endpoint_auth_bundle(history.founding_endpoint())
     .unwrap();
     let upload = identity
         .signed_key_packages_upload_request(
@@ -167,7 +174,7 @@ async fn boundary_publish_human(fixture: &Fixture) -> arkret_wire::KeyPackageRef
     let (status, value) = boxed_step(|| {
         fixture.admin_post(
             "/_arkret/self/keys/keypackages/upload",
-            ServiceOperationId::SelfKeysKeypackagesUploadCreateV1.as_str(),
+            ServiceOperationId::SelfKeysKeypackagesCommandUploadV1.as_str(),
             &upload_body,
             None,
         )
@@ -536,8 +543,8 @@ async fn boundary_claim_expiry(
     assert!(outcome.claim_receipt.expires_at > deadline + chrono::Duration::seconds(10));
     let (path, operation, body) = if query_owner {
         (
-            "/_arkret/self/keys/keypackages/claims/query",
-            ServiceOperationId::SelfKeysKeypackagesReadClaimV1,
+            "/_arkret/self/keys/keypackage-claims/resolve",
+            ServiceOperationId::SelfKeysKeypackageClaimReadResolveV1,
             json!(KeyPackagesClaimQueryRequestBody {
                 claim_id: arkret_wire::KeypackageClaimId::new(outcome.claims[0].claim_id.as_str())
                     .unwrap()
@@ -630,8 +637,7 @@ async fn boundary_claim_native_recipient(
     let method = format!("{}#{}", authority.native_did, authority.device_id);
     let mut upload = identity
         .signed_key_packages_upload_request(&[identity.key_package_record().unwrap()], &method)
-        .unwrap()
-        .unsigned();
+        .unwrap();
     upload.mls_group_id = Some(
         ScopeRef::Realm {
             realm_id: fixture.realm.clone(),
@@ -639,19 +645,12 @@ async fn boundary_claim_native_recipient(
         .canonical_mls_group_id()
         .unwrap(),
     );
-    let signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &[79; 32],
-        &method,
-        &keypackages_upload_signing_input(&upload).unwrap(),
-    )
-    .unwrap();
-    let upload = upload.into_signed(signature);
     let (status, value) = boxed_step(|| {
         device_post(
             fixture,
             authority,
             "/_arkret/self/keys/keypackages/upload",
-            ServiceOperationId::SelfKeysKeypackagesUploadCreateV1,
+            ServiceOperationId::SelfKeysKeypackagesCommandUploadV1,
             json!(upload),
         )
     })
@@ -1811,7 +1810,6 @@ async fn boundary_human_pcr_handoff(
         genesis_event_ref: current.genesis_event_ref,
         target_membership_commit_id: commit.commit_id.clone(),
         effective_scope: command.intended_scope.clone(),
-        mls_group_id: command.mls_group_id.clone(),
         target: MlsJoinSigner {
             actor_id: ActorId::account(human.pcr.history.account.clone()),
             endpoint: EndpointId::Device {
@@ -1843,8 +1841,6 @@ async fn boundary_human_pcr_handoff(
         .unwrap(),
     );
     command.target_membership_commit_id = Some(commit.commit_id);
-    command.leaf_allocation_digest =
-        Some(arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&grant).unwrap()).unwrap());
     command.leaf_allocation = Some(Box::new(grant));
     sign_native_claim(&mut command, &committer_method);
     let mut monitor = fixture.pool.get().await.unwrap();
@@ -2036,10 +2032,10 @@ async fn boundary_terminal_human_revoke(
     let backup = |series: &arkret_wire::BackupSeriesId| {
         let mut backup: KeyBackup = serde_json::from_value(json!({
             "backup_id":format!("ak:backup:{}",uuid::Uuid::now_v7()),"actor_id":ActorId::account(account.clone()),
-            "backup_kind":"secret_storage","backup_version":"kb_1","created_at":arkret_canonical::format_timestamp_canonical(at),"series_id":series,"series_sequence":0,
-            "encryption":{"recipient_method":"secret_storage_key","recipient_key_ref":"source-history-fixture-key","aead":{"name":"xchacha20_poly1305","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-            "domain_separation":{"subdomain":"secret_storage"},"contents":[{"item_kind":"recovery_key_share","secret_id":"device-source-history"}],
-            "ciphertext":"AAAA","ciphertext_digest":arkret_canonical::sha256_digest([0,0,0]),
+            "backup_version":"kb_1","created_at":arkret_canonical::format_timestamp_canonical(at),"series_id":series,"series_sequence":0,
+            "encryption":{"recipient_kind":"secret_storage_key","recipient_key_ref":"source-history-fixture-key","aead":{"name":"xchacha20_poly1305","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
+            "contents":[{"item_kind":"recovery_key_share","secret_id":"device-source-history"}],
+            "ciphertext":"AAAA",
             "signature_proof":{"device_id":other.authorization.device_id,"verification_method":other.verification_method,"signature_algorithm":"Ed25519","signature":"AA","device_authorize_event_id":other.authorization.authorization_ref.event_id}
         })).unwrap();
         let signature = SigningKey::from_bytes(&other.signing_seed)
@@ -2203,9 +2199,11 @@ async fn boundary_terminal_human_revoke(
         }],
     )
     .unwrap();
-    let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(plan)
-        .into_rotation_resource(at)
-        .unwrap();
+    let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
+        coland_test_support::approve_test_rotation(plan),
+    )
+    .into_rotation_resource(at)
+    .unwrap();
     let id = initial.transaction_id().clone();
     let _ = writer_phase.send_replace("rotation_create");
     persistence

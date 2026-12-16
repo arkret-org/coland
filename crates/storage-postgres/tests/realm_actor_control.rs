@@ -235,7 +235,7 @@ async fn private_project_heads_expire_and_recover() {
 }
 
 #[tokio::test]
-async fn signed_bot_preview_is_bound_to_one_service_and_request() {
+async fn retired_bot_preview_rejects_every_service_without_writes() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    Box::pin(applet_authoring::signed_bot_preview(database.pool())).await;
+    Box::pin(applet_authoring::retired_bot_preview(database.pool())).await;
 }

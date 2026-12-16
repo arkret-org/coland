@@ -163,7 +163,7 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
         "the materialized id is the retyped create Event id"
     );
     assert_eq!(view["profile"]["realm_id"], json!(pcr_of(&fixture)));
-    assert_eq!(created["commit"]["event_ref"], json!(create.event_id));
+    assert_eq!(created["commit"]["event_id"], json!(create.event_id));
 
     assert_eq!(view["profile"]["display_name"], "Alice");
 
@@ -184,7 +184,7 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
         "a patch is a delta: untouched members survive"
     );
     assert_eq!(view["profile"]["updated_by"], json!(update.actor_id));
-    assert_eq!(updated["commit"]["event_ref"], json!(update.event_id));
+    assert_eq!(updated["commit"]["event_id"], json!(update.event_id));
 
     for payload in [
         json!({"target_ref": profile_id, "patch": {"display_name": "Legacy target"}}),
@@ -280,7 +280,7 @@ async fn a_stale_expected_state_digest_refuses_the_profile_update() {
     );
     let (status, body) = post_profile_event(&state, &token, &guarded).await;
     assert_eq!(status, StatusCode::OK, "guarded update: {body}");
-    assert_eq!(body["commit"]["event_ref"], json!(guarded.event_id));
+    assert_eq!(body["commit"]["event_id"], json!(guarded.event_id));
     let (_, view) = viewer(&state, &token).await;
     assert_eq!(view["profile"]["display_name"], "Bob B.");
 }
@@ -326,7 +326,7 @@ async fn an_authorized_co_member_resolves_the_exact_signed_profile_event() {
             shared,
             vec![owner_actor.clone()],
         );
-    let mut response = TestClient::post("http://server/_arkret/self/actor-profiles/query")
+    let mut response = TestClient::post("http://server/_arkret/self/actor-profiles/resolve")
         .add_header("authorization", format!("Bearer {reader_token}"), true)
         .add_header("content-type", "application/json", true)
         .body(arkret_canonical::canonical_json_bytes(&request).expect("canonical resolve body"))
@@ -361,7 +361,7 @@ async fn pcr_cannot_be_used_as_actor_profile_relationship_selector() {
             pcr_of(&fixture),
             vec![actor],
         );
-    let mut response = TestClient::post("http://server/_arkret/self/actor-profiles/query")
+    let mut response = TestClient::post("http://server/_arkret/self/actor-profiles/resolve")
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("content-type", "application/json", true)
         .body(arkret_canonical::canonical_json_bytes(&request).expect("canonical resolve body"))

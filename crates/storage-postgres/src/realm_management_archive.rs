@@ -516,7 +516,7 @@ async fn validate_blob_uploads(
             || json!(payload.device_id) != binding["device_id"]
             || !authorization.scopes.permits(
                 &scope,
-                &[arkret_wire::CapabilityActionId::SelfBlobUploadCreateV1],
+                &[arkret_wire::CapabilityActionId::SelfBlobCommandUploadV1],
             )
             || accepted_at < authorization.not_before
             || accepted_at >= authorization.expires_at

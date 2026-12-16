@@ -36,7 +36,7 @@ pub(crate) async fn require_governor_leaves(
         }
         let found = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM mls_endpoint_current_bindings
                 WHERE scope_key=$1 AND current_event_ref=$2 AND binding->'actor_id'=$3 AND binding->'endpoint'=$4
-                AND binding->>'authorization_event_ref'=$5)) AS payload")
+                AND binding->>'authorization_event_id'=$5)) AS payload")
                 .bind::<Text,_>(&scope).bind::<Text,_>(r.base_group_state_ref.as_str()).bind::<Jsonb,_>(json!(holder.actor_id))
                 .bind::<Jsonb,_>(json!(holder.endpoint)).bind::<Text,_>(holder.authorization_event_ref.as_str())
                 .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -127,11 +127,11 @@ pub(crate) async fn stage(
         if saved["event"] != json!(event) || saved["reservation"] != json!(r) {
             return Err(conflict().into());
         }
-        match command {
-            Request::Reserve {
-                claim_request_id, ..
-            } => {
-                let attempts = sql_query("SELECT jsonb_build_object('id',a.claim_request_id,'negative',
+        if saved["commitment"] != json!(command.commitment) || row.payload["receipt"].is_null() {
+            return Err(conflict().into());
+        }
+        let claim_request_id = &command.claim_request_id;
+        let attempts = sql_query("SELECT jsonb_build_object('id',a.claim_request_id,'negative',
                     (p.state='claim_failed' AND p.terminal_receipt->>'terminal_state'='never_claimed'
                       AND p.terminal_receipt->>'request_digest'=o.request_digest),'closed',p.updated_at)
                     AS payload FROM mls_join_receipt_attempts a LEFT JOIN ordinary_keypackage_claim_sources o
@@ -140,40 +140,27 @@ pub(crate) async fn stage(
                     WHERE a.issuer_station_id=$1 AND a.admission_id=$2 ORDER BY a.registered_at DESC,a.claim_request_id DESC")
                     .bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
                     .get_results::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-                if attempts
-                    .iter()
-                    .any(|a| a.payload["id"] == claim_request_id.as_str())
-                {
-                    return Ok(Some(Response::Reserved {
-                        reservation: Box::new(r.clone()),
-                    }));
-                }
-                let last = attempts
-                    .first()
-                    .ok_or_else(|| refused("reservation attempt unavailable"))?;
-                let backoff = 60_i64.saturating_mul(1_i64 << (attempts.len() - 1).min(56));
-                if last.payload["negative"] != true
-                    || !last.payload["closed"].as_i64().is_some_and(|at| {
-                        chrono::Utc::now().timestamp() > at.saturating_add(backoff)
-                    })
-                {
-                    return Err(refused("reservation attempt unresolved or in backoff"));
-                }
-            }
-            Request::Issue { .. } if !row.payload["issue_request"].is_null() => {
-                if row.payload["issue_request"] != json!(command) {
-                    return Err(conflict().into());
-                }
-                let receipt = serde_json::from_value(row.payload["receipt"].clone())
-                    .map_err(PersistenceError::database)?;
-                return Ok(Some(Response::Issued {
-                    admission_receipt: receipt,
-                }));
-            }
-            _ => {}
+        if attempts
+            .iter()
+            .any(|a| a.payload["id"] == claim_request_id.as_str())
+        {
+            let receipt = serde_json::from_value(row.payload["receipt"].clone())
+                .map_err(PersistenceError::database)?;
+            return Ok(Some(Response::Issued {
+                admission_receipt: receipt,
+            }));
         }
-    } else if matches!(command, Request::Issue { .. }) {
-        return Err(refused("original reservation not registered"));
+        let last = attempts
+            .first()
+            .ok_or_else(|| refused("reservation attempt unavailable"))?;
+        let backoff = 60_i64.saturating_mul(1_i64 << (attempts.len() - 1).min(56));
+        if last.payload["negative"] != true
+            || !last.payload["closed"]
+                .as_i64()
+                .is_some_and(|at| chrono::Utc::now().timestamp() > at.saturating_add(backoff))
+        {
+            return Err(refused("reservation attempt unresolved or in backoff"));
+        }
     }
     let Some(verified) = verified else {
         return Ok(None);
@@ -228,35 +215,36 @@ pub(crate) async fn stage(
         });
     }
     let result = verified.result;
-    match (command, result) {
-        (
-            Request::Reserve {
-                claim_request_id, ..
-            },
-            Response::Reserved { .. },
-        ) => {
-            sql_query("INSERT INTO mls_join_receipt_journals(issuer_station_id,admission_id,reservation_request,reservation_evidence)
-                VALUES ($1,$2,$3,$4) ON CONFLICT (issuer_station_id,admission_id) DO NOTHING").bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
-                .bind::<Jsonb,_>(json!(command)).bind::<Jsonb,_>(&evidence).execute(&mut *conn).await.map_err(PersistenceError::database)?;
-            sql_query("INSERT INTO mls_join_receipt_attempts(issuer_station_id,admission_id,claim_request_id,checked_evidence)
+    let Response::Issued { admission_receipt } = result else {
+        return Err(refused("incomplete join issue result"));
+    };
+    command
+        .validate()
+        .map_err(PersistenceError::wire_validation)?;
+    admission_receipt
+        .validate_linkage()
+        .map_err(PersistenceError::wire_validation)?;
+    if &admission_receipt.reservation != r
+        || &admission_receipt.commitment != command.commitment.as_ref()
+    {
+        return Err(conflict().into());
+    }
+    if original.is_none() {
+        sql_query("INSERT INTO mls_join_receipt_journals(issuer_station_id,admission_id,reservation_request,reservation_evidence,issue_request,issue_evidence,receipt)
+                VALUES ($1,$2,$3,$4,$3,$4,$5)")
+                .bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
+                .bind::<Jsonb,_>(json!(command)).bind::<Jsonb,_>(&evidence).bind::<Jsonb,_>(json!(admission_receipt))
+                .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    }
+    sql_query("INSERT INTO mls_join_receipt_attempts(issuer_station_id,admission_id,claim_request_id,checked_evidence)
                 VALUES ($1,$2,$3,$4)").bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
-                .bind::<Text,_>(claim_request_id.as_str()).bind::<Jsonb,_>(&evidence).execute(&mut *conn).await.map_err(PersistenceError::database)?;
-        }
-        (Request::Issue { .. }, Response::Issued { admission_receipt }) => {
-            sql_query(
-                "UPDATE mls_join_receipt_journals SET issue_request=$3,issue_evidence=$4,receipt=$5
-                WHERE issuer_station_id=$1 AND admission_id=$2 AND receipt IS NULL",
-            )
-            .bind::<Text, _>(r.issuer_station_id.as_str())
-            .bind::<Text, _>(&r.admission_id)
-            .bind::<Jsonb, _>(json!(command))
-            .bind::<Jsonb, _>(&evidence)
-            .bind::<Jsonb, _>(json!(admission_receipt))
-            .execute(conn)
-            .await
+                .bind::<Text,_>(command.claim_request_id.as_str()).bind::<Jsonb,_>(&evidence).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    if let Some(row) = original {
+        let receipt = serde_json::from_value(row.payload["receipt"].clone())
             .map_err(PersistenceError::database)?;
-        }
-        _ => return Err(refused("inconsistent journal stage")),
+        return Ok(Some(Response::Issued {
+            admission_receipt: receipt,
+        }));
     }
     Ok(Some(result.clone()))
 }
@@ -282,7 +270,7 @@ impl crate::PgAuthorityCommitStore {
             .membership_compensation_delegation
             .as_deref()
             .ok_or_else(|| invalid("missing conditional delegation"))?;
-        let reservation = &receipt.commitment.reservation;
+        let reservation = &receipt.reservation;
         if &reservation.issuer_station_id != station {
             return Err(invalid("this Station did not issue the reservation"));
         }
@@ -375,7 +363,7 @@ impl crate::PgAuthorityCommitStore {
                 .map_err(|_| refused("missing private admission receipt"))?;
             let delegation: arkret_wire::MembershipCompensationDelegation = serde_json::from_value(row.payload["delegation"].clone())
                 .map_err(|_| refused("original delegation was not imported"))?;
-            let r = &receipt.commitment.reservation;
+            let r = &receipt.reservation;
             if &r.realm_id != realm { return Err(refused("receipt belongs to another Realm")); }
             if !row.payload["certificate"].is_null() {
                 let old: Certificate = serde_json::from_value(row.payload["certificate"].clone()).map_err(PersistenceError::database)?;

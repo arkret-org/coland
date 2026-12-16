@@ -605,8 +605,13 @@ fn apply_member_identity_update_dispatch(
             reason: "member_identity_update_missing_subject".to_owned(),
         };
     };
+    let arkret_wire::ScopeRef::Realm { realm_id } = &op.context.accepted_scope_ref else {
+        return ProjectionEffect::Rejected {
+            reason: "member_identity_update_requires_realm".to_owned(),
+        };
+    };
     ProjectionEffect::MemberIdentityProjected {
-        realm_id: payload.realm_id.to_string(),
+        realm_id: realm_id.to_string(),
         actor_id: payload.member_id.to_string(),
         segment: "member_identity".to_owned(),
         event_id: op.operation_id.to_string(),
@@ -976,7 +981,7 @@ mod tests {
                 EventKind::MemberIdentityUpdate.as_str(),
                 serde_json::json!({
                     "realm_id": realm_id,
-                    "member_id": actor,
+                    "member_actor_id": actor,
                     "segment": "member_identity",
                     "identity_payload": { "encrypted_payload": fixture["kat"]["envelope"] },
                 }),

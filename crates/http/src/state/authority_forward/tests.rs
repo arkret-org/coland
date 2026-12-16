@@ -12,7 +12,7 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
     use arkret_signatures::webvh::{
         ServiceRegistrationInceptionInput, prepare_service_registration_inception,
     };
-    use arkret_wire::{DeviceId, Did, DidKey, DidUrl, EventId, NonEmptyString, ServiceKind};
+    use arkret_wire::{DeviceId, Did, DidKey, DidUrl, EventId, ServiceKind};
 
     let at = chrono::DateTime::parse_from_rfc3339("2026-09-25T09:59:00.000Z")
         .unwrap()
@@ -49,10 +49,21 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
         [seed; 32],
     ));
     let device = DeviceId::new("ak:device:01904100-0000-7000-8000-000000000085").unwrap();
+    let holder = coland_test_support::device_authorization_history::DeviceHistoryFixture::new_with(
+        origin_did,
+        coland_test_support::device_authorization_history::DeviceHistoryFixtureOptions {
+            founding_device_id: device.clone(),
+            founding_device_signing_seed: [0x71; 32],
+            created_at: at - chrono::Duration::days(1),
+            founding_not_before: at - chrono::Duration::days(1),
+            ..Default::default()
+        },
+    );
+    let endpoint = holder.founding_endpoint();
     let event = arkret_wire::test_support::raw_event_at(
         arkret_wire::EventKind::RealmProfile.as_str(),
         ScopeRef::Realm { realm_id },
-        DidCoreId::new("ak:did_core:web:relay-producer.example").unwrap(),
+        holder.account.principal_id.clone(),
         origin,
         serde_json::json!({"name": format!("relay {seed}")}),
         at,
@@ -60,32 +71,36 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
     .unwrap();
     let event = coland_test_support::signed_event::sign_fixture_event(
         event,
-        "did:web:relay-producer.example",
+        holder.did.as_str(),
         device.as_str(),
         [0x71; 32],
     );
     let producer = event.account_device_producer().unwrap().unwrap();
     let draft = PeerAuthorityForwardEventRequestBody {
+        endpoint_auth_bundles: vec![endpoint.clone()],
         branch:
             arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(event.clone()),
         mls_group_state_material: None,
         content_backup_sources: None,
         producer_device_evidence: None,
+        service_resolutions: vec![resolution.clone()],
         producer_agent_evidence: None,
         successor_device_evidence: None,
     };
     let body_digest =
         arkret_models_collaboration::authority_commit::authority_forward_body_digest(&draft)
             .unwrap();
-    // These pure relay/coordinate cases do not assert an accepted PCR source.
-    // Independent source coordinates avoid treating the target as its authorizer.
-    let source_event = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x72; 32]);
-    let source_commit = arkret_wire::StreamCommitId::from_digest([0x73; 32]);
+    let source = &holder.commits[1];
+    let source_event = &source.event_ref;
+    let source_commit = source.commit_id.clone();
+    let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+        serde_json::from_value(serde_json::to_value(&holder.events[1].payload).unwrap()).unwrap();
     let device_public = ed25519_dalek::SigningKey::from_bytes(&[0x71; 32])
         .verifying_key()
         .to_bytes();
     let core = ForwardDeviceProjectionAttestationCore {
+        endpoint_auth_bundle_id: Some(endpoint.endpoint_auth_bundle_id.clone()),
         account_id: producer.account_id.clone(),
         device_id: device,
         device_signing_key_did: DidKey::new(format!(
@@ -93,7 +108,7 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
             arkret_canonical::ed25519_pubkey_to_did_key_multibase(&device_public)
         ))
         .unwrap(),
-        hpke_key: NonEmptyString::new("relay-fixture-hpke").unwrap(),
+        hpke_key: payload.hpke_key,
         device_authorize_event_id: source_event.clone(),
         authorized_generation_ref: 1,
         device_status: DeviceStatus::Active,
@@ -116,17 +131,15 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
             authorization_ref: arkret_wire::CommittedEventRef {
                 event_id: source_event.clone(),
                 commit_id: source_commit.clone(),
-                stream_ref: arkret_wire::StreamRef::Realm {
-                    realm_id: RealmId::from_event_id(&source_event),
-                },
-                stream_position: 1,
+                stream_ref: source.stream_ref.clone(),
+                stream_position: source.stream_position,
             },
             revision: arkret_wire::CurrentRevision {
                 commit_id: source_commit,
-                stream_position: 1,
+                stream_position: source.stream_position,
             },
             governance_generation: 0,
-            accepted_at: at - chrono::Duration::hours(1),
+            accepted_at: source.committed_at,
         },
     };
     let evidence = arkret_models_identity::ForwardAccountDeviceSignerEvidence {
@@ -137,20 +150,21 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
                 &ed25519_dalek::SigningKey::from_bytes(&prepared.did_key_seed),
             )
             .unwrap(),
-        service_resolution: resolution,
+        service_resolution_index: 0,
     };
     evidence
-        .validate_binding(&producer.account_id, &producer.device_id)
-        .unwrap();
-    PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
-        PeerAuthorityForwardEventRequestBody::new(
-            EventAdmissionSubmission::new(event),
-            None,
-            None,
-            Some(evidence),
+        .validate_binding(
+            &producer.account_id,
+            &producer.device_id,
+            std::slice::from_ref(&resolution),
         )
-        .unwrap(),
-    )
+        .unwrap();
+    let request = PeerAuthorityForwardEventRequestBody {
+        producer_device_evidence: Some(evidence),
+        ..draft
+    };
+    request.validate().unwrap();
+    PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(request)
 }
 
 fn commit_event(request: &PeerAuthoritySubmitRequestBody) -> Event {
@@ -358,7 +372,6 @@ fn forwarded_mls_publication_matches_signed_genesis_and_commit_references() {
                 ),
             },
         governance_binding: binding,
-        created_at: at,
     };
     payload.validate().unwrap();
     let genesis = arkret_wire::test_support::raw_event_for_actor_at(

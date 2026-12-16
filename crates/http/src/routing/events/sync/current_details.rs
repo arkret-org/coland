@@ -702,7 +702,6 @@ pub(super) async fn frame(
                 audience_state,
                 window: windows.remove(0),
                 committed_events: detail.committed_events.take().unwrap_or_default(),
-                event_states: detail.event_states.take(),
             };
             positions.insert(key, progress);
             let filter_value = sync_filter_value(body.filter.as_ref());
@@ -920,7 +919,6 @@ pub(super) async fn frame(
         account_data: None,
 
         notifications: None,
-        partial: None,
         priority: None,
         reconnect_after_ms: None,
         realm_list: None,

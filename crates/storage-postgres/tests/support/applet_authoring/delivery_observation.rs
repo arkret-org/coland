@@ -17,7 +17,7 @@ pub(super) fn received(raw: &[u8], status: u16, endpoint: &str) -> Value {
     };
     let body: Value = serde_json::from_slice(&raw[end..]).unwrap();
     json!({
-        "destination": format!("{}/_arkret/edge/applet/transactions", endpoint.trim_end_matches('/')),
+        "destination": format!("{}/_arkret/edge/applets/transactions", endpoint.trim_end_matches('/')),
         "applet_id": body["applet_id"], "source_service_id": field("Source-Service-ID"),
         "destination_service_id": field("Destination-Service-ID"), "status": status,
         "authoring_context": body.get("authoring_context").is_some(),
@@ -71,12 +71,11 @@ pub(super) async fn send_human_signal(
         "signal_class": "session", "sent_at": arkret_canonical::format_timestamp_canonical(sent),
         "expires_at": arkret_canonical::format_timestamp_canonical(sent + chrono::TimeDelta::seconds(25)),
         "encrypted_payload": {
-            "scheme": "ak.signal_exporter_aead.v1", "key_ref": {"group_state_ref": current.current_mls_commit_event_ref},
+            "encryption_profile": "ak.signal_exporter_aead.v1", "key_ref": {"group_state_ref": current.current_mls_commit_event_ref},
             "purpose": "ak.signal.v1", "aead_profile": group.group_ciphersuite_canonical_id().unwrap(),
             "epoch": group.epoch().to_string(), "nonce": "", "ciphertext": ""
         },
-        "proof": {"kind":"detached_jws", "verification_method":history.device_verification_method,
-            "envelope_digest": arkret_canonical::sha256_digest(b"placeholder"), "jws":""}
+        "proof": {"verification_method":history.device_verification_method}
     })).unwrap();
     let plaintext = arkret_canonical::canonical_json_bytes(&json!({
         "kind":"ak.typing", "target_ref":{"kind":"strand","strand_id":strand}, "typing":true, "payload_sequence":"1", "ttl_ms":25000
@@ -89,16 +88,17 @@ pub(super) async fn send_human_signal(
         .encrypt_signal_payload(&envelope.aead_binding(), &plaintext)
         .unwrap()
         .encrypted_payload;
-    envelope.proof.envelope_digest = envelope.envelope_digest().unwrap();
+    let digest = envelope.envelope_digest().unwrap();
     let signer = arkret_signatures::Ed25519PayloadSigner::from_did_key_seed(
         history.founding_device_signing_seed,
         history.did.clone(),
         history.device_verification_method.clone(),
     );
-    envelope.proof.jws = signer
-        .sign_payload(&envelope.proof_binding_bytes().unwrap())
-        .unwrap()
-        .jws;
+    envelope.proof.signature = Some(arkret_canonical::base64url_encode(
+        signer
+            .sign_raw(&envelope.proof_binding_bytes().unwrap())
+            .unwrap(),
+    ));
     envelope.validate_structural().unwrap();
     use arkret_models_collaboration::signal_operations::{
         SignalBatchItemOutcome, SignalBatchSubmitRequestBody, SignalBatchSubmitResponseBody,
@@ -108,7 +108,7 @@ pub(super) async fn send_human_signal(
     };
     let (status, received) = fixture
         .admin_post_network(
-            "/_arkret/self/signal",
+            "/_arkret/self/signals",
             arkret_wire::ServiceOperationId::SELF_SIGNAL_COMMAND_SEND_V1,
             &serde_json::to_value(&request).unwrap(),
             &uuid::Uuid::now_v7().to_string(),
@@ -133,13 +133,13 @@ pub(super) async fn send_human_signal(
     };
     assert!(*accepted);
     assert_eq!(scope_ref, scope);
-    assert_eq!(envelope_digest, &envelope.proof.envelope_digest);
+    assert_eq!(envelope_digest, &digest);
     assert_eq!(
         source.stream_head(&stream).await.unwrap().unwrap(),
         before,
         "Signal cannot advance the durable stream"
     );
     json!({"operation":"ak.self.signal.command.send.v1", "sender_actor_id":actor,
-        "sender_device_id":history.founding_device_id, "envelope_digest":envelope.proof.envelope_digest,
+        "sender_device_id":history.founding_device_id, "envelope_digest":digest,
         "accepted":accepted, "durable_head":before})
 }

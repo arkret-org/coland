@@ -232,7 +232,7 @@ pub fn agent_key_authorization(
         "verification_method": method,
         "public_key": {
             "kty": "OKP",
-            "kid": method,
+            "verification_method": method,
             "algorithm": "Ed25519",
             "key": arkret_canonical::base64url_encode(
                 SigningKey::from_bytes(&runtime_seed).verifying_key().as_bytes()
@@ -252,7 +252,7 @@ pub fn agent_key_authorization(
             supersedes
                 .into_iter()
                 .map(|(key_id, event_id)| {
-                    serde_json::json!({"key_id": key_id, "authorized_event_ref": event_id})
+                    serde_json::json!({"key_id": key_id, "authorized_event_id": event_id})
                 })
                 .collect(),
         );
@@ -520,6 +520,10 @@ impl OriginFixture {
             device_projection_attestation:
                 arkret_signatures::device_projection::sign_device_projection_attestation(
                     arkret_models_crypto::DeviceProjectionAttestationCore {
+                        endpoint_auth_bundle_id: controller
+                            .history
+                            .founding_endpoint()
+                            .endpoint_auth_bundle_id,
                         account_id: controller.history.account.clone(),
                         device_id: controller.history.founding_device_id.clone(),
                         device_signing_key_did: arkret_wire::DidKey::new(
@@ -614,6 +618,7 @@ impl OriginFixture {
             arkret_canonical::base64url_encode(birth_key.sign(&birth_signing_bytes).to_bytes());
         create_payload.birth_anchor_assertion = Some(
             arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+                requested_scope_digest: requested_scope_digest.clone(),
                 signature_algorithm: "Ed25519".to_owned(),
                 signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
             },
@@ -691,7 +696,7 @@ impl OriginFixture {
     pub async fn stage(&self, transaction: &AuthorityCommitTransaction) {
         let dependency = arkret_models_identity::AgentSignerDependency::AccountDevice {
             signer_resolution_evidence_ref: self.directory.signer_evidence_ref().unwrap(),
-            account_device_signer_evidence: self.directory.clone(),
+            account_device_signer_evidence: self.directory.clone().into(),
         };
         PgAuthorityCommitStore {
             pool: self.pool.clone(),

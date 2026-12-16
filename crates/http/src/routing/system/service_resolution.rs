@@ -21,7 +21,10 @@ pub(crate) fn service_id_and_did(
 }
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.open.service.read.resolution", tags("identity"))
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.service.resolution.resource.get",
+        tags("identity")
+    )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn open_service_resolution(

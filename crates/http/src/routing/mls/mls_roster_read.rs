@@ -133,7 +133,7 @@ async fn governance_page(
     // remote caller, and the governing read rechecks that caller's membership.
     let (cursor, marker) = RosterCursor::resolve(
         state, source_peer.unwrap_or(&issuer), None, None,
-        serde_json::json!({"operation":"ak.peer.mls.read.roster_authority.v1", "source_station":source_peer, "selector":backend_request}),
+        serde_json::json!({"operation":"ak.peer.mls.roster_authority.read.resolve.v1", "source_station":source_peer, "selector":backend_request}),
         request.cursor.as_deref(),
     ).await?;
     backend_request.cursor = marker;
@@ -314,12 +314,12 @@ async fn recheck_self_cut(
 }
 
 #[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
-    operation_id = "ak.self.mls.read.roster_authority",
+    operation_id = "ak.self.mls.roster_authority.read.resolve",
     request_body = serde_json::Value,
     tags("mls.rs")
 ))]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.mls.read.roster_authority.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.mls.roster_authority.read.resolve.v1"))]
 pub(super) async fn resolve_self_mls_roster_authority(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -338,7 +338,7 @@ pub(super) async fn resolve_self_mls_roster_authority(
     let (guard, device_id, session_id, authorization) = if let Ok(device) = depot.get_typed::<
         crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice,
     >() {
-        if device.operation != arkret_wire::ServiceOperationId::SelfMlsReadRosterAuthorityV1
+        if device.operation != arkret_wire::ServiceOperationId::SelfMlsRosterAuthorityReadResolveV1
             || member_request.caller_actor_id != device.authority.actor_id.clone()
             || device.authority.governance_service_id != state.service_core_id()
             || member_request.effective_scope != device.metadata.effective_scope
@@ -365,7 +365,7 @@ pub(super) async fn resolve_self_mls_roster_authority(
         }
         (None, session.human_device_id().cloned(), Some(session.token_hash.clone()), None)
     };
-    let selection = serde_json::json!({"operation":"ak.self.mls.read.roster_authority.v1", "authorization":authorization, "selector":member_request});
+    let selection = serde_json::json!({"operation":"ak.self.mls.roster_authority.read.resolve.v1", "authorization":authorization, "selector":member_request});
     let (cursor, governor_cursor) = match member_request.caller_actor_id.as_account_id() {
         Some(account) => {
             RosterCursor::resolve(
@@ -747,7 +747,6 @@ pub(super) async fn reservation_roster(
         installation_nonce: None,
         full_manifest_digest: None,
         effective_scope: reservation.effective_scope.clone(),
-        mls_group_id: reservation.mls_group_id.clone(),
         target_commit_event_ref: cut.current_mls_commit_event_ref.clone(),
         target_epoch: cut.epoch,
         caller_actor_id: reservation.committer.actor_id.clone(),
@@ -877,7 +876,6 @@ pub(super) async fn leaf_creation_history(
         installation_nonce: None,
         full_manifest_digest: None,
         effective_scope: grant.effective_scope.clone(),
-        mls_group_id: grant.mls_group_id.clone(),
         target_commit_event_ref: cut.current_mls_commit_event_ref.clone(),
         target_epoch: cut.epoch,
         caller_actor_id: grant.target.actor_id.clone(),
@@ -940,12 +938,12 @@ pub(super) async fn leaf_creation_history(
 }
 
 #[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
-    operation_id = "ak.peer.mls.read.roster_authority",
+    operation_id = "ak.peer.mls.roster_authority.read.resolve",
     request_body = serde_json::Value,
     tags("governance")
 ))]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.peer.mls.read.roster_authority.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.mls.roster_authority.read.resolve.v1"))]
 pub(super) async fn resolve_peer_mls_roster_authority(
     depot: &mut Depot,
     req: &mut Request,
@@ -987,7 +985,8 @@ mod cursor_tests {
             DidCoreId::new("ak:did_core:web:roster-holder.example".to_owned()).unwrap(),
             state.service_core_id(),
         );
-        let query = || serde_json::json!({"operation": "ak.self.mls.read.roster_authority.v1"});
+        let query =
+            || serde_json::json!({"operation": "ak.self.mls.roster_authority.read.resolve.v1"});
         let device = Some("ak:device:01964137-0000-7000-8000-0000000000a1".to_owned());
         let (page, marker) =
             RosterCursor::resolve(&state, &caller, device.clone(), None, query(), None)

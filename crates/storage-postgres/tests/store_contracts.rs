@@ -27,19 +27,18 @@ use coland_storage::contract_tests::{
     assert_mls_keypackage_retirement_contract, assert_organization_registration_store_contract,
 };
 use coland_storage::{
-    AccountDataCasResult, AccountDataRecord, AccountDataStore, AccountNotificationDeltaWrite,
-    AgentPrincipalRecord, AgentStore, AppletAuthoringPreviewRecord, AppletStore,
-    AuthorityCommitStore, AuthorityCommitTransaction, CurrentRealmAuthority, MlsKeyPackageStore,
-    NotificationStore, PeerKeyPackageClaimLedgerRecord, PeerKeyPackageClaimLedgerWriteResult,
-    RelationCurrentStateStore, SyncCursorStore,
+    AccountDataCasResult, AccountDataRecord, AccountDataStore, AgentPrincipalRecord, AgentStore,
+    AppletAuthoringPreviewRecord, AppletStore, AuthorityCommitStore, AuthorityCommitTransaction,
+    CurrentRealmAuthority, MlsKeyPackageStore, PeerKeyPackageClaimLedgerRecord,
+    PeerKeyPackageClaimLedgerWriteResult, RelationCurrentStateStore,
 };
 use coland_storage_postgres::{
     PgAccountDataStore, PgAccountLocalpartStore, PgAccountStore, PgAgentStore, PgAppletStore,
     PgAuthorityCommitStore, PgContactStore, PgDeviceInventoryStore, PgDeviceMessageStore,
     PgEventCommitUnitOfWork, PgEventStore, PgFederationOutboxStore, PgIdempotencyStore,
     PgInviteNewSourceLedgerStore, PgInviteReceivePolicyStore, PgMimiConsentCorrelationStore,
-    PgMlsKeyPackageStore, PgNotificationStore, PgOrganizationRegistrationStore, PgPool,
-    PgProjectionEventStore, PgRelationCurrentStateStore, PgSyncCursorStore,
+    PgMlsKeyPackageStore, PgOrganizationRegistrationStore, PgPool, PgProjectionEventStore,
+    PgRelationCurrentStateStore,
 };
 
 #[tokio::test]
@@ -468,12 +467,11 @@ fn backup_page_envelope(
     supersedes: Option<&str>,
 ) -> serde_json::Value {
     let mut page = serde_json::json!({
-        "backup_id":id, "actor_id":actor, "backup_kind":"secret_storage", "backup_version":"kb_1",
+        "backup_id":id, "actor_id":actor, "backup_version":"kb_1",
         "created_at":"2026-09-09T00:00:00.000Z", "series_id":series, "series_sequence":sequence,
-        "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-        "domain_separation":{"subdomain":"secret_storage"},
+        "encryption":{"recipient_kind":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
         "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
-        "ciphertext":"AAAA", "ciphertext_digest":"sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
+        "ciphertext":"AAAA",
         // A stored page names the device that signed it and the committed
         // authorization that device held, so the page is attributable after
         // the fact rather than anonymous bytes.
@@ -1415,7 +1413,6 @@ async fn postgres_agent_store_accepts_spec_agent_binding() {
     let suffix = uuid::Uuid::now_v7().simple().to_string();
     let scid = format!("zTest{suffix}");
     let agent_id = format!("ak:did_core:key:{scid}");
-    let did = format!("did:key:{scid}");
     let now = chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros())
         .expect("timestamp round-trip");
     let record = AgentPrincipalRecord::new(

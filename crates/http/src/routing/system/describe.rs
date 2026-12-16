@@ -536,8 +536,8 @@ pub(in crate::routing) async fn auth_bridge_describe() -> JsonResult<AuthBridgeD
             principal_id_body_field: "principal_id".to_owned(),
         },
         push: AuthBridgePushDescriptor {
-            register_device_path: "/_arkret/edge/push/register-device".to_owned(),
-            unregister_device_path: "/_arkret/edge/push/unregister-device".to_owned(),
+            register_device_path: "/_arkret/edge/push/device-registrations/register".to_owned(),
+            unregister_device_path: "/_arkret/edge/push/device-registrations/unregister".to_owned(),
             principal_id_body_field: "principal_id".to_owned(),
             register_device_mode: "session_grant_presentation".to_owned(),
         },
@@ -609,7 +609,7 @@ async fn integration_describe() -> JsonResult<IntegrationManifest> {
             IntegrationSurfaceDescriptor {
                 name: "push_register_device".to_owned(),
                 method: "POST".to_owned(),
-                path: "/_arkret/edge/push/register-device".to_owned(),
+                path: "/_arkret/edge/push/device-registrations/register".to_owned(),
                 contract: "arkret.rest.principal_push_register.v1".to_owned(),
                 stability: "limited".to_owned(),
                 todo: "unify push registration behind the same session-grant presentation used by ordinary requests.".to_owned(),
@@ -625,7 +625,7 @@ async fn integration_describe() -> JsonResult<IntegrationManifest> {
             IntegrationSurfaceDescriptor {
                 name: "blob_presign".to_owned(),
                 method: "POST".to_owned(),
-                path: "/_arkret/self/blob/presign".to_owned(),
+                path: "/_arkret/self/blobs/presign".to_owned(),
                 contract: arkret_wire::ServiceOperationId::SELF_BLOB_COMMAND_PRESIGN_V1.to_owned(),
                 stability: "local_direct_serve".to_owned(),
                 todo: "issues coland-signed local /blob/get URLs; backend-native object-store presign is not claimed.".to_owned(),
@@ -635,7 +635,7 @@ async fn integration_describe() -> JsonResult<IntegrationManifest> {
             "compose_strand": {
                 "step_1": {"service": "coauth", "path": "/_arkret/gate/account/session-grants", "method": "POST"},
                 "step_2": {"service": "coland", "path": "protected route", "method": "Authorization: DPoP <ak.session.grant> + DPoP"},
-                "step_3": {"service": "coland", "path": "/_arkret/edge/push/register-device", "method": "POST"}
+                "step_3": {"service": "coland", "path": "/_arkret/edge/push/device-registrations/register", "method": "POST"}
             }
         }),
         todos: vec![

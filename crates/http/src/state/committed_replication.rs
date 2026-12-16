@@ -242,6 +242,7 @@ async fn prepare_or_replicate_one(
     peer: &AuthenticatedPeerContext,
     authorities: &mut BTreeMap<RealmId, LocatedRealmAuthority>,
     item: &CommittedEventSubmission,
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
     receipt: Option<&coland_storage::IdempotencyRecord>,
     deferred: Option<&mut Vec<CommittedReplica>>,
 ) -> ServiceResult<(CommittedReplicaOutcome, bool)> {
@@ -474,6 +475,16 @@ async fn prepare_or_replicate_one(
         CommittedReplicaRole::HeldStream
     };
     let replica = CommittedReplica {
+        endpoint_auth_bundle: item
+            .producer_signer_fact
+            .as_ref()
+            .and_then(|fact| fact.user_bundle_id())
+            .and_then(|id| {
+                bundles
+                    .iter()
+                    .find(|entry| &entry.endpoint_auth_bundle_id == id)
+            })
+            .cloned(),
         join_admission_receipt_digest: item.join_admission_receipt_digest.clone(),
         local_service_id: state.service_core_id(),
         authority: located.current_authority(),
@@ -518,9 +529,11 @@ async fn replicate_one(
     peer: &AuthenticatedPeerContext,
     authorities: &mut BTreeMap<RealmId, LocatedRealmAuthority>,
     item: &CommittedEventSubmission,
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
     receipt: Option<&coland_storage::IdempotencyRecord>,
 ) -> ServiceResult<(CommittedReplicaOutcome, bool)> {
-    let outcome = prepare_or_replicate_one(state, peer, authorities, item, receipt, None).await;
+    let outcome =
+        prepare_or_replicate_one(state, peer, authorities, item, bundles, receipt, None).await;
     if outcome
         .as_ref()
         .is_err_and(|error| needs_reaction_baseline(&item.event_submission.event.kind, error))
@@ -538,7 +551,7 @@ async fn replicate_one(
                 .require_realm_id()
                 .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
         );
-        return prepare_or_replicate_one(state, peer, authorities, item, receipt, None)
+        return prepare_or_replicate_one(state, peer, authorities, item, bundles, receipt, None)
             .await.map_err(|error| {
                 if needs_reaction_baseline(&item.event_submission.event.kind, &error) {
                     temporarily_unavailable("Reaction current still requires a complete governing Snapshot after one refresh")
@@ -574,6 +587,7 @@ pub(super) async fn receive_compensation(
         peer,
         &mut BTreeMap::new(),
         item,
+        &[],
         peer.replay_receipt.as_ref(),
     )
     .await?;
@@ -594,6 +608,14 @@ pub(super) async fn receive(
     peer: &AuthenticatedPeerContext,
     request: PeerCommittedReplicationRequestBody,
 ) -> ServiceResult<PeerCommittedReplicationResponseBody> {
+    arkret_wire::validate_endpoint_auth_dictionary(
+        &request.endpoint_auth_bundles,
+        request
+            .replications
+            .iter()
+            .filter_map(|r| r.producer_signer_fact.as_ref()?.user_bundle_id()),
+    )
+    .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
     validate_replication_batch_coordinates(&request.replications)?;
     let mut authorities = BTreeMap::new();
     let mut replication_outcomes = Vec::with_capacity(request.replications.len());
@@ -616,29 +638,37 @@ pub(super) async fn receive(
                 Ok(receipt)
             })
             .transpose()?;
-        let record =
-            match replicate_one(state, peer, &mut authorities, item, receipt.as_ref()).await {
-                Ok((CommittedReplicaOutcome::Stored, fresh)) => {
-                    // A stored join that opened the stream leaves it pending
-                    // anchor; anchoring it is this Station's next step.
-                    if fresh {
-                        converge.insert(item.source_commit.stream_ref.clone());
-                    }
-                    CommittedEventReplicationOutcome::Stored {}
+        let record = match replicate_one(
+            state,
+            peer,
+            &mut authorities,
+            item,
+            &request.endpoint_auth_bundles,
+            receipt.as_ref(),
+        )
+        .await
+        {
+            Ok((CommittedReplicaOutcome::Stored, fresh)) => {
+                // A stored join that opened the stream leaves it pending
+                // anchor; anchoring it is this Station's next step.
+                if fresh {
+                    converge.insert(item.source_commit.stream_ref.clone());
                 }
-                Ok((CommittedReplicaOutcome::Duplicate, _)) => {
-                    CommittedEventReplicationOutcome::Duplicate {}
+                CommittedEventReplicationOutcome::Stored {}
+            }
+            Ok((CommittedReplicaOutcome::Duplicate, _)) => {
+                CommittedEventReplicationOutcome::Duplicate {}
+            }
+            Err(error) => {
+                let reason_code = rejection_reason(error)?;
+                // A pending anchor or a gap in front of the item: pull the
+                // missing prefix so the sender's retry can be stored.
+                if reason_code == ConflictCode::DependencyMissing.as_str() {
+                    converge.insert(item.source_commit.stream_ref.clone());
                 }
-                Err(error) => {
-                    let reason_code = rejection_reason(error)?;
-                    // A pending anchor or a gap in front of the item: pull the
-                    // missing prefix so the sender's retry can be stored.
-                    if reason_code == ConflictCode::DependencyMissing.as_str() {
-                        converge.insert(item.source_commit.stream_ref.clone());
-                    }
-                    CommittedEventReplicationOutcome::Rejected { reason_code }
-                }
-            };
+                CommittedEventReplicationOutcome::Rejected { reason_code }
+            }
+        };
         replication_outcomes.push(record);
     }
     for stream in converge {

@@ -35,7 +35,6 @@ fn transfer_operation(expected_state_digest: String) -> Operation {
         },
         actor_id: account_actor(OWNER),
         payload_without_successor_acceptance: RealmOwnerTransferUnsignedPayload {
-            realm_id,
             expected_state_digest: arkret_wire::Hash::new(expected_state_digest).unwrap(),
             patch: RealmOwnerTransferPatch {
                 controller_actor_id: account_actor(SUCCESSOR),
@@ -65,7 +64,6 @@ fn transfer_operation(expected_state_digest: String) -> Operation {
     .expect("fixture acceptance must verify before testing domain state");
     let unsigned = intent.payload_without_successor_acceptance;
     let payload = RealmOwnerTransferPayload {
-        realm_id: unsigned.realm_id,
         expected_state_digest: unsigned.expected_state_digest,
         patch: unsigned.patch,
         successor_acceptance: acceptance,
@@ -116,7 +114,7 @@ fn state_with_successor() -> ProjectionState {
             "controller_actor_id": account_actor(OWNER),
             "controller_epoch": 0,
             "authority_generation": "0",
-            "authority_event_ref": REALM.replacen("ak:realm:", "ak:event:", 1),
+            "authority_event_id": REALM.replacen("ak:realm:", "ak:event:", 1),
         }),
     );
     let now = chrono::Utc::now();
@@ -143,7 +141,7 @@ fn transfer_changes_only_controller_and_epoch() {
     let mut state = state_with_successor();
     let before_epoch = controller_epoch(&state);
     let before_generation = authority_generation(&state);
-    let before_anchor = state.realm_authority_root(REALM).unwrap()["authority_event_ref"].clone();
+    let before_anchor = state.realm_authority_root(REALM).unwrap()["authority_event_id"].clone();
     let transfer = transfer_operation(root_digest(&state));
     let effect = state
         .apply_realm_authority_transition(&transfer, arkret_wire::EventKind::RealmOwnerTransfer);
@@ -155,7 +153,7 @@ fn transfer_changes_only_controller_and_epoch() {
     assert_eq!(controller_epoch(&state), before_epoch + 1);
     assert_eq!(authority_generation(&state), before_generation);
     assert_eq!(
-        state.realm_authority_root(REALM).unwrap()["authority_event_ref"],
+        state.realm_authority_root(REALM).unwrap()["authority_event_id"],
         before_anchor
     );
 }
@@ -225,7 +223,7 @@ fn reset_replaces_the_anchor_and_generation_preserving_controller() {
     assert_eq!(controller_epoch(&state), before_epoch);
     assert_eq!(authority_generation(&state), 1);
     assert_eq!(
-        state.realm_authority_root(REALM).unwrap()["authority_event_ref"],
+        state.realm_authority_root(REALM).unwrap()["authority_event_id"],
         reset_anchor
     );
     assert_eq!(

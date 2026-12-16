@@ -540,11 +540,6 @@ async fn management_reader_waits_for_policy_writer_and_observes_committed_deny()
     );
     let mode_payload = arkret_models_collaboration::agent_interaction::AgentInteractionSetPayload {
         agent_account_id: agent,
-        controller_account_id: event(EventKind::RealmCreate, json!({}), 0)
-            .actor_id
-            .as_account_id()
-            .unwrap()
-            .clone(),
         interaction_mode:
             arkret_models_collaboration::agent_interaction::AgentInteractionMode::Public,
         expected_commit_id: None,
@@ -982,7 +977,7 @@ async fn management_join_rechecks_current_ban_and_explicit_lifting_without_membe
     let at = chrono::Utc::now();
     let candidate = event(
         EventKind::MemberState,
-        json!({"member_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join","reason":"self"}),
+        json!({"member_actor_id":arkret_wire::ActorId::account(agent.clone()),"membership":"join","reason":"self"}),
         1,
     );
     assert!(

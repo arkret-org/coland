@@ -1085,7 +1085,7 @@ fn legacy_unit() -> OrdinaryRealmBootstrapCommitUnit {
             "governance_station_id":station,
             "initial_join_rule":"invite",
             "initial_history_access":"since_join",
-            "initial_encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1",
+            "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1",
             "initial_discoverability":"invite_only"
         }}),
         at,
@@ -1118,7 +1118,7 @@ fn legacy_unit() -> OrdinaryRealmBootstrapCommitUnit {
                 serde_json::json!({"value":{"discoverability":"invite_only"}})
             }
             arkret_wire::EventKind::MemberState => {
-                serde_json::json!({"member_id":creator,"membership":"join"})
+                serde_json::json!({"member_actor_id":creator,"membership":"join"})
             }
             _ => unreachable!(),
         };
@@ -1187,7 +1187,7 @@ fn legacy_unit() -> OrdinaryRealmBootstrapCommitUnit {
             .collect(),
     };
     let exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(submission.clone()).http_body(),
     )
     .unwrap();
     OrdinaryRealmBootstrapCommitUnit {
@@ -1235,7 +1235,8 @@ fn legacy_unit_with_plaintext_service() -> OrdinaryRealmBootstrapCommitUnit {
         .events
         .insert(6, arkret_wire::EventAdmissionSubmission::new(event));
     unit.exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone())
+            .http_body(),
     )
     .unwrap();
     unit
@@ -1258,7 +1259,7 @@ fn strand_create_request(unit: &OrdinaryRealmBootstrapCommitUnit) -> EventCommit
         serde_json::json!({"object": {
             "schema":"ak.schema.strand.v1",
             "realm_id":realm_id,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Restart test"},
             "state":"active",
             "created_by":actor,
@@ -4173,8 +4174,9 @@ async fn self_current_reads_answer_only_the_provable_cut() {
     use arkret_models_collaboration::exact_current_state::{
         ExactCurrentState, ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
     };
-    use arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentRequestBody;
-    use coland_storage::{AccountRealmStreamList, MediaServiceAnchorRead, SelfExactCurrentRead};
+    use coland_storage::{
+        AccountRealmStreamList, MediaServiceAnchorRead, SelfExactCurrentRead, WatchCellKey,
+    };
 
     let database = TestDatabase::lease().await;
     let pool = database.pool();
@@ -4223,9 +4225,7 @@ async fn self_current_reads_answer_only_the_provable_cut() {
     assert_eq!(
         rows,
         vec![arkret_wire::RealmStreamView {
-            stream_ref: arkret_wire::StreamRef::Realm {
-                realm_id: realm_id.clone(),
-            },
+            stream_kind: arkret_wire::RealmStreamKind::Realm,
             head_commit_ref: head.commit_id.clone(),
             next_position: 7,
             readable_floor: Some(arkret_wire::ReadableFloor {
@@ -4384,7 +4384,7 @@ async fn self_current_reads_answer_only_the_provable_cut() {
     ));
 
     // Strand watch: only the watcher itself, only a known Strand.
-    let watch = |watcher: &arkret_wire::AccountId| StrandWatchCurrentRequestBody {
+    let watch = |watcher: &arkret_wire::AccountId| WatchCellKey {
         realm_id: realm_id.clone(),
         strand_id: arkret_wire::StrandId::new(
             "ak:strand:AUifoAUG8AEOHYXp999WnI7WlLt19ByDoqYUsFwbw4A4".to_owned(),
@@ -4825,7 +4825,7 @@ fn invite_grant_request<'a>(
                     "issuer_authority_refs": [{
                         "kind": "realm_root",
                         "realm_id": realm_id,
-                        "authority_event_ref": root_event_ref,
+                        "authority_event_id": root_event_ref,
                         "authority_generation": "0"
                     }],
                     "issued_at": arkret_canonical::format_timestamp_canonical(
@@ -5178,7 +5178,7 @@ fn assert_cross_realm_relation_snapshot_disclosure<'a>(
             &foreign_join,
             &creator,
             EventKind::MemberState,
-            serde_json::json!({"member_id":actor,"membership":"leave"}),
+            serde_json::json!({"member_actor_id":actor,"membership":"leave"}),
         );
         let leave = source_if_human(pool, leave).await;
         uow.commit_event(leave).await.unwrap();
@@ -6213,7 +6213,7 @@ async fn historical_snapshot_watch_publication_is_rechecked_for_other_members() 
         &joined,
         &creator,
         arkret_wire::EventKind::StrandWatchSet,
-        serde_json::json!({"strand_id":fixture.strand_id,"watcher_actor_id":actor,
+        serde_json::json!({"strand_id":fixture.strand_id,
             "level":"all","level_public":true}),
     );
     let public = source_if_human(&pool, public).await;
@@ -6241,7 +6241,7 @@ async fn historical_snapshot_watch_publication_is_rechecked_for_other_members() 
         &public,
         &creator,
         arkret_wire::EventKind::StrandWatchSet,
-        serde_json::json!({"strand_id":fixture.strand_id,"watcher_actor_id":actor,
+        serde_json::json!({"strand_id":fixture.strand_id,
             "level":"participating","level_public":true,
             "expected_value":{"level":"all","level_public":true}}),
     );
@@ -6258,7 +6258,7 @@ async fn historical_snapshot_watch_publication_is_rechecked_for_other_members() 
         &update,
         &creator,
         arkret_wire::EventKind::StrandWatchSet,
-        serde_json::json!({"strand_id":fixture.strand_id,"watcher_actor_id":actor,
+        serde_json::json!({"strand_id":fixture.strand_id,
             "level":"participating","level_public":false,
             "expected_value":{"level":"participating","level_public":true}}),
     );
@@ -6935,7 +6935,7 @@ async fn poll_responses_keep_accepted_history_and_reject_invalid_partition_heads
         |previous: &EventCommitRequest, selections: serde_json::Value, heads: serde_json::Value| {
             let mut payload = serde_json::json!({"strand_id":strand_id,"track_name":"discussion",
             "reply_to_id":poll_id,"content":{"kind":"ak.content.poll.response","body":"vote",
-            "poll_response":{"poll_ref":poll_id,"selections":selections}}});
+            "poll_response":{"poll_message_id":poll_id,"selections":selections}}});
             if heads.as_array().is_some_and(|items| !items.is_empty()) {
                 payload["poll_response_heads"] = heads;
             }
@@ -6952,8 +6952,8 @@ async fn poll_responses_keep_accepted_history_and_reject_invalid_partition_heads
         serde_json::json!([]),
     );
     uow.commit_event(first.clone()).await.unwrap();
-    let valid_head = serde_json::json!([{"poll_event_ref":poll_event,
-        "response_event_ref":first.authority_commit.event.event_id}]);
+    let valid_head = serde_json::json!([{"poll_event_id":poll_event,
+        "response_event_id":first.authority_commit.event.event_id}]);
     let second = response(&first, serde_json::json!(["b"]), valid_head.clone());
     uow.commit_event(second.clone()).await.unwrap();
     let material = store
@@ -7002,13 +7002,13 @@ async fn poll_responses_keep_accepted_history_and_reject_invalid_partition_heads
         (serde_json::json!(["a", "a"]), valid_head.clone()),
         (
             serde_json::json!(["a"]),
-            serde_json::json!([{"poll_event_ref":poll_event,
-            "response_event_ref":head.authority_commit.event.event_id}]),
+            serde_json::json!([{"poll_event_id":poll_event,
+            "response_event_id":head.authority_commit.event.event_id}]),
         ),
         (
             serde_json::json!(["a"]),
-            serde_json::json!([{"poll_event_ref":first.authority_commit.event.event_id,
-            "response_event_ref":first.authority_commit.event.event_id}]),
+            serde_json::json!([{"poll_event_id":first.authority_commit.event.event_id,
+            "response_event_id":first.authority_commit.event.event_id}]),
         ),
     ] {
         let rejected = response(&second, selections, heads);
@@ -7290,7 +7290,7 @@ fn identity_payload(unit: &OrdinaryRealmBootstrapCommitUnit, name: &str) -> serd
         .require_realm_id()
         .expect("Realm fixture");
     serde_json::json!({
-        "realm_id": realm, "member_id":actor,"segment":"member_identity","replaces":[],
+        "realm_id": realm, "member_actor_id":actor,"segment":"member_identity","replaces":[],
         "identity_payload":{"member_identity":{
             "schema":"ak.schema.member_identity.v1","realm_id":realm,"actor_id":actor,
             "subject_actor_id":actor,"display_profile":{"display_name":name},
@@ -7440,10 +7440,9 @@ async fn member_identity_accepted_assertions_keep_bad_proofs_edges_and_restart_e
         .unwrap();
     assert_eq!(after.current_state_entries, material.current_state_entries);
     let mut wrong_member = identity_payload(&unit, "wrong member");
-    wrong_member["member_id"] = serde_json::json!(arkret_wire::ActorId::account(invite_account(
-        "other.example",
-        "bootstrap-station.example"
-    )));
+    wrong_member["member_actor_id"] = serde_json::json!(arkret_wire::ActorId::account(
+        invite_account("other.example", "bootstrap-station.example")
+    ));
     let request = realm_event_request_as(
         &third,
         &actor,
@@ -7495,7 +7494,8 @@ async fn source_unit(
             arkret_wire::EventAdmissionSubmission::new(tx.event.clone());
     }
     unit.exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone())
+            .http_body(),
     )
     .unwrap();
     unit

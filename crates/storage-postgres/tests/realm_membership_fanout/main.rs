@@ -209,14 +209,13 @@ fn membership(
     state: &str,
 ) -> serde_json::Value {
     let mut payload = serde_json::json!({
-        "realm_id": realm_id,
-        "member_id": member,
+        "member_actor_id": member,
         "membership": state,
     });
     if state != "knock" {
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        payload["reason"] = format!("fixture transition {sequence}").into();
+        payload["reason"] = format!("fixture transition {realm_id} {sequence}").into();
     }
     payload
 }
@@ -429,7 +428,7 @@ async fn remote_joined_target_set_and_fanout_basis_commit_with_the_event_case() 
         serde_json::json!({"object": {
             "schema":"ak.schema.strand.v1",
             "realm_id":realm_id,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Fanout discussion"},
             "state":"active",
             "created_by":founder_actor(),
@@ -803,7 +802,7 @@ fn grant_request(
                 "issuer_authority_refs": [{
                     "kind": "realm_root",
                     "realm_id": realm_id,
-                    "authority_event_ref": root_event_ref,
+                    "authority_event_id": root_event_ref,
                     "authority_generation": "0"
                 }],
                 "issued_at": arkret_canonical::format_timestamp_canonical(at),
@@ -1198,7 +1197,7 @@ fn replica(
     let role = if opens_stream {
         let member = match event.kind {
             arkret_wire::EventKind::InviteAccept => event.actor_id.clone(),
-            _ => serde_json::from_value(event.payload["member_id"].clone()).unwrap(),
+            _ => serde_json::from_value(event.payload["member_actor_id"].clone()).unwrap(),
         };
         CommittedReplicaRole::OpeningJoin {
             member_account_id: member.as_account_id().unwrap().clone(),
@@ -1207,6 +1206,7 @@ fn replica(
         CommittedReplicaRole::HeldStream
     };
     CommittedReplica {
+        endpoint_auth_bundle: None,
         join_admission_receipt_digest: None,
         producer_signer_fact: request.authority_commit.producer_signer_fact.clone(),
         local_service_id: member_station(),
@@ -1325,11 +1325,11 @@ async fn held_genesis_replica_freezes_only_its_exact_scope_provenance() {
         "creator_leaf_authority":{
             "leaf_signature_key_base64url":arkret_canonical::base64url_encode([7_u8;32]),
             "endpoint":{"kind":"device","device_id":format!("ak:device:{}",uuid::Uuid::now_v7())},
-            "authorization_event_ref":last.event.event_id,
+            "authorization_event_id":last.event.event_id,
         },
         "governance_binding":arkret_models_crypto::MlsGovernanceBindingPayload::realm(
             realm.clone(),None,0,0,0).unwrap(),
-        "created_at":arkret_canonical::format_timestamp_canonical(at),
+
     });
     let genesis = sourced(next_request(
         &join.authority_commit,
@@ -2287,7 +2287,7 @@ async fn account_stream_scan_serves_joined_member_from_its_join_commit_case() {
         serde_json::json!({"object": {
             "schema":"ak.schema.strand.v1",
             "realm_id":realm_id,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Scan discussion"},
             "state":"active",
             "created_by":founder_actor(),
@@ -2731,7 +2731,7 @@ async fn capability_revoke_and_relinquish_follow_their_target_guards_case() {
                 "issuer_authority_refs": [{
                     "kind": "realm_root",
                     "realm_id": realm_id,
-                    "authority_event_ref": root_event_ref,
+                    "authority_event_id": root_event_ref,
                     "authority_generation": "0"
                 }],
                 "issued_at": arkret_canonical::format_timestamp_canonical(
@@ -2897,7 +2897,7 @@ async fn joined_realm(pool: &PgPool, seed: &str) -> Box<JoinedRealm> {
         serde_json::json!({"object": {
             "schema":"ak.schema.strand.v1",
             "realm_id":realm_id,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Joined discussion"},
             "state":"active",
             "created_by":founder_actor(),
@@ -3405,7 +3405,7 @@ async fn collaboration_governance_change_replica_case() {
         coland_storage::DirectConversationAdmissionCut::NotDirectConversation
     );
     let mut conn = member_pool.get().await.unwrap();
-    diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{event_ref}',to_jsonb($2::text)) WHERE commit_id=$1")
+    diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{event_id}',to_jsonb($2::text)) WHERE commit_id=$1")
         .bind::<Text,_>(unit.transactions[0].commit.commit_id.as_str())
         .bind::<Text,_>(join.authority_commit.event.event_id.as_str()).execute(&mut conn).await.unwrap();
     drop(conn);
@@ -3787,7 +3787,7 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
         &founder(),
         serde_json::json!({"object": {
             "schema":"ak.schema.strand.v1", "realm_id":realm,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Next snapshot cut"}, "state":"active",
             "created_by":founder_actor(), "created_at":arkret_canonical::format_timestamp_canonical(join.authority_commit.commit.committed_at),
         }}),
@@ -4327,7 +4327,7 @@ async fn peer_scan_serves_joined_and_departed_member_intervals_case() {
         serde_json::json!({"object": {
             "schema":"ak.schema.strand.v1",
             "realm_id":realm_id,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Peer scan discussion"},
             "state":"active",
             "created_by":founder_actor(),
@@ -4612,7 +4612,7 @@ async fn member_station_anchor_case() {
         serde_json::json!({"object": {
             "schema":"ak.schema.strand.v1",
             "realm_id":realm_id,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Anchored discussion"},
             "state":"active",
             "created_by":founder_actor(),
@@ -5159,6 +5159,7 @@ fn recipient_replica(
     opens_stream: bool,
 ) -> CommittedReplica {
     CommittedReplica {
+        endpoint_auth_bundle: None,
         local_service_id: station.core.clone(),
         ..replica(unit, request, opens_stream)
     }
@@ -5279,11 +5280,12 @@ fn recipient_claim_source(
     let verification_method = format!("{}#authority", station.did);
     let placeholder = || KeyOperationSignature {
         kid: arkret_wire::NonEmptyString::new(verification_method.clone()).unwrap(),
-        signature_algorithm: Some(arkret_wire::NonEmptyString::new("Ed25519").unwrap()),
+        signature_algorithm: None,
         signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
     };
     let record = KeyPackageClaimRecord {
         claim_attestation: signed_claim::issue(
+            None,
             &delivery.effective_scope,
             &commit.authority_commit.event.actor_id,
             &delivery.recipient_actor_id,
@@ -5327,7 +5329,7 @@ fn recipient_claim_source(
         "claim_request_id": claim_key.claim_request_id,
         "intended_scope": delivery.effective_scope,
         "mls_group_id": delivery.effective_scope.canonical_mls_group_id().unwrap(),
-        "claim_purpose": "realm_membership",
+        "claim_kind": "realm_membership",
         "requester_account_id": commit.authority_commit.event.actor_id.as_account_id().unwrap(),
         "target_account_id": delivery.recipient_actor_id.as_account_id().unwrap(),
         "target_device_ids": [record.device_id.as_ref().unwrap()],
@@ -5345,7 +5347,6 @@ fn recipient_claim_source(
         source_id: STATION.parse().unwrap(),
         destination_id: station.core.clone(),
         claim_authority_ref: None,
-        request,
         claimed_at: at,
         expires_at: at + chrono::Duration::hours(1),
         signature: placeholder(),
@@ -5357,6 +5358,7 @@ fn recipient_claim_source(
     )
     .unwrap();
     let outcome = KeyPackagesClaimResponseBody {
+        endpoint_auth_bundles: Vec::new(),
         claim_request_id: receipt.claim_request_id.clone(),
         claims: vec![record],
         claim_receipt: receipt,
@@ -5857,6 +5859,7 @@ fn peer_interval_decision(
     match scan {
         coland_storage::PeerStreamScan::Page(page) => {
             coland_storage::AccountStreamScan::Page(arkret_wire::StreamScanResponseBody {
+                endpoint_auth_bundles: page.endpoint_auth_bundles,
                 committed_events: page.committed_events,
                 readable_floor: page.readable_floor,
                 truncated: page.truncated,

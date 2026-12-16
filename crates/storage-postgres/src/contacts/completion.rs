@@ -1,13 +1,11 @@
 //! Contact command completion keyed by the authority's committed Event ref.
 
-use arkret_models_collaboration::contact_operations::{
-    ContactAcceptedResponseBody, ContactCurrentProof,
-};
+use arkret_models_collaboration::contact_operations::ContactCurrentProof;
 use arkret_wire::{ActorId, Hash};
 use coland_storage::{
-    CommittedContactCompletionIntent, ContactCompletionBinding, ContactCompletionIntent,
-    ContactCompletionResult, ContactCompletionState, FederationOutboxRecord, PersistenceError,
-    PersistenceResult,
+    CommittedContactCompletionIntent, ContactCompletionBinding, ContactCompletionEvidence,
+    ContactCompletionIntent, ContactCompletionResult, ContactCompletionState,
+    FederationOutboxRecord, PersistenceError, PersistenceResult,
 };
 use diesel::sql_types::{BigInt, Integer, Jsonb, Nullable, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
@@ -290,7 +288,7 @@ pub(super) async fn finalize(
 async fn install_evidence(
     conn: &mut AsyncPgConnection,
     intent: &ContactCompletionIntent,
-    outcome: &ContactAcceptedResponseBody,
+    outcome: &ContactCompletionEvidence,
     counterpart_proof: Option<&ContactCurrentProof>,
 ) -> PersistenceResult<()> {
     use arkret_models_collaboration::contact_operations::*;
@@ -312,7 +310,7 @@ async fn install_evidence(
     .ok_or_else(|| invalid("committed Contact row absent"))?;
     let expected = record.updated_at;
     let (operation, proof) = match outcome {
-        ContactAcceptedResponseBody::Request {
+        ContactCompletionEvidence::Request {
             request_acceptance_receipt,
             ..
         } => (
@@ -322,7 +320,7 @@ async fn install_evidence(
             },
             None,
         ),
-        ContactAcceptedResponseBody::Response {
+        ContactCompletionEvidence::Response {
             normal_response_acceptance_receipt,
             current_proof,
             ..
@@ -333,7 +331,7 @@ async fn install_evidence(
             },
             Some(current_proof),
         ),
-        ContactAcceptedResponseBody::Reject {
+        ContactCompletionEvidence::Reject {
             reject_acceptance_receipt,
             ..
         } => (
@@ -343,7 +341,7 @@ async fn install_evidence(
             },
             None,
         ),
-        ContactAcceptedResponseBody::ScopeUpdate {
+        ContactCompletionEvidence::ScopeUpdate {
             lineage,
             current_proof,
             ..
@@ -354,7 +352,7 @@ async fn install_evidence(
             },
             Some(current_proof),
         ),
-        ContactAcceptedResponseBody::Tombstone {
+        ContactCompletionEvidence::Tombstone {
             lineage,
             current_proof,
             ..
@@ -614,7 +612,7 @@ async fn persist_result(
             200,
             serde_json::to_value(
                 arkret_models_collaboration::contact_operations::ContactOperationResponseBody::Accepted {
-                    outcome: outcome.as_ref().clone(),
+                    outcome: outcome.response()?,
                 },
             )
             .map_err(invalid)?,
@@ -670,7 +668,7 @@ async fn persist_result(
 /// The delivery must be the exact canonical peer carrier of this result.
 fn validate_delivery_payload(
     intent: &ContactCompletionIntent,
-    outcome: &arkret_models_collaboration::contact_operations::ContactAcceptedResponseBody,
+    outcome: &ContactCompletionEvidence,
     delivery: &FederationOutboxRecord,
     additional_proof: Option<&ContactCurrentProof>,
 ) -> PersistenceResult<()> {

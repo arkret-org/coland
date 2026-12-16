@@ -133,7 +133,7 @@ impl Handler for MetricsMiddleware {
         if matches!(
             req.uri().path(),
             "/_arkret/self/streams/scan"
-                | "/_arkret/open/realm-authority/bundle"
+                | "/_arkret/open/realm-authority-bundles/resolve"
                 | "/_arkret/self/committed-events/subscribe"
                 | "/_arkret/ws"
         ) {
@@ -564,8 +564,8 @@ fn canonical_event_read_operation(req: &Request) -> Option<&'static str> {
         ("GET", "/_arkret/self/committed-events/subscribe") => {
             Some(arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_STREAM_SUBSCRIBE_V1)
         }
-        ("POST", "/_arkret/peer/mls/group-state-material") => {
-            Some(arkret_wire::ServiceOperationId::PEER_MLS_READ_GROUP_STATE_MATERIAL_V1)
+        ("POST", "/_arkret/peer/mls/group-state-material/resolve") => {
+            Some(arkret_wire::ServiceOperationId::PEER_MLS_GROUP_STATE_MATERIAL_READ_RESOLVE_V1)
         }
         ("POST", "/_arkret/peer/streams/scan") => {
             Some(arkret_wire::ServiceOperationId::PEER_COMMITTED_EVENT_READ_SCAN_V1)
@@ -701,10 +701,11 @@ mod tests {
         );
 
         let peer_mls =
-            TestClient::post("http://localhost/_arkret/peer/mls/group-state-material").build();
+            TestClient::post("http://localhost/_arkret/peer/mls/group-state-material/resolve")
+                .build();
         assert_eq!(
             request_op_label(&peer_mls),
-            "ak.peer.mls.read.group_state_material.v1"
+            "ak.peer.mls.group_state_material.read.resolve.v1"
         );
     }
 

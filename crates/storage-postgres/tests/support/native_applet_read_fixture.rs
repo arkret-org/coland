@@ -23,21 +23,15 @@ async fn native_applet_reads(
         .iter()
         .find(|original| original.event.payload.get("actor_id") == Some(&json!(candidate.actor_id)))
         .unwrap();
-    let mut encoded = String::new();
-    for byte in arkret_canonical::canonical_json_bytes(&candidate.actor_id).unwrap() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            use std::fmt::Write as _;
-            write!(&mut encoded, "%{byte:02X}").unwrap();
-        }
-    }
+    let request = arkret_models_integration::AppletActorResolveRequestBody {
+        actor_id: candidate.actor_id.clone(),
+    };
     let originals = json!({"creation":{"event":original.event,"commit":original.commit},"applet_package":native.package});
     super::native_read_evidence::capture(
         arkret_wire::ServiceOperationId::EdgeAppletActorReadResolveV1,
-        "GET",
-        &format!("/_arkret/edge/applet/actors/{encoded}"),
-        None,
+        "POST",
+        "/_arkret/edge/applets/actors/resolve",
+        Some(json!(request)),
         json!(view),
         originals,
     );

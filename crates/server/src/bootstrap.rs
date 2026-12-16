@@ -26,7 +26,7 @@ use arkret_models_identity::service_identity::{
     ServiceRegistrationEnsureRequestBody, ServiceRegistrationKey, ServiceRegistrationReceipt,
     ServiceRegistrationResponseBody,
 };
-use arkret_wire::{PayloadProof, ServiceKind, project_did_to_core_id, proof_kind};
+use arkret_wire::{PayloadProof, ServiceKind, project_did_to_core_id};
 use coland_http::config::{AppConfig, CONFIGURED_SIGNING_KEY_REF, SERVICE_IDENTITY_KEYSTORE_APP};
 use coland_http::webvh_validation::{
     WebvhLogEntry, validate_log_chain, validate_rotation_authorization_for_log,

@@ -265,7 +265,6 @@ pub(super) async fn bind_mls_replica_genesis_in_connection(
             payload.validate().map_err(invalid)?;
             if payload.effective_scope() != &event.scope_ref
                 || payload.mls_group_id().map_err(invalid)? != mls_group_id
-                || payload.created_at != event.created_at
             {
                 return Err(
                     invalid("Genesis replica differs from its exact accepted scope").into(),
@@ -1114,6 +1113,7 @@ pub(super) async fn install_registered_replica_in_connection(
         &replica.commit,
         replica.producer_signer_fact.as_ref(),
     )?;
+    crate::endpoint_authority::verify_replica(conn, replica).await?;
     let outcome = install_replica_commit_in_connection(conn, replica).await?;
     match outcome {
         CommittedReplicaOutcome::Stored => {

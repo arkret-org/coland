@@ -69,7 +69,7 @@ async fn retain_candidate_preview(
         "applet_id": candidate.applet_id,
         "service_id": candidate.service_id,
         "effective_scope": candidate.creation_scope,
-        "registration_event_ref": candidate.registration_ref,
+        "registration_event_id": candidate.registration_ref,
         "authorization_ref": candidate.creation_authorization_ref,
         "registration_epoch_evidence": applet_registration_epoch_evidence(package),
         "package_digest": package.package_digest,
@@ -453,7 +453,8 @@ async fn authority_material_survives_service_rotation(
         grant_ids: install.capability_grant_refs.clone(),
     };
     let body = json!(request);
-    let operation = arkret_wire::ServiceOperationId::SelfAppletAuthorityReadMaterialV1.as_str();
+    let operation =
+        arkret_wire::ServiceOperationId::EdgeAppletAuthorityMaterialReadResolveV1.as_str();
     let (status, before) = fixture
         .service_post(
             &native.package,
@@ -497,8 +498,8 @@ async fn authority_material_survives_service_rotation(
     let account = ActorId::account(fixture.pcr.history.account.clone());
     let event=fixture.admin_event(EventKind::CapabilityGrant,request.effective_scope.clone(),json!({"grant":{
         "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_id":account,"subject":account,
-        "actions":["ak.event.read"],"resources":[{"kind":"realm","realm_id":fixture.realm,"match_scope":"realm_wide"}],"constraints":[],
-        "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_ref":fixture.authority_event_ref,"authority_generation":"0"}],
+        "actions":["ak.event.read"],"resources":[{"kind":"realm","realm_id":fixture.realm}],"constraints":[],
+        "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
         "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
     }}));
     let foreign_id = arkret_wire::GrantId::from_event_id(&event.event_id);

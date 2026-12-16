@@ -210,7 +210,7 @@ mod tests {
             "push_key": "provider-secret",
             "platform": "desktop",
             "app_id": "inkson",
-            "visible_notification_opt_in": false
+            "visible_notification_opted_in": false
         }))
         .unwrap();
         let device_id = request.device_id().clone();

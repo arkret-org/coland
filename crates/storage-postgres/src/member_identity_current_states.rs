@@ -93,8 +93,7 @@ pub(crate) async fn commit_in_connection(
     let raw = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
     let payload: MemberIdentityUpdatePayload = serde_json::from_value(raw.clone())
         .map_err(|e| invalid(format!("invalid member identity payload: {e}")))?;
-    if payload.realm_id != event_realm_id
-        || payload.member_id != event.actor_id
+    if payload.member_id != event.actor_id
         || event.executed_by.is_some()
         || !matches!(&event.scope_ref, ScopeRef::Realm { realm_id } if realm_id == &resolved_event_realm_id)
         || !matches!(&commit.stream_ref, StreamRef::Realm { realm_id } if realm_id == &resolved_event_realm_id)

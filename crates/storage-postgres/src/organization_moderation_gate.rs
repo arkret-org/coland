@@ -98,8 +98,9 @@ fn verify_proof(
     let SignatureMaterial::NonEmptyString(proof) = &value.authorization.proof else {
         return Err(denied("organization_statement_unverified"));
     };
-    let transcript = arkret_models_collaboration::realm_organization_statement_signing_bytes(value)
-        .map_err(corrupt)?;
+    let transcript =
+        arkret_models_collaboration::realm_organization_statement_signing_bytes(realm, value)
+            .map_err(corrupt)?;
     arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
         &transcript,
         proof,

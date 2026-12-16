@@ -1,7 +1,7 @@
 //! Source projection signatures are issued only for durable committed Events.
 use coland_storage::{
-    CommittedContactCompletionIntent, ContactCompletionBinding, ContactCompletionIntent,
-    ContactCompletionResult,
+    CommittedContactCompletionIntent, ContactCompletionBinding, ContactCompletionEvidence,
+    ContactCompletionIntent, ContactCompletionResult,
 };
 
 use super::*;
@@ -23,7 +23,11 @@ pub(super) async fn resolve_completion(
         .and_then(|state| state.result);
     match result {
         Some(ContactCompletionResult::Accepted { outcome }) => {
-            json_ok(ContactOperationResponseBody::Accepted { outcome: *outcome })
+            json_ok(ContactOperationResponseBody::Accepted {
+                outcome: outcome
+                    .response()
+                    .map_err(|e| AppError::internal(e.to_string()))?,
+            })
         }
         Some(ContactCompletionResult::Rejected { problem }) => {
             Err(AppError::from_frozen_problem(problem))
@@ -92,7 +96,7 @@ async fn materialize_one(
     // both directions here: the requester's own request is its direction head.
     // A local tombstone also confirms the opposite direction's terminal fence.
     let counterpart_proof = match &outcome {
-        ContactAcceptedResponseBody::Request {
+        ContactCompletionEvidence::Request {
             request_acceptance_receipt,
             ..
         } => {
@@ -124,7 +128,7 @@ async fn materialize_one(
                 .await?,
             )
         }
-        ContactAcceptedResponseBody::Response {
+        ContactCompletionEvidence::Response {
             normal_response_acceptance_receipt,
             ..
         } => {
@@ -145,6 +149,7 @@ async fn materialize_one(
             .map_err(|error| AppError::internal(error.to_string()))?;
         if let arkret_models_collaboration::contact_operations::PeerContactSubmitRequestBody::Request{current_proof,..}=&mut carrier {*current_proof=counterpart_proof.clone();}
         let row = crate::routing::identity::contact_federation::prepare_peer_contact_carrier(
+            target.idempotency_key.as_str(),
             state,
             target.contact_address.delivery_station_id().as_str(),
             &carrier,
@@ -176,7 +181,7 @@ async fn materialize_one(
         )
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
-    if let ContactAcceptedResponseBody::Request {
+    if let ContactCompletionEvidence::Request {
         request_acceptance_receipt,
         ..
     } = &outcome
@@ -201,7 +206,7 @@ async fn materialize_one(
 async fn sign_outcome(
     state: &AppState,
     intent: &ContactCompletionIntent,
-) -> Result<ContactAcceptedResponseBody, AppError> {
+) -> Result<ContactCompletionEvidence, AppError> {
     use coland_storage::ContactCompletionAction;
     let error = |error: arkret_wire::WireError| AppError::internal(error.to_string());
     let accepted_at = intent
@@ -223,29 +228,29 @@ async fn sign_outcome(
     } else {
         None
     };
-    let sign_receipt = |bytes: &[u8]| -> arkret_wire::Result<ProtocolSignature> {
+    let sign_receipt = |bytes: &[u8]| -> arkret_wire::Result<DetachedObjectSignature> {
         let (method, key) = receipt_key.as_ref().ok_or_else(|| {
             arkret_wire::WireError::Protocol("Contact receipt signing key missing".into())
         })?;
-        Ok(ProtocolSignature {
+        Ok(DetachedObjectSignature {
             verification_method: method.clone(),
             created_at: now(),
-            jws: super::contact_detached_jws(key, bytes)
+            signature: super::contact_transcript_signature(key, bytes)
                 .map_err(|error| arkret_wire::WireError::Protocol(error.to_string()))?,
         })
     };
     let lineage_at = now();
     let (lineage_method, lineage_key) = receipt_key_at_acceptance(state, lineage_at).await?;
-    let sign_lineage = |bytes: &[u8]| -> arkret_wire::Result<ProtocolSignature> {
-        Ok(ProtocolSignature {
+    let sign_lineage = |bytes: &[u8]| -> arkret_wire::Result<DetachedObjectSignature> {
+        Ok(DetachedObjectSignature {
             verification_method: lineage_method.clone(),
             created_at: lineage_at,
-            jws: super::contact_detached_jws(&lineage_key, bytes)
+            signature: super::contact_transcript_signature(&lineage_key, bytes)
                 .map_err(|error| arkret_wire::WireError::Protocol(error.to_string()))?,
         })
     };
     Ok(match &intent.plan.action {
-        ContactCompletionAction::Request { .. } => ContactAcceptedResponseBody::Request {
+        ContactCompletionAction::Request { .. } => ContactCompletionEvidence::Request {
             operation_id,
             request_acceptance_receipt: RequestAcceptanceReceipt::sign_with(
                 intent
@@ -302,46 +307,44 @@ async fn sign_outcome(
                 None,
             ))
             .await?;
-            ContactAcceptedResponseBody::Response {
+            ContactCompletionEvidence::Response {
                 operation_id,
                 normal_response_acceptance_receipt: receipt,
                 lineage,
                 current_proof,
             }
         }
-        ContactCompletionAction::Reject { request_receipt } => {
-            ContactAcceptedResponseBody::Reject {
-                operation_id,
-                reject_acceptance_receipt: RejectAcceptanceReceipt::sign_with(
-                    state.config().trust_domain.clone(),
-                    serde_json::from_value::<ContactRejectedPayload>(
-                        serde_json::to_value(&event.payload)
-                            .map_err(|e| AppError::internal(e.to_string()))?,
-                    )
-                    .map_err(|e| AppError::internal(e.to_string()))?
-                    .initial_contact_round_id,
-                    event
-                        .payload
-                        .get("version")
-                        .and_then(Value::as_u64)
-                        .ok_or_else(|| AppError::internal("Contact reject version missing"))?,
-                    event
-                        .payload
-                        .get("predecessor_event_ref")
-                        .cloned()
-                        .map(serde_json::from_value)
-                        .transpose()
+        ContactCompletionAction::Reject { request_receipt } => ContactCompletionEvidence::Reject {
+            operation_id,
+            reject_acceptance_receipt: RejectAcceptanceReceipt::sign_with(
+                state.config().trust_domain.clone(),
+                serde_json::from_value::<ContactRejectedPayload>(
+                    serde_json::to_value(&event.payload)
                         .map_err(|e| AppError::internal(e.to_string()))?,
-                    request_receipt.as_ref().clone(),
-                    event.event_id.clone(),
-                    producer,
-                    accepted_at,
-                    issuer,
-                    sign_receipt,
                 )
-                .map_err(error)?,
-            }
-        }
+                .map_err(|e| AppError::internal(e.to_string()))?
+                .initial_contact_round_id,
+                event
+                    .payload
+                    .get("version")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| AppError::internal("Contact reject version missing"))?,
+                event
+                    .payload
+                    .get("predecessor_event_id")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|e| AppError::internal(e.to_string()))?,
+                request_receipt.as_ref().clone(),
+                event.event_id.clone(),
+                producer,
+                accepted_at,
+                issuer,
+                sign_receipt,
+            )
+            .map_err(error)?,
+        },
         ContactCompletionAction::ScopeUpdate => {
             let payload: ContactScopeUpdatePayload = serde_json::from_value(
                 serde_json::to_value(&event.payload)
@@ -371,7 +374,7 @@ async fn sign_outcome(
                 None,
             ))
             .await?;
-            ContactAcceptedResponseBody::ScopeUpdate {
+            ContactCompletionEvidence::ScopeUpdate {
                 operation_id,
                 lineage,
                 current_proof,
@@ -413,7 +416,7 @@ async fn sign_outcome(
                 }),
             ))
             .await?;
-            ContactAcceptedResponseBody::Tombstone {
+            ContactCompletionEvidence::Tombstone {
                 operation_id,
                 lineage,
                 current_proof,

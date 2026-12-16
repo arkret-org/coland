@@ -46,7 +46,7 @@ pub(crate) async fn refresh_direct_conversation_peer_claim(
     let response = crate::routing::federation::outbox::signed_peer_request(
         state,
         &pending.peer_id,
-        "/_arkret/peer/keys/keypackages/claims/query",
+        "/_arkret/peer/keys/keypackage-claims/resolve",
         &body,
         64 * 1024,
     )
@@ -111,8 +111,7 @@ pub(super) struct SelfEventUnitEffects {
     /// The verified public MLS transition and Welcomes of an `ak.mls.genesis`
     /// or `ak.mls.commit` (`authority_mls_unit`).
     pub(super) mls: Option<super::authority_mls_unit::MlsUnitInstallation>,
-    pub(super) content_backup_source:
-        Option<arkret_models_collaboration::content_history::ContentBackupSource>,
+    pub(super) content_backup_source: Option<coland_storage::BoundContentBackupSource>,
 }
 
 /// Kinds whose authorization and domain pre-state are decided only at the
@@ -305,12 +304,6 @@ pub(super) fn validate_replay_event_identity(event: &Event) -> ServiceResult<()>
         payload
             .validate()
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        if event.created_at != payload.created_at {
-            return Err(ServiceError::protocol(
-                arkret_wire::ErrorCode::FailedPrecondition,
-                "Genesis Event and payload must preserve one creation timestamp",
-            ));
-        }
     }
     Ok(())
 }
@@ -466,7 +459,7 @@ async fn verify_join_admission(
     let Some(receipt) = &submission.mls_join_admission_receipt else {
         return Ok(());
     };
-    let reservation = &receipt.commitment.reservation;
+    let reservation = &receipt.reservation;
     submission
         .validate()
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
@@ -1155,10 +1148,8 @@ pub(crate) async fn submit_applet_ghost_creation(
     session: &coland_services::identity::SessionIdentityState,
     submission: &EventAdmissionSubmission,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
-    use arkret_models_integration::management_review::{
-        ManagementReviewStatus, ManagementReviewTarget,
-    };
     use arkret_wire::{ActorId, ApprovalContext, ManagementOperation};
+    use coland_storage::management_review::{ManagementReviewStatus, ManagementReviewTarget};
     let denied = || {
         ServiceError::protocol(
             arkret_wire::ErrorCode::CapabilityDenied,
@@ -1328,7 +1319,7 @@ mod claim_privacy_tests {
     }
 
     #[test]
-    fn genesis_creation_timestamp_rejects_one_millisecond_drift_before_lookup() {
+    fn genesis_creation_timestamp_rejects_drift_and_mirrors_before_lookup() {
         use arkret_models_collaboration::events_payloads::{
             MlsGenesisCreatorLeafAuthority, MlsGenesisPayload,
         };
@@ -1368,12 +1359,18 @@ mod claim_privacy_tests {
                 0,
             )
             .unwrap(),
-            created_at: at,
         };
         payload.validate().unwrap();
-        for (outer_delta, inner_delta) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
-            let mut candidate = payload.clone();
-            candidate.created_at += chrono::Duration::milliseconds(inner_delta);
+        // The original Event alone carries created_at. A second copy is
+        // forbidden even when the two timestamps happen to agree.
+        for inner_delta in [None, Some(-1), Some(0), Some(1)] {
+            let mut candidate = serde_json::to_value(&payload).unwrap();
+            if let Some(delta) = inner_delta {
+                candidate["created_at"] =
+                    serde_json::Value::String(arkret_canonical::format_timestamp_canonical(
+                        at + chrono::Duration::milliseconds(delta),
+                    ));
+            }
             let event = arkret_wire::test_support::raw_event_for_actor_at(
                 arkret_wire::EventKind::MlsGenesis.as_str(),
                 arkret_wire::ScopeRef::Realm {
@@ -1383,21 +1380,28 @@ mod claim_privacy_tests {
                     arkret_wire::DidCoreId::new("ak:did_core:web:genesis-creator.example").unwrap(),
                     arkret_wire::DidCoreId::new("ak:did_core:web:genesis-station.example").unwrap(),
                 )),
-                serde_json::to_value(candidate).unwrap(),
-                at + chrono::Duration::milliseconds(outer_delta),
+                candidate,
+                at,
             )
             .unwrap();
-            // Every candidate has a valid content-derived Event ID. Drift must
-            // fail as a timestamp refusal rather than an unrelated digest error.
             let result = validate_replay_event_identity(&event);
-            if outer_delta == inner_delta {
-                result.unwrap();
+            if inner_delta.is_some() {
+                assert!(matches!(
+                    result,
+                    Err(coland_services::ServiceError::SchemaViolation(_))
+                ));
             } else {
-                assert_eq!(
-                    result.unwrap_err().conflict_code(),
-                    Some(coland_storage::ConflictCode::FailedPrecondition),
-                    "outer={outer_delta}ms, inner={inner_delta}ms",
-                );
+                result.unwrap();
+                for delta in [-1, 1] {
+                    let mut changed = event.clone();
+                    changed.created_at += chrono::Duration::milliseconds(delta);
+                    assert_eq!(
+                        validate_replay_event_identity(&changed)
+                            .unwrap_err()
+                            .conflict_code(),
+                        Some(coland_storage::ConflictCode::EventIdDigestMismatch),
+                    );
+                }
             }
         }
     }

@@ -78,8 +78,8 @@ async fn obligation_terminal_child(
         fixture
             .service_post(
                 package,
-                "/_arkret/edge/applet/transactions",
-                ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1,
+                "/_arkret/edge/applets/transactions",
+                ServiceOperationId::EDGE_APPLET_TRANSACTION_COMMAND_SUBMIT_V1,
                 &json!(AppletEventTransactionRequestBody {
                     applet_id: package.applet_id.clone(),
                     source_id: package.service_id.clone(),
@@ -128,7 +128,7 @@ async fn realm_device_multi_parent_shared_ancestor_quota(
     let admin = ActorId::account(fixture.pcr.history.account.clone());
     let mut strand = fixture.admin_event(EventKind::StrandCreate, scope.clone(), json!({"object": {
         "schema":"ak.schema.strand.v1","realm_id":fixture.realm,
-        "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+        "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
         "metadata":{"title":"RealmDevice action-local quota"},"state":"active","created_by":admin,
         "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
     }}));
@@ -1021,6 +1021,7 @@ async fn realm_device_prepared_claim_guard_crosses_actual_deadline(
         keypackage_claims: vec![coland_storage::MlsKeyPackageClaimDelivery {
             operation: ServiceOperationId::SelfKeysKeypackagesCommandClaimV1,
             outcome: KeyPackagesClaimResponseBody {
+                endpoint_auth_bundles: Vec::new(),
                 claim_request_id: outcome.claim_request_id.clone(),
                 claims: outcome.claims.clone(),
                 claim_receipt: outcome.claim_receipt.clone(),
@@ -1089,22 +1090,14 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
     let record = native_identity.key_package_record().unwrap();
     let mut upload = native_identity
         .signed_key_packages_upload_request(&[record], &method)
-        .unwrap()
-        .unsigned();
+        .unwrap();
     upload.mls_group_id = Some(scope.canonical_mls_group_id().unwrap());
-    let signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &[79; 32],
-        &method,
-        &keypackages_upload_signing_input(&upload).unwrap(),
-    )
-    .unwrap();
-    let upload = upload.into_signed(signature);
     let (status, value) = boxed_step(|| {
         device_post(
             fixture,
             authority,
             "/_arkret/self/keys/keypackages/upload",
-            ServiceOperationId::SelfKeysKeypackagesUploadCreateV1,
+            ServiceOperationId::SelfKeysKeypackagesCommandUploadV1,
             json!(upload),
         )
     })
@@ -1124,10 +1117,8 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
     );
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut request = KeyPackagesClaimRequestBody {
-        leaf_allocation_digest: None,
         leaf_allocation: None,
         mls_join_admission_receipt: None,
-        join_admission_receipt_digest: None,
         target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),
@@ -1226,8 +1217,8 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
         device_post(
             fixture,
             authority,
-            "/_arkret/self/keys/keypackages/claims/query",
-            ServiceOperationId::SelfKeysKeypackagesReadClaimV1,
+            "/_arkret/self/keys/keypackage-claims/resolve",
+            ServiceOperationId::SelfKeysKeypackageClaimReadResolveV1,
             json!(query),
         )
     })
@@ -1248,7 +1239,7 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
         applet_endpoint: Some(endpoint.clone()),
         credential_expires_at: Some(authority.expires_at),
         keypackage_claims: vec![coland_storage::MlsKeyPackageClaimDelivery {
-            operation: ServiceOperationId::SelfKeysKeypackagesReadClaimV1,
+            operation: ServiceOperationId::SelfKeysKeypackageClaimReadResolveV1,
             outcome: outcome.clone(),
             endpoints: vec![endpoint],
             command: None,
@@ -1285,8 +1276,8 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
         device_post(
             fixture,
             authority,
-            "/_arkret/self/keys/keypackages/claims/query",
-            ServiceOperationId::SelfKeysKeypackagesReadClaimV1,
+            "/_arkret/self/keys/keypackage-claims/resolve",
+            ServiceOperationId::SelfKeysKeypackageClaimReadResolveV1,
             json!(query),
         )
     })
@@ -1352,7 +1343,6 @@ async fn obligation_install_native_roster(
         full_manifest_digest: None,
 
         effective_scope: accepted.event.scope_ref.clone(),
-        mls_group_id: accepted.event.scope_ref.canonical_mls_group_id().unwrap(),
         target_commit_event_ref: accepted.event.event_id.clone(),
         target_epoch: group.epoch(),
         caller_actor_id: authority.actor_id.clone(),
@@ -1367,7 +1357,7 @@ async fn obligation_install_native_roster(
                 authority,
                 seed,
                 arkret_wire::peer_operation_paths::PATH_SELF_MLS_ROSTER_AUTHORITY,
-                ServiceOperationId::SelfMlsReadRosterAuthorityV1,
+                ServiceOperationId::SelfMlsRosterAuthorityReadResolveV1,
                 json!(next),
             )
         })
@@ -1394,7 +1384,7 @@ async fn obligation_install_native_roster(
             authority,
             seed,
             arkret_wire::peer_operation_paths::PATH_SELF_MLS_GROUP_STATE_MATERIAL,
-            ServiceOperationId::SelfMlsReadGroupStateMaterialV1,
+            ServiceOperationId::SelfMlsGroupStateMaterialReadResolveV1,
             json!(material_request),
         )
     })
@@ -1514,23 +1504,15 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
     let record = identity.key_package_record().unwrap();
     let mut upload = identity
         .signed_key_packages_upload_request(&[record], recipient_method.as_str())
-        .unwrap()
-        .unsigned();
+        .unwrap();
     upload.mls_group_id = Some(candidate.creation_scope.canonical_mls_group_id().unwrap());
-    let signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &recipient_signing_seed,
-        recipient_method.as_str(),
-        &keypackages_upload_signing_input(&upload).unwrap(),
-    )
-    .unwrap();
-    let upload = upload.into_signed(signature);
     let (status, value) = boxed_step(|| {
         obligation_recipient_post(
             fixture,
             &recipient_authority,
             &recipient_signing_seed,
             "/_arkret/self/keys/keypackages/upload",
-            ServiceOperationId::SelfKeysKeypackagesUploadCreateV1,
+            ServiceOperationId::SelfKeysKeypackagesCommandUploadV1,
             json!(upload),
         )
     })
@@ -1810,7 +1792,6 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
         },
         recipient_id: fixture.state.service_core_id(),
         effective_scope: welcome.effective_scope.clone(),
-        mls_group_id: welcome.effective_scope.canonical_mls_group_id().unwrap(),
         mls_epoch: restored.epoch(),
         welcome_ref: welcome.welcome_id.clone(),
         welcome_digest: welcome.durable_receipt_digest().unwrap(),
@@ -1846,8 +1827,8 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
             fixture,
             &recipient_authority,
             &recipient_signing_seed,
-            "/_arkret/self/keys/keypackages/claims/query",
-            ServiceOperationId::SelfKeysKeypackagesReadClaimV1,
+            "/_arkret/self/keys/keypackage-claims/resolve",
+            ServiceOperationId::SelfKeysKeypackageClaimReadResolveV1,
             json!(query),
         )
     })

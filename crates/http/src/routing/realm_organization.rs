@@ -108,7 +108,6 @@ pub(crate) async fn list_realm_organizations(
         })
         .await?;
     let mut output = RealmOrganizationRelationshipPage {
-        realm_id: outcome.realm_id,
         relationships: Vec::new(),
         declared_organization_hint_ids: Vec::new(),
         has_more: next.is_some(),

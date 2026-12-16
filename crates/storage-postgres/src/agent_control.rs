@@ -925,6 +925,7 @@ async fn admit_agent_control_in_connection(
             .map_err(PgTransactionError::into_persistence)
         }
         EventKind::AgentKeyAuthorize | EventKind::AgentKeyRevoke => {
+            crate::endpoint_authority::agent(conn, event, &controller, commit.committed_at).await?;
             crate::agent_current_states::project_agent_key_in_connection(conn, event, commit).await
         }
         _ => {

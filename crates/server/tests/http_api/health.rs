@@ -126,7 +126,7 @@ async fn health_and_describe_work_body() {
     );
     assert!(advertises_operation(
         &describe,
-        "ak.open.mimi.command.submit_message.v1"
+        "ak.peer.mimi.message.command.submit.v1"
     ));
     assert!(advertises_operation(
         &describe,
@@ -134,7 +134,7 @@ async fn health_and_describe_work_body() {
     ));
     assert!(advertises_operation(
         &describe,
-        "ak.self.blob.upload.create.v1"
+        "ak.self.blob.command.upload.v1"
     ));
     assert!(advertises_operation(
         &describe,
@@ -142,7 +142,7 @@ async fn health_and_describe_work_body() {
     ));
     assert!(advertises_operation(
         &describe,
-        arkret_wire::ServiceOperationId::SELF_AUTHZ_GRANTS_READ_EFFECTIVE_V1
+        arkret_wire::ServiceOperationId::SELF_AUTHZ_EFFECTIVE_GRANT_READ_RESOLVE_V1
     ));
     assert_eq!(
         describe["limits"]["authz_policy"]["self_surface_status"],
@@ -150,7 +150,7 @@ async fn health_and_describe_work_body() {
     );
     assert_eq!(
         describe["limits"]["authz_policy"]["effective_grants"]["path"],
-        "/_arkret/self/authz/effective-grants"
+        "/_arkret/self/authz/effective-grants/resolve"
     );
     for bundle in describe["supported_operation_bundles"].as_array().unwrap() {
         let bundle = bundle.as_str().expect("bundle id string");

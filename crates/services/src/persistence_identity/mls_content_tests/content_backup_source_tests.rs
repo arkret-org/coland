@@ -12,13 +12,13 @@ use super::*;
 fn sign_source(
     draft: ContentBackupSourceDraft,
     inception: &arkret_signatures::webvh::PreparedInception,
-) -> ContentBackupSource {
+) -> coland_storage::BoundContentBackupSource {
     let signature = ed25519_dalek::SigningKey::from_bytes(&inception.did_key_seed)
         .sign(&draft.signing_payload_bytes().unwrap());
     let attestation = draft
         .into_attestation(KeyOperationSignature {
             kid: inception.did_key_id.clone().try_into().unwrap(),
-            signature_algorithm: Some("Ed25519".to_owned().try_into().unwrap()),
+            signature_algorithm: None,
             signature: arkret_canonical::base64url_encode(signature.to_bytes())
                 .try_into()
                 .unwrap(),
@@ -39,9 +39,12 @@ fn sign_source(
         attestation.attested_at,
     )
     .unwrap();
-    ContentBackupSource {
-        attestation,
-        origin_resolution,
+    coland_storage::BoundContentBackupSource {
+        source: ContentBackupSource {
+            attestation,
+            service_resolution_index: 0,
+        },
+        service_resolutions: vec![origin_resolution],
     }
 }
 
@@ -83,7 +86,6 @@ async fn source_from_public_replica(
     let (info, tree) = prepared.group.public_group_state_bytes().unwrap();
     let request = MlsMemberGroupStateMaterialReadRequestBody {
         effective_scope: scope.clone(),
-        mls_group_id: scope.canonical_mls_group_id().unwrap(),
         epoch: group.epoch,
         group_state_event_id: genesis.event_id.clone(),
         caller_actor_id: event.actual_signer().clone(),
@@ -99,7 +101,6 @@ async fn source_from_public_replica(
         realm_declaration: prepared.strategy_event.clone(),
         material: MlsGroupStateMaterialResponseBody {
             effective_scope: scope.clone(),
-            mls_group_id: request.mls_group_id.clone(),
             epoch: request.epoch,
             group_state_event_id: request.group_state_event_id.clone(),
             group_info_ref: request.group_info_ref.clone(),
@@ -197,9 +198,14 @@ async fn source_from_public_replica(
         .await
         .unwrap();
     assert_eq!(source.producer, prepared.endpoint);
+    let proof = event.producer_proof.as_ref().unwrap();
     assert_eq!(
-        source.event_original_digest.as_str(),
-        arkret_canonical::canonical_sha256(event).unwrap()
+        source.producer_verification_method,
+        proof.verification_method
+    );
+    assert_eq!(
+        Some(source.producer_signature.as_str()),
+        proof.effective_detached_jws().unwrap().rsplit('.').next()
     );
     assert!(
         groups.current(scope).await.unwrap().is_none(),
@@ -363,13 +369,14 @@ async fn foreign_original_requires_signed_native_custody_without_copying_foreign
         &arkret_wire::DidUrl::new(inception.did_key_id.clone()).unwrap(),
     )
     .await;
-    arkret::verify_content_backup_source_signature(&source).unwrap();
+    arkret::verify_content_backup_source_signature(&source.source, &source.service_resolutions)
+        .unwrap();
     let mut request = Box::pin(ordinary_realm::source_request(
         &governor_pool,
         ordinary_realm::request_for_event(
             &prepared.request.authority_commit,
             event.clone(),
-            source.attestation.attested_at,
+            source.source.attestation.attested_at,
         ),
     ))
     .await;
@@ -396,9 +403,10 @@ async fn foreign_original_requires_signed_native_custody_without_copying_foreign
     expired.attested_at -= chrono::Duration::seconds(600);
     expired.expires_at = expired.attested_at + chrono::Duration::seconds(60);
     let mut bad_signature = source.clone();
-    bad_signature.attestation.signature.signature = arkret_canonical::base64url_encode([0; 64])
-        .try_into()
-        .unwrap();
+    bad_signature.source.attestation.signature.signature =
+        arkret_canonical::base64url_encode([0; 64])
+            .try_into()
+            .unwrap();
     let mut wrong_endpoint = draft.clone();
     wrong_endpoint.producer.signature_key_base64url = arkret_canonical::base64url_encode(
         ed25519_dalek::SigningKey::from_bytes(&[119; 32])
@@ -406,7 +414,7 @@ async fn foreign_original_requires_signed_native_custody_without_copying_foreign
             .to_bytes(),
     );
     let mut wrong_issuer = source.clone();
-    wrong_issuer.origin_resolution.service_id = governor.clone();
+    wrong_issuer.service_resolutions[0].service_id = governor.clone();
     for (label, candidate, expected) in [
         (
             "missing source",
@@ -562,7 +570,7 @@ struct TargetDependencyCase<'a> {
     context: &'a ContentRootContext,
     root: &'a arkret_models_crypto::ContentRootSecret,
     package: &'a arkret_models_crypto::KeyBackup,
-    source: &'a ContentBackupSource,
+    source: &'a coland_storage::BoundContentBackupSource,
     event: &'a arkret_wire::Event,
     previous: &'a coland_storage::AuthorityCommitTransaction,
     inception: &'a arkret_signatures::webvh::PreparedInception,
@@ -582,13 +590,14 @@ async fn assert_target_dependency_refusals(case: TargetDependencyCase<'_>) {
         inception,
     } = case;
     let issuer = &source
+        .source
         .attestation
         .producer
         .actor_id
         .as_account_id()
         .unwrap()
         .station_id;
-    let governor = &source.attestation.destination_service_id;
+    let governor = &source.source.attestation.destination_service_id;
     let store = PgAuthorityCommitStore {
         pool: governor_pool.clone(),
     };
@@ -633,7 +642,7 @@ async fn assert_target_dependency_refusals(case: TargetDependencyCase<'_>) {
         ordinary_realm::request_for_event(
             &prepared.request.authority_commit,
             missing_blob_event.clone(),
-            missing_blob_source.attestation.attested_at,
+            missing_blob_source.source.attestation.attested_at,
         ),
     ))
     .await;
@@ -661,7 +670,11 @@ async fn assert_target_dependency_refusals(case: TargetDependencyCase<'_>) {
 
     let mut stale = Box::pin(ordinary_realm::source_request(
         governor_pool,
-        ordinary_realm::request_for_event(previous, event.clone(), source.attestation.attested_at),
+        ordinary_realm::request_for_event(
+            previous,
+            event.clone(),
+            source.source.attestation.attested_at,
+        ),
     ))
     .await;
     stale.authority_commit.content_backup_source = Some(source.clone());

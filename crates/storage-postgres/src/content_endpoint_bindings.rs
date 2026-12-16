@@ -519,7 +519,7 @@ async fn current_exact_endpoint_in_connection(
     endpoint: EndpointId,
     authorization: arkret_wire::EventId,
 ) -> PersistenceResult<ContentEndpoint> {
-    let rows = sql_query("SELECT binding AS payload FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND epoch=$2 AND current_event_ref=$3 AND actor_id=$4 AND binding->'endpoint'=$5 AND binding->>'authorization_event_ref'=$6 LIMIT 2 FOR SHARE")
+    let rows = sql_query("SELECT binding AS payload FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND epoch=$2 AND current_event_ref=$3 AND actor_id=$4 AND binding->'endpoint'=$5 AND binding->>'authorization_event_id'=$6 LIMIT 2 FOR SHARE")
         .bind::<Text,_>(crate::mls_group_current_states::scope_key(&group.effective_scope)?)
         .bind::<diesel::sql_types::BigInt,_>(i64::try_from(group.epoch).map_err(PersistenceError::database)?)
         .bind::<Text,_>(group.current_mls_commit_event_ref.as_str())

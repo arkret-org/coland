@@ -114,7 +114,7 @@ pub(crate) async fn accept(
     let previous = sql_query(
         "SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON e.pk=c.event_pk
          WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position>$3 AND e.state='committed'
-           AND e.kind='ak.mls.history_recovery' AND e.envelope->>'executed_by' IS NULL AND e.envelope->'payload'->'replacement'->>'authorization_event_ref'=$4
+           AND e.kind='ak.mls.history_recovery' AND e.envelope->>'executed_by' IS NULL AND e.envelope->'payload'->'replacement'->>'authorization_event_id'=$4
          ORDER BY c.stream_position DESC LIMIT 1",
     ).bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::json!(inventory.pcr_cut.stream_ref))
       .bind::<BigInt,_>(i64::try_from(inventory.pcr_cut.stream_position).map_err(invalid)?).bind::<Text,_>(auth.as_str())

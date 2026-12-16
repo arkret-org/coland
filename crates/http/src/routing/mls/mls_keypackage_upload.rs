@@ -45,26 +45,23 @@ pub(super) async fn resolve(
                 "native KeyPackage needs a signed target at its exact scope",
             ));
         }
-        let fingerprint =
-            arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
-        if !crate::routing::identity::device_signature_kid_points_to_device_key(
-            body.endpoint_signature.kid.as_str(),
-            authority.actor_id.signing_principal_id().as_str(),
-            &format!("did:key:{fingerprint}"),
-        ) {
+        if !body.endpoint_auth_bundles.is_empty() {
             return Err(AppError::param_invalid(
-                "KeyPackage signature is not the original Device key",
+                "managed endpoints cannot supply user authorization",
             ));
         }
-        let input = arkret_models_crypto::keypackages_upload_signing_input(&body.unsigned())
-            .map_err(|error| AppError::param_invalid(error.to_string()))?;
-        arkret_signatures::keypackages::verify_keypackage_signing_input(
-            &authority.public_key,
-            body.endpoint_signature.kid.as_str(),
-            &input,
-            &body.endpoint_signature,
-        )
-        .map_err(|_| AppError::param_invalid("device_signature_invalid"))?;
+        for entry in &body.keypackages {
+            let bytes = arkret_canonical::base64url_decode(entry.keypackage.as_bytes())
+                .map_err(|e| AppError::param_invalid(e.to_string()))?;
+            if arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(&bytes)
+                .map_err(|e| AppError::param_invalid(e.to_string()))?
+                .is_some()
+            {
+                return Err(AppError::param_invalid(
+                    "managed KeyPackage carries an unrelated user bundle",
+                ));
+            }
+        }
         let guard =
             crate::routing::identity::applet_managed_device::scope_guard(state, native).await?;
         let original = authority.authorization_ref.event_id.to_string();
@@ -168,43 +165,45 @@ pub(super) async fn resolve(
             "KeyPackage upload has no valid endpoint",
         ));
     };
-    let endpoint_device_id = device_id.as_deref();
-    let unsigned_upload = body.unsigned();
-    let upload_signing_input =
-        arkret_models_crypto::http_bodies::keypackages_upload_signing_input(&unsigned_upload)
-            .map_err(|error| {
-                AppError::param_invalid(format!(
-                    "KeyPackage upload canonical input failed: {error}"
-                ))
-            })?;
-    if let Some(authorize_event_id) = trust_binding
+    let event_id = trust_binding
         .as_ref()
-        .and_then(|binding| binding.agent_key_authorize_event_id.as_deref())
-    {
-        verify_agent_keypackage_batch(
-            state,
-            &principal_id,
-            authorize_event_id,
-            &body.endpoint_signature,
-            &upload_signing_input,
-        )
+        .and_then(|binding| {
+            binding
+                .device_authorize_event_id
+                .as_ref()
+                .or(binding.agent_key_authorize_event_id.as_ref())
+        })
+        .ok_or_else(|| AppError::capability_denied("missing current KeyPackage authorization"))?;
+    let authorization = arkret_wire::EventId::new(event_id.clone())
+        .map_err(|e| AppError::param_invalid(e.to_string()))?;
+    // The persistence lookup returns the independently verified account chain
+    // at this authority cut. A client-supplied dictionary cannot replace it.
+    let current = state
+        .persistence()
+        .endpoint_auth_bundle(&owner_account_id, &authorization, chrono::Utc::now())
         .await
-        .map_err(AppError::param_invalid)?;
-    } else if device_id.is_some() {
-        verify_device_keypackage_signature(
-            state,
-            &principal_id,
-            endpoint_device_id.expect("validated device upload has a device id"),
-            &body.endpoint_signature,
-            &upload_signing_input,
-        )
-        .await?;
-    } else {
-        return Err(AppError::param_invalid(
-            "KeyPackage upload has no authorized signer",
+        .map_err(|_| AppError::capability_denied("KeyPackage endpoint authority unavailable"))?;
+    current
+        .validate_content_address()
+        .map_err(|e| AppError::param_invalid(e.to_string()))?;
+    if !body.endpoint_auth_bundles.is_empty()
+        && body.endpoint_auth_bundles.as_slice() != std::slice::from_ref(&current)
+    {
+        return Err(AppError::capability_denied(
+            "KeyPackage endpoint authority differs from active authorization",
         ));
     }
-
+    for entry in &body.keypackages {
+        let bytes = arkret_canonical::base64url_decode(entry.keypackage.as_bytes())
+            .map_err(|e| AppError::param_invalid(e.to_string()))?;
+        let endpoint = arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(&bytes)
+            .map_err(|e| AppError::param_invalid(e.to_string()))?;
+        if endpoint.as_ref() != Some(&current.endpoint_auth_bundle_id) {
+            return Err(AppError::capability_denied(
+                "KeyPackage LeafNode is not bound to the current endpoint authorization",
+            ));
+        }
+    }
     Ok(UploadAuthority {
         owner_actor_id: arkret_wire::ActorId::account(owner_account_id),
         device_id,

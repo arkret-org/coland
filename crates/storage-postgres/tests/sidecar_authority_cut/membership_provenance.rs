@@ -35,7 +35,7 @@ async fn controller_group() -> Box<ControllerGroup> {
         founder.clone(),
         json!({"object":{
             "schema":"ak.schema.strand.v1","realm_id":owner.head.event.require_realm_id().expect("Realm fixture"),
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Controller membership source"},"state":"active",
             "created_by":founder,
             "created_at":arkret_canonical::format_timestamp_canonical(at)}}),
@@ -80,6 +80,8 @@ async fn controller_group() -> Box<ControllerGroup> {
             ),
         ),
     )
+    .unwrap()
+    .with_endpoint_auth_bundle(owner.controller.history.founding_endpoint())
     .unwrap();
     let group = identity
         .create_group_with_governance_binding(&scope, &binding)
@@ -114,8 +116,8 @@ async fn controller_group() -> Box<ControllerGroup> {
                 ed25519_dalek::SigningKey::from_bytes(&owner.controller.history.founding_device_signing_seed)
                     .verifying_key().as_bytes()),
             "endpoint":{"kind":"device","device_id":owner.controller.history.founding_device_id},
-            "authorization_event_ref":authorization.event_id},
-        "governance_binding":binding,"created_at":arkret_canonical::format_timestamp_canonical(at)});
+            "authorization_event_id":authorization.event_id},
+        "governance_binding":binding,});
     let event = device_authorization_history::sign_event(
         ordinary_realm::event_for_actor(
             EventKind::MlsGenesis,
@@ -257,7 +259,7 @@ async fn controller_rejoin_case() {
         &head,
         EventKind::MemberState,
         ActorId::account(fixture.owner.founder.clone()),
-        json!({"member_id":ActorId::account(controller.clone()),"membership":"leave"}),
+        json!({"member_actor_id":ActorId::account(controller.clone()),"membership":"leave"}),
         at,
     );
     let leave = ordinary_realm::source_request(pool, leave).await;
@@ -314,7 +316,7 @@ async fn controller_rejoin_case() {
         &leave.authority_commit,
         EventKind::MemberState,
         ActorId::account(controller.clone()),
-        json!({"member_id":ActorId::account(controller.clone()),"membership":"join"}),
+        json!({"member_actor_id":ActorId::account(controller.clone()),"membership":"join"}),
         rejoin_at,
     );
     let rejoin = ordinary_realm::source_request(pool, rejoin).await;
@@ -413,7 +415,11 @@ async fn assert_project_and_home_reads(
         .event
         .require_realm_id()
         .expect("Realm fixture");
-    let home = project;
+    let home = &fixture
+        .sidecar_head
+        .event
+        .require_realm_id()
+        .expect("private stream host");
     let store = PgAuthorityCommitStore {
         pool: fixture.owner.pool.clone(),
     };
@@ -525,7 +531,7 @@ async fn assert_project_and_home_reads(
     };
     let head = heads
         .iter()
-        .find(|head| &head.stream_ref == private_stream)
+        .find(|head| &head.stream_ref(home) == private_stream)
         .unwrap();
     assert_eq!(head.head_commit_ref, fixture.sidecar_head.commit.commit_id);
     assert_eq!(
@@ -642,11 +648,11 @@ pub(super) async fn assert_accepted_agent_source_after_consume(
     assert_eq!(enrollment.event.require_realm_id().unwrap(), *realm);
     assert_eq!(enrollment.event.payload["membership"], "join");
     assert_eq!(
-        enrollment.event.payload["member_id"],
+        enrollment.event.payload["member_actor_id"],
         json!(arkret_wire::ActorId::account(agent.clone()))
     );
     assert_eq!(
-        enrollment.event.payload["agent_controller_binding"]["controller_membership_generation_ref"],
+        enrollment.event.payload["agent_controller_binding"]["controller_membership_generation_event_id"],
         original_source["basis"]["controller_join_event_ref"]
     );
     let controller_create = sidecar.event_id();

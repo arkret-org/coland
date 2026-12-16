@@ -43,10 +43,6 @@ pub(super) async fn verify_inline_transition(
     };
     let request = MlsGroupStateMaterialRequestBody {
         effective_scope: base.scope_ref.clone(),
-        mls_group_id: base
-            .scope_ref
-            .canonical_mls_group_id()
-            .map_err(wire_refusal)?,
         epoch: recovery.expected_epoch,
         group_state_event_id: base.event_id.clone(),
         caller_actor_id: None,
@@ -65,7 +61,11 @@ pub(super) async fn verify_inline_transition(
     let mut tracker = MlsPublicGroupTracker::from_accepted_external(
         &old.group_info_bytes,
         &old.ratchet_tree_bytes,
-        request.mls_group_id.as_str(),
+        request
+            .effective_scope
+            .canonical_mls_group_id()
+            .map_err(wire_refusal)?
+            .as_str(),
         request.epoch,
     )
     .map_err(schema)?;

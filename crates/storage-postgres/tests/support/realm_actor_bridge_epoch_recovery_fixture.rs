@@ -400,7 +400,7 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
     assert_eq!(auth_a.destination_id, fixture.state.service_core_id());
     assert_eq!(
         auth_a.operation_id.as_str(),
-        arkret_wire::ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1
+        arkret_wire::ServiceOperationId::EDGE_APPLET_TRANSACTION_COMMAND_SUBMIT_V1
     );
     assert_eq!(auth_a.content_digest, content_digest_header(&body_bytes));
     assert_eq!(

@@ -150,7 +150,7 @@ pub(crate) async fn issue_native_unlock(
     conn.transaction::<_,PgTransactionError,_>(async |conn| {
         crate::realm_authorization_cut::lock_realm_authorization_cut(conn,&request.realm_actor_id.realm_id).await?;
         super::lock_namespace(conn,&subject).await?;
-        let (backup,source,manager_ref,recovery_ref)=target(conn,reader,id,&request.effective_scope,arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_COMMAND_ISSUE_UNLOCK_CHALLENGE_V1).await?;
+        let (backup,source,manager_ref,recovery_ref)=target(conn,reader,id,&request.effective_scope,arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_UNLOCK_CHALLENGE_COMMAND_ISSUE_V1).await?;
         if request.envelope_digest!=source.admission.envelope_digest{return Err(unavailable("native challenge complete packet digest differs").into());}
         let identity=arkret_canonical::canonical_sha256(&json!({"requester":requester(reader),"backup_id":id,"request_id":request.request_id})).map_err(unavailable)?;
         let full_request=arkret_canonical::canonical_sha256(request).map_err(unavailable)?;

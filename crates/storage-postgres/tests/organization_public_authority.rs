@@ -122,11 +122,7 @@ fn bundle_for_service(
         genesis_commit: original.commit.clone(),
         producer_signer_fact: Some(serde_json::to_value(fact).unwrap()),
         authority_transitions: vec![],
-        current_generation: 0,
-        current_service_id: service,
         current_route_record: serde_json::to_value(resolution).unwrap(),
-        realm_stream_head: head,
-        bundle_issued_at: at,
         current_assertion: current,
     };
     let mut keys = arkret_identity::RealmAuthorityKeyMap::new();
@@ -150,7 +146,7 @@ fn verify(
     arkret_identity::verify_realm_authority_bundle(
         bundle,
         &arkret_identity::RealmAuthorityFreshness::new(
-            bundle.bundle_issued_at + Duration::seconds(1),
+            bundle.current_assertion.signature.created_at + Duration::seconds(1),
             bundle.current_assertion.nonce.clone(),
         ),
         keys,
@@ -166,7 +162,10 @@ fn real_service_finite_quorum_and_delegation_establish_only_the_original_governo
         let (bundle, keys) = bundle(&fixture, &original, &fact);
         let verified = verify(&bundle, &keys).unwrap();
         assert_eq!(verified.current_generation(), 0);
-        assert_eq!(verified.current_service_id(), &bundle.current_service_id);
+        assert_eq!(
+            verified.current_service_id(),
+            &bundle.current_assertion.current_service_id
+        );
         let before = arkret_canonical::canonical_json_bytes(&fact).unwrap();
         let decoded: OrganizationGenesisSignerFact = serde_json::from_slice(&before).unwrap();
         assert_eq!(decoded, fact);
@@ -358,8 +357,8 @@ fn another_real_governor_cannot_reseal_the_unchanged_org_selected_genesis() {
         )
         .unwrap();
         assert_ne!(
-            forged_bundle.current_service_id,
-            legitimate.current_service_id
+            forged_bundle.current_assertion.current_service_id,
+            legitimate.current_assertion.current_service_id
         );
         assert_eq!(
             arkret_canonical::canonical_json_bytes(&forged_bundle.genesis_event).unwrap(),

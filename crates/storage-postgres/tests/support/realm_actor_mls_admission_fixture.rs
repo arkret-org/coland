@@ -4,7 +4,7 @@ include!("realm_actor_mls_handoff_fixture.rs");
 fn admission_upload(
     identity: &arkret_mls::ArkretMlsIdentity,
     authority: &coland_storage::AppletManagedDeviceAuthority,
-    seed: &[u8; 32],
+    _seed: &[u8; 32],
     last_resort: bool,
 ) -> KeyPackagesUploadRequestBody {
     let method = DidUrl::new(format!("{}#{}", authority.native_did, authority.device_id)).unwrap();
@@ -15,8 +15,7 @@ fn admission_upload(
     };
     let mut unsigned = identity
         .signed_key_packages_upload_request(&[record], method.as_str())
-        .unwrap()
-        .unsigned();
+        .unwrap();
     unsigned.mls_group_id = Some(
         authority.scopes.entries()[0]
             .effective_scope
@@ -24,30 +23,20 @@ fn admission_upload(
             .unwrap(),
     );
     unsigned.keypackages[0].last_resort = last_resort.then_some(true);
-    let signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        seed,
-        method.as_str(),
-        &keypackages_upload_signing_input(&unsigned).unwrap(),
-    )
-    .unwrap();
-    unsigned.into_signed(signature)
+    unsigned.validate_shape().unwrap();
+    unsigned
 }
 
 fn admission_revoke(
     authority: &coland_storage::AppletManagedDeviceAuthority,
-    seed: &[u8; 32],
+    _seed: &[u8; 32],
     refs: Vec<String>,
 ) -> KeyPackagesRevokeRequestBody {
-    let method = format!("{}#{}", authority.native_did, authority.device_id);
-    let body = KeyPackagesRevokeFields {
+    KeyPackagesRevokeRequestBody {
         keypackage_refs: refs,
         device_id: authority.device_id.clone(),
         reason: None,
-    };
-    let signature =
-        arkret_signatures::keypackages::sign_keypackages_revoke_request(&body, &method, seed)
-            .unwrap();
-    body.into_signed(signature)
+    }
 }
 
 async fn admission_native_upload(
@@ -62,7 +51,7 @@ async fn admission_native_upload(
             authority,
             seed,
             "/_arkret/self/keys/keypackages/upload",
-            ServiceOperationId::SelfKeysKeypackagesUploadCreateV1,
+            ServiceOperationId::SelfKeysKeypackagesCommandUploadV1,
             json!(body),
         )
     })
@@ -87,7 +76,7 @@ async fn admission_native_upload(
             authority,
             seed,
             "/_arkret/self/keys/keypackages/upload",
-            ServiceOperationId::SelfKeysKeypackagesUploadCreateV1,
+            ServiceOperationId::SelfKeysKeypackagesCommandUploadV1,
             json!(body),
         )
     })
@@ -153,16 +142,8 @@ pub(super) async fn keypackage_admission(
         arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(SigningKey::from_bytes(&seed)),
     )
     .unwrap();
-    let method = format!("{}#{}", recipient.native_did, device);
-    let mut wrong_device = admission_upload(&identity, &recipient, &seed, false).unsigned();
+    let mut wrong_device = admission_upload(&identity, &recipient, &seed, false);
     wrong_device.device_id = Some(authority.device_id.clone());
-    let signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &seed,
-        &method,
-        &keypackages_upload_signing_input(&wrong_device).unwrap(),
-    )
-    .unwrap();
-    let wrong_device = wrong_device.into_signed(signature);
     let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
     let (status, problem) = boxed_step(|| {
         obligation_recipient_post(
@@ -170,7 +151,7 @@ pub(super) async fn keypackage_admission(
             &recipient,
             &seed,
             "/_arkret/self/keys/keypackages/upload",
-            ServiceOperationId::SelfKeysKeypackagesUploadCreateV1,
+            ServiceOperationId::SelfKeysKeypackagesCommandUploadV1,
             json!(wrong_device),
         )
     })
@@ -188,14 +169,14 @@ pub(super) async fn keypackage_admission(
         boxed_step(|| obligation_mls_footprint(fixture)).await,
         before
     );
-    let unsigned = admission_upload(&identity, &recipient, &seed, false).unsigned();
-    let signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &[91; 32],
-        &method,
-        &keypackages_upload_signing_input(&unsigned).unwrap(),
-    )
-    .unwrap();
-    let wrong_signature = unsigned.into_signed(signature);
+    // Corrupt the individual MLS signature but recompute its transport reference.
+    let mut wrong_signature = admission_upload(&identity, &recipient, &seed, false);
+    let entry = &mut wrong_signature.keypackages[0];
+    let mut raw = arkret_canonical::base64url_decode(entry.keypackage.as_str()).unwrap();
+    *raw.last_mut().unwrap() ^= 1;
+    entry.keypackage_ref = arkret_canonical::sha256_digest(&raw);
+    entry.keypackage =
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(raw)).unwrap();
     let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
     let (status, problem) = boxed_step(|| {
         obligation_recipient_post(
@@ -203,7 +184,7 @@ pub(super) async fn keypackage_admission(
             &recipient,
             &seed,
             "/_arkret/self/keys/keypackages/upload",
-            ServiceOperationId::SelfKeysKeypackagesUploadCreateV1,
+            ServiceOperationId::SelfKeysKeypackagesCommandUploadV1,
             json!(wrong_signature),
         )
     })
@@ -211,10 +192,10 @@ pub(super) async fn keypackage_admission(
     assert_eq!(
         status,
         StatusCode::BAD_REQUEST,
-        "valid transport cannot substitute the independent upload signature: {problem}"
+        "valid transport cannot substitute the individual MLS signature: {problem}"
     );
     assert_eq!(problem["type"], "https://arkret.org/problems/param_invalid");
-    assert_eq!(problem["detail"], "device_signature_invalid");
+    assert_eq!(problem["detail"], "key_package_invalid");
     assert_eq!(
         boxed_step(|| obligation_mls_footprint(fixture)).await,
         before
@@ -225,27 +206,13 @@ pub(super) async fn keypackage_admission(
         "ak:mls:kp:01964137-0000-7000-7000-000000000001",
         "ak:mls:kp:01964137-0000-7000-8000-00000000000A",
     ] {
-        let mut unsigned = admission_upload(&identity, &recipient, &seed, false).unsigned();
+        let mut unsigned = admission_upload(&identity, &recipient, &seed, false);
         // A valid earlier entry cannot escape a whole-request shape refusal.
         let mut malformed = unsigned.keypackages[0].clone();
         malformed.keypackage_id = invalid.into();
         unsigned.keypackages.push(malformed);
-        assert!(keypackages_upload_signing_input(&unsigned).is_err());
-        let mut input = arkret_models_crypto::http_bodies::KEYPACKAGES_UPLOAD_SIGNATURE_DOMAIN
-            .as_bytes()
-            .to_vec();
-        input.extend(arkret_canonical::canonical_json_bytes(&unsigned).unwrap());
-        let signature =
-            arkret_signatures::keypackages::sign_keypackage_signing_input(&seed, &method, &input)
-                .unwrap();
-        arkret_signatures::keypackages::verify_keypackage_signing_input(
-            &recipient.public_key,
-            &method,
-            &input,
-            &signature,
-        )
-        .unwrap();
-        let body = unsigned.into_signed(signature);
+        assert!(unsigned.validate_shape().is_err());
+        let body = unsigned;
         let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
         let (status, problem) = boxed_step(|| {
             obligation_recipient_post(
@@ -253,7 +220,7 @@ pub(super) async fn keypackage_admission(
                 &recipient,
                 &seed,
                 "/_arkret/self/keys/keypackages/upload",
-                ServiceOperationId::SelfKeysKeypackagesUploadCreateV1,
+                ServiceOperationId::SelfKeysKeypackagesCommandUploadV1,
                 json!(body),
             )
         })
@@ -283,17 +250,15 @@ pub(super) async fn keypackage_admission(
         &seed,
         vec![first_ref.clone(), second_ref.clone()],
     );
-    let mut wrong = revoke.unsigned();
+    let mut wrong = revoke.clone();
     wrong.device_id = authority.device_id.clone();
-    let signature =
-        arkret_signatures::keypackages::sign_keypackages_revoke_request(&wrong, &method, &seed)
-            .unwrap();
-    let wrong = wrong.into_signed(signature);
-    let bad_signature = admission_revoke(&recipient, &[91; 32], revoke.keypackage_refs.clone());
+    let mut other_device = revoke.clone();
+    other_device.device_id =
+        arkret_wire::DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
     let missing = format!("sha256:{}", "00".repeat(32));
     let unknown = admission_revoke(&recipient, &seed, vec![missing.clone()]);
     let mixed = admission_revoke(&recipient, &seed, vec![first_ref.clone(), missing]);
-    for invalid in [wrong, bad_signature, unknown, mixed] {
+    for invalid in [wrong, other_device, unknown, mixed] {
         let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
         let (status, problem) = boxed_step(|| {
             obligation_recipient_post(
@@ -309,7 +274,7 @@ pub(super) async fn keypackage_admission(
         assert_eq!(
             status,
             StatusCode::FORBIDDEN,
-            "valid native transport cannot bypass original package Device/inner signature: {problem}"
+            "valid native transport cannot bypass original package Device binding: {problem}"
         );
         assert_eq!(
             problem["type"],
@@ -401,7 +366,11 @@ pub(super) async fn keypackage_admission(
         )
     })
     .await;
-    assert_eq!(status, StatusCode::CONFLICT, "a new command cannot borrow a prior result");
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a new command cannot borrow a prior result"
+    );
     assert_eq!(
         boxed_step(|| obligation_mls_footprint(fixture)).await,
         before
@@ -503,10 +472,8 @@ fn admission_signed_claim(
     let method = DidUrl::new(format!("{}#{}", source.native_did, source.device_id)).unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut body = KeyPackagesClaimRequestBody {
-        leaf_allocation_digest: None,
         leaf_allocation: None,
         mls_join_admission_receipt: None,
-        join_admission_receipt_digest: None,
         target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),
@@ -671,7 +638,7 @@ async fn admission_native_last_resort(
         "negotiated actual native last-resort claim: {value}"
     );
     let claim: KeyPackagesClaimResponseBody = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(claim.claim_receipt.request, request.unsigned_request());
+    claim.validate_for_request(&request).unwrap();
     assert_eq!(claim.claims.len(), 1);
     assert_eq!(claim.claims[0].keypackage_ref, reference);
     assert_eq!(claim.claims[0].last_resort, Some(true));
@@ -849,7 +816,6 @@ async fn admission_native_last_resort(
         effective_scope: arkret_wire::ScopeRef::Realm {
             realm_id: fixture.realm.clone(),
         },
-        mls_group_id: candidate.creation_scope.canonical_mls_group_id().unwrap(),
         mls_epoch: restored.epoch(),
         welcome_ref: welcome.welcome_id.clone(),
         welcome_digest: welcome.durable_receipt_digest().unwrap(),
@@ -1047,7 +1013,7 @@ async fn admission_native_last_resort(
         "same published last-resort package has independent second audit: {value}"
     );
     let second: KeyPackagesClaimResponseBody = serde_json::from_value(value).unwrap();
-    assert_eq!(second.claim_receipt.request, another.unsigned_request());
+    second.validate_for_request(&another).unwrap();
     assert_eq!(second.claims[0].keypackage_ref, reference);
     assert_ne!(second.claims[0].claim_id, command.claim_id.as_str());
     let prior = store
@@ -1095,7 +1061,7 @@ pub(super) async fn keypackage_before_genesis(
         store.current(&scope).await.unwrap().is_none(),
         "valid scoped publication is not an implicit Genesis"
     );
-    let mut wrong = admission_upload(&identity, authority, &[79; 32], false).unsigned();
+    let mut wrong = admission_upload(&identity, authority, &[79; 32], false);
     let foreign = ScopeRef::Realm {
         realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,
@@ -1103,21 +1069,13 @@ pub(super) async fn keypackage_before_genesis(
         )),
     };
     wrong.mls_group_id = Some(foreign.canonical_mls_group_id().unwrap());
-    let method = format!("{}#{}", authority.native_did, authority.device_id);
-    let signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &[79; 32],
-        &method,
-        &keypackages_upload_signing_input(&wrong).unwrap(),
-    )
-    .unwrap();
-    let wrong = wrong.into_signed(signature);
     let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
     let (status, problem) = boxed_step(|| {
         device_post(
             fixture,
             authority,
             "/_arkret/self/keys/keypackages/upload",
-            ServiceOperationId::SelfKeysKeypackagesUploadCreateV1,
+            ServiceOperationId::SelfKeysKeypackagesCommandUploadV1,
             json!(wrong),
         )
     })
@@ -1474,7 +1432,7 @@ async fn admission_claimed_target_fence(
         "genuine claim before independent target fence: {value}"
     );
     let claim: KeyPackagesClaimResponseBody = serde_json::from_value(value).unwrap();
-    assert_eq!(claim.claim_receipt.request, request.unsigned_request());
+    claim.validate_for_request(&request).unwrap();
     assert_eq!(claim.claims.len(), 1);
     assert_eq!(claim.claims[0].actor_id, target.actor_id);
     assert_eq!(claim.claims[0].keypackage_ref, reference);
@@ -1664,10 +1622,12 @@ fn admission_verify_snapshot(fixture: &Fixture, snapshot: &arkret_wire::RealmSta
         snapshot.retention_and_history_floor.stream_floors[0].stream_ref,
         stream
     );
-    assert!(snapshot.current_state_entries.iter().all(|row| matches!(
-        row,
-        arkret_wire::CurrentState::Value { .. }
-    )));
+    assert!(
+        snapshot
+            .current_state_entries
+            .iter()
+            .all(|row| matches!(row, arkret_wire::CurrentState::Value { .. }))
+    );
 }
 
 async fn admission_read_footprint(fixture: &Fixture) -> Value {
@@ -1700,15 +1660,17 @@ async fn admission_snapshot_response(
     reference: Option<&arkret_wire::RealmSnapshotId>,
 ) -> salvo::Response {
     let operation = if reference.is_some() {
-        ServiceOperationId::SelfRealmStateSnapshotReadByRefV1
+        ServiceOperationId::SelfRealmStateSnapshotResourceGetV1
     } else {
-        ServiceOperationId::SelfRealmStateSnapshotReadManifestHeadV1
+        ServiceOperationId::SelfRealmStateSnapshotHeadReadResolveV1
     };
     let path = operation.descriptor().http_path.replace(
         "{snapshot_id}",
         reference.map(|id| id.as_str()).unwrap_or(""),
     );
-    let stream = arkret_wire::StreamRef::Realm { realm_id: fixture.realm.clone() };
+    let stream = arkret_wire::StreamRef::Realm {
+        realm_id: fixture.realm.clone(),
+    };
     let canonical = arkret_canonical::canonical::canonical_json_string(&stream).unwrap();
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("stream_ref", &canonical)
@@ -1792,7 +1754,6 @@ async fn admission_read_material_and_snapshot_guards(
         full_manifest_digest: None,
 
         effective_scope: candidate.creation_scope.clone(),
-        mls_group_id: candidate.creation_scope.canonical_mls_group_id().unwrap(),
         target_commit_event_ref: state.current_mls_commit_event_ref.clone(),
         target_epoch: state.epoch,
         caller_actor_id: candidate.actor_id.clone(),
@@ -1804,7 +1765,7 @@ async fn admission_read_material_and_snapshot_guards(
             &fixture.state,
             authority,
             arkret_wire::peer_operation_paths::PATH_SELF_MLS_ROSTER_AUTHORITY,
-            ServiceOperationId::SelfMlsReadRosterAuthorityV1,
+            ServiceOperationId::SelfMlsRosterAuthorityReadResolveV1,
             Some(json!(request)),
         )
     })
@@ -1822,7 +1783,7 @@ async fn admission_read_material_and_snapshot_guards(
             &fixture.state,
             authority,
             arkret_wire::peer_operation_paths::PATH_SELF_MLS_GROUP_STATE_MATERIAL,
-            ServiceOperationId::SelfMlsReadGroupStateMaterialV1,
+            ServiceOperationId::SelfMlsGroupStateMaterialReadResolveV1,
             Some(json!(material_request)),
         )
     })
@@ -1837,7 +1798,7 @@ async fn admission_read_material_and_snapshot_guards(
             &fixture.state,
             authority,
             arkret_wire::peer_operation_paths::PATH_SELF_MLS_GROUP_STATE_MATERIAL,
-            ServiceOperationId::SelfMlsReadGroupStateMaterialV1,
+            ServiceOperationId::SelfMlsGroupStateMaterialReadResolveV1,
             Some(json!(material_request)),
         )
     })
@@ -1868,7 +1829,7 @@ async fn admission_read_material_and_snapshot_guards(
             &fixture.state,
             authority,
             arkret_wire::peer_operation_paths::PATH_SELF_MLS_GROUP_STATE_MATERIAL,
-            ServiceOperationId::SelfMlsReadGroupStateMaterialV1,
+            ServiceOperationId::SelfMlsGroupStateMaterialReadResolveV1,
             Some(json!(material_request)),
         )
     })

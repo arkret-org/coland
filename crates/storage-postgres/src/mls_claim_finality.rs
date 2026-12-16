@@ -65,7 +65,7 @@ pub(crate) async fn read(
             governance_station_id:governor.clone(),governance_generation:generation,
             claim_attestation:original.clone(),checked_at:now,commit_event_ref:reference,
             signature:KeyOperationSignature {kid:arkret_wire::NonEmptyString::new(method.as_str()).map_err(PersistenceError::database)?,
-                signature_algorithm:Some(arkret_wire::NonEmptyString::new("Ed25519").map_err(PersistenceError::database)?),
+                signature_algorithm:None,
                 signature:arkret_wire::Base64UrlString::new("AA").map_err(PersistenceError::database)?}
         };
         let bytes=proof.signing_bytes().map_err(PersistenceError::database)?;

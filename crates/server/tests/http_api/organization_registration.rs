@@ -2,9 +2,8 @@ use std::sync::Arc;
 
 use arkret_models_identity::{
     OrganizationRegistrationChallenge, OrganizationRegistrationEnsureRequestBody,
-    OrganizationRegistrationRefreshRequestBody, OrganizationRegistrationResponseBody,
-    OrganizationRegistrationRevokeRequestBody, OrganizationRegistrationScope,
-    OrganizationRegistrationStatus,
+    OrganizationRegistrationResponseBody, OrganizationRegistrationRevokeRequestBody,
+    OrganizationRegistrationScope, OrganizationRegistrationStatus,
 };
 use coland_services::organization_registration::OrganizationRegistrationService;
 use parking_lot::RwLock;
@@ -68,14 +67,9 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
                 "ak.root.identity.organization_registration.command.ensure.v1",
             ),
             (
-                "/_arkret/root/identity/organization-registrations",
+                "/_arkret/root/identity/organization-registrations/{organization_id}",
                 "get",
                 "ak.root.identity.organization_registration.resource.get.v1",
-            ),
-            (
-                "/_arkret/root/identity/organization-registrations/refresh",
-                "post",
-                "ak.root.identity.organization_registration.command.refresh.v1",
             ),
             (
                 "/_arkret/root/identity/organization-registrations/revoke",
@@ -156,13 +150,9 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
     outcome.validate().unwrap();
 
     let visible: OrganizationRegistrationResponseBody = TestClient::get(format!(
-        "http://server/_arkret/root/identity/organization-registrations?organization_id={organization_id}"
+        "http://server/_arkret/root/identity/organization-registrations/{organization_id}"
     ))
-    .add_header(
-        "authorization",
-        format!("Bearer {alice_token}"),
-        true,
-    )
+    .add_header("authorization", format!("Bearer {alice_token}"), true)
     .send(&app)
     .await
     .take_json()
@@ -170,50 +160,12 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
     .unwrap();
     assert!(!visible.created);
 
-    let refresh_challenge: OrganizationRegistrationChallenge =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations/prepare")
-            .add_header("authorization", format!("Bearer {alice_token}"), true)
-            .add_header("content-type", "application/json", true)
-            .body(canonical_body(&serde_json::json!({
-                "organization_id": organization_id,
-                "organization_did": did,
-                "local_admin_subject_id": admin_id,
-                "requested_scopes": ["organization_profile_manage"],
-            })))
-            .send(&app)
-            .await
-            .take_json()
-            .await
-            .unwrap();
-    let refreshed: OrganizationRegistrationResponseBody =
+    let retired =
         TestClient::post("http://server/_arkret/root/identity/organization-registrations/refresh")
             .add_header("authorization", format!("Bearer {alice_token}"), true)
-            .add_header("content-type", "application/json", true)
-            .body(canonical_body(
-                &OrganizationRegistrationRefreshRequestBody {
-                    organization_id: organization_id.clone(),
-                    organization_did: did.clone(),
-                    challenge_id: refresh_challenge.challenge_id.clone(),
-                    version_id: pinned.version_id.clone(),
-                    log_head_digest: pinned.log_head_digest.clone(),
-                    control_proof: signed_control_proof(
-                        &refresh_challenge,
-                        &pinned,
-                        &control_signer,
-                    ),
-                },
-            ))
             .send(&app)
-            .await
-            .take_json()
-            .await
-            .unwrap();
-    assert_eq!(refreshed.registration_generation(), 1);
-    assert_eq!(
-        refreshed.registration_receipt.status,
-        OrganizationRegistrationStatus::Active
-    );
-
+            .await;
+    assert!(!retired.status_code.unwrap().is_success());
     let revoked: OrganizationRegistrationResponseBody =
         TestClient::post("http://server/_arkret/root/identity/organization-registrations/revoke")
             .add_header("authorization", format!("Bearer {alice_token}"), true)
@@ -234,7 +186,7 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
     );
 
     let mut unauthorized = TestClient::get(format!(
-        "http://server/_arkret/root/identity/organization-registrations?organization_id={organization_id}"
+        "http://server/_arkret/root/identity/organization-registrations/{organization_id}"
     ))
     .add_header("authorization", format!("Bearer {bob_token}"), true)
     .send(&app)
@@ -243,7 +195,7 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
     let unauthorized_body: serde_json::Value = unauthorized.take_json().await.unwrap();
 
     let mut absent = TestClient::get(
-        "http://server/_arkret/root/identity/organization-registrations?organization_id=ak:did_core:webvh:z6mkfixtureabsentexample",
+        "http://server/_arkret/root/identity/organization-registrations/ak:did_core:webvh:z6mkfixtureabsentexample",
     )
     .add_header("authorization", format!("Bearer {bob_token}"), true)
     .send(&app)

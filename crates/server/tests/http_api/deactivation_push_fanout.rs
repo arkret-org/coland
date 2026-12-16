@@ -517,6 +517,19 @@ async fn opaque_deactivation_recovery_body() {
             "receipt_verification_method":"did:web:push.deactivation.internal#receipt",
             "receipt_public_key_multibase":arkret_canonical::ed25519_pubkey_to_did_key_multibase(gateway_key.verifying_key().as_bytes()),
         }]).to_string()).unwrap();
+    let service_did = coland_test_support::fixture_service_identity(&config)
+        .identity()
+        .unwrap()
+        .did
+        .clone();
+    let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new(service_did);
+    let (token, holder_key) = holder_grant::configure_grant(
+        &mut config,
+        &fixture,
+        &[arkret_wire::ServiceOperationId::EDGE_PUSH_DEVICE_REGISTRATION_COMMAND_REGISTER_V1],
+        format!("org.arkret.coauth.browser_session:{}", uuid::Uuid::now_v7()),
+    )
+    .await;
     let (state, pool) = coland_test_support::app_state_with_pool(config.clone());
     state.test_install_service_route_fetcher(std::sync::Arc::new(gateway_route(
         &base,
@@ -524,22 +537,39 @@ async fn opaque_deactivation_recovery_body() {
     )));
     let gateway = ReceiptGateway::start(listener, &state, gateway_key.clone());
     assert_eq!(gateway.base, base);
-    let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new(state.service_did());
-    fixture.admit(&state).await.unwrap();
+    holder_grant::admit_local_holder(&state, &fixture).await;
     let account = fixture.history.account.clone();
     let device = fixture.history.founding_device_id.clone();
-    let token = dev_token_for_device(
-        state.clone(),
+    let admin = dev_token(state.clone()).await;
+    let intent:arkret_models_integration::models_push::PushRegisterDeviceIntent=serde_json::from_value(serde_json::json!({"device_id":device,"request_id":"ak:request:01964137-0000-7000-8000-000000000001","push_gateway_url":base,"push_key":"provider-private-token","platform":"desktop","app_id":"inkson"})).unwrap();
+    let gateway_id =
+        arkret_wire::DidCoreId::new("ak:did_core:web:push.deactivation.internal").unwrap();
+    let realm_id = fixture.unit.transactions[0]
+        .event
+        .require_realm_id()
+        .unwrap();
+    let event=arkret_wire::test_support::raw_event_at("ak.device.push_route",arkret_wire::ScopeRef::Realm{realm_id},account.principal_id.clone(),state.service_core_id(),serde_json::json!({"account_id":account,"device_id":device,"expected_server_revision":0,"push_gateway_id":gateway_id,"push_route":intent.push_route_id(&gateway_id).unwrap(),"registration_intent_digest":intent.registration_intent_digest().unwrap(),"encryption_key":"public-key","capabilities":["blind_wakeup"]}),chrono::Utc::now()).unwrap();
+    let event = coland_test_support::signed_event::sign_fixture_event(
+        event,
         fixture.history.did.as_str(),
         device.as_str(),
-        "Push device",
+        fixture.history.founding_device_signing_seed,
+    );
+    let request = intent.with_event(event);
+    let path = "/_arkret/edge/push/device-registrations/register";
+    let htu = format!("{}{path}", config.public_base_url.trim_end_matches('/'));
+    let proof = arkret_signatures::dpop::build_dpop_proof(
+        &arkret_signatures::dpop::DpopProofRequest::new("POST", htu).access_token(token.clone()),
+        &holder_key,
     )
-    .await;
-    let admin = dev_token(state.clone()).await;
-    let mut response=TestClient::post("http://server/_arkret/edge/push/register-device")
-        .add_header("authorization",format!("Bearer {token}"),true)
-        .json(&serde_json::json!({"device_id":device,"request_id": "ak:request:01964137-0000-7000-8000-000000000001","push_gateway_url":base,"push_key":"provider-private-token",
-            "platform":"desktop","app_id":"inkson"})).send(&app_from_state(state.clone())).await;
+    .unwrap();
+    let mut response = TestClient::post(format!("http://server{path}"))
+        .add_header("authorization", format!("DPoP {token}"), true)
+        .add_header("dpop", proof.header_value, true)
+        .add_header("content-type", "application/json", true)
+        .body(arkret_canonical::canonical_json_bytes(&request).unwrap())
+        .send(&app_from_state(state.clone()))
+        .await;
     assert_eq!(
         response.status_code,
         Some(StatusCode::OK),
@@ -703,3 +733,6 @@ async fn opaque_deactivation_recovery_body() {
     assert_eq!(replay.canonical_request, original);
     assert_eq!(replay.receipt, Some(receipt));
 }
+
+#[path = "../support/holder_grant.rs"]
+mod holder_grant;

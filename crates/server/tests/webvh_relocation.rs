@@ -36,12 +36,11 @@ async fn submit(
     app: &salvo::Service,
     body: &arkret_models_identity::DidOperationSubmitRequestBody,
 ) -> Value {
-    let mut response =
-        TestClient::post("https://a.example/_arkret/root/identity/submit-did-operation")
-            .add_header("Content-Type", "application/json", true)
-            .body(arkret_canonical::canonical_json_bytes(body).unwrap())
-            .send(app)
-            .await;
+    let mut response = TestClient::post("https://a.example/_arkret/root/identity/did-operations")
+        .add_header("Content-Type", "application/json", true)
+        .body(arkret_canonical::canonical_json_bytes(body).unwrap())
+        .send(app)
+        .await;
     let status = response.status_code;
     let value: Value = response.take_json().await.unwrap();
     assert_eq!(status, Some(StatusCode::OK), "{value}");
@@ -193,7 +192,7 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
                  FOR EACH ROW EXECUTE FUNCTION refuse_relocation_document()"
             ).await.unwrap();
             let response =
-                TestClient::post("https://a.example/_arkret/root/identity/submit-did-operation")
+                TestClient::post("https://a.example/_arkret/root/identity/did-operations")
                     .add_header("Content-Type", "application/json", true)
                     .body(arkret_canonical::canonical_json_bytes(&moved.submit_body).unwrap())
                     .send(&app)

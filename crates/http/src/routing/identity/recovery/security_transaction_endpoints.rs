@@ -137,6 +137,33 @@ fn transaction_account_actor(
     Ok(ActorId::account(account_id.clone()))
 }
 
+async fn verify_rotation_approval(
+    state: &AppState,
+    approval: &arkret_models_crypto::SecurityRotationAaApproval,
+) -> Result<(), AppError> {
+    approval
+        .validate_structural()
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    let issuer = crate::routing::events::peer::trusted_account_authority_id(state).await?;
+    if approval.issuer_id != issuer || approval.station_id != state.service_core_id() {
+        return Err(AppError::capability_denied(
+            "Rotation approval issuer or Station mismatch",
+        ));
+    }
+    let bytes = approval
+        .signing_bytes()
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    crate::routing::call_admission::verify_verdict_signature(
+        state,
+        &issuer,
+        approval.issued_at,
+        &approval.verification_method,
+        approval.signature.as_str(),
+        &bytes,
+    )
+    .await
+}
+
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
@@ -192,6 +219,13 @@ pub(super) async fn security_transaction_create(
     }
     if let SecurityTransactionCreateRequestBody::Recovery(recovery) = request {
         return submit_recovery_unit(state, &session, recovery, res).await;
+    }
+    if let SecurityTransactionCreateRequestBody::SecurityRotation(rotation) = &request {
+        let approval = rotation
+            .aa_rotation_approval
+            .as_ref()
+            .ok_or_else(|| AppError::capability_denied("Account Authority approval is required"))?;
+        verify_rotation_approval(state, approval).await?;
     }
     let (resource, canonical_request) = request
         .into_rotation_resource(chrono::Utc::now())
@@ -303,129 +337,31 @@ pub(super) async fn security_transaction_continue(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let transaction_id = transaction_id.into_inner();
     let request = body.into_inner();
-    let canonical_request = arkret_canonical::canonical_json_bytes(&request)
-        .map_err(|error| AppError::param_invalid(error.to_string()))?;
     let session = aa.authenticated_session(state, req).await?;
     let transaction = load_owned_security_transaction(state, &session, &transaction_id).await?;
-    transaction.rotation().map_err(|_| {
-        crate::app_error!(
-            FailedPrecondition,
-            "completed Recovery has no continue operation"
-        )
-    })?;
-    let accepted_count = transaction
+    let rotation = transaction
         .rotation()
-        .map_err(|e| AppError::conflict(e.to_string()))?
-        .accepted_steps
-        .len();
-    let expected_count = usize::try_from(request.expected_accepted_step_count).map_err(|_| {
-        crate::app_error!(FailedPrecondition, "accepted step count is out of range")
-    })?;
-    if transaction
-        .rotation()
-        .map_err(|e| AppError::conflict(e.to_string()))?
-        .accepted_steps
-        .len()
-        != expected_count
+        .map_err(|_| crate::app_error!(FailedPrecondition, "Recovery cannot continue"))?;
+    if session.human_device_id().map(String::as_str)
+        != Some(rotation.authorizing_device_id.as_str())
+        || !authorizing_device_active(state, &rotation.account_id, &rotation.authorizing_device_id)
+            .await?
     {
-        // A lost response is retried with the same bytes after the step was
-        // accepted; it reads the first stored result instead of failing.
-        let accepted_step = transaction
-            .rotation()
-            .map_err(|e| AppError::conflict(e.to_string()))?
-            .step_order()
-            .ok()
-            .and_then(|order| order.get(expected_count).copied())
-            .filter(|_| expected_count < accepted_count);
-        if let Some(step) = accepted_step
-            && let Some(stored) = state
-                .security_transactions()
-                .step_outcome(&transaction_id, step)
-                .await
-                .map_err(recovery_service_error)?
-            && stored.canonical_request == canonical_request
-        {
-            let resource = serde_json::from_value(stored.response).map_err(|error| {
-                AppError::internal(format!(
-                    "stored security transaction response invalid: {error}"
-                ))
-            })?;
-            res.status_code(StatusCode::OK);
-            return json_ok(resource);
-        }
-        return Err(crate::app_error!(
-            FailedPrecondition,
-            "security transaction accepted step count changed",
+        return Err(AppError::capability_denied(
+            "Only the original active authorizing device may renew a Rotation window",
         ));
     }
-    let requested_step = transaction
-        .rotation()
-        .map_err(|e| AppError::conflict(e.to_string()))?
-        .next_required_step()
-        .map_err(|error| crate::app_error!(FailedPrecondition, error.to_string()))?
-        .ok_or_else(|| {
-            crate::app_error!(
-                FailedPrecondition,
-                "security transaction has no remaining step",
-            )
-        })?;
-
-    if let Some(stored) = state
+    verify_rotation_approval(state, &request.aa_rotation_approval).await?;
+    let result = state
         .security_transactions()
-        .step_outcome(&transaction_id, requested_step)
+        .commit_rotation_continuation(coland_services::identity::RotationContinuationWrite {
+            transaction,
+            request,
+        })
         .await
-        .map_err(recovery_service_error)?
-    {
-        if stored.canonical_request != canonical_request {
-            return Err(AppError::conflict(
-                "security transaction step already accepted different canonical request bytes",
-            )
-            .with_wire_code("duplicate_conflict"));
-        }
-        let resource = serde_json::from_value(stored.response).map_err(|error| {
-            AppError::internal(format!(
-                "stored security transaction response invalid: {error}"
-            ))
-        })?;
-        res.status_code(StatusCode::OK);
-        return json_ok(resource);
-    }
-
-    request
-        .validate_for_transaction(&transaction.resource)
-        .map_err(|error| crate::app_error!(FailedPrecondition, error.to_string()))?;
-    if transaction
-        .rotation()
-        .map_err(|e| AppError::conflict(e.to_string()))?
-        .expires_at
-        <= chrono::Utc::now()
-    {
-        return Err(
-            crate::app_error!(FailedPrecondition, "security transaction has expired")
-                .with_internal_reason("security_transaction_expired"),
-        );
-    }
-
-    match requested_step {
-        SecurityTransactionStep::Revoke
-        | SecurityTransactionStep::UploadNewMaterial
-        | SecurityTransactionStep::SwitchAuthoritativePointer
-        | SecurityTransactionStep::EraseOldMaterial => Err(crate::app_error!(
-            FailedPrecondition,
-            "coordinator-owned rotation steps are advanced only by the Station's durable worker",
-        )),
-        SecurityTransactionStep::LocalCommit => {
-            continue_rotation_local_commit(
-                state,
-                &session,
-                transaction,
-                request,
-                canonical_request,
-                res,
-            )
-            .await
-        }
-    }
+        .map_err(security_transaction_service_error)?;
+    res.status_code(StatusCode::OK);
+    json_ok(result.resource)
 }
 
 fn rotation_plan(
@@ -482,8 +418,8 @@ pub(crate) async fn sweep_rotation_worker(state: &AppState) {
 /// (security-transactions.md §1.1, §3): `revoke`, then `upload_new_material`,
 /// then `switch_authoritative_pointer`, then `erase_old_material`. Each
 /// transition is durable on its own, so the loop stops at the first step that
-/// makes no durable progress and the next sweep resumes exactly there. The
-/// client-attested `local_commit` is left to `continue`.
+/// makes no durable progress and the next sweep resumes exactly there. Only a fresh AA
+/// approval can renew an expired irreversible prefix.
 pub(crate) async fn advance_rotation(state: &AppState, transaction_id: &str) {
     for _ in 0..4 {
         match try_advance_rotation_step(state, transaction_id).await {
@@ -525,6 +461,9 @@ async fn try_advance_rotation_step(
     else {
         return Ok(false);
     };
+    if before.rotation()?.continuation_basis.is_some() {
+        return Ok(false);
+    }
     let next = before
         .rotation()?
         .next_required_step()
@@ -534,6 +473,20 @@ async fn try_advance_rotation_step(
             try_advance_rotation_revoke(state, transaction_id).await?;
         }
         Some(SecurityTransactionStep::UploadNewMaterial) => {
+            // Conformance-only crash boundary. A durable revoke must survive
+            // the original execution window before a real AA renewal.
+            #[cfg(feature = "conformance-harness")]
+            if state
+                .config()
+                .failpoints
+                .scope(
+                    crate::failpoints::FailpointId::SecurityRotationFirstUpload,
+                    before.rotation()?.expires_at > chrono::Utc::now(),
+                )
+                .trips_before_next_step()
+            {
+                return Ok(false);
+            }
             try_advance_rotation_upload(state, before.clone()).await?;
         }
         Some(SecurityTransactionStep::SwitchAuthoritativePointer) => {
@@ -856,6 +809,11 @@ async fn stop_rotation(
     mut transaction: SecurityTransactionRecord,
     reason_code: Option<Option<String>>,
 ) -> Result<(), coland_services::ServiceError> {
+    if !transaction.rotation()?.accepted_steps.is_empty() {
+        // No irreversible prefix can be aborted or expired. Preserve its
+        // durable work even if a dependency currently refuses to advance.
+        return Ok(());
+    }
     transaction.rotation_mut()?.terminal_outcome = Some(match reason_code {
         None => SecurityTransactionTerminalOutcome::Expired {
             completed_at: transaction.rotation()?.expires_at,
@@ -881,7 +839,7 @@ async fn try_advance_rotation_upload(
     let internal =
         |error: &dyn std::fmt::Display| coland_services::ServiceError::Internal(error.to_string());
     let now = chrono::Utc::now();
-    if transaction.rotation()?.expires_at <= now {
+    if transaction.rotation()?.continuation_basis.is_some() {
         return stop_rotation(state, transaction, None).await;
     }
     let plan = transaction.rotation()?.prepared_plan.clone();
@@ -935,7 +893,7 @@ async fn try_advance_rotation_switch(
     let internal =
         |error: &dyn std::fmt::Display| coland_services::ServiceError::Internal(error.to_string());
     let now = chrono::Utc::now();
-    if transaction.rotation()?.expires_at <= now {
+    if transaction.rotation()?.continuation_basis.is_some() {
         return stop_rotation(state, transaction, None).await;
     }
     let plan = transaction.rotation()?.prepared_plan.clone();
@@ -1004,7 +962,7 @@ async fn try_advance_rotation_erase(
     let internal =
         |error: &dyn std::fmt::Display| coland_services::ServiceError::Internal(error.to_string());
     let now = chrono::Utc::now();
-    if transaction.rotation()?.expires_at <= now {
+    if transaction.rotation()?.continuation_basis.is_some() {
         return stop_rotation(state, transaction, None).await;
     }
     let plan = transaction.rotation()?.prepared_plan.clone();
@@ -1078,12 +1036,6 @@ async fn try_advance_rotation_erase(
     }
 }
 
-fn backup_rotation_kind_name(kind: arkret_models_crypto::BackupRotationKind) -> &'static str {
-    match kind {
-        arkret_models_crypto::BackupRotationKind::SecretStorage => "secret_storage",
-    }
-}
-
 fn initial_backup_erase_outcome(
     request: &coland_storage::BackupSeriesEraseWorkerRequest,
 ) -> Result<coland_storage::BackupSeriesEraseOutcome, AppError> {
@@ -1135,15 +1087,19 @@ fn backup_value_matches_rotation(
     backup_kind: arkret_models_crypto::BackupRotationKind,
     expected: &arkret_models_crypto::BackupObjectRef,
 ) -> bool {
-    value.get("backup_id").and_then(Value::as_str) == Some(expected.backup_id.as_str())
-        && value.get("ciphertext_digest").and_then(Value::as_str)
-            == Some(expected.ciphertext_digest.as_str())
-        && value.get("actor_id").is_some_and(|value| {
-            serde_json::from_value::<ActorId>(value.clone()).is_ok_and(|actor| &actor == actor_id)
-        })
-        && value.get("series_id").and_then(Value::as_str) == Some(series_id.as_str())
-        && value.get("backup_kind").and_then(Value::as_str)
-            == Some(backup_rotation_kind_name(backup_kind))
+    let Ok(backup) = serde_json::from_value::<arkret_models_crypto::KeyBackup>(value.clone())
+    else {
+        return false;
+    };
+    backup.backup_id == expected.backup_id
+        && backup.ciphertext_digest == expected.ciphertext_digest
+        && &backup.actor_id == actor_id
+        && &backup.series_id == series_id
+        && match backup_kind {
+            arkret_models_crypto::BackupRotationKind::SecretStorage => {
+                backup.backup_kind == arkret_models_crypto::BackupKind::SecretStorage
+            }
+        }
 }
 
 fn refresh_backup_erase_completion(
@@ -1229,8 +1185,8 @@ async fn execute_rotation_erase(
         || transaction
             .rotation()
             .map_err(|e| AppError::conflict(e.to_string()))?
-            .expires_at
-            <= now
+            .continuation_basis
+            .is_some()
         || state.account_lifecycle_state(
             &transaction
                 .rotation()
@@ -1466,16 +1422,8 @@ async fn execute_rotation_erase(
                     "planned old backup changed while erasure was in progress",
                 ));
             }
-            if state
-                .key_backups()
-                .delete_backup(old.backup_id.as_str())
-                .await
-                .is_err()
-            {
-                storage_failed = true;
-                continue;
-            }
-            erase_failpoint.record_durable_step();
+            // The storage transaction checks the current pointer and deletes
+            // the exact object atomically with this progress transition.
             let result = &mut progress.outcome.series_records[result_index];
             result
                 .remaining_backups
@@ -1502,6 +1450,7 @@ async fn execute_rotation_erase(
                 .update_backup_erase(progress)
                 .await
                 .map_err(security_transaction_service_error)?;
+            erase_failpoint.record_durable_step();
         }
         let result = &mut progress.outcome.series_records[result_index];
         if storage_failed && !result.remaining_backups.is_empty() {
@@ -1530,6 +1479,7 @@ async fn execute_rotation_erase(
         return Ok(outcome);
     }
 
+    let completed_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     transaction
         .rotation_mut()
         .map_err(|e| AppError::conflict(e.to_string()))?
@@ -1538,8 +1488,16 @@ async fn execute_rotation_erase(
             acceptor: SecurityTransactionAcceptor::Principal {
                 principal_id: state.service_core_id(),
             },
-            accepted_at: chrono::Utc::now(),
+            accepted_at: completed_at,
         });
+    transaction
+        .rotation_mut()
+        .map_err(|e| AppError::conflict(e.to_string()))?
+        .terminal_outcome = Some(SecurityTransactionTerminalOutcome::Completed {
+        completed_at,
+        receipt_id: None,
+        completion_attestation: None,
+    });
     transaction
         .resource
         .validate_structural()
@@ -1565,13 +1523,6 @@ async fn execute_rotation_erase(
     Ok(outcome)
 }
 
-/// `local_commit`, the client-attested terminal step of a SecurityRotation.
-/// The artifact must copy the durable transaction and plan references, name
-/// the session's own device, and its outer attestation must be signed with
-/// that device's key. The key, the verification method binding and the
-/// device's `active` status are all decided by the registered storage unit
-/// at the locked PCR cut from the device's current accepted authorization;
-/// no device mirror or session record supplies key material.
 #[cfg(feature = "test-support")]
 pub(crate) async fn execute_rotation_erase_for_test(
     state: &AppState,
@@ -1583,109 +1534,6 @@ pub(crate) async fn execute_rotation_erase_for_test(
     execute_rotation_erase(state, transaction, request, canonical_request)
         .await
         .map(|_| ())
-}
-
-async fn continue_rotation_local_commit(
-    state: &AppState,
-    session: &SessionRecord,
-    mut transaction: SecurityTransactionRecord,
-    request: SecurityTransactionContinueRequestBody,
-    canonical_request: Vec<u8>,
-    res: &mut Response,
-) -> JsonResult<SecurityTransaction> {
-    let plan = rotation_plan(&transaction)?;
-    let attestation = request.client_attestation;
-    let commit = &attestation.artifact;
-    if commit.transaction_id
-        != transaction
-            .rotation()
-            .map_err(|e| AppError::conflict(e.to_string()))?
-            .transaction_id
-        || commit.transaction_request_digest
-            != transaction
-                .rotation()
-                .map_err(|e| AppError::conflict(e.to_string()))?
-                .request_digest
-        || commit.prepared_plan_digest
-            != transaction
-                .rotation()
-                .map_err(|e| AppError::conflict(e.to_string()))?
-                .prepared_plan_digest
-        || commit.local_commit_digest != plan.local_commit_digest
-        || commit.device_id.as_str() != session.require_human_device_id()
-    {
-        return Err(crate::app_error!(
-            FailedPrecondition,
-            "local commit artifact changed the durable rotation plan"
-        ));
-    }
-    let participant_outcome =
-        serde_json::to_value(commit).map_err(|error| AppError::internal(error.to_string()))?;
-    let accepted_at = chrono::Utc::now();
-    transaction
-        .rotation_mut()
-        .map_err(|e| AppError::conflict(e.to_string()))?
-        .accepted_steps
-        .push(AcceptedStep {
-            acceptor: SecurityTransactionAcceptor::Principal {
-                principal_id: state.service_core_id(),
-            },
-            accepted_at,
-        });
-    transaction
-        .rotation_mut()
-        .map_err(|e| AppError::conflict(e.to_string()))?
-        .terminal_outcome = Some(SecurityTransactionTerminalOutcome::Completed {
-        completed_at: accepted_at,
-        receipt_id: None,
-        completion_attestation: None,
-    });
-    transaction
-        .resource
-        .validate_structural()
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let response = serde_json::to_value(&transaction.resource)
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let step_outcome = SecurityTransactionStepOutcomeState {
-        transaction_id: transaction.resource.transaction_id().as_str().to_owned(),
-        step: SecurityTransactionStep::LocalCommit,
-        canonical_request,
-        response,
-        participant_outcome: Some(participant_outcome),
-    };
-    let stored = state
-        .security_transactions()
-        .commit_rotation_local_commit(coland_services::identity::RotationLocalCommitWrite {
-            transaction,
-            step_outcome,
-            attestation,
-        })
-        .await
-        .map_err(local_commit_refusal)?;
-    res.status_code(StatusCode::OK);
-    json_ok(stored.resource)
-}
-
-/// The local-commit unit refuses in registered conflict codes. Only an exact
-/// canonical-bytes conflict and an unavailable PCR cut keep their own code;
-/// every other refusal (inactive device, foreign verification method, bad
-/// signature, drifted resource) is the operation's `failed_precondition`.
-fn local_commit_refusal(error: coland_services::ServiceError) -> AppError {
-    use coland_storage::ConflictCode;
-
-    match error.conflict_code() {
-        Some(ConflictCode::DuplicateConflict) => {
-            AppError::conflict(error.detail()).with_wire_code("duplicate_conflict")
-        }
-        Some(ConflictCode::TemporarilyUnavailable) => {
-            crate::app_error!(TemporarilyUnavailable, "{}", error.detail())
-        }
-        Some(_) => crate::app_error!(FailedPrecondition, "{}", error.detail()),
-        None if error.kind() == coland_services::ServiceErrorKind::Conflict => {
-            crate::app_error!(FailedPrecondition, "{}", error.detail())
-        }
-        None => security_transaction_service_error(error),
-    }
 }
 
 fn recovery_receipt_validation_error(error: arkret_wire::WireError) -> AppError {
@@ -1777,7 +1625,8 @@ async fn submit_recovery_unit(
     let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     receipt
         .validate_for_session(
-            &super::session_endpoints::typed_recovery_session_state(&recovery_session)?,
+            &super::session_endpoints::typed_recovery_session_state(state, &recovery_session)
+                .await?,
             now,
         )
         .map_err(recovery_receipt_validation_error)?;
@@ -2098,26 +1947,25 @@ mod tests {
         let station = core("station-a");
         let account = AccountId::new(principal.clone(), station.clone());
         let actor = transaction_account_actor(&account, &station).unwrap();
-        let expected = arkret_models_crypto::BackupObjectRef {
-            backup_id: arkret_wire::BackupId::new(
-                "ak:backup:01964137-0000-7000-8000-000000000001".to_owned(),
-            )
-            .unwrap(),
-            ciphertext_digest: Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
-        };
-        let series_id = arkret_wire::BackupSeriesId::new(
-            "ak:backup_series:01964137-0000-7000-8000-000000000001".to_owned(),
-        )
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../../../../arkret/spec/v1/artifacts/fixtures/content-history-fixture.json"
+        ))
         .unwrap();
-        // The matcher's identity/digest fragment; envelope validation remains
-        // the SDK's responsibility at the publication boundary.
-        let value = json!({
-            "backup_id": expected.backup_id,
-            "ciphertext_digest": expected.ciphertext_digest,
-            "actor_id": actor,
-            "series_id": series_id,
-            "backup_kind": "secret_storage"
+        let mut value = fixture["root_backup"]["envelope"].clone();
+        value["actor_id"] = json!(actor);
+        value["contents"] = json!([{"item_kind":"recovery_key_share","secret_id":"rotation"}]);
+        value["encryption"] = json!({
+            "recipient_kind":"secret_storage_key",
+            "recipient_key_ref":"backup-key",
+            "aead":{"name":"xchacha20_poly1305","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
         });
+        let backup: arkret_models_crypto::KeyBackup =
+            serde_json::from_value(value.clone()).unwrap();
+        let expected = arkret_models_crypto::BackupObjectRef {
+            backup_id: backup.backup_id,
+            ciphertext_digest: backup.ciphertext_digest,
+        };
+        let series_id = backup.series_id;
         let matches = |value: &Value| {
             backup_value_matches_rotation(
                 value,
@@ -2142,7 +1990,7 @@ mod tests {
             assert!(!matches(&changed));
         }
         let mut changed = value;
-        changed["ciphertext_digest"] = json!(format!("sha256:{}", "b".repeat(64)));
+        changed["ciphertext"] = json!("dGFtcGVyZWQ");
         assert!(!matches(&changed));
     }
 }

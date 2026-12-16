@@ -237,14 +237,12 @@ pub(crate) async fn lists_for_actor_in_connection(
     if terminal.present {
         return Ok(Some((
             SpacePage {
-                realm_id: realm_id.clone(),
                 total_count: 0,
                 spaces: Vec::new(),
                 next_cursor: None,
                 has_more: false,
             },
             StrandPage {
-                realm_id: realm_id.clone(),
                 total_count: 0,
                 strands: Vec::new(),
                 next_cursor: None,
@@ -509,14 +507,12 @@ pub(crate) async fn lists_for_actor_in_connection(
     }
     Ok(Some((
         SpacePage {
-            realm_id: realm_id.clone(),
             total_count: spaces.len() as u64,
             spaces,
             next_cursor: None,
             has_more: false,
         },
         StrandPage {
-            realm_id: realm_id.clone(),
             total_count: strands.len() as u64,
             strands,
             next_cursor: None,
@@ -603,9 +599,14 @@ pub(crate) async fn delivery_for_actor(
             crate::authority_commit::realm_state_snapshot_material_in_connection(conn, realm_id)
                 .await?
                 .ok_or_else(|| corrupt("projection lists have no current Realm authority"))?;
-        spaces.validate().map_err(PersistenceError::database)?;
-        strands.validate().map_err(PersistenceError::database)?;
-        let entries = list_dependencies(&spaces, &strands, &material.current_state_entries)?;
+        spaces
+            .validate(realm_id)
+            .map_err(PersistenceError::database)?;
+        strands
+            .validate(realm_id)
+            .map_err(PersistenceError::database)?;
+        let entries =
+            list_dependencies(realm_id, &spaces, &strands, &material.current_state_entries)?;
         let realm_stream = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         };
@@ -736,6 +737,7 @@ fn canonical_pair(spaces: &SpacePage, strands: &StrandPage) -> PersistenceResult
 /// Select original registered rows; no parent/placement field is synthesized as
 /// a metadata value and no missing provenance is replaced by a cache snapshot.
 fn list_dependencies(
+    realm_id: &arkret_wire::RealmId,
     spaces: &SpacePage,
     strands: &StrandPage,
     rows: &[arkret_wire::CurrentState],
@@ -793,17 +795,12 @@ fn list_dependencies(
         let Row::Value {
             selector, value, ..
         } = row;
-        if spaces.realm_id != strands.realm_id {
-            return Err(corrupt(
-                "projection current source belongs to another Realm",
-            ));
-        }
         let keep = match selector {
             Selector::Space { space_id } if space_ids.contains(space_id) => {
                 let space: Space =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 if space.id.as_ref() != Some(space_id)
-                    || space.realm_id != spaces.realm_id
+                    || &space.realm_id != realm_id
                     || space.parent_space_id.is_some()
                 {
                     return Err(corrupt(
@@ -820,7 +817,7 @@ fn list_dependencies(
             Selector::Strand { strand_id } if strand_ids.contains(strand_id) => {
                 let strand: Strand =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                if strand.id.as_ref() != Some(strand_id) || strand.realm_id != strands.realm_id {
+                if strand.id.as_ref() != Some(strand_id) || &strand.realm_id != realm_id {
                     return Err(corrupt("projection Strand dependency identity differs"));
                 }
                 proved_strands.insert(strand_id.clone());
@@ -830,11 +827,9 @@ fn list_dependencies(
             Selector::Relation {
                 primary_conflict_domain,
             } => {
-                let relation: Relation =
-                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                relation
-                    .validate_current_for_domain(&spaces.realm_id, primary_conflict_domain)
-                    .map_err(PersistenceError::database)?;
+                let relation =
+                    Relation::from_current_value(value, realm_id, primary_conflict_domain)
+                        .map_err(PersistenceError::database)?;
                 if let Some(id) = &relation.id
                     && relation_ids.contains(id)
                 {
@@ -945,7 +940,6 @@ mod tests {
             actor.clone(),
         );
         let output = SpacePage {
-            realm_id: realm.clone(),
             total_count: 1,
             next_cursor: None,
             has_more: false,
@@ -965,7 +959,6 @@ mod tests {
             }],
         };
         let strands = StrandPage {
-            realm_id: realm.clone(),
             strands: vec![],
             total_count: 0,
             next_cursor: None,
@@ -994,11 +987,13 @@ mod tests {
             ),
         ];
         assert_eq!(
-            list_dependencies(&output, &strands, &rows).unwrap().len(),
+            list_dependencies(&realm, &output, &strands, &rows)
+                .unwrap()
+                .len(),
             2
         );
         assert!(
-            list_dependencies(&output, &strands, &rows[..1]).is_err(),
+            list_dependencies(&realm, &output, &strands, &rows[..1]).is_err(),
             "metadata alone cannot replace the parent family"
         );
         let CurrentState::Value { value, .. } = &mut rows[1];
@@ -1006,7 +1001,7 @@ mod tests {
         let mut parent_output = output.clone();
         parent_output.spaces[0].parent_space_id = Some(parent_id);
         assert_eq!(
-            list_dependencies(&parent_output, &strands, &rows)
+            list_dependencies(&realm, &parent_output, &strands, &rows)
                 .unwrap()
                 .len(),
             2,

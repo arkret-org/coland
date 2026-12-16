@@ -111,14 +111,13 @@ impl Fixture {
         pcr.admit_founding_device(&PgPersistenceStore::new(pool.clone()))
             .await
             .unwrap();
-        let (_, history_custody) =
-            coland_test_support::agent_origin::admit_controller_history_custody(
-                &pool,
-                &pcr,
-                &method,
-                &SigningKey::from_bytes(&[83; 32]),
-            )
-            .await;
+        coland_test_support::agent_origin::admit_controller_history_custody(
+            &pool,
+            &pcr,
+            &method,
+            &SigningKey::from_bytes(&[83; 32]),
+        )
+        .await;
         let controller = &pcr.history.account;
         let persistence = PgPersistenceStore::new(pool.clone());
         let account_pk = persistence
@@ -201,6 +200,7 @@ impl Fixture {
         );
         create_payload.birth_anchor_assertion = Some(
             arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+                requested_scope_digest: requested_scope_digest.clone(),
                 signature_algorithm: "Ed25519".to_owned(),
                 signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
             },
@@ -246,6 +246,21 @@ impl Fixture {
             .await
             .unwrap();
         let profiles = PgActorProfileStore { pool: pool.clone() };
+        let before = coland_test_support::native_control_source_footprint(&pool).await;
+        for half in [&provision, &genesis] {
+            let rejected = state
+                .submit_self_event(&session, EventAdmissionSubmission::new(half.clone()))
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                rejected,
+                coland_services::ServiceError::SchemaViolation(_)
+            ));
+        }
+        assert_eq!(
+            coland_test_support::native_control_source_footprint(&pool).await,
+            before
+        );
         profiles
             .admit_agent_provision(AgentProvisionAdmissionWrite {
                 commit: provision_tx,
@@ -301,6 +316,11 @@ impl Fixture {
             device_projection_attestation:
                 arkret_signatures::device_projection::sign_device_projection_attestation(
                     arkret_models_crypto::DeviceProjectionAttestationCore {
+                        endpoint_auth_bundle_id: self
+                            .pcr
+                            .history
+                            .founding_endpoint()
+                            .endpoint_auth_bundle_id,
                         account_id: self.pcr.history.account.clone(),
                         device_id: p.device_id,
                         device_signing_key_did: arkret_wire::DidKey::new(
@@ -328,7 +348,7 @@ impl Fixture {
         arkret_identity::account_device_signer_evidence::verify_historical_account_device_signer_evidence(&root,&self.pcr.history.account,&self.pcr.history.founding_device_id).unwrap();
         let dependency = arkret_models_identity::AgentSignerDependency::AccountDevice {
             signer_resolution_evidence_ref: root.signer_evidence_ref().unwrap(),
-            account_device_signer_evidence: root,
+            account_device_signer_evidence: root.into(),
         };
         PgAuthorityCommitStore {
             pool: self.pool.clone(),
@@ -401,7 +421,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     let method = format!("{}#runtime-1", f.agent_did);
     let authorize=f.control(EventKind::AgentKeyAuthorize,serde_json::json!({
         "agent_id":f.agent.principal_id,"key_id":method,"verification_method":method,
-        "public_key":{"kty":"OKP","kid":method,"algorithm":"Ed25519","key":arkret_canonical::base64url_encode(SigningKey::from_bytes(&[97;32]).verifying_key().as_bytes())},
+        "public_key":{"kty":"OKP","verification_method":method,"algorithm":"Ed25519","key":arkret_canonical::base64url_encode(SigningKey::from_bytes(&[97;32]).verifying_key().as_bytes())},
         "accountable_principal_id":f.pcr.history.account.principal_id,
         "agent_key_scope":{"actions":["ak.self.events.command.submit.v1"],"resources":[{"kind":"operation","operation":"ak.self.events.command.submit.v1"}]},
         "audience":[f.state.service_core_id()],"issued_at":arkret_canonical::format_timestamp_canonical(at),
@@ -424,6 +444,19 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     );
     let before = coland_test_support::native_control_source_footprint(&f.pool).await;
     for (event, commit) in &f.originals {
+        if event.kind == EventKind::RealmCreate {
+            let rejected = f
+                .state
+                .submit_self_event(&f.session, EventAdmissionSubmission::new(event.clone()))
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                rejected,
+                coland_services::ServiceError::SchemaViolation(_)
+            ));
+            continue;
+        }
+
         let outcome = f
             .state
             .submit_self_event(&f.session, EventAdmissionSubmission::new(event.clone()))
@@ -597,7 +630,9 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         source_service_id: f.agent.station_id.clone(),
         replay_receipt: None,
     };
-    let forward = PeerAuthorityForwardEventRequestBody::new(submission, None, None, None).unwrap();
+    let forward =
+        PeerAuthorityForwardEventRequestBody::new(submission, None, None, None, Vec::new())
+            .unwrap();
     let error = super::super::authority_pcr::admit_forwarded(&f.state, &peer, &forward)
         .await
         .unwrap_err();

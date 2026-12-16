@@ -294,16 +294,15 @@ fn accepted_approvals(
         {
             return Err(denied("approval original key method differs"));
         }
-        arkret_signatures::Ed25519DetachedJwsVerifier::new()
-            .verify_detached_jws(
-                &vote.proof.jws,
-                &arkret_signatures::approval_signature::approval_signature_signing_bytes(&vote)
-                    .map_err(PersistenceError::database)?,
-                &arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
-                    value: public_key.to_owned(),
-                },
-            )
-            .map_err(PersistenceError::database)?;
+        arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
+            &arkret_signatures::approval_signature::approval_signature_signing_bytes(&vote)
+                .map_err(PersistenceError::database)?,
+            &vote.proof.signature,
+            &arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
+                value: public_key.to_owned(),
+            },
+        )
+        .map_err(PersistenceError::database)?;
         let ApprovalContext::Grant { grant_id } = &vote.input.approval_context else {
             continue;
         };

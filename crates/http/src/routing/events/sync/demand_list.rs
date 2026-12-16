@@ -187,6 +187,7 @@ pub(crate) async fn read(
             )
         };
         page = Some(RealmListPage {
+            has_more: next_cursor.is_some(),
             snapshot_cursor: snapshot_cursor.to_string(),
             snapshot_revision: frozen.visible_revision.unwrap_or(frozen.watermark as u64),
             items,

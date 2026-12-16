@@ -472,7 +472,7 @@ async fn private_request_selection_holds_its_workflow_lock_until_transaction_end
 async fn approval_audit_merges_independent_consumers_only_in_the_accepting_transaction() {
     use arkret_wire::{
         ApprovalContext, ApprovalSignature, ApprovalSignatureInput, ApprovalSignatureProof,
-        ApprovalSignatureProofKind, ApprovalTarget, CapabilityActionId,
+        ApprovalTarget, CapabilityActionId,
     };
     let f = Fixture::new().await;
     let pool = f.origin.pool.clone();
@@ -500,17 +500,16 @@ async fn approval_audit_merges_independent_consumers_only_in_the_accepting_trans
             nonce: "audit-independent-consumers-128-bit".to_owned(),
         },
         proof: ApprovalSignatureProof {
-            kind: ApprovalSignatureProofKind::DetachedJws,
             verification_method: arkret_wire::DidUrl::new("did:web:controller.example#approval")
                 .unwrap(),
-            jws: "audit-input-already-qualified".to_owned(),
+            signature: "audit-input-already-qualified".to_owned(),
         },
     };
     let signer = arkret_signatures::Ed25519DetachedJwsSigner::from_seed(
         [19; 32],
         signature.proof.verification_method.as_str(),
     );
-    signature.proof.jws = signer.sign_detached_jws(
+    signature.proof.signature = signer.sign_raw_base64url(
         &arkret_signatures::approval_signature::approval_signature_signing_bytes(&signature)
             .unwrap(),
     );

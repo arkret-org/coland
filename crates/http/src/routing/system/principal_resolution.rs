@@ -27,7 +27,10 @@ const PROJECTION_ATTESTATION_TTL_SECONDS: i64 = 600;
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.open.identity.read.resolution", tags("identity"))
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.principal.resolution.resource.get",
+        tags("identity")
+    )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn open_principal_resolution(

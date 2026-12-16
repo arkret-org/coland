@@ -178,7 +178,8 @@ impl OrganizationFixture {
         let mut fixture=Self {write:OrganizationPcrGenesisAdmissionWrite {
             transaction:transaction(&event,&governor,at+Duration::seconds(4)),
             request:PeerAuthorityForwardEventRequestBody {
-                branch:arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            endpoint_auth_bundles:Vec::new(),
+            service_resolutions:Vec::new(),branch:arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission:EventAdmissionSubmission::new(event),mls_group_state_material:None,
                 content_backup_sources:None,producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
             },source_service_id:station,organization_log_entries:entries,organization_witness_records:vec![],
@@ -257,12 +258,11 @@ impl OrganizationFixture {
                 nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
             },
             proof: ApprovalSignatureProof {
-                kind: ApprovalSignatureProofKind::DetachedJws,
                 verification_method: method,
-                jws: String::new(),
+                signature: String::new(),
             },
         };
-        vote.proof.jws = signer.sign_detached_jws(
+        vote.proof.signature = signer.sign_raw_base64url(
             &arkret_signatures::approval_signature::approval_signature_signing_bytes(&vote)
                 .unwrap(),
         );
@@ -503,8 +503,8 @@ impl OrganizationFixture {
                 operation:ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1.to_owned(),action:CapabilityActionId::RealmCreate,
                 realm_id:event.require_realm_id().expect("Realm fixture"),initiating_actor_id:event.actor_id.clone(),approver_did:self.organization_did.clone(),
                 approved_at:self.write.queued_at-Duration::seconds(1),nonce:arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
-            },proof:ApprovalSignatureProof {kind:ApprovalSignatureProofKind::DetachedJws,verification_method:method,jws:String::new()}};
-            approval.proof.jws=signer.sign_detached_jws(&arkret_signatures::approval_signature::approval_signature_signing_bytes(&approval).unwrap());
+            },proof:ApprovalSignatureProof {verification_method:method,signature:String::new()}};
+            approval.proof.signature=signer.sign_raw_base64url(&arkret_signatures::approval_signature::approval_signature_signing_bytes(&approval).unwrap());
             approval
         }).collect::<Vec<_>>())
         } else {

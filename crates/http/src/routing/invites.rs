@@ -16,9 +16,8 @@ use arkret_models_collaboration::governance::invite_addressing::{
     IntroductionEvidence, InviteDeliveryOutcomeStatus, InviteDeliveryRequestBody,
     InviteDeliveryResponseBody, InviteLocatorIssueRequestBody, InviteLocatorIssueResponseBody,
     InviteLocatorResolveRequestBody, InviteLocatorRevokeRequestBody,
-    InviteLocatorRevokeResponseBody, InviteLocatorRotateRequestBody, InviteReceivePolicy,
-    PrincipalLocator, PrincipalLocatorProof, PrincipalLocatorProofPurpose,
-    SelfInviteDispatchRequestBody,
+    InviteLocatorRevokeResponseBody, InviteReceivePolicy, PrincipalLocator, PrincipalLocatorProof,
+    PrincipalLocatorProofPurpose, SelfInviteDispatchRequestBody,
 };
 use arkret_models_collaboration::governance::realm_join_intake::{
     AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
@@ -42,9 +41,8 @@ use coland_services::events::{
     InviteLocatorRotateCommand as InviteLocatorRotateMutation,
     InviteLocatorState as InviteLocatorRecord,
 };
-use coland_services::federation::{EnqueueFederationDeliveryCommand, FederationDeliveryRecord};
 use coland_services::identity::SessionIdentityState as SessionRecord;
-use coland_storage::NewSourceAdmission;
+use coland_storage::{IdempotencyRecord, NewSourceAdmission};
 use salvo::extract::JsonBody;
 use salvo::http::HeaderValue;
 use salvo::prelude::*;
@@ -73,7 +71,6 @@ pub(crate) fn open_router() -> Router {
 pub(crate) fn self_router() -> Router {
     Router::new()
         .push(Router::with_path("invite-locators").post(issue_invite_locator))
-        .push(Router::with_path("invite-locators/rotate").post(rotate_invite_locator))
         .push(Router::with_path("invite-locators/revoke").post(revoke_invite_locator))
         .push(Router::with_path("invites/dispatch").post(self_invites_dispatch))
 }
@@ -156,11 +153,30 @@ async fn issue_invite_locator(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let owner = invite_locator_owner(state, &session)?;
-    let (record, token) = new_invite_locator(
-        owner.principal_id.as_str(),
-        owner.station_id.as_str(),
-        body.into_inner(),
-    )?;
+    let body = body.into_inner();
+    body.validate_minimal()
+        .map_err(|error| AppError::param_invalid(error.to_string()))?;
+    if let Some(locator_id) = body.replaces_locator_id.as_ref() {
+        let (token, token_digest) = new_invite_locator_secret();
+        let mutation = InviteLocatorRotateMutation {
+            locator_id: format!("ak:invite_locator:{}", uuid::Uuid::now_v7()),
+            token_digest,
+            issued_at: now(),
+            ttl_ms: body.ttl_ms,
+            one_time_use: body.one_time_use,
+            display_hint: body.display_hint.map(Some),
+        };
+        let record = state
+            .invite_locators()
+            .rotate_locator(&owner, locator_id.as_str(), &mutation, now())
+            .await
+            .map_err(crate::state::actor_private_refusal)?
+            .ok_or_else(invite_locator_not_found)?;
+        set_invite_locator_secret_response_headers(res);
+        return json_ok(locator_issue_outcome(&record, token)?);
+    }
+    let (record, token) =
+        new_invite_locator(owner.principal_id.as_str(), owner.station_id.as_str(), body)?;
     match state
         .invite_locators()
         .insert_locator(&record, ACTIVE_LOCATOR_LIMIT, now())
@@ -177,45 +193,6 @@ async fn issue_invite_locator(
         )
         .with_wire_code("failed_precondition")),
     }
-}
-
-#[cfg_attr(
-    feature = "openapi",
-    salvo::oapi::endpoint(summary = "Rotate an invite locator", tags("invites"))
-)]
-#[cfg_attr(not(feature = "openapi"), salvo::handler)]
-async fn rotate_invite_locator(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-    res: &mut Response,
-    body: JsonBody<InviteLocatorRotateRequestBody>,
-) -> JsonResult<InviteLocatorIssueResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let owner = invite_locator_owner(state, &session)?;
-    let body = body.into_inner();
-    body.validate_minimal()
-        .map_err(|error| AppError::param_invalid(error.to_string()))?;
-    let (token, token_digest) = new_invite_locator_secret();
-    let mutation = InviteLocatorRotateMutation {
-        locator_id: format!("ak:invite_locator:{}", uuid::Uuid::now_v7()),
-        token_digest,
-        issued_at: now(),
-        ttl_ms: body.ttl_ms,
-        one_time_use: body.one_time_use,
-        display_hint: body.display_hint,
-    };
-    let Some(record) = state
-        .invite_locators()
-        .rotate_locator(&owner, body.locator_id.as_str(), &mutation, now())
-        .await
-        .map_err(crate::state::actor_private_refusal)?
-    else {
-        return Err(invite_locator_not_found());
-    };
-    set_invite_locator_secret_response_headers(res);
-    json_ok(locator_issue_outcome(&record, token)?)
 }
 
 #[cfg_attr(
@@ -304,8 +281,15 @@ async fn peer_invites_submit(
     let source_id = required_header(req, HEADER_SOURCE_SERVICE_ID)?;
 
     json_ok(
-        receive_private_invite_delivery(state, &delivery, &body, &source_id, "peer.invites.submit")
-            .await?,
+        receive_private_invite_delivery(
+            state,
+            &delivery,
+            &body,
+            &source_id,
+            &super::consent_private::request_key(req)?,
+            "peer.invites.submit",
+        )
+        .await?,
     )
 }
 
@@ -314,6 +298,7 @@ async fn receive_private_invite_delivery(
     delivery: &InviteDeliveryRequestBody,
     body: &Value,
     source_id: &str,
+    idempotency_key: &str,
     audit_operation: &'static str,
 ) -> Result<InviteDeliveryResponseBody, AppError> {
     if delivery.invite_address.account_id.station_id != state.service_core_id() {
@@ -336,11 +321,13 @@ async fn receive_private_invite_delivery(
         body:arkret_models_collaboration::consent_private::ConsentPrivateInviteDeliveryBody{notification_source_service_id:source,delivery:delivery.clone()},
     });
     let context=arkret_models_collaboration::consent_private::ConsentPrivateContext::Station(arkret_models_collaboration::consent_private::ConsentPrivateStationContext{kind:arkret_models_collaboration::consent_private::ConsentPrivateStationContextKind::Station,actor_id:arkret_wire::ActorId::service(state.service_core_id())});
-    let outcome = super::consent_private::execute(
+    let outcome = super::consent_private::execute_with_retry(
         state,
         &delivery.invite_address.account_id,
         context,
         command,
+        Some(idempotency_key),
+        None,
     )
     .await;
     match outcome {
@@ -360,9 +347,10 @@ async fn receive_private_invite_delivery(
 pub(crate) async fn prepare_private_invite(
     state: &AppState,
     request: &arkret_models_collaboration::consent_private::ConsentPrivateProxyRequestBody,
+    key: Option<&str>,
 ) -> Result<Option<coland_storage::PreparedPrivateInviteDelivery>, AppError> {
     let prepared =
-        prepare_native_invite(state, &request.holder_account_id, &request.command).await?;
+        prepare_native_invite(state, &request.holder_account_id, &request.command, key).await?;
     prepared
         .map(|p| p.bind_proxy(request))
         .transpose()
@@ -372,6 +360,7 @@ pub(crate) async fn prepare_native_invite(
     state: &AppState,
     holder: &arkret_wire::AccountId,
     command: &arkret_models_collaboration::consent_private::ConsentPrivateCommand,
+    key: Option<&str>,
 ) -> Result<Option<coland_storage::PreparedPrivateInviteDelivery>, AppError> {
     let full_command = command;
     let arkret_models_collaboration::consent_private::ConsentPrivateCommand::InviteDelivery(
@@ -400,6 +389,7 @@ pub(crate) async fn prepare_native_invite(
     let constraints = constraints_for_surface(state, ReceivePolicySurface::InviteDelivery).cloned();
     Ok(Some(
         coland_storage::PreparedPrivateInviteDelivery::from_verified_native_receipt(
+            key.ok_or_else(|| AppError::param_invalid("Invite requires Idempotency-Key"))?,
             holder,
             full_command,
             &verified,
@@ -445,7 +435,80 @@ async fn self_invites_dispatch(
         .validate_minimal()
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
 
-    let accepted = require_dispatchable_invite_event(state, &session, &dispatch).await?;
+    let key = super::consent_private::request_key(req)?;
+    let session_principal = DidCoreId::new(session.actor.clone())
+        .map_err(|error| AppError::internal(format!("session actor is invalid: {error}")))?;
+    let session_station = DidCoreId::new(session.audience.clone())
+        .map_err(|error| AppError::internal(format!("session audience is invalid: {error}")))?;
+    let session_actor = if session.agent_session().is_some() {
+        arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+            session_principal,
+            session_station,
+        ))
+    } else {
+        let account_pk = session
+            .account_pk
+            .ok_or_else(|| AppError::unauthenticated("session account binding is missing"))?;
+        let account = state
+            .identities()
+            .account_by_id(account_pk)
+            .await
+            .map_err(|error| AppError::internal(error.to_string()))?
+            .ok_or_else(|| AppError::unauthenticated("session account no longer exists"))?;
+        if account.account_id.principal_id != session_principal
+            || account.account_id.station_id != session_station
+        {
+            return Err(AppError::unauthenticated(
+                "session does not bind the stored account",
+            ));
+        }
+        arkret_wire::ActorId::account(account.account_id)
+    };
+    let op = "ak.self.invites.command.dispatch.v1";
+    let request_hash = canonical::canonical_sha256(&dispatch)
+        .map_err(|e| AppError::param_invalid(e.to_string()))?;
+    let store = state.persistence();
+    let timestamp = now();
+    let proposed = IdempotencyRecord {
+        authenticated_actor: session_actor.clone(),
+        operation_id: op.to_owned(),
+        idempotency_key: key.clone(),
+        request_hash,
+        response_status: 202,
+        response_body: Value::Null,
+        created_at: timestamp,
+        expires_at: timestamp + Duration::days(1),
+    };
+    let pending = match store
+        .scoped_idempotency_record(&session_actor, op, &key)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+    {
+        Some(existing) => existing,
+        None => {
+            store
+                .record_idempotency(&proposed)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?;
+            store
+                .scoped_idempotency_record(&session_actor, op, &key)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?
+                .ok_or_else(|| AppError::internal("Invite reservation missing"))?
+        }
+    };
+    if pending.request_hash != proposed.request_hash {
+        return Err(AppError::conflict("Invite key has another intent")
+            .with_wire_code("duplicate_conflict"));
+    }
+    if pending.response_status == 200 {
+        return json_ok(
+            serde_json::from_value(pending.response_body)
+                .map_err(|e| AppError::internal(e.to_string()))?,
+        );
+    }
+    let accepted =
+        require_dispatchable_invite_event(state, &session, &session_actor, &dispatch).await?;
     // `canonical_bytes` is the Event digest preimage and deliberately omits
     // identity/proof fields such as `event_id`.  Private delivery carries the
     // complete accepted Event, which is stored separately as the envelope.
@@ -480,7 +543,6 @@ async fn self_invites_dispatch(
         }],
         dispatch.invite_address,
         dispatch.introduction_evidence,
-        dispatch.idempotency_key,
     )
     .map_err(|e| AppError::internal(format!("invite submission encoding: {e}")))?;
     delivery
@@ -489,20 +551,44 @@ async fn self_invites_dispatch(
     let delivery_body = serde_json::to_value(&delivery)
         .map_err(|error| AppError::internal(format!("invite delivery encoding failed: {error}")))?;
 
+    let hop_key = canonical::canonical_sha256(&(op, &session_actor, &key))
+        .map_err(|e| AppError::internal(e.to_string()))?;
     if delivery.invite_address.account_id.station_id.as_str() == state.service_id() {
         // §7 — the local target runs the same steps 4-9 the peer ingress runs.
-        return json_ok(
-            receive_private_invite_delivery(
-                state,
-                &delivery,
-                &delivery_body,
-                state.service_id(),
-                "self.invites.dispatch",
-            )
-            .await?,
-        );
+        let local = receive_private_invite_delivery(
+            state,
+            &delivery,
+            &delivery_body,
+            state.service_id(),
+            &hop_key,
+            "self.invites.dispatch",
+        )
+        .await?;
+        if !matches!(local.status, InviteDeliveryOutcomeStatus::Deferred) {
+            let completed = IdempotencyRecord {
+                response_status: 200,
+                response_body: serde_json::to_value(&local)
+                    .map_err(|e| AppError::internal(e.to_string()))?,
+                ..pending.clone()
+            };
+            store
+                .complete_idempotency_reservation(&pending, &completed)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?;
+        }
+        return json_ok(local);
     }
-    json_ok(enqueue_remote_invite_delivery(state, &delivery, &delivery_body, &accepted).await?)
+    json_ok(
+        enqueue_remote_invite_delivery(
+            state,
+            &delivery,
+            &delivery_body,
+            &accepted,
+            &hop_key,
+            &pending,
+        )
+        .await?,
+    )
 }
 
 /// Spec invite-addressing.md §7 — the accepted Event preconditions
@@ -520,45 +606,55 @@ async fn self_invites_dispatch(
 async fn require_dispatchable_invite_event(
     state: &AppState,
     session: &SessionRecord,
+    session_actor: &arkret_wire::ActorId,
     dispatch: &SelfInviteDispatchRequestBody,
 ) -> Result<AcceptedEvent, AppError> {
+    let event_id = match (&dispatch.invite_id, &dispatch.signed_invite_event) {
+        (Some(id), None) => id.event_id(),
+        (None, Some(event)) => {
+            let body = serde_json::json!({"invite_event":event,"introduction_evidence":dispatch.introduction_evidence});
+            validate_invite_target(&body, &dispatch.invite_address.account_id)?;
+            if event.executed_by.as_ref().unwrap_or(&event.actor_id) != session_actor {
+                return Err(invite_event_precondition(
+                    "Invite signer differs from session",
+                ));
+            }
+            let submission = arkret_wire::EventAdmissionSubmission::new(event.clone());
+            submission
+                .validate()
+                .map_err(|e| super::events::peer::schema_violation(e.to_string()))?;
+            let request = arkret_wire::AuthoritySubmitRequestBody::Event(submission.clone());
+            let outcome = state
+                .authority()
+                .submit_self_event(session, submission)
+                .await
+                .map_err(|_| invite_event_precondition("Invite acceptance unconfirmed"))?;
+            outcome
+                .validate_for_request(&request)
+                .map_err(|_| invite_event_precondition("Invite acceptance has invalid binding"))?;
+            if !matches!(
+                outcome,
+                arkret_wire::AuthoritySubmitResponseBody::Accepted { .. }
+            ) {
+                return Err(invite_event_precondition("Invite has not been accepted"));
+            }
+            event.event_id.clone()
+        }
+        _ => {
+            return Err(super::events::peer::schema_violation(
+                "Invite dispatch requires exactly one selector",
+            ));
+        }
+    };
     let Some(accepted) = state
         .event_queries()
-        .canonical_event(dispatch.invite_event_id.as_str())
+        .canonical_event(event_id.as_str())
         .await
         .map_err(|error| AppError::internal(format!("invite event lookup: {error}")))?
     else {
         return Err(invite_event_precondition(
             "invite_event has not been accepted by this Station",
         ));
-    };
-    let session_principal = DidCoreId::new(session.actor.clone())
-        .map_err(|error| AppError::internal(format!("session actor is invalid: {error}")))?;
-    let session_station = DidCoreId::new(session.audience.clone())
-        .map_err(|error| AppError::internal(format!("session audience is invalid: {error}")))?;
-    let session_actor = if session.agent_session().is_some() {
-        arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-            session_principal,
-            session_station,
-        ))
-    } else {
-        let account_pk = session
-            .account_pk
-            .ok_or_else(|| AppError::unauthenticated("session account binding is missing"))?;
-        let account = state
-            .identities()
-            .account_by_id(account_pk)
-            .await
-            .map_err(|error| AppError::internal(error.to_string()))?
-            .ok_or_else(|| AppError::unauthenticated("session account no longer exists"))?;
-        if account.account_id.principal_id != session_principal
-            || account.account_id.station_id != session_station
-        {
-            return Err(AppError::unauthenticated(
-                "session does not bind the stored account",
-            ));
-        }
-        arkret_wire::ActorId::account(account.account_id)
     };
     let accepted_actor: arkret_wire::ActorId = serde_json::from_str(&accepted.actor_id)
         .map_err(|error| AppError::internal(format!("stored Event actor is invalid: {error}")))?;
@@ -571,9 +667,18 @@ async fn require_dispatchable_invite_event(
             "stored Event actor does not match its canonical envelope",
         ));
     }
-    if event.executed_by.as_ref().unwrap_or(&accepted_actor) != &session_actor {
+    if event.executed_by.as_ref().unwrap_or(&accepted_actor) != session_actor {
         return Err(invite_event_precondition(
             "invite_event was not signed by the authenticated session actor",
+        ));
+    }
+    if dispatch
+        .signed_invite_event
+        .as_ref()
+        .is_some_and(|signed| signed != &event)
+    {
+        return Err(invite_event_precondition(
+            "Invite envelope differs from accepted event",
         ));
     }
     Ok(accepted)
@@ -630,26 +735,20 @@ async fn enqueue_remote_invite_delivery(
     delivery: &InviteDeliveryRequestBody,
     body: &Value,
     accepted: &AcceptedEvent,
+    idempotency_key: &str,
+    pending: &IdempotencyRecord,
 ) -> Result<InviteDeliveryResponseBody, AppError> {
     validate_invite_delivery_event_binding(body, delivery)?;
     let recipient_id = &delivery.invite_address.account_id.station_id;
-    let resolver = state
-        .service_route_resolver()
-        .map_err(|error| AppError::internal(error.to_owned()))?;
-    let entry = resolver
-        .resolve_carrier(
-            &delivery.invite_address.service_resolution,
-            recipient_id,
-            "station",
-            now(),
-        )
-        .await
-        .map_err(|error| {
-            crate::app_error!(
-                FailedPrecondition,
-                format!("recipient service has no verified route: {error}"),
-            )
-        })?;
+    let entry =
+        super::federation::resolved_peer_target(state, recipient_id.as_str(), "station", false)
+            .await
+            .map_err(|e| {
+                crate::app_error!(
+                    FailedPrecondition,
+                    format!("recipient service has no verified route: {e}")
+                )
+            })?;
     let payload_json =
         String::from_utf8(canonical::canonical_json_bytes(body).map_err(|error| {
             super::events::peer::schema_violation(format!(
@@ -660,54 +759,64 @@ async fn enqueue_remote_invite_delivery(
             AppError::internal(format!("invite delivery body is not utf8: {error}"))
         })?;
     let enqueued_id = uuid::Uuid::new_v4().to_string();
-    let enqueued = state
-        .federation()
-        .enqueue_delivery(EnqueueFederationDeliveryCommand {
-            delivery: FederationDeliveryRecord {
-                id: enqueued_id.clone(),
-                peer_id: recipient_id.clone(),
-                peer_url: Some(entry.base_url().trim_end_matches('/').to_owned()),
-                endpoint: PEER_INVITES_ENDPOINT.to_owned(),
-                idempotency_key: delivery.idempotency_key.clone(),
-                payload_json,
-                coalescing_key: None,
-                coalescing_position: None,
-                realm_fanout: None,
-                created_at: now().timestamp(),
-            },
-        })
+    let delivery_row = coland_storage::FederationOutboxRecord::pending(
+        enqueued_id.clone(),
+        recipient_id.clone(),
+        entry.base_url,
+        PEER_INVITES_ENDPOINT.to_owned(),
+        idempotency_key.to_owned(),
+        payload_json,
+        now().timestamp(),
+    );
+    let response = InviteDeliveryResponseBody {
+        status: InviteDeliveryOutcomeStatus::Accepted,
+        disclosed_outcome: None,
+        received_at: Some(now()),
+        retry_after_ms: None,
+    };
+    let completed = IdempotencyRecord {
+        response_status: 200,
+        response_body: serde_json::to_value(&response)
+            .map_err(|e| AppError::internal(e.to_string()))?,
+        ..pending.clone()
+    };
+    if !state
+        .persistence()
+        .complete_invite_dispatch(pending, &completed, &delivery_row)
         .await
-        .map_err(|error| AppError::internal(format!("invite delivery enqueue: {error}")))?;
-    let duplicate = enqueued.id != enqueued_id;
+        .map_err(|e| AppError::internal(e.to_string()))?
+    {
+        let existing = state
+            .persistence()
+            .scoped_idempotency_record(
+                &pending.authenticated_actor,
+                &pending.operation_id,
+                &pending.idempotency_key,
+            )
+            .await
+            .map_err(|e| AppError::internal(e.to_string()))?
+            .filter(|row| row.response_status == 200 && row.request_hash == pending.request_hash)
+            .ok_or_else(|| invite_event_precondition("Invite dispatch did not commit"))?;
+        return serde_json::from_value(existing.response_body)
+            .map_err(|e| AppError::internal(e.to_string()));
+    }
     super::append_audit_log(
         state,
         None,
         "self.invites.dispatch",
         json!({
-            "idempotency_key": delivery.idempotency_key,
+            "idempotency_key": idempotency_key,
             "event_id": accepted.event_id,
             "invitee_id": delivery.invite_address.account_id.principal_id,
             "recipient_id": delivery.invite_address.account_id.station_id,
             "introduction_kind": delivery.introduction_evidence.kind(),
-            "outbox_id": enqueued.id,
+            "outbox_id": enqueued_id,
             "endpoint": PEER_INVITES_ENDPOINT,
         }),
-        if duplicate { "duplicate" } else { "accepted" },
+        "accepted",
     )
     .await;
-    Ok(InviteDeliveryResponseBody {
-        status: if duplicate {
-            InviteDeliveryOutcomeStatus::Duplicate
-        } else {
-            InviteDeliveryOutcomeStatus::Accepted
-        },
-        // The recipient's receive decision is not knowable here, and §5.1
-        // forbids inventing one, so the sender never echoes a disclosed
-        // outcome for a remote target.
-        disclosed_outcome: None,
-        received_at: Some(now()),
-        retry_after_ms: None,
-    })
+    Ok(response)
 }
 
 /// Merge one accepted delivery into the current `ak.account.invite_delivery`
@@ -1152,6 +1261,9 @@ fn validate_invite_delivery_event_binding(
     body: &Value,
     delivery: &InviteDeliveryRequestBody,
 ) -> Result<(), AppError> {
+    validate_invite_target(body, &delivery.invite_address.account_id)
+}
+fn validate_invite_target(body: &Value, expected: &arkret_wire::AccountId) -> Result<(), AppError> {
     validate_invite_delivery_event_kind(body)?;
     let payload = body
         .pointer("/invite_event/payload")
@@ -1161,11 +1273,7 @@ fn validate_invite_delivery_event_binding(
         .get("invitee_account_id")
         .cloned()
         .and_then(|value| serde_json::from_value::<arkret_wire::AccountId>(value).ok());
-    let expected = arkret_wire::AccountId::new(
-        delivery.invite_address.account_id.principal_id.clone(),
-        delivery.invite_address.account_id.station_id.clone(),
-    );
-    if invitee.as_ref() != Some(&expected) {
+    if invitee.as_ref() != Some(expected) {
         return Err(super::events::peer::schema_violation(
             "invite_event.payload.invitee_account_id must bind invite_address subject and recipient Station",
         ));
@@ -1444,9 +1552,6 @@ mod invite_locator_security_tests {
             arkret_models_collaboration::governance::invite_addressing::InviteAddress::station(
                 DidCoreId::new(holder.to_owned()).unwrap(),
                 service_id,
-                ServiceResolutionCarrier::ResolutionUrl {
-                    resolution_url: "https://coland.test/.well-known/arkret/current".to_owned(),
-                },
             );
         // These fixtures exercise the receive policy, quarantine and fanout
         // helpers directly; §7 step 4 has its own coverage and is not on their
@@ -1481,8 +1586,7 @@ mod invite_locator_security_tests {
             "invite_event": event, "invite_commit": invite_commit,
             "authority_locator_hints": [{"service_kind":"station", "service_id":state.service_core_id(),
                 "endpoint_url":null, "source":"invite"}],
-            "invite_address":address, "introduction_evidence":IntroductionEvidence::ExplicitAddress,
-            "idempotency_key":"ak:idempotency:production-service-fanout"
+            "invite_address":address, "introduction_evidence":IntroductionEvidence::ExplicitAddress
         })).expect("legacy policy-only fixture; not a new accepted Human submission")
     }
 
@@ -1493,6 +1597,7 @@ mod invite_locator_security_tests {
     async fn prepare_test_invite_source(
         state: &AppState,
         delivery: &InviteDeliveryRequestBody,
+        key: Option<&str>,
     ) -> Result<Option<coland_storage::PreparedPrivateInviteDelivery>, AppError> {
         use arkret_models_collaboration::consent_private::{
             ConsentPrivateCommand, ConsentPrivateInviteDeliveryBody,
@@ -1505,14 +1610,14 @@ mod invite_locator_security_tests {
                 delivery: delivery.clone(),
             },
         });
-        prepare_native_invite(state, &delivery.invite_address.account_id, &command).await
+        prepare_native_invite(state, &delivery.invite_address.account_id, &command, key).await
     }
 
     #[tokio::test]
     async fn a_step_four_rejection_writes_nothing_holder_private() {
         let state = production_holder_state().await;
         let delivery = production_invite_delivery(&state);
-        let error = prepare_test_invite_source(&state, &delivery)
+        let error = prepare_test_invite_source(&state, &delivery, Some("test-invite"))
             .await
             .err()
             .expect("a malformed notification fails authentication");
@@ -1613,7 +1718,6 @@ mod invite_locator_security_tests {
             template.authority_locator_hints,
             template.invite_address,
             template.introduction_evidence,
-            "ak:idempotency:true-source-refusal",
         )
         .unwrap();
         assert!(
@@ -1668,7 +1772,7 @@ mod invite_locator_security_tests {
             ("wrong_real_key", wrong_key, "signature_invalid"),
             ("legacy", legacy, "temporarily_unavailable"),
         ] {
-            let error = prepare_test_invite_source(&state, &delivery)
+            let error = prepare_test_invite_source(&state, &delivery, Some("test-invite"))
                 .await
                 .err()
                 .unwrap();

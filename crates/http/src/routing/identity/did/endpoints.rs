@@ -54,13 +54,10 @@ pub(crate) fn build_identity_description(
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(
-        operation_id = "ak.root.identity.registry.read.describe",
-        tags("identity")
-    )
+    salvo::oapi::endpoint(operation_id = "ak.root.identity.read.describe", tags("identity"))
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.root.identity.registry.read.describe.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.root.identity.read.describe.v1"))]
 pub(crate) async fn identity_describe(
     depot: &mut Depot,
 ) -> JsonResult<arkret_models_discovery::ServiceDescribe> {
@@ -242,12 +239,12 @@ fn require_requested_webvh_evidence(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.root.identity.document.resource.get",
+        operation_id = "ak.root.identity.document.read.resolve",
         tags("identity")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.root.identity.document.resource.get.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.root.identity.document.read.resolve.v1"))]
 pub(crate) async fn identity_document(
     did: salvo::extract::QueryParam<String, true>,
     depot: &mut Depot,
@@ -421,10 +418,10 @@ mod identity_log_tests {
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.root.identity.receipts.read.list", tags("identity"))
+    salvo::oapi::endpoint(operation_id = "ak.root.identity.receipt.read.list", tags("identity"))
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.root.identity.receipts.read.list.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.root.identity.receipt.read.list.v1"))]
 pub(crate) async fn identity_receipts(
     did: salvo::extract::QueryParam<String, true>,
     req: &mut Request,
@@ -460,14 +457,14 @@ pub(crate) async fn identity_receipts(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.root.identity.command.submit_did_operation",
+        operation_id = "ak.root.identity.did_operation.command.submit",
         tags("identity")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(
     skip_all,
-    fields(op = "ak.root.identity.command.submit_did_operation.v1")
+    fields(op = "ak.root.identity.did_operation.command.submit.v1")
 )]
 pub(crate) async fn identity_submit_did_operation(
     depot: &mut Depot,
@@ -627,7 +624,7 @@ pub(crate) async fn identity_submit_did_operation(
         sequence: next_seq,
         method_evidence: json!({
             "mode": "submitted_operation",
-            "source": arkret_wire::ServiceOperationId::ROOT_IDENTITY_COMMAND_SUBMIT_DID_OPERATION_V1,
+            "source": arkret_wire::ServiceOperationId::ROOT_IDENTITY_DID_OPERATION_COMMAND_SUBMIT_V1,
             "version_id": version_id,
         }),
         // put_document authoritatively overwrites freshness evidence with

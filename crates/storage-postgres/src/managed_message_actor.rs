@@ -617,10 +617,7 @@ async fn require_applet_producer_inner(
             serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(denied)?;
-        if !native_service
-            || payload.applet_id != registration.applet_id
-            || payload.realm_id != event_realm_id
-        {
+        if !native_service || payload.applet_id != registration.applet_id {
             return Err(denied(
                 "bridge audit must bind its exact native Service installation",
             ));
@@ -638,7 +635,7 @@ async fn require_applet_producer_inner(
                 | arkret_wire::event_kind_str::PROFILE_UPDATE
                 | arkret_wire::CapabilityActionId::CAPABILITY_RELINQUISH
         ) || (event.kind == EventKind::MemberState
-            && event.payload.get("member_id")
+            && event.payload.get("member_actor_id")
                 == serde_json::to_value(&event.actor_id).ok().as_ref());
         if account_self {
             return Err(denied(

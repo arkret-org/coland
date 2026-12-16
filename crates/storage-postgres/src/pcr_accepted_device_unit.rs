@@ -6,7 +6,7 @@
 //! it relays. Everything that depends on durable PCR state is decided here
 //! under the PCR authority row lock: the approving device is `active` in the
 //! current generation at the same status cut, the payload names exactly that
-//! generation, the target device has no authorization yet, the target
+//! generation, any existing target identity matches its signed renewal, the target
 //! possession signature binds the Event's complete account, and the Event
 //! producer proof verifies against the approving device's accepted key. The
 //! Event, its Commit, the typed device authorization and the local device
@@ -113,10 +113,14 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
             &format!("device authorize payload is invalid: {error}"),
         )
     })?;
-    if payload.authorization_binding_kind != DeviceAuthorizationBindingKind::AcceptedDevice {
+    if !matches!(
+        payload.authorization_binding_kind,
+        DeviceAuthorizationBindingKind::AcceptedDevice
+            | DeviceAuthorizationBindingKind::Reconfirmation
+    ) {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
-            "only an accepted_device authorization is admitted by this unit",
+            "only accepted device or reconfirmation authorizations are admitted by this unit",
         ));
     }
     let DeviceOrPrincipalRef::DeviceId(approver) = &payload.authorized_by else {
@@ -301,10 +305,18 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
             "target and approver were read at different PCR heads",
         ));
     }
-    if target.authorization.is_some() || !target.proposals.is_empty() {
+    let renewal = target.authorization.is_some();
+    if !target.proposals.is_empty()
+        || target.authorization.as_ref().is_some_and(|previous| {
+            previous.payload.device_public_key_did != payload.device_public_key_did
+                || previous.payload.hpke_key != payload.hpke_key
+                || previous.payload.not_before >= payload.not_before
+                || previous.payload.authorized_generation_ref > payload.authorized_generation_ref
+        })
+    {
         return Err(rejected(
             ConflictCode::DuplicateConflict,
-            "target device already has an accepted authorization history",
+            "target device has a revocation, conflicting key, or stale authorization",
         ));
     }
 
@@ -384,22 +396,23 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
         conn, event, commit, None,
     )
     .await?;
-    mirror_accepted_device_in_connection(conn, account, &payload, event, commit).await?;
+    crate::endpoint_authority::authorize_device(conn, event, commit.committed_at, None).await?;
+    mirror_accepted_device_in_connection(conn, account, &payload, event, commit, renewal).await?;
     Ok(AcceptedDeviceAuthorizationOutcome::Committed(
         commit.clone(),
     ))
 }
 
 /// The local device mirror the PCR genesis unit also writes for its founding
-/// device. Only an unverified login placeholder of the same device may be
-/// promoted; a verified or revoked row means the mirror disagrees with the
-/// PCR authorization history read above.
+/// device. A verified mirror can change only for a freshly approved renewal
+/// of its exact identity after all issuer and candidate proofs have passed.
 async fn mirror_accepted_device_in_connection(
     conn: &mut AsyncPgConnection,
     account: &arkret_wire::AccountId,
     payload: &DeviceAuthorizePayload,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
+    renewal: bool,
 ) -> Result<(), PgTransactionError> {
     let authorization_ref = CommittedEventRef {
         event_id: event.event_id.clone(),
@@ -429,7 +442,7 @@ async fn mirror_accepted_device_in_connection(
          ON CONFLICT(actor_id,device_id) DO UPDATE SET \
            device_key=EXCLUDED.device_key,verification_state='verified', \
            payload=EXCLUDED.payload,updated_at=EXCLUDED.updated_at \
-         WHERE devices.verification_state='unverified' AND devices.revoked_at IS NULL \
+         WHERE (devices.verification_state='unverified' OR ($8 AND devices.verification_state='verified' AND devices.device_key=EXCLUDED.device_key)) AND devices.revoked_at IS NULL \
            AND devices.station_id=EXCLUDED.station_id",
     )
     .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::now_v7())
@@ -439,6 +452,7 @@ async fn mirror_accepted_device_in_connection(
     .bind::<Text, _>(payload.device_public_key_did.as_str())
     .bind::<Jsonb, _>(&device_json)
     .bind::<Timestamptz, _>(commit.committed_at)
+    .bind::<diesel::sql_types::Bool,_>(renewal)
     .execute(&mut *conn)
     .await?;
     if affected != 1 {

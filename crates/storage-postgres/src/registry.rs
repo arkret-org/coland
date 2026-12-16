@@ -474,6 +474,130 @@ impl ResolutionStoreRegistry for PgPersistenceStore {
 }
 
 impl PersistenceStore for PgPersistenceStore {
+    fn verify_and_store_remote_endpoint_bundle<'a>(
+        &'a self,
+        entry: &'a arkret_wire::EndpointAuthBundleEntry,
+        account: &'a arkret_wire::AccountId,
+        device: &'a arkret_wire::DeviceId,
+        authorization: &'a arkret_wire::EventId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = coland_storage::PersistenceResult<()>> + Send + 'a>,
+    > {
+        Box::pin(crate::endpoint_authority::cache_remote(
+            &self.authority_commits.pool,
+            entry,
+            account,
+            device,
+            authorization,
+            at,
+        ))
+    }
+    fn endpoint_auth_bundle_by_id<'a>(
+        &'a self,
+        id: &'a arkret_wire::EndpointAuthBundleId,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = coland_storage::PersistenceResult<
+                        arkret_wire::EndpointAuthBundleEntry,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(crate::endpoint_authority::by_id(
+            &self.authority_commits.pool,
+            id,
+        ))
+    }
+    fn register_endpoint_reconfirmation<'a>(
+        &'a self,
+        candidate: &'a arkret_wire::EndpointCapabilityProposal,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = coland_storage::PersistenceResult<
+                        coland_storage::EndpointReconfirmation,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(crate::endpoint_authority::register_reconfirmation(
+            &self.authority_commits.pool,
+            candidate,
+            at,
+        ))
+    }
+    fn endpoint_reconfirmation<'a>(
+        &'a self,
+        account: &'a arkret_wire::AccountId,
+        subject: &'a arkret_wire::EndpointSubject,
+        candidate_digest: Option<&'a arkret_wire::Hash>,
+        candidate_pop_signature: Option<&'a arkret_wire::Base64UrlString>,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = coland_storage::PersistenceResult<
+                        coland_storage::EndpointReconfirmation,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(crate::endpoint_authority::reconfirmation(
+            &self.authority_commits.pool,
+            account,
+            subject,
+            candidate_digest,
+            candidate_pop_signature,
+            at,
+        ))
+    }
+    fn current_endpoint_auth_bundle<'a>(
+        &'a self,
+        account: &'a arkret_wire::AccountId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = coland_storage::PersistenceResult<arkret_wire::EndpointAuthBundle>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(crate::endpoint_authority::current_bundle(
+            &self.authority_commits.pool,
+            account,
+            at,
+        ))
+    }
+    fn endpoint_auth_bundle<'a>(
+        &'a self,
+        account: &'a arkret_wire::AccountId,
+        authorization: &'a arkret_wire::EventId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = coland_storage::PersistenceResult<
+                        arkret_wire::EndpointAuthBundleEntry,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(crate::endpoint_authority::resolve(
+            &self.authority_commits.pool,
+            account,
+            authorization,
+            at,
+        ))
+    }
+
     fn authority_commits(&self) -> &dyn AuthorityCommitStore {
         &self.authority_commits
     }

@@ -59,7 +59,7 @@ async fn peer_material(
 ) -> Result<AccountRealmMaterialResponseBody, AppError> {
     crate::routing::events::peer::validate_peer_request(state, req, true).await?;
     let request: PeerAccountRealmMaterialRequest =
-        body(req, ServiceOperationId::PeerRealmActorReadMaterialV1).await?;
+        body(req, ServiceOperationId::PeerRealmActorMaterialReadResolveV1).await?;
     let source = crate::routing::events::peer::source_id_from_request(req)?;
     let source: arkret_wire::DidCoreId = source.parse().map_err(|_| hidden())?;
     if source != request.requester_account_id.station_id {
@@ -80,7 +80,7 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
         state,
         req,
         res,
-        ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
+        ServiceOperationId::SELF_REALM_ACTOR_MATERIAL_READ_RESOLVE_V1,
     )
     .await
     else {
@@ -91,7 +91,7 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
             return Err(hidden());
         }
         let request: AccountRealmMaterialRequest =
-            body(req, ServiceOperationId::SelfRealmActorReadMaterialV1).await?;
+            body(req, ServiceOperationId::SelfRealmActorMaterialReadResolveV1).await?;
         request.validate().map_err(|_| {
             tracing::debug!(phase = "request_binding", "Realm audit request refused");
             hidden()
@@ -154,7 +154,7 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
             let response = crate::routing::federation::outbox::signed_peer_request(
                 state,
                 authority.service_id.as_str(),
-                "/_arkret/peer/realm-actors/material",
+                "/_arkret/peer/realm-actors/material/resolve",
                 &bytes,
                 MAX_BYTES,
             )

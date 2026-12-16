@@ -1,17 +1,17 @@
 //! The self Direct Conversation founding unit.
 //!
-//! `contact-and-direct-conversation.md` sections 5.4 to 6.2: the founder's
-//! current Station admits the caller-authored four-Event unit in one
+//! `contact-and-direct-conversation.md` sections 5.4 to 6.2: the immutable
+//! governance Station admits the caller-authored four-Event unit in one
 //! transaction. Inside it the Station
 //!
 //! 1. answers an exact retry (same founder, idempotency key and unit digest) with the stored four
 //!    Commits before anything else is judged, and refuses the same key with another unit as
 //!    `duplicate_conflict`;
-//! 2. claims the founder's unique `(founder_id, trust_domain_id, pair_key)` slot, refusing a second
-//!    unit as `direct_conversation_slot_already_committed`;
+//! 2. claims the unique `(trust_domain_id, pair_key)` slot, refusing a second unit as
+//!    `direct_conversation_slot_already_committed`;
 //! 3. reads the founding authority from its own current state: the pair's accepted Contact round
-//!    and both directional heads, from which the root round's founder is derived and must be the
-//!    unit's author;
+//!    and both directional heads. The initial round determines the governance Station. Either
+//!    consenting participant can author the whole unit.
 //! 4. installs the genesis authority and commits the four Events on four consecutive Realm-stream
 //!    Commits with their typed current results.
 //!
@@ -521,7 +521,7 @@ pub(crate) fn current_contact(records: Vec<ContactRecord>) -> Option<ContactReco
 /// Section 5.4 at the slot-commit linearization point: the pair's current
 /// accepted Contact round is the one the genesis names, both directional
 /// current heads reference it, grant `direct_message` and are fresh, and the
-/// founder derived from its root round is the unit's author.
+/// anchor derived from its initial round fixes the governance Station.
 ///
 /// Returns the canonical `accepted_contact` authorization basis every binding
 /// endorsement must name (section 8.3): the round's accepted request and
@@ -530,6 +530,7 @@ async fn verify_contact_round_founding_authority(
     conn: &mut diesel_async::AsyncPgConnection,
     facts: &DirectConversationFoundingFacts,
     contact_round_id: &arkret_wire::Hash,
+    incoming: Option<&DirectConversationFoundingAuthorityEvidence>,
     local_station: &arkret_wire::DidCoreId,
     at: chrono::DateTime<chrono::Utc>,
     missing_code: ConflictCode,
@@ -572,6 +573,30 @@ async fn verify_contact_round_founding_authority(
         .contact_round_evidence
         .clone()
         .ok_or_else(|| stale("the pair's current Contact round has no evidence"))?;
+    // The source may have renewed its own signed current before forwarding.
+    // Match both exact local heads before using that fresh assertion and
+    // recording the same evidence for subsequent replication.
+    let evidence = if let Some(incoming) = incoming {
+        let DirectConversationFoundingAuthorityEvidence::Human {
+            contact_round_evidence,
+        } = incoming
+        else {
+            return Err(stale("expected Contact authority"));
+        };
+        if !same_peer_founding_evidence(
+            &DirectConversationFoundingAuthorityEvidence::Human {
+                contact_round_evidence: evidence,
+            },
+            incoming,
+        ) {
+            return Err(stale(
+                "forwarded founding authority differs from current pair",
+            ));
+        }
+        contact_round_evidence.clone()
+    } else {
+        evidence
+    };
     if contact.contact_round_id.as_ref() != Some(&evidence.contact_round_id)
         || &evidence.contact_round_id != contact_round_id
     {
@@ -590,7 +615,7 @@ async fn verify_contact_round_founding_authority(
             .current_state
             .direction(&proof.holder)
             .ok_or_else(|| stale("current direction missing"))?;
-        if proof.contact_round_id.as_ref()!=Some(&evidence.contact_round_id) || proof.closed_round.as_ref().is_some_and(|c|c.contact_round_id==evidence.contact_round_id) || actual.head_operation.event().event_id!=proof.head_event_ref || actual.head_operation.version()!=proof.version || actual.scope_instances!=proof.scope_instances || !proof.scope_instances.iter().any(|i|i.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage) || (&proof.issuer_id!=local_station && proof.cache_expires_at<=at) {return Err(stale("Contact current original head, exact scope instance, closure or freshness mismatch"));}
+        if proof.issued_at>at || proof.contact_round_id.as_ref()!=Some(&evidence.contact_round_id) || proof.closed_round.as_ref().is_some_and(|c|c.contact_round_id==evidence.contact_round_id) || actual.head_operation.event().event_id!=proof.head_event_ref || actual.head_operation.version()!=proof.version || actual.scope_instances!=proof.scope_instances || !proof.scope_instances.iter().any(|i|i.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage) || ((incoming.is_some() || &proof.issuer_id!=local_station) && proof.cache_expires_at<=at) {return Err(stale("Contact current original head, exact scope instance, closure or freshness mismatch"));}
     }
     if contact.current_state.initial_identity.as_ref() != Some(&evidence.initial_identity) {
         return Err(stale("Contact immutable first identity mismatch"));
@@ -610,10 +635,10 @@ async fn verify_contact_round_founding_authority(
             "the Contact round pair is not the founding unit's pair",
         ));
     }
-    if founder != facts.founder_id {
+    if account_station(&founder) != Some(&facts.governance_station_id) {
         return Err(conflict(
             ConflictCode::CapabilityDenied,
-            "only the founder derived from the pair's root Contact round may found it",
+            "the initial Contact round fixes the founding governance Station",
         ));
     }
     let mut heads = evidence
@@ -633,10 +658,76 @@ fn account_station(actor: &ActorId) -> Option<&arkret_wire::DidCoreId> {
     actor.as_account_id().map(|account| &account.station_id)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Origin<'a> {
+    Local(&'a [SelfProducerCommitGuard; 4]),
+    Forwarded(&'a coland_storage::DirectForwardAdmission),
+}
+
+#[derive(QueryableByName)]
+struct FrozenForward {
+    #[diesel(sql_type=Text)]
+    self_digest: String,
+    #[diesel(sql_type=Binary)]
+    canonical_request: Vec<u8>,
+}
+
+pub(crate) async fn forward_intent(
+    pool: &PgPool,
+    intent: &coland_storage::DirectForwardKey,
+    candidate: Option<&[u8]>,
+) -> PersistenceResult<Option<Vec<u8>>> {
+    let mut conn = pg_conn(pool).await?;
+    let key = intent.key.as_uuid().to_string();
+    if let Some(body) = candidate {
+        sql_query("INSERT INTO direct_forward_intents(destination,idempotency_key,self_digest,canonical_request)
+                    VALUES($1,$2::text::uuid,$3,$4) ON CONFLICT(destination,idempotency_key) DO NOTHING")
+            .bind::<Text,_>(intent.peer.as_str()).bind::<Text,_>(&key)
+            .bind::<Text,_>(intent.digest.as_str()).bind::<Binary,_>(body)
+            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    }
+    let row=sql_query("SELECT self_digest,canonical_request FROM direct_forward_intents WHERE destination=$1 AND idempotency_key=$2::text::uuid")
+        .bind::<Text,_>(intent.peer.as_str()).bind::<Text,_>(&key)
+        .get_result::<FrozenForward>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    row.map(|f| {
+        if f.self_digest == intent.digest.as_str() {
+            Ok(f.canonical_request)
+        } else {
+            Err(conflict(
+                ConflictCode::DuplicateConflict,
+                "founding key names another self request",
+            ))
+        }
+    })
+    .transpose()
+}
+
+pub(crate) async fn forward_replay(
+    conn: &mut diesel_async::AsyncPgConnection,
+    origin: &coland_storage::DirectForwardKey,
+) -> PersistenceResult<Option<[arkret_wire::StreamCommit; 4]>> {
+    let row=sql_query("SELECT a.request_digest AS founding_unit_digest, s.commits_json
+        FROM direct_forward_admissions a JOIN direct_conversation_founding_slots s ON a.realm_id=s.realm_id
+        WHERE a.source_station=$1 AND a.idempotency_key=$2::text::uuid")
+        .bind::<Text,_>(origin.peer.as_str()).bind::<Text,_>(origin.key.as_uuid().to_string())
+        .get_result::<StoredUnitRow>(conn).await.optional().map_err(PersistenceError::database)?;
+    row.map(|r| {
+        if r.founding_unit_digest == origin.digest.as_str() {
+            serde_json::from_value(r.commits_json).map_err(PersistenceError::database)
+        } else {
+            Err(conflict(
+                ConflictCode::DuplicateConflict,
+                "founding key names another complete peer request",
+            ))
+        }
+    })
+    .transpose()
+}
+
 pub(crate) async fn admit_self_direct_conversation_founding_unit(
     pool: &PgPool,
     unit: &DirectConversationFoundingCommitUnit,
-    producer_guards: &[SelfProducerCommitGuard; 4],
+    origin: Origin<'_>,
     queued_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<DirectConversationFoundingCommitOutcome> {
     let facts = unit
@@ -653,13 +744,26 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
             "the genesis governance Station is not the admitting Station",
         ));
     }
-    if account_station(&facts.founder_id) != Some(&authority.service_id) {
-        return Err(conflict(
-            ConflictCode::FailedPrecondition,
-            "the founder's current Station admits the founding unit",
-        ));
-    }
-    let peer_station = account_station(&facts.peer_id).cloned().ok_or_else(|| {
+    let remote = match origin {
+        Origin::Local(_) if account_station(&facts.founder_id) == Some(&authority.service_id) => {
+            &facts.peer_id
+        }
+        Origin::Forwarded(admission)
+            if admission.origin.peer != authority.service_id
+                && account_station(&facts.founder_id) == Some(&admission.origin.peer)
+                && account_station(&facts.peer_id) == Some(&authority.service_id)
+                && admission.origin.key == unit.submission.idempotency_key =>
+        {
+            &facts.founder_id
+        }
+        _ => {
+            return Err(conflict(
+                ConflictCode::FailedPrecondition,
+                "invalid founding origin or peer",
+            ));
+        }
+    };
+    let peer_station = account_station(remote).cloned().ok_or_else(|| {
         conflict(
             ConflictCode::DirectConversationFoundingUnitInvalid,
             "the peer must have a routable Account Station",
@@ -682,7 +786,7 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         crate::unit_of_work::advisory_lock(
             conn,
-            format!("direct-conversation-founding:{founder_id}:{trust_domain_id}:{pair_key}"),
+            format!("direct-conversation-founding:{trust_domain_id}:{pair_key}"),
         )
         .await?;
         crate::unit_of_work::advisory_lock(
@@ -690,6 +794,12 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
             format!("direct-conversation-founding-key:{founder_id}:{idempotency_key}"),
         )
         .await?;
+        if let Origin::Forwarded(admission)=origin{
+            crate::unit_of_work::advisory_lock(conn,format!("direct-forward:{}:{idempotency_key}",admission.origin.peer)).await?;
+            if let Some(commits)=forward_replay(conn,&admission.origin).await? {
+                return Ok(DirectConversationFoundingCommitOutcome::Duplicate(commits));
+            }
+        }
         let replay = sql_query(
             "SELECT founding_unit_digest,commits_json FROM direct_conversation_founding_slots \
              WHERE founder_id=$1 AND idempotency_key=$2",
@@ -700,7 +810,7 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
         .await
         .optional()?;
         if let Some(stored) = replay {
-            if stored.founding_unit_digest != digest {
+            if matches!(origin,Origin::Forwarded(_)) || stored.founding_unit_digest != digest {
                 return Err(conflict(
                     ConflictCode::DuplicateConflict,
                     "the idempotency key already founded another unit",
@@ -717,9 +827,8 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
         }
         let occupied = sql_query(
             "SELECT founding_unit_digest,commits_json FROM direct_conversation_founding_slots \
-             WHERE founder_id=$1 AND trust_domain_id=$2 AND pair_key=$3",
+             WHERE trust_domain_id=$1 AND pair_key=$2",
         )
-        .bind::<Text, _>(&founder_id)
         .bind::<Text, _>(&trust_domain_id)
         .bind::<Text, _>(&pair_key)
         .get_result::<StoredUnitRow>(&mut *conn)
@@ -728,7 +837,7 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
         if occupied.is_some() {
             return Err(conflict(
                 ConflictCode::DirectConversationSlotAlreadyCommitted,
-                "the founder's slot for this pair is closed",
+                "the founding slot for this pair is closed",
             )
             .into());
         }
@@ -738,6 +847,10 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
                     conn,
                     &facts,
                     contact_round_id,
+                    match origin {
+                        Origin::Local(_)=>None,
+                        Origin::Forwarded(admission)=>Some(&admission.authority),
+                    },
                     &authority.service_id,
                     committed_at,
                     ConflictCode::FailedPrecondition,
@@ -745,6 +858,9 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
                 .await?
             }
             DirectConversationFoundingAuthorityRef::AgentProvision(provision_ref) => {
+                if matches!(origin,Origin::Forwarded(_)){
+                    return Err(conflict(ConflictCode::FailedPrecondition,"owned Agent pairing must be local").into());
+                }
                 verify_agent_founding_join_binding(unit, &facts)?;
                 verify_agent_founding_authority(
                     conn,
@@ -777,15 +893,14 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
             )
             .into());
         }
-        for (transaction, guard) in unit.transactions.iter().zip(producer_guards) {
-            check_self_producer_guard_in_connection(
-                conn,
-                &transaction.event,
-                guard,
-                transaction.commit.committed_at,
-            )
-            .await?;
-            let prepared_human = crate::agent_producer_signer_keys::validate_prepared_local_account_device_in_connection(conn, transaction).await?;
+        for (index,transaction) in unit.transactions.iter().enumerate() {
+            let prepared_human = match origin {
+                Origin::Local(guards)=>{
+                    check_self_producer_guard_in_connection(conn,&transaction.event,&guards[index],transaction.commit.committed_at).await?;
+                    crate::agent_producer_signer_keys::validate_prepared_local_account_device_in_connection(conn,transaction).await?
+                }
+                Origin::Forwarded(_)=>None,
+            };
             queue_event_in_connection(conn, &transaction.event, queued_at).await?;
             match commit_transaction_in_connection(conn, transaction).await? {
                 AuthorityCommitWriteOutcome::Committed => {}
@@ -803,10 +918,23 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
                     .into());
                 }
             }
-            if let Some(fact) = prepared_human.as_ref() {
-                crate::agent_producer_signer_keys::retain_prepared_account_device_in_connection(conn, &transaction.event, &transaction.commit, fact).await?;
-            } else {
-                crate::agent_producer_signer_keys::retain_in_connection(conn, &transaction.event, &transaction.commit, Some(guard)).await?;
+            match origin {
+                Origin::Local(guards)=> if let Some(fact) = prepared_human.as_ref() {
+                    crate::agent_producer_signer_keys::retain_prepared_account_device_in_connection(conn, &transaction.event, &transaction.commit, fact).await?;
+                } else {
+                    crate::agent_producer_signer_keys::retain_in_connection(conn,&transaction.event,&transaction.commit,Some(&guards[index])).await?;
+                },
+                Origin::Forwarded(admission)=>match &admission.producers[index] {
+                    coland_storage::DirectForwardProducer::Device(retained)=>{
+                        if transaction.producer_signer_fact!=Some(retained.producer_signer_fact.clone().into()){
+                            return Err(conflict(ConflictCode::FailedPrecondition,"forwarded producer fact changed").into());
+                        }
+                        crate::account_device_signer_evidence::retain_forwarded_producer_evidence_in_connection(conn,&transaction.event,&transaction.commit,retained).await?;
+                    }
+                    coland_storage::DirectForwardProducer::Agent(producer)=>{
+                        crate::agent_producer_evidence::retain_in_connection(conn,&transaction.event,&transaction.commit,producer).await?;
+                    }
+                }
             }
             let event = &transaction.event;
             let commit = &transaction.commit;
@@ -854,6 +982,14 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
         .bind::<Timestamptz, _>(committed_at)
         .execute(&mut *conn)
         .await?;
+        if let Origin::Forwarded(admission)=origin {
+            sql_query("INSERT INTO direct_forward_admissions(source_station,idempotency_key,request_digest,realm_id) VALUES ($1,$2::text::uuid,$3,$4)")
+                .bind::<Text,_>(admission.origin.peer.as_str())
+                .bind::<Text,_>(&idempotency_key)
+                .bind::<Text,_>(admission.origin.digest.as_str())
+                .bind::<Text,_>(authority.realm_id.as_str())
+                .execute(&mut *conn).await?;
+        }
         if peer_station != authority.service_id {
             let request = PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(
                 PeerRegisteredAtomicUnitRequestBody {
@@ -1022,7 +1158,8 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
     unit.validate()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     if &facts.governance_station_id == local_station
-        || facts.peer_id.fixed_route_service_id() != Some(local_station)
+        || !matches!((account_station(&facts.founder_id), account_station(&facts.peer_id)),
+            (Some(a),Some(b)) if (a==local_station && b==&facts.governance_station_id) || (a==&facts.governance_station_id && b==local_station))
     {
         return Err(conflict(
             ConflictCode::DirectConversationFoundingUnitInvalid,
@@ -1044,14 +1181,13 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         crate::unit_of_work::advisory_lock(
             conn,
-            format!("direct-conversation-founding:{founder_id}:{trust_domain_id}:{pair_key}"),
+            format!("direct-conversation-founding:{trust_domain_id}:{pair_key}"),
         )
         .await?;
         let occupied = sql_query(
             "SELECT founding_unit_digest,commits_json FROM direct_conversation_founding_slots \
-             WHERE founder_id=$1 AND trust_domain_id=$2 AND pair_key=$3",
+             WHERE trust_domain_id=$1 AND pair_key=$2",
         )
-        .bind::<Text, _>(&founder_id)
         .bind::<Text, _>(&trust_domain_id)
         .bind::<Text, _>(&pair_key)
         .get_result::<StoredUnitRow>(&mut *conn)
@@ -1075,21 +1211,63 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
             )
             .into());
         }
-        let (basis, local_evidence) = match &facts.authority_ref {
+        let basis = match &facts.authority_ref {
             DirectConversationFoundingAuthorityRef::ContactRound(round_id) => {
-                verify_contact_round_founding_authority(
-                    conn,
-                    &facts,
-                    round_id,
-                    local_station,
-                    commits[3].committed_at,
-                    ConflictCode::DependencyMissing,
-                )
-                .await?
+                // A valid earlier acceptance survives a later scope closure.
+                // Authenticate originals in the HTTP verifier; here pin them
+                // to our own immutable Contact lineage, never to a newer head.
+                let DirectConversationFoundingAuthorityEvidence::Human { contact_round_evidence: round }=evidence else{
+                    return Err(conflict(ConflictCode::FailedPrecondition,"missing founding Contact proof").into());
+                };
+                let contact=current_contact(crate::contacts::pair_contacts_in_connection(conn,&facts.founder_id,&facts.peer_id).await?)
+                 .ok_or_else(||conflict(ConflictCode::DependencyMissing,"missing founding Contact lineage"))?;
+                if contact.current_state.initial_identity.as_ref()!=Some(&round.initial_identity) ||
+                    &round.contact_round_id!=round_id {
+                    return Err(conflict(ConflictCode::FailedPrecondition,"founding proof differs from immutable Contact lineage").into());
+                }
+                let (participants,anchor)=evidence.participants_and_founder().map_err(|e|conflict(ConflictCode::FailedPrecondition,e))?;
+                let at=commits[3].committed_at;
+                if account_station(&anchor)!=Some(&facts.governance_station_id) ||
+                !participants.contains(&facts.founder_id) || !participants.contains(&facts.peer_id) ||
+                round.current_proofs.len()!=2 || round.current_proofs.iter().any(|proof|
+                    proof.trust_domain_id!=facts.trust_domain_id || proof.issued_at>at ||
+                    proof.contact_round_id.as_ref()!=Some(round_id) ||
+                    proof.closed_round.as_ref().is_some_and(|close|&close.contact_round_id==round_id) ||
+                    (proof.issuer_id!=facts.governance_station_id && proof.cache_expires_at<=at) ||
+                    !proof.scope_instances.iter().any(|instance|instance.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage)){
+                    return Err(conflict(ConflictCode::FailedPrecondition,"Contact proofs do not authorize both directions at source acceptance").into());
+                }
+                let mut heads=round.current_proofs.iter().map(|proof|proof.head_event_ref.clone()).collect::<Vec<_>>();
+                heads.sort_by(|a,b|a.as_str().as_bytes().cmp(b.as_str().as_bytes()));
+                let basis=DirectConversationAuthorizationBasis::accepted_contact(heads);
+                basis.validate_shape().map_err(|e|conflict(ConflictCode::FailedPrecondition,e))?;
+                // Equal versions must never branch. If a later Contact update
+                // exists, keep the signed historical heads for the Realm and
+                // let the current access gate evaluate that update separately.
+                let mut unchanged=true;
+                for proof in &round.current_proofs {
+                    let Some(direction)=contact.current_state.direction(&proof.holder) else{
+                        return Err(conflict(ConflictCode::DependencyMissing,"missing Contact direction").into());
+                    };
+                    if direction.head_operation.version()==proof.version{
+                        if direction.head_operation.event().event_id!=proof.head_event_ref || direction.scope_instances!=proof.scope_instances{
+                            return Err(conflict(ConflictCode::FailedPrecondition,"same-version Contact head differs").into());
+                        }
+                    }else{
+                        unchanged=false;
+                    }
+                }
+                if unchanged{
+                    let local_round=contact.contact_round_evidence.ok_or_else(||conflict(ConflictCode::DependencyMissing,"missing Contact evidence for current heads"))?;
+                    if !same_peer_founding_evidence(&DirectConversationFoundingAuthorityEvidence::Human{contact_round_evidence:local_round},evidence){
+                        return Err(conflict(ConflictCode::FailedPrecondition,"different Contact originals at same heads").into());
+                    }
+                }
+                basis
             }
             DirectConversationFoundingAuthorityRef::AgentProvision(provision_ref) => {
                 verify_agent_founding_join_binding(unit, &facts)?;
-                verify_agent_founding_authority(
+                let (basis,local_evidence)=verify_agent_founding_authority(
                     conn,
                     &facts.founder_id,
                     &facts.peer_id,
@@ -1098,16 +1276,13 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
                     ConflictCode::DependencyMissing,
                     true,
                 )
-                .await?
+                 .await?;
+                if !same_peer_founding_evidence(&local_evidence,evidence){
+                    return Err(conflict(ConflictCode::FailedPrecondition,"Agent provision lineage differs").into());
+                }
+                basis
             }
         };
-        if !same_peer_founding_evidence(&local_evidence, evidence) {
-            return Err(conflict(
-                ConflictCode::FailedPrecondition,
-                "the source founding evidence does not match the peer's current Contact round",
-            )
-            .into());
-        }
         // The replayed founding Events are evaluated by the Direct
         // Conversation admission table, which reads the pair from this slot;
         // the slot and the four Commits land in the same transaction.
@@ -1147,7 +1322,9 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
 #[cfg(test)]
 mod tests {
     use arkret_models_collaboration::contact_operations::GlareConcurrencyAttestation;
-    use arkret_wire::{AccountId, ActorId, DidCoreId, DidUrl, EventId, Hash, ProtocolSignature};
+    use arkret_wire::{
+        AccountId, ActorId, DetachedObjectSignature, DidCoreId, DidUrl, EventId, Hash,
+    };
 
     use super::same_distinct_glare_attestations;
 
@@ -1172,13 +1349,20 @@ mod tests {
                 Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
             ],
             observed_at,
-            |_| {
-                Ok(ProtocolSignature {
+            |bytes| {
+                Ok(DetachedObjectSignature {
                     verification_method: DidUrl::new("did:web:station.example#key").unwrap(),
                     created_at: observed_at,
-                    jws: arkret_wire::test_support::structural_only_detached_jws(
-                        &Hash::new(format!("sha256:{}", "c".repeat(64))).unwrap(),
-                    ),
+                    signature: arkret_wire::Base64UrlString::new(
+                        arkret_canonical::base64url_encode(
+                            ed25519_dalek::Signer::sign(
+                                &ed25519_dalek::SigningKey::from_bytes(&[37; 32]),
+                                bytes,
+                            )
+                            .to_bytes(),
+                        ),
+                    )
+                    .unwrap(),
                 })
             },
         )
@@ -1205,7 +1389,8 @@ mod tests {
         assert!(same_distinct_glare_attestations(&mut local, &mut source));
 
         let mut altered = [second_attestation.clone(), first_attestation.clone()];
-        altered[0].signature.jws.push('x');
+        altered[0].signature.signature =
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([1; 64])).unwrap();
         assert!(!same_distinct_glare_attestations(
             &mut [first_attestation.clone(), second_attestation.clone()],
             &mut altered,

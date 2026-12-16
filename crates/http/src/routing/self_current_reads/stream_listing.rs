@@ -86,7 +86,7 @@ pub(super) async fn realm_streams(req: &mut Request, depot: &Depot, res: &mut Re
         state,
         req,
         res,
-        ServiceOperationId::SELF_REALM_READ_STREAMS_V1,
+        ServiceOperationId::SELF_REALM_STREAM_READ_LIST_V1,
     )
     .await
     else {
@@ -145,7 +145,7 @@ async fn page(
         None
     };
     let mut filter = serde_json::json!({
-        "operation": ServiceOperationId::SELF_REALM_READ_STREAMS_V1,
+        "operation": ServiceOperationId::SELF_REALM_STREAM_READ_LIST_V1,
         "realm_id": realm, "limit": limit,
     });
     if let Some(reader) = &private_reader {
@@ -312,7 +312,7 @@ async fn page(
     if session.expires_at <= chrono::Utc::now() {
         return Err(crate::app_error!(Unauthenticated, "session has expired"));
     }
-    page.validate().map_err(internal)?;
+    page.validate(&realm).map_err(internal)?;
     coland_http::result::guarded_json_ok(page, guard)
 }
 
@@ -330,10 +330,9 @@ fn select_page(
     }
     let visible = live
         .iter()
-        .map(|row| (&row.stream_ref, row))
+        .map(|row| (row.stream_ref(realm), row))
         .collect::<BTreeMap<_, _>>();
     let mut page = RealmStreamPage {
-        realm_id: realm.clone(),
         streams: Vec::new(),
         next_cursor: None,
         has_more: false,
@@ -342,7 +341,7 @@ fn select_page(
     let mut bytes = 1024;
     let mut next = after;
     for (index, original) in frozen.iter().enumerate().skip(after) {
-        let Some(current) = visible.get(&original.stream_ref) else {
+        let Some(current) = visible.get(&original.stream_ref(realm)) else {
             next = index + 1;
             continue;
         };
@@ -401,7 +400,7 @@ fn select_page(
 
 #[cfg(test)]
 mod tests {
-    use arkret_wire::{ReadableFloor, ReadableFloorReason, StreamRef};
+    use arkret_wire::{ReadableFloor, ReadableFloorReason};
 
     use super::*;
 
@@ -413,29 +412,24 @@ mod tests {
             "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4"
                 .parse()
                 .unwrap();
-        let mut rows = (0u64..3)
-            .map(|index| {
-                let mut bytes = [0u8; 33];
-                bytes[0] = 1;
-                bytes[1..9].copy_from_slice(&index.to_be_bytes());
-                RealmStreamView {
-                    stream_ref: StreamRef::Realm {
-                        realm_id: arkret_wire::RealmId::from_event_id(
-                            &arkret_wire::EventId::from_token_bytes(bytes).unwrap(),
-                        ),
-                    },
-                    head_commit_ref: head.clone(),
-                    next_position: 10,
-                    readable_floor: Some(ReadableFloor {
-                        oldest_position: 0,
-                        floor_commit_id: head.clone(),
-                        floor_reason: ReadableFloorReason::StreamStart,
-                    }),
-                }
-            })
-            .collect::<Vec<_>>();
+        let mut rows = [
+            arkret_wire::RealmStreamKind::Realm,
+            arkret_wire::RealmStreamKind::RealmControl,
+        ]
+        .into_iter()
+        .map(|stream_kind| RealmStreamView {
+            stream_kind,
+            head_commit_ref: head.clone(),
+            next_position: 10,
+            readable_floor: Some(ReadableFloor {
+                oldest_position: 0,
+                floor_commit_id: head.clone(),
+                floor_reason: ReadableFloorReason::StreamStart,
+            }),
+        })
+        .collect::<Vec<_>>();
         rows.sort_by_cached_key(|row| {
-            arkret_canonical::canonical_json_bytes(&row.stream_ref).unwrap()
+            arkret_canonical::canonical_json_bytes(&row.stream_ref(&realm)).unwrap()
         });
         (realm, rows)
     }
@@ -465,7 +459,10 @@ mod tests {
         live[0].next_position = 12;
         live[0].readable_floor.as_mut().unwrap().oldest_position = 4;
         live[0].readable_floor.as_mut().unwrap().floor_reason = ReadableFloorReason::MembershipJoin;
-        live[1].readable_floor.as_mut().unwrap().oldest_position = 10;
+        let mut expired = rows.clone();
+        expired[0].readable_floor.as_mut().unwrap().oldest_position = 10;
+        let (trimmed, _) = select_page(&realm, &rows, &expired, 0, 500, PAGE_BYTES).unwrap();
+        assert_eq!(trimmed.streams, rows[1..]);
         let (page, after) = select_page(&realm, &rows, &live, 0, 500, PAGE_BYTES).unwrap();
         assert_eq!(page.streams.len(), 1);
         assert_eq!(page.streams[0].next_position, 10);

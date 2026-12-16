@@ -87,8 +87,8 @@ async fn blob_encryption_survives_reconnect_and_sql_rejects_private_descriptors(
         let mut connection = pool.get().await.unwrap();
         for payload in [
             serde_json::json!({}),
-            serde_json::json!({"encryption":{"scheme":"unknown"}}),
-            serde_json::json!({"encryption":{"scheme":"ak.blob.stream_aead.v1","key_ref":"private"}}),
+            serde_json::json!({"encryption":{"encryption_profile":"unknown"}}),
+            serde_json::json!({"encryption":{"encryption_profile":"ak.blob.stream_aead.v1","key_ref":"private"}}),
             serde_json::json!({"encryption":{}}),
         ] {
             assert!(

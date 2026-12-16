@@ -40,7 +40,9 @@ fn operations(
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     let mut action = CapabilityActionId::ObjectRead;
     let targets = match &request.selector {
-        Selector::MemberJoinOrigin(_) | Selector::MemberCleanupBasis(_) => {
+        Selector::StrandWatch(_)
+        | Selector::MemberJoinOrigin(_)
+        | Selector::MemberCleanupBasis(_) => {
             vec![WireResourceSelector::realm(realm.clone())]
         }
         Selector::Sidecar(_) => {

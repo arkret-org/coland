@@ -355,13 +355,20 @@ impl crate::events::MessagePort for PersistenceEventReader {
 impl crate::events::AppletPort for PersistenceEventReader {
     async fn configuration_review_account(
         &self,
-        request: &arkret_models_integration::ManagementReviewRequestBody,
+        request: &coland_storage::management_review::ManagementReviewRequestBody,
     ) -> crate::ServiceResult<Option<arkret_wire::AccountId>> {
         Ok(self
             .0
             .applets()
             .configuration_review_account(request)
             .await?)
+    }
+
+    async fn configuration_review_id(
+        &self,
+        intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
+    ) -> crate::ServiceResult<Option<arkret_wire::RequestId>> {
+        Ok(self.0.applets().configuration_review_id(intent).await?)
     }
 
     async fn configuration_candidate_account(
@@ -489,6 +496,14 @@ impl crate::events::AppletPort for PersistenceEventReader {
             .applets()
             .admit_authoring_unit(input, author, attester, finalize)
             .await?)
+    }
+    async fn applet_install_authority(
+        &self,
+        intent: &arkret_models_integration::AppletInstallIntent,
+    ) -> crate::ServiceResult<
+        Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
+    > {
+        Ok(self.0.applets().applet_install_authority(intent).await?)
     }
     async fn applet_identity(
         &self,

@@ -224,7 +224,7 @@ pub(super) async fn recover(
         .await
         .unwrap();
     let reanchor_payload = DeviceReanchorPayload {
-        account_id: account.clone(),
+        account_generation_cert: None,
         recovery_authority_kind: RecoveryAuthorityKind::PcrPolicy,
         recovery_policy_id: policy_id.clone(),
         recovery_policy_revision: policy.policy_revision,

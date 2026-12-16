@@ -375,7 +375,7 @@ pub(crate) async fn controller_device_ready_in_connection(
     let group = diesel::sql_query("SELECT g.public_state,e.envelope,genesis.envelope AS genesis FROM mls_group_current_states g \
         JOIN stream_commits c ON c.commit_id=g.current_commit_id AND c.stream_ref=g.value->'effective_scope' AND c.stream_position=g.current_stream_position \
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
-        JOIN canonical_events genesis ON genesis.envelope->>'event_id'=g.value->>'genesis_event_ref' AND genesis.state='committed' \
+        JOIN canonical_events genesis ON genesis.envelope->>'event_id'=g.value->>'genesis_event_id' AND genesis.state='committed' \
         WHERE g.scope_key=$1 AND (g.value->>'epoch')::bigint=$2")
         .bind::<Text,_>(&scope_key).bind::<diesel::sql_types::BigInt,_>(i64::try_from(current.epoch).map_err(PersistenceError::database)?)
         .get_result::<AcceptedGroup>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -602,7 +602,12 @@ pub(crate) async fn consumed_endpoint_in_connection(
             && durable.keypackage_ref.as_str() == evidence.keypackage_ref
             && durable.recipient_id == account.station_id
             && durable.effective_scope == *scope
-            && durable.mls_group_id == group
+            && durable
+                .effective_scope
+                .canonical_mls_group_id()
+                .ok()
+                .as_ref()
+                == Some(&group)
             && durable.mls_epoch <= current_epoch
             && signer_matches
         {

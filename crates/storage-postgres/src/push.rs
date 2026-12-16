@@ -66,7 +66,7 @@ pub(crate) async fn write_push_device_route_in_transaction(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    let previous = sql_query(
+    let mut previous = sql_query(
         "SELECT payload,device_authorization,public_handoff FROM push_devices \
          WHERE payload->'account_id' = $1 AND device_id = $2 \
            AND payload->>'push_route_id' = $3 FOR UPDATE",
@@ -78,6 +78,9 @@ pub(crate) async fn write_push_device_route_in_transaction(
     .await
     .optional()
     .map_err(PersistenceError::database)?;
+    if let Some(row) = previous.as_mut() {
+        row.payload = crate::push_secrets::reveal(row.payload.take(), row.public_handoff)?;
+    }
     registration.retained_push_targets.clear();
     if let Some(previous) = &previous {
         if previous.public_handoff && !public_handoff {
@@ -121,6 +124,10 @@ pub(crate) async fn write_push_device_route_in_transaction(
             "cas_conflict: verified push receipt replay has no exact local route".to_owned(),
         ));
     }
+    let payload = crate::push_secrets::protect(payload, public_handoff)?;
+    let stored_key = payload["push_key"]
+        .as_str()
+        .ok_or_else(|| PersistenceError::Internal("missing registration token".into()))?;
     sql_query(
         "INSERT INTO push_devices \
          (id, actor_id, device_id, push_gateway, push_key, platform, app_id, payload, \
@@ -137,7 +144,7 @@ pub(crate) async fn write_push_device_route_in_transaction(
     .bind::<Text, _>(registration.account_id.principal_id.as_str())
     .bind::<Text, _>(registration.device_id.as_str())
     .bind::<Text, _>(&registration.push_gateway)
-    .bind::<Text, _>(registration.push_key.as_str())
+    .bind::<Text, _>(stored_key)
     .bind::<Nullable<Text>, _>(&registration.platform)
     .bind::<Nullable<Text>, _>(&registration.app_id)
     .bind::<Jsonb, _>(&payload)
@@ -262,8 +269,9 @@ impl PushDeviceStore for PgPushDeviceStore {
                 .await
                 .optional()?
                 {
+                    let clear=crate::push_secrets::reveal(row.payload,source.public_handoff)?;
                     let mut registration: arkret_models_integration::PushRegistrationRecord =
-                        serde_json::from_value(row.payload.clone())
+                        serde_json::from_value(clear.clone())
                             .map_err(PersistenceError::database)?;
                     if source.public_handoff {
                         // The lifecycle writer takes an exclusive lock on the
@@ -297,14 +305,14 @@ impl PushDeviceStore for PgPushDeviceStore {
                         // Prune only expired historical aliases. Active provider
                         // routing and the handoff receipt/high-water remain intact.
                         sql_query("UPDATE push_devices SET payload=$1 WHERE id=$2 AND device_authorization=$3")
-                            .bind::<Jsonb, _>(&payload)
+                            .bind::<Jsonb, _>(crate::push_secrets::protect(payload.clone(),source.public_handoff)?)
                             .bind::<Text, _>(id)
                             .bind::<Jsonb, _>(&source.device_authorization)
                             .execute(&mut *conn)
                             .await?;
                         payload
                     } else {
-                        row.payload
+                        clear
                     };
                     visible.push(payload);
                 }

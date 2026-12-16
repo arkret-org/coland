@@ -23,7 +23,7 @@ async fn footprint(conn: &mut AsyncPgConnection, realm: &arkret_wire::RealmId) -
     .value
 }
 
-fn entry(realm: &arkret_wire::RealmId, selector: CurrentSelector, value: Value) -> CurrentState {
+fn entry(selector: CurrentSelector, value: Value) -> CurrentState {
     CurrentState::Value {
         selector,
         revision: CurrentRevision {
@@ -44,13 +44,8 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
     ));
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let rows = vec![
+        entry(CurrentSelector::RealmJoinRule, serde_json::json!("open")),
         entry(
-            &realm,
-            CurrentSelector::RealmJoinRule,
-            serde_json::json!("open"),
-        ),
-        entry(
-            &realm,
             CurrentSelector::RealmHistoryAccess,
             serde_json::json!("since_join"),
         ),
@@ -133,16 +128,8 @@ async fn concurrent_same_revision_values_have_one_winner_and_exact_replay() {
         [34; 32],
     ));
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let a = entry(
-        &realm,
-        CurrentSelector::RealmJoinRule,
-        serde_json::json!("open"),
-    );
-    let b = entry(
-        &realm,
-        CurrentSelector::RealmJoinRule,
-        serde_json::json!("closed"),
-    );
+    let a = entry(CurrentSelector::RealmJoinRule, serde_json::json!("open"));
+    let b = entry(CurrentSelector::RealmJoinRule, serde_json::json!("closed"));
     let (left, right) = tokio::join!(
         crate::replica_authorization::save_row(&mut first, &realm, &a, at),
         crate::replica_authorization::save_row(&mut second, &realm, &b, at),
@@ -177,11 +164,7 @@ async fn revision_integrity_guard_stays_bounded_with_unrelated_realms_and_hot_cu
         [36; 32],
     ));
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let current = entry(
-        &realm,
-        CurrentSelector::RealmJoinRule,
-        serde_json::json!("open"),
-    );
+    let current = entry(CurrentSelector::RealmJoinRule, serde_json::json!("open"));
     crate::replica_authorization::save_row(&mut conn, &realm, &current, at)
         .await
         .unwrap();

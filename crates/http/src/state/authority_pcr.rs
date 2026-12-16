@@ -161,6 +161,7 @@ pub(crate) async fn submit_self(
         EventKind::ConsentReplace
             | EventKind::RealmGovernanceStationChange
             | EventKind::IdentityResolutionUpdate
+            | EventKind::DeviceAuthorize
     ) {
         return Ok(None);
     }
@@ -212,6 +213,51 @@ pub(crate) async fn submit_self(
         return Err(ServiceError::SchemaViolation(
             "native Event differs from the authenticated holder Device".into(),
         ));
+    }
+    if event.kind == EventKind::DeviceAuthorize {
+        use coland_services::authority_commit::AuthorityEventAdmissionOutcome;
+        if !arkret_wire::GenesisGovernance::from_genesis(&origin.genesis_event)
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?
+            .is_human()
+            || event
+                .payload
+                .get("authorization_binding_kind")
+                .and_then(|value| value.as_str())
+                != Some("reconfirmation")
+            || request != &EventAdmissionSubmission::new(event.clone())
+        {
+            return Err(ServiceError::SchemaViolation(
+                "human PCR self admission requires a bare device reconfirmation Event".into(),
+            ));
+        }
+        let method = state
+            .service_verification_method("station-signing")
+            .map_err(unavailable)?;
+        let (status, commit) = match state
+            .authority_commits()
+            .admit_accepted_device_authorization(
+                event,
+                &state.service_core_id(),
+                method,
+                state.station_signing_key().as_ref(),
+                chrono::Utc::now(),
+            )
+            .await?
+        {
+            AuthorityEventAdmissionOutcome::Committed(commit) => {
+                (AuthorityCommitStatus::Committed, commit)
+            }
+            AuthorityEventAdmissionOutcome::Duplicate(commit) => {
+                (AuthorityCommitStatus::Duplicate, commit)
+            }
+            AuthorityEventAdmissionOutcome::NotCurrentAuthority => {
+                return Err(unavailable("device authority moved before acceptance"));
+            }
+        };
+        return Ok(Some(AuthoritySubmitResponseBody::Accepted {
+            status,
+            commit,
+        }));
     }
     submit_from_host(state, request).await.map(Some)
 }
@@ -391,12 +437,20 @@ pub(crate) async fn submit_from_host(
             crate::wire::now(),
         )
         .await?;
+    let mut resolutions = Vec::new();
     let forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
         PeerAuthorityForwardEventRequestBody::new(
             request.clone(),
             None,
-            super::authority_forward::content_backup_sources(state, &service, &[event]).await?,
+            super::authority_forward::content_backup_sources(
+                state,
+                &service,
+                &[event],
+                &mut resolutions,
+            )
+            .await?,
             None,
+            resolutions,
         )
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?,
     );

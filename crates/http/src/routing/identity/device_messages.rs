@@ -987,7 +987,6 @@ async fn get_device_messages(
             acknowledgement_token,
             next_cursor,
             has_more,
-            limited: Some(has_more),
             lost: Some(lost),
         },
         guard,

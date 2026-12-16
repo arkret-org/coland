@@ -11,19 +11,8 @@ pub(crate) fn is_encrypted_message(parsed: &ValidatedEventEnvelope, envelope: &V
         .is_some_and(Value::is_object)
 }
 
-/// The one `ak.audit.accessed` rule that is not stateable in the payload
-/// schema: the declared writer is this Event's own actor.
-///
-/// Everything else about the payload — the closed field set, the `access_kind`
-/// enum, DID / object-ref / timestamp shapes, and the closed field set are
-/// enforced against
-/// `event-payload.schema.json#/$defs/audit_accessed_payload` by the SDK
-/// payload validator catalog in `validate_event_schema_and_payload`, which runs
-/// earlier in this same admission pass. A hand-written second copy of those
-/// rules used to live here, and it is exactly how a `writer_did` field name
-/// survived after the schema settled on `writer_actor_id`: the duplicate was
-/// the only thing rejecting conformant payloads. Parse through the SDK type
-/// instead, so a schema change breaks the build rather than the wire.
+/// The authenticated Event actor is the sole writer identity. The closed
+/// payload cannot nominate a second writer.
 pub(super) fn validate_audit_accessed_payload(
     kind: &str,
     object: &serde_json::Map<String, Value>,
@@ -31,16 +20,16 @@ pub(super) fn validate_audit_accessed_payload(
     if kind != arkret_wire::event_kind_str::AUDIT_ACCESSED {
         return Ok(());
     }
-    let payload = audit_accessed_payload(object)?;
+    audit_accessed_payload(object)?;
     let writer = object
         .get("actor_id")
         .cloned()
         .and_then(|value| serde_json::from_value::<arkret_wire::ActorId>(value).ok());
-    if writer.as_ref() != Some(&payload.writer_actor_id) {
+    if writer.is_none() {
         return Err(event_validation_error(
             StatusCode::FORBIDDEN,
             "capability_denied",
-            "ak.audit.accessed writer_actor_id must match actor_id",
+            "ak.audit.accessed requires a valid Event actor",
         ));
     }
     Ok(())
@@ -102,7 +91,7 @@ mod tests {
     fn an_audit_writer_must_be_the_original_events_actor() {
         let writer = parsed(arkret_wire::EventKind::AuditAccessed.as_str()).actor;
         let mut event = json!({"actor_id":writer,"payload":{
-            "access_kind":"other","writer_actor_id":writer,
+            "access_kind":"other",
             "target_ref":"ak:event:AcLYVbj_1rgVJeGiPPDHp4GUgpcNGjkVCg8NW-2p21m6",
             "purpose":"native audit record","accessed_at":"2026-09-22T00:00:00.000Z"}});
         validate_audit_accessed_payload(
@@ -110,8 +99,18 @@ mod tests {
             event.as_object().unwrap(),
         )
         .unwrap();
-        event["actor_id"]["account_id"]["station_id"] =
-            json!("ak:did_core:web:other-station.example");
+        event["payload"]["writer_actor_id"] = json!(writer);
+        let error = validate_audit_accessed_payload(
+            arkret_wire::EventKind::AuditAccessed.as_str(),
+            event.as_object().unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, arkret_wire::ErrorCode::SCHEMA_VIOLATION);
+        event["payload"]
+            .as_object_mut()
+            .unwrap()
+            .remove("writer_actor_id");
+        event.as_object_mut().unwrap().remove("actor_id");
         let error = validate_audit_accessed_payload(
             arkret_wire::EventKind::AuditAccessed.as_str(),
             event.as_object().unwrap(),

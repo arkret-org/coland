@@ -68,20 +68,30 @@ fn verify_package(
     {
         return Err(rejected("package controller changed"));
     }
-    let mut unsigned = input.package.clone();
-    unsigned.proof = None;
-    let package_bytes = arkret_canonical::canonical_json_bytes(&unsigned).map_err(rejected)?;
-    if package_proof.payload_digest.as_str()
-        != arkret_canonical::canonical::sha256_digest(&package_bytes)
+    if package_proof
+        .verification_method
+        .as_str()
+        .split_once('#')
+        .map(|(did, _)| did)
+        != Some(input.controller_did_document.id.as_str())
     {
-        return Err(rejected("package proof digest changed"));
+        return Err(signature_rejected(
+            "publisher method is outside controller document",
+        ));
     }
-    arkret_identity::verify_jws_with_document(
-        &package_bytes,
-        &package_proof.jws,
-        &package_proof.verification_method,
-        &input.controller_did_document.id,
+    let transcript = input
+        .package
+        .package_proof_transcript(package_proof)
+        .map_err(rejected)?;
+    let key = arkret_identity::public_key_material_from_document(
         &input.controller_did_document,
+        &package_proof.verification_method,
+    )
+    .map_err(signature_rejected)?;
+    arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
+        &transcript,
+        &package_proof.signature,
+        &key,
     )
     .map_err(signature_rejected)?;
     Ok(())

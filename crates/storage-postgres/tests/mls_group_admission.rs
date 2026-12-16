@@ -271,7 +271,7 @@ async fn mls_genesis_and_commit_install_the_group_at_their_commits() {
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let groups = PgMlsGroupCurrentStore { pool: pool.clone() };
 
-    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
+    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit).await;
 
     let genesis = mls.with_installation(
         ordinary_realm::next_request(
@@ -679,6 +679,20 @@ async fn consumed_proposals_freeze_with_winning_commit_and_same_tuple_replacemen
             ),
         ),
     )
+    .unwrap()
+    .with_endpoint_auth_bundle(
+        coland_storage::PersistenceStore::endpoint_auth_bundle(
+            &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
+            &arkret_wire::AccountId::new(
+                target.selector.principal_id.clone(),
+                target.selector.station_id.clone(),
+            ),
+            &target.selector.authorization_ref.event_id,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap(),
+    )
     .unwrap();
     let mut stale_package = identity.key_package_record().unwrap();
     stale_package.state = arkret_models_crypto::MlsKeyPackageState::Claimed;
@@ -722,7 +736,7 @@ async fn realm_mls_material_read_authorizes_exact_member_and_target_cut() {
         .signing_principal_id()
         .clone();
     let at = discussion.committed_at();
-    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
+    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit).await;
     let genesis = mls.with_installation(
         ordinary_realm::next_request(
             &discussion.head.authority_commit,
@@ -743,7 +757,6 @@ async fn realm_mls_material_read_authorizes_exact_member_and_target_cut() {
         serde_json::from_value(serde_json::to_value(&event.payload).unwrap()).unwrap();
     let mut request = MlsGroupStateMaterialRequestBody {
         effective_scope: realm_scope(&realm_id),
-        mls_group_id: payload.mls_group_id().unwrap(),
         epoch: Default::default(),
         group_state_event_id: event.event_id.clone(),
         caller_actor_id: Some(event.actor_id.clone()),
@@ -836,7 +849,7 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
         .expect("Realm fixture");
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let founder = account.principal_id.clone();
-    let mls = MlsFixture::new(pool.clone(), unit.transactions.last().unwrap());
+    let mls = MlsFixture::new(pool.clone(), unit.transactions.last().unwrap()).await;
     let genesis = mls.with_installation(
         ordinary_realm::next_request(
             unit.transactions.last().unwrap(),
@@ -881,7 +894,7 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
             arkret_wire::EventKind::MemberState,
             realm_scope(&realm_id),
             bob.clone(),
-            serde_json::json!({"realm_id":realm_id,"member_id":bob,"membership":"join"}),
+            serde_json::json!({"member_actor_id":bob,"membership":"join"}),
             at,
         ),
         target_history.history.device_verification_method.clone(),
@@ -965,7 +978,6 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
         .unwrap();
     let request = MlsGroupStateMaterialRequestBody {
         effective_scope: realm_scope(&realm_id),
-        mls_group_id: genesis_payload.mls_group_id().unwrap(),
         epoch: Default::default(),
         group_state_event_id: genesis_ref.clone(),
         caller_actor_id: Some(bob.clone()),
@@ -1047,7 +1059,6 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
         installation_nonce: None,
         full_manifest_digest: None,
         effective_scope: realm_scope(&realm_id),
-        mls_group_id: request.mls_group_id.clone(),
         target_commit_event_ref: target.authority_commit.event.event_id.clone(),
         target_epoch: 1,
         caller_actor_id: bob.clone(),
@@ -1064,7 +1075,7 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
         String::from_utf8(arkret_canonical::canonical_json_bytes(&member.effective_scope).unwrap())
             .unwrap();
     diesel::sql_query("INSERT INTO mls_replica_genesis_provenance (realm_id,scope_key,mls_group_id,genesis_event_ref,first_carried_commit_event_ref,created_at) VALUES ($1,$2,$3,$4,$5,now())")
-        .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(&scope_key).bind::<Text,_>(member.mls_group_id.as_str())
+        .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(&scope_key).bind::<Text,_>(member.effective_scope.canonical_mls_group_id().unwrap().as_str())
         .bind::<Text,_>(genesis_ref.as_str()).bind::<Text,_>(member.target_commit_event_ref.as_str()).execute(&mut conn).await.unwrap();
     match store
         .mls_member_roster_selector(&member, &remote_station)
@@ -1103,9 +1114,15 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
                 }
             }
             "group" => {
-                wrong.mls_group_id =
-                    arkret_wire::MlsGroupId::new(arkret_canonical::base64url_encode([25; 32]))
-                        .unwrap()
+                let mut wire = serde_json::to_value(&wrong).unwrap();
+                wire["mls_group_id"] =
+                    serde_json::json!(arkret_canonical::base64url_encode([25; 32]));
+                assert!(
+                    serde_json::from_value::<MlsMemberRosterAuthorityReadRequestBody>(wire)
+                        .is_err(),
+                    "group is derived from the scope"
+                );
+                continue;
             }
             "target" => wrong.target_commit_event_ref = wrong_genesis.group_state_event_id.clone(),
             _ => wrong.target_epoch = 2,
@@ -1137,7 +1154,7 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
         Selected::RevisionUnavailable
     ));
     diesel::sql_query("UPDATE mls_replica_genesis_provenance SET mls_group_id=$1,genesis_event_ref='corrupt' WHERE scope_key=$2")
-        .bind::<Text,_>(member.mls_group_id.as_str()).bind::<Text,_>(&scope_key).execute(&mut conn).await.unwrap();
+        .bind::<Text,_>(member.effective_scope.canonical_mls_group_id().unwrap().as_str()).bind::<Text,_>(&scope_key).execute(&mut conn).await.unwrap();
     assert!(matches!(
         store
             .mls_member_roster_selector(&member, &remote_station)
@@ -1158,7 +1175,7 @@ async fn realm_mls_material_read_rejects_wrong_genesis_ref() {
     let realm_id = discussion.realm_id();
     let station = ordinary_realm::station();
     let at = discussion.committed_at();
-    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
+    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit).await;
     let genesis = mls.with_installation(
         ordinary_realm::next_request(
             &discussion.head.authority_commit,
@@ -1206,7 +1223,6 @@ async fn realm_mls_material_read_rejects_wrong_genesis_ref() {
         serde_json::from_value(serde_json::to_value(&event.payload).unwrap()).unwrap();
     let mut request = MlsGroupStateMaterialRequestBody {
         effective_scope: realm_scope(&realm_id),
-        mls_group_id: payload.mls_group_id().unwrap(),
         epoch: Default::default(),
         group_state_event_id: event.event_id.clone(),
         caller_actor_id: Some(event.actor_id.clone()),
@@ -1248,7 +1264,7 @@ async fn realm_mls_material_read_rejects_target_retention_and_redaction() {
     let realm_id = discussion.realm_id();
     let station = ordinary_realm::station();
     let at = discussion.committed_at();
-    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
+    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit).await;
     let genesis = mls.with_installation(
         ordinary_realm::next_request(
             &discussion.head.authority_commit,
@@ -1275,7 +1291,6 @@ async fn realm_mls_material_read_rejects_target_retention_and_redaction() {
         serde_json::from_value(serde_json::to_value(&event.payload).unwrap()).unwrap();
     let request = MlsGroupStateMaterialRequestBody {
         effective_scope: realm_scope(&realm_id),
-        mls_group_id: payload.mls_group_id().unwrap(),
         epoch: Default::default(),
         group_state_event_id: event.event_id.clone(),
         caller_actor_id: Some(event.actor_id.clone()),
@@ -1351,8 +1366,7 @@ async fn signed_member_join(
     recipient: &DeviceRevocationGateSelector,
 ) -> EventCommitRequest {
     let at = head.authority_commit.commit.committed_at;
-    let realm_id = head
-        .authority_commit
+    head.authority_commit
         .event
         .require_realm_id()
         .expect("Realm fixture");
@@ -1363,7 +1377,7 @@ async fn signed_member_join(
             arkret_wire::EventKind::MemberState,
             head.authority_commit.event.scope_ref.clone(),
             actor.clone(),
-            serde_json::json!({"realm_id":realm_id,"member_id":actor,"membership":"join"}),
+            serde_json::json!({"member_actor_id":actor,"membership":"join"}),
             at,
         ),
         source.history.device_verification_method.clone(),
@@ -1448,12 +1462,6 @@ fn signed_device_allocation(
         genesis_event_ref: genesis.authority_commit.event.event_id.clone(),
         target_membership_commit_id: join.clone(),
         effective_scope: genesis.authority_commit.event.scope_ref.clone(),
-        mls_group_id: genesis
-            .authority_commit
-            .event
-            .scope_ref
-            .canonical_mls_group_id()
-            .unwrap(),
         target: arkret_wire::MlsJoinSigner {
             actor_id: actor.clone(),
             endpoint: arkret_wire::EndpointId::Device {
@@ -1526,7 +1534,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     )
     .await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
+    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit).await;
     let (join_request, genesis) = Box::pin(join_before_mls_genesis(
         &pool,
         &discussion,
@@ -1561,6 +1569,20 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
         arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
             ed25519_dalek::SigningKey::from_bytes(&[112; 32]),
         ),
+    )
+    .unwrap()
+    .with_endpoint_auth_bundle(
+        coland_storage::PersistenceStore::endpoint_auth_bundle(
+            &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
+            &arkret_wire::AccountId::new(
+                recipient.principal_id.clone(),
+                recipient.station_id.clone(),
+            ),
+            &recipient.authorization_ref.event_id,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap(),
     )
     .unwrap();
     let allocate = |replaced_leaf| {
@@ -1782,7 +1804,7 @@ async fn grant_message_create(
                 "issuer_authority_refs": [{
                     "kind": "realm_root",
                     "realm_id": realm_id,
-                    "authority_event_ref": root,
+                    "authority_event_id": root,
                     "authority_generation": "0"
                 }],
                 "issued_at": arkret_canonical::format_timestamp_canonical(at),
@@ -1878,7 +1900,7 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
         ))
         .await,
     );
-    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
+    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit).await;
     let genesis = Box::new(
         mls.with_installation(
             Box::pin(ordinary_realm::source_request(
@@ -2229,7 +2251,7 @@ fn signed_claim_batch(
     let method = format!("did:key:{multibase}#{multibase}");
     let placeholder = || KeyOperationSignature {
         kid: arkret_wire::NonEmptyString::new(method.clone()).unwrap(),
-        signature_algorithm: Some(arkret_wire::NonEmptyString::new("Ed25519").unwrap()),
+        signature_algorithm: None,
         signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
     };
     let device_id = match &delivery.recipient_endpoint {
@@ -2243,7 +2265,7 @@ fn signed_claim_batch(
         "claim_request_id": arkret_canonical::base64url_encode(rand::random::<[u8; 24]>()),
         "intended_scope": delivery.effective_scope,
         "mls_group_id": delivery.effective_scope.canonical_mls_group_id().unwrap(),
-        "claim_purpose": "realm_membership",
+        "claim_kind": "realm_membership",
         "requester_account_id": commit.authority_commit.event.actor_id.as_account_id().unwrap(),
         "target_account_id": delivery.recipient_actor_id.as_account_id().unwrap(),
         "target_device_ids": [&device_id],
@@ -2254,12 +2276,13 @@ fn signed_claim_batch(
             if let Some(grant) = allocation {
                 claim_request.target_membership_commit_id =
                     Some(grant.target_membership_commit_id.clone());
-                claim_request.leaf_allocation_digest = Some(
-                    arkret_wire::Hash::new(arkret_canonical::canonical_sha256(grant).unwrap())
-                        .unwrap(),
-                );
+                claim_request.leaf_allocation = Some(Box::new(grant.clone()));
             }
             let mut proof = signed_claim::issue(
+                arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(
+                    &arkret_canonical::base64url_decode(&keypackage.keypackage).unwrap(),
+                )
+                .unwrap(),
                 &delivery.effective_scope,
                 &commit.authority_commit.event.actor_id,
                 &delivery.recipient_actor_id,
@@ -2279,7 +2302,10 @@ fn signed_claim_batch(
             if allocation.is_some() {
                 proof.target_membership_commit_id =
                     claim_request.target_membership_commit_id.clone();
-                proof.leaf_allocation_digest = claim_request.leaf_allocation_digest.clone();
+                proof.leaf_allocation_digest = allocation.map(|grant| {
+                    arkret_wire::Hash::new(arkret_canonical::canonical_sha256(grant).unwrap())
+                        .unwrap()
+                });
                 proof.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
                     &[19; 32],
                     &method,
@@ -2327,7 +2353,6 @@ fn signed_claim_batch(
                     .fixed_route_service_id()
                     .expect("fixture recipient is an Account")
                     .clone(),
-                request: claim_request,
                 claimed_at: at,
                 expires_at,
                 signature: placeholder(),
@@ -2339,6 +2364,7 @@ fn signed_claim_batch(
             )
             .unwrap();
             KeyPackagesClaimResponseBody {
+                endpoint_auth_bundles: Vec::new(),
                 claim_request_id: receipt.claim_request_id.clone(),
                 claims: vec![record.clone()],
                 claim_receipt: receipt,
@@ -2621,7 +2647,7 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
             head.authority_commit.commit.commit_id.clone(),
         ));
     }
-    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
+    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit).await;
     let genesis = mls.with_installation(
         Box::pin(ordinary_realm::source_request(
             &pool,
@@ -2820,7 +2846,6 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
             installation_nonce: None,
             full_manifest_digest: None,
             effective_scope: realm_scope(&realm_id),
-            mls_group_id: realm_scope(&realm_id).canonical_mls_group_id().unwrap(),
             genesis_event_ref: genesis_ref.clone(),
             target_commit_event_ref: commit.authority_commit.event.event_id.clone(),
             target_epoch: 1,
@@ -2863,7 +2888,7 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
     let item = |payload: &serde_json::Value| payload["replications"][0].clone();
     for (_, payload) in &payloads {
         assert_eq!(
-            item(payload)["genesis_event_ref"],
+            item(payload)["genesis_event_id"],
             serde_json::json!(genesis_ref),
             "each signed peer item freezes the same accepted Genesis"
         );
@@ -2923,7 +2948,7 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
     assert!(frozen_remote_welcomes(&pool, &later).await.is_empty());
     for (_, payload) in replication_payloads(&pool, &later).await {
         assert_eq!(
-            item(&payload)["genesis_event_ref"],
+            item(&payload)["genesis_event_id"],
             serde_json::json!(genesis_ref),
             "a later Commit's base is not substituted for immutable Genesis"
         );
@@ -2988,7 +3013,7 @@ async fn mls_retry_base(
             .id,
     ))
     .await;
-    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
+    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit).await;
     let (join, genesis) = Box::pin(join_before_mls_genesis(
         pool,
         &discussion,
@@ -3023,6 +3048,20 @@ async fn mls_retry_commit(
                 &target.source.history.founding_device_signing_seed,
             ),
         ),
+    )
+    .unwrap()
+    .with_endpoint_auth_bundle(
+        coland_storage::PersistenceStore::endpoint_auth_bundle(
+            &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
+            &arkret_wire::AccountId::new(
+                recipient.principal_id.clone(),
+                recipient.station_id.clone(),
+            ),
+            &recipient.authorization_ref.event_id,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap(),
     )
     .unwrap();
     let replaced = previous
@@ -3817,7 +3856,7 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
             .id,
     ))
     .await;
-    let other_fixture = MlsFixture::new(pool.clone(), &other.head.authority_commit);
+    let other_fixture = MlsFixture::new(pool.clone(), &other.head.authority_commit).await;
     let (other_join, other_genesis) = Box::pin(join_before_mls_genesis(
         &pool,
         &other,

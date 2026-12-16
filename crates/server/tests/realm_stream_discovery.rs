@@ -98,22 +98,15 @@ async fn snapshot(
     realm: &RealmId,
     id: Option<&arkret_wire::RealmSnapshotId>,
 ) -> (StatusCode, Value) {
-    let suffix = id.map_or_else(|| "head".to_owned(), ToString::to_string);
-    let mut url = url::Url::parse(&format!(
-        "http://server/_arkret/self/realm-state-snapshot/{suffix}"
-    ))
-    .unwrap();
-    url.query_pairs_mut()
-        .append_pair("realm_id", realm.as_str());
-    let operation = if id.is_some() {
-        arkret_wire::ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_BY_REF_V1
-    } else {
-        arkret_wire::ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_MANIFEST_HEAD_V1
-    };
-    let mut response = TestClient::get(url.as_str())
-        .add_header("authorization", format!("Bearer {token}"), true)
-        .send(&service(state.clone()))
-        .await;
+    let base = "http://server/_arkret/self/realm-state-snapshots";
+    let mut response = match id {
+        Some(id) => TestClient::get(format!("{base}/{id}")),
+        None => TestClient::post(format!("{base}/head/resolve"))
+            .json(&serde_json::json!({"stream_ref":{"kind":"realm","realm_id":realm}})),
+    }
+    .add_header("authorization", format!("Bearer {token}"), true)
+    .send(&service(state.clone()))
+    .await;
     (
         response.status_code.unwrap(),
         response.take_json().await.unwrap(),
@@ -258,7 +251,7 @@ async fn frozen_enumeration_scenario() {
     for index in 0..65 {
         let at = head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
         let payload = json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
-          "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},"metadata":{"title":format!("Chat {index}")},
+          "tracks":{"discussion":{"primary":true,"profile":"discussion"}},"metadata":{"title":format!("Chat {index}")},
           "state":"active","created_by":actor,"created_at":arkret_canonical::format_timestamp_canonical(at)}});
         head = admit(
             &state,
@@ -278,9 +271,9 @@ async fn frozen_enumeration_scenario() {
         let (status, value) = listing(&state, &token, &realm, limit, None).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         let page: RealmStreamPage = serde_json::from_value(value).unwrap();
-        page.validate().unwrap();
+        page.validate(&realm).unwrap();
         assert_eq!(page.streams.len(), 1);
-        assert_eq!(page.streams[0].stream_ref, head.commit.stream_ref);
+        assert_eq!(page.streams[0].stream_ref(&realm), head.commit.stream_ref);
         assert_eq!(page.streams[0].head_commit_ref, head.commit.commit_id);
         assert!(!page.has_more);
         assert!(page.next_cursor.is_none());
@@ -346,21 +339,51 @@ async fn issuing_session_scenario() {
     assert_eq!(status, StatusCode::OK, "{second}");
     let second: RealmStreamPage = serde_json::from_value(second).unwrap();
     let child = second.next_cursor.unwrap();
-    let body = arkret_models_identity::account::AccountCursorRevokeRequestBody {
-        cursor: child.clone(),
-        reason_code: arkret_wire::ReasonCode::from_wire(arkret_wire::ReasonCode::INVALID_CURSOR),
-        revoke_scope: arkret_models_identity::account::CursorRevokeScope::SameSession,
-    };
-    let mut response = TestClient::post("http://server/_arkret/self/account/cursor/revoke")
+    // Cursor revocation belongs to the issuing authority. The old HTTP command is retired.
+    let response = TestClient::post("http://server/_arkret/self/account/cursor/revoke")
         .add_header("authorization", format!("Bearer {refreshed}"), true)
-        .raw_json(
-            String::from_utf8(arkret_canonical::canonical_json_bytes(&body).unwrap()).unwrap(),
-        )
+        .raw_json("{}".to_owned())
         .send(&service(state.clone()))
         .await;
-    let status = response.status_code.unwrap();
-    let value: Value = response.take_json().await.unwrap();
-    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(response.status_code.unwrap(), StatusCode::NOT_FOUND);
+    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let identity =
+        arkret_canonical::canonical_json_bytes(&(&state.service_did(), "issuing-session-founder"))
+            .unwrap();
+    let device_id = arkret_wire::DeviceId::new(format!(
+        "ak:device:01904100-0000-7000-8000-{}",
+        arkret_canonical::sha256_bytes(identity)[..6]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    ))
+    .unwrap();
+    let token_hash = format!(
+        "sha256:{}",
+        arkret_canonical::base64url_encode(arkret_canonical::sha256_bytes(
+            format!("{}:{refreshed}", state.service_id()).as_bytes()
+        ))
+    );
+    state
+        .test_persistence()
+        .sync_cursors()
+        .record_revocation(&coland_storage::CursorRevocation {
+            cursor_digest: arkret_canonical::sha256_hex(
+                arkret_wire::cursor::Cursor::decode(&child)
+                    .unwrap()
+                    .h
+                    .as_bytes(),
+            ),
+            account_id: human.clone(),
+            device_id: Some(device_id.to_string()),
+            session_id: Some(token_hash),
+            scope: "same_session".into(),
+            reason_code: "compromised".into(),
+            revoked_at: now,
+            expires_at: now + chrono::Duration::days(7),
+        })
+        .await
+        .unwrap();
     let (_, refusal) = listing(&state, &refreshed, &realm, 1, Some(&child)).await;
     assert_eq!(
         refusal["type"],
@@ -447,7 +470,7 @@ async fn snapshot_retention_http_scenario() {
     let token = session(&state, &account, "snapshot-retention-http").await;
     let strand = admit(&state, &pool, ordinary_realm::next_request_for_actor(parent,
         EventKind::StrandCreate, actor.clone(), json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
-        "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},"metadata":{"title":"Retention source"},"state":"active","created_by":actor,"created_at":arkret_canonical::format_timestamp_canonical(at)}}), at)).await;
+        "tracks":{"discussion":{"primary":true,"profile":"discussion"}},"metadata":{"title":"Retention source"},"state":"active","created_by":actor,"created_at":arkret_canonical::format_timestamp_canonical(at)}}), at)).await;
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let (status, safe) = snapshot(&state, &token, &realm, None).await;
     assert_eq!(status, StatusCode::OK, "{safe}");
@@ -593,7 +616,7 @@ async fn sidecar_http_scenario() {
     let token = session(&state, &controller, "sidecar-http-controller").await;
     let outsider = session(&state, &member, "sidecar-http-member").await;
     let strand = admit(&state, &pool, ordinary_realm::next_request_for_actor(parent, EventKind::StrandCreate, actor.clone(), json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
-        "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},"metadata":{"title":"Sidecar HTTP source"},"state":"active","created_by":actor,"created_at":arkret_canonical::format_timestamp_canonical(at)}}), at)).await;
+        "tracks":{"discussion":{"primary":true,"profile":"discussion"}},"metadata":{"title":"Sidecar HTTP source"},"state":"active","created_by":actor,"created_at":arkret_canonical::format_timestamp_canonical(at)}}), at)).await;
     let source = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let project = ordinary_realm::Discussion {
         unit: unit.clone(),
@@ -615,7 +638,7 @@ async fn sidecar_http_scenario() {
             &strand.authority_commit,
             EventKind::MemberState,
             ActorId::account(member.clone()),
-            json!({"member_id":ActorId::account(member),"membership":"join"}),
+            json!({"member_actor_id":ActorId::account(member),"membership":"join"}),
             at,
         ),
     )
@@ -624,10 +647,10 @@ async fn sidecar_http_scenario() {
         let (status, value) = listing(&state, credential, &realm, 500, None).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         let page: RealmStreamPage = serde_json::from_value(value).unwrap();
-        page.validate().unwrap();
+        page.validate(&realm).unwrap();
         assert_eq!(page.streams.len(), 1);
         assert_eq!(
-            page.streams[0].stream_ref,
+            page.streams[0].stream_ref(&realm),
             StreamRef::Realm {
                 realm_id: realm.clone()
             }

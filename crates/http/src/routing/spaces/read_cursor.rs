@@ -6,7 +6,7 @@
 //! StreamCommit, Realm reducer or shared history is involved. Mounted on the
 //! protocol surface at `/_arkret/self/read-cursors*`.
 
-use arkret_models_collaboration::objects::read_receipts::{ReadCursor, ReadCursorPage};
+use arkret_models_collaboration::objects::read_receipts::{BoundReadCursor, ReadCursorPage};
 use arkret_wire::{ActorPrivateEventSubmitResponseBody, Event, ReadCursorScope, ReadScopeKind};
 use coland_http::error::AppError;
 use coland_storage::{ReadCursorAdvanceOutcome, ReadCursorAdvanceRefusal};
@@ -117,7 +117,7 @@ fn validate_caller_signed_read_cursor(
     actor: &arkret_wire::ActorId,
     session_device_id: &str,
     event: &Event,
-) -> Result<ReadCursor, AppError> {
+) -> Result<BoundReadCursor, AppError> {
     if event.kind != arkret_wire::EventKind::ReadCursorAdvance {
         return Err(AppError::param_invalid(
             "event.kind must be ak.read_cursor.advance",
@@ -128,30 +128,21 @@ fn validate_caller_signed_read_cursor(
             "event.actor_id must be the authenticated caller",
         ));
     }
-    let cursor: ReadCursor = serde_json::from_value(
-        serde_json::to_value(&event.payload)
-            .map_err(|error| AppError::param_invalid(format!("cursor payload: {error}")))?,
-    )
-    .map_err(|error| AppError::param_invalid(format!("cursor payload: {error}")))?;
-    if cursor.actor_id != event.actor_id {
+    let device_id = arkret_wire::DeviceId::new(session_device_id)
+        .map_err(|e| AppError::param_invalid(e.to_string()))?;
+    let producer = event
+        .account_device_producer()
+        .map_err(|e| AppError::param_invalid(e.to_string()))?
+        .ok_or_else(|| {
+            AppError::param_invalid("read cursor requires the authenticated session device")
+        })?;
+    if producer.device_id != device_id || Some(&producer.account_id) != actor.as_account_id() {
         return Err(AppError::param_invalid(
-            "event.payload.actor_id must equal event.actor_id",
+            "signed producer must match the session device",
         ));
     }
-    if cursor.realm_id
-        != event
-            .require_realm_id()
-            .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
-    {
-        return Err(AppError::param_invalid(
-            "event.payload.realm_id must equal event.realm_id",
-        ));
-    }
-    if cursor.device_id.as_str() != session_device_id {
-        return Err(AppError::param_invalid(
-            "event.payload.device_id must equal the authenticated session device",
-        ));
-    }
+    let cursor = BoundReadCursor::from_event(event, device_id)
+        .map_err(|e| AppError::param_invalid(e.to_string()))?;
     // No payload/envelope timestamp comparison: the cursor object carries no
     // `updated_at` at all (read-receipts.md §6.1). A payload that still ships
     // one is rejected above by the closed `ReadCursor` shape.
@@ -338,7 +329,7 @@ mod tests {
 
     fn signed_shape() -> Event {
         let created_at = "2026-08-08T00:00:00.000Z".parse().expect("timestamp");
-        crate::test_event::raw_event_at(
+        let mut event = crate::test_event::raw_event_at(
             arkret_wire::EventKind::ReadCursorAdvance.as_str(),
             arkret_wire::ScopeRef::Realm {
                 realm_id: arkret_identifiers::RealmId::new(REALM_ID).expect("realm"),
@@ -347,10 +338,6 @@ mod tests {
             1,
             "019641370000-0000-00000001".parse().expect("hlc"),
             json!({
-                "schema": "ak.schema.read_cursor.v1",
-                "actor_id": actor(),
-                "device_id": DEVICE_ID,
-                "realm_id": REALM_ID,
                 "read_scope": {"kind": "realm"},
                 "position": {
                     "event_id": "ak:event:Aaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
@@ -359,7 +346,18 @@ mod tests {
             }),
             created_at,
         )
-        .expect("event")
+        .expect("event");
+        event.producer_proof = Some(arkret_wire::ProducerEventProof {
+            verification_method: arkret_wire::DidUrl::new(format!("{ACTOR_DID}#{DEVICE_ID}"))
+                .unwrap(),
+            created_at,
+            domain: None,
+            audience: None,
+            proof_purpose: None,
+            signature: Some(arkret_canonical::base64url_encode([0u8; 64])),
+            jws: None,
+        });
+        event
     }
 
     #[test]

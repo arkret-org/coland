@@ -253,13 +253,13 @@ fn reauthor_founding_generation(fixture: &mut DeviceHistoryFixture, generation: 
     let transcript = typed
         .device_possession_signature_input(&fixture.account)
         .unwrap();
-    let registered = br#""authorized_generation_ref":1,"#;
+    let registered = br#""authorized_device_generation":1,"#;
     let at = transcript
         .windows(registered.len())
         .position(|window| window == registered)
         .expect("the possession transcript carries the registration generation");
     let mut claimed = transcript[..at].to_vec();
-    claimed.extend(format!(r#""authorized_generation_ref":{generation},"#).as_bytes());
+    claimed.extend(format!(r#""authorized_device_generation":{generation},"#).as_bytes());
     claimed.extend(&transcript[at + registered.len()..]);
     let device_signature = SigningKey::from_bytes(&fixture.founding_device_signing_seed)
         .sign(&claimed)
@@ -267,7 +267,7 @@ fn reauthor_founding_generation(fixture: &mut DeviceHistoryFixture, generation: 
 
     let mut payload = payload.clone();
     payload.insert(
-        "authorized_generation_ref".to_owned(),
+        "authorized_device_generation".to_owned(),
         serde_json::json!(generation),
     );
     payload.insert(
@@ -340,8 +340,6 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
     let proof = arkret_signatures::webvh::sign_identity_creation_control_proof(
         UnsignedIdentityCreationControlProof::new(UnsignedIdentityCreationControlProofBody {
             proof_kind: IdentityCreationControlProofKind::DidWebvhInceptionUpdateKey,
-            challenge_id: "fixture-challenge".to_owned(),
-            challenge: "fixture-challenge-value".to_owned(),
             purpose: IdentityBindingPurpose::AccountBindingAndPcrGenesis,
             account_subject: hash("fixture-account"),
             principal_id: fixture.account.principal_id.clone(),
@@ -360,8 +358,6 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
             audience_id: station.clone(),
             origin: WebOrigin::new("https://principal.example").unwrap(),
             trust_domain: TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
-            issued_at: created_at,
-            expires_at: created_at + chrono::TimeDelta::minutes(5),
             verification_key_multibase: arkret_canonical::ed25519_pubkey_to_did_key_multibase(
                 &ed25519_dalek::SigningKey::from_bytes(&[70; 32])
                     .verifying_key()
@@ -558,9 +554,9 @@ async fn founding_device_conflict_rolls_back_both_commits_and_exact_replay_is_st
     );
     assert_eq!(
         generation.value,
-        serde_json::json!({"current_device_generation_ref":1})
+        serde_json::json!({"current_device_generation":1})
     );
-    assert_eq!(authorization.value["authorized_generation_ref"], 1);
+    assert_eq!(authorization.value["authorized_device_generation"], 1);
     assert_eq!(
         authorization.value["device_authorize_event_id"],
         serde_json::json!(unit.transactions[1].event.event_id)
@@ -1285,10 +1281,11 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         vec![rotation],
     )
     .unwrap();
-    let (initial, canonical_request) =
-        SecurityTransactionCreateRequestBody::SecurityRotation(request)
-            .into_rotation_resource(at)
-            .unwrap();
+    let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
+        coland_test_support::approve_test_rotation(request),
+    )
+    .into_rotation_resource(at)
+    .unwrap();
     let initial_record = SecurityTransactionRecord {
         resource: initial.clone(),
         canonical_request: canonical_request.clone(),
@@ -1352,7 +1349,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         "an Event other than the prepared unit is refused before any read: {bad_proof}"
     );
     diesel::sql_query(
-        "UPDATE pcr_device_generation_current_states SET value=jsonb_build_object('current_device_generation_ref',2) WHERE realm_id=$1",
+        "UPDATE pcr_device_generation_current_states SET value=jsonb_build_object('current_device_generation',2) WHERE realm_id=$1",
     )
     .bind::<Text, _>(realm_id.as_str())
     .execute(&mut *conn)
@@ -1365,7 +1362,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
             .is_err()
     );
     diesel::sql_query(
-        "UPDATE pcr_device_generation_current_states SET value=jsonb_build_object('current_device_generation_ref',1) WHERE realm_id=$1",
+        "UPDATE pcr_device_generation_current_states SET value=jsonb_build_object('current_device_generation',1) WHERE realm_id=$1",
     )
     .bind::<Text, _>(realm_id.as_str())
     .execute(&mut *conn)
@@ -1623,9 +1620,11 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     )
     .unwrap();
     let (reject_initial, reject_request_bytes) =
-        SecurityTransactionCreateRequestBody::SecurityRotation(reject_request)
-            .into_rotation_resource(at)
-            .unwrap();
+        SecurityTransactionCreateRequestBody::SecurityRotation(
+            coland_test_support::approve_test_rotation(reject_request),
+        )
+        .into_rotation_resource(at)
+        .unwrap();
     let reject_id = reject_initial.transaction_id().clone();
     transactions
         .create(SecurityTransactionRecord {
@@ -2942,10 +2941,11 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         }],
     )
     .unwrap();
-    let (initial, canonical_request) =
-        SecurityTransactionCreateRequestBody::SecurityRotation(request)
-            .into_rotation_resource(now)
-            .unwrap();
+    let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
+        coland_test_support::approve_test_rotation(request),
+    )
+    .into_rotation_resource(now)
+    .unwrap();
     let transaction_id = initial.transaction_id().clone();
     transactions
         .create(SecurityTransactionRecord {
@@ -3264,12 +3264,11 @@ fn signed_backup(
     let backup_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
     let mut value = serde_json::json!({
         "backup_id":backup_id, "actor_id":arkret_wire::ActorId::account(author.account.clone()),
-        "backup_kind":"secret_storage", "backup_version":"kb_1",
+        "backup_version":"kb_1",
         "created_at":arkret_canonical::format_timestamp_canonical(created_at), "series_id":series, "series_sequence":sequence,
-        "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":arkret_canonical::base64url_encode(rand::random::<[u8;24]>())}},
-        "domain_separation":{"subdomain":"secret_storage"},
+        "encryption":{"recipient_kind":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":arkret_canonical::base64url_encode(rand::random::<[u8;24]>())}},
         "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
-        "ciphertext":"AAAA", "ciphertext_digest":"sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
+        "ciphertext":"AAAA",
         "signature_proof":{
             "device_id":device_id, "verification_method":author.method,
             "signature_algorithm":"Ed25519", "signature":"AAAA",
@@ -3368,7 +3367,7 @@ fn with_rotation_step(
 }
 
 #[tokio::test]
-async fn security_rotation_worker_units_and_local_commit_are_atomic() {
+async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
     use arkret_models_collaboration::events_payloads::{
         DeviceAuthorizationBindingKind, DeviceOrPrincipalRef,
     };
@@ -3612,10 +3611,11 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             }],
         )
         .unwrap();
-        let (initial, canonical_request) =
-            SecurityTransactionCreateRequestBody::SecurityRotation(request)
-                .into_rotation_resource(now)
-                .unwrap();
+        let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
+            coland_test_support::approve_test_rotation(request),
+        )
+        .into_rotation_resource(now)
+        .unwrap();
         let record = transactions
             .create(SecurityTransactionRecord {
                 resource: initial,
@@ -4049,6 +4049,18 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
         })
         .await
         .unwrap();
+    let mut done = reloaded.clone();
+    let row = &mut done.outcome.series_records[0];
+    row.erased_backups = std::mem::take(&mut row.remaining_backups);
+    row.status = coland_storage::BackupSeriesEraseRowStatus::Erased;
+    done.outcome.status = coland_storage::BackupSeriesEraseStatus::Complete;
+    done.outcome.confirmation = Some(arkret_models_crypto::BackupSeriesEraseConfirmation {
+        schema: arkret_wire::SchemaId::BackupSeriesEraseConfirmationV1,
+        transaction_id: erase_request.transaction_id.clone(),
+        transaction_request_digest: erase_request.transaction_request_digest.clone(),
+        prepared_plan_digest: erase_request.prepared_plan_digest.clone(),
+        series: erase_request.series.clone(),
+    });
     let mut erased = switched_record.clone();
     erased
         .rotation_mut()
@@ -4061,221 +4073,83 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             accepted_at: switched_record.rotation().unwrap().accepted_steps[2].accepted_at
                 + chrono::TimeDelta::seconds(1),
         });
+    let completed_at = erased
+        .rotation()
+        .unwrap()
+        .accepted_steps
+        .last()
+        .unwrap()
+        .accepted_at;
+    erased.rotation_mut().unwrap().terminal_outcome =
+        Some(SecurityTransactionTerminalOutcome::Completed {
+            completed_at,
+            receipt_id: None,
+            completion_attestation: None,
+        });
+    let outcome = SecurityTransactionStepOutcomeRecord {
+        transaction_id: transaction_id.to_string(),
+        step: SecurityTransactionStep::EraseOldMaterial,
+        canonical_request: erase_bytes,
+        response: serde_json::to_value(&erased.resource).unwrap(),
+        participant_outcome: Some(serde_json::to_value(&done.outcome).unwrap()),
+    };
+    assert!(
+        transactions
+            .accept_step(erased.clone(), outcome.clone())
+            .await
+            .is_err()
+    );
+    transactions.update_backup_erase(done).await.unwrap();
+    let before = rotation_footprint(&pool, &series, &transaction_id).await;
+    let mut incomplete = erased.clone();
+    incomplete.rotation_mut().unwrap().terminal_outcome = None;
+    assert!(
+        transactions
+            .accept_step(incomplete, outcome.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        rotation_footprint(&pool, &series, &transaction_id).await,
+        before
+    );
     transactions
-        .accept_step(
-            erased.clone(),
-            SecurityTransactionStepOutcomeRecord {
-                transaction_id: transaction_id.to_string(),
-                step: SecurityTransactionStep::EraseOldMaterial,
-                canonical_request: erase_bytes,
-                response: serde_json::to_value(&erased.resource).unwrap(),
-                participant_outcome: None,
-            },
-        )
+        .accept_step(erased.clone(), outcome.clone())
         .await
         .unwrap();
-    let erased = transactions
+    let completed = transactions
         .get(transaction_id.as_str())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(
-        erased.rotation().unwrap().next_required_step().unwrap(),
-        Some(SecurityTransactionStep::LocalCommit)
+        completed.rotation().unwrap().next_required_step().unwrap(),
+        None
     );
-
-    // local_commit: the attestation is verified only against the attesting
-    // device's current accepted PCR authorization key, under a DID URL of the
-    // Account's principal DID whose fragment is exactly that device.
-    let (did, _) = author_a.method.as_str().rsplit_once('#').unwrap();
-    let method_of = |device: &DeviceId| DidUrl::new(format!("{did}#{device}")).unwrap();
-    let local_commit = |device: &DeviceId,
-                        method: DidUrl,
-                        seed: [u8; 32],
-                        committed_at: chrono::DateTime<chrono::Utc>| {
-        let artifact = arkret_models_crypto::SecurityRotationLocalCommit {
-            schema: "ak.schema.security_rotation_local_commit.v1".to_owned(),
-            transaction_id: transaction_id.clone(),
-            transaction_request_digest: erased.rotation().unwrap().request_digest.clone(),
-            prepared_plan_digest: erased.rotation().unwrap().prepared_plan_digest.clone(),
-            local_commit_digest: plan.local_commit_digest.clone(),
-            device_id: device.clone(),
-            committed_at,
-        };
-        let mut attestation = arkret_models_crypto::ClientStepAttestation {
-            step: SecurityTransactionStep::LocalCommit,
-            output_ref: plan.local_commit_digest.to_string(),
-            transaction_id: transaction_id.clone(),
-            transaction_request_digest: erased.rotation().unwrap().request_digest.clone(),
-            prepared_plan_digest: erased.rotation().unwrap().prepared_plan_digest.clone(),
-            artifact: artifact.clone(),
-            signature_proof: arkret_models_crypto::ClientStepAttestationSignatureProof {
-                verification_method: method,
-                signature_algorithm: "Ed25519".to_owned(),
-                signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
-            },
-        };
-        let signature = SigningKey::from_bytes(&seed)
-            .sign(&attestation.signing_bytes().unwrap())
-            .to_bytes();
-        attestation.signature_proof.signature =
-            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(signature))
-                .unwrap();
-        let mut next = erased.clone();
-        next.rotation_mut()
-            .unwrap()
-            .accepted_steps
-            .push(AcceptedSecurityTransactionStep {
-                acceptor: SecurityTransactionAcceptor::Principal {
-                    principal_id: station.clone(),
-                },
-                accepted_at: committed_at,
-            });
-        next.rotation_mut().unwrap().terminal_outcome =
-            Some(SecurityTransactionTerminalOutcome::Completed {
-                completed_at: committed_at,
-                receipt_id: None,
-                completion_attestation: None,
-            });
-        let security_transaction_continue_request_body =
-            arkret_models_crypto::SecurityTransactionContinueRequestBody {
-                request_digest: erased.rotation().unwrap().request_digest.clone(),
-                prepared_plan_digest: erased.rotation().unwrap().prepared_plan_digest.clone(),
-                expected_accepted_step_count: 4,
-                client_attestation: attestation.clone(),
-            };
-        coland_storage::RotationLocalCommitWrite {
-            step_outcome: SecurityTransactionStepOutcomeRecord {
-                transaction_id: transaction_id.to_string(),
-                step: SecurityTransactionStep::LocalCommit,
-                canonical_request: arkret_canonical::canonical_json_bytes(
-                    &security_transaction_continue_request_body,
-                )
-                .unwrap(),
-                response: serde_json::to_value(&next.resource).unwrap(),
-                participant_outcome: Some(serde_json::to_value(&artifact).unwrap()),
-            },
-            transaction: next,
-            attestation,
-        }
-    };
-    let committed_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let footprint = rotation_footprint(&pool, &series, &transaction_id).await;
-    let refused_with = async |write: coland_storage::RotationLocalCommitWrite| {
-        let error = transactions
-            .commit_rotation_local_commit(write)
-            .await
-            .unwrap_err();
-        let unchanged = transactions
-            .get(transaction_id.as_str())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(unchanged.resource, erased.resource, "{error}");
-        error.conflict_code()
-    };
-    // The generic accepted-step writer cannot accept a local commit.
-    let genuine = local_commit(&device_a, method_of(&device_a), author_a.seed, committed_at);
-    assert!(
-        transactions
-            .accept_step(genuine.transaction.clone(), genuine.step_outcome.clone())
-            .await
-            .is_err()
-    );
-    // A key that is not the device's accepted authorization key.
-    assert_eq!(
-        refused_with(local_commit(
-            &device_a,
-            method_of(&device_a),
-            [0x66; 32],
-            committed_at
-        ))
-        .await,
-        Some(coland_storage::ConflictCode::SignatureInvalid)
-    );
-    // A method naming another device, or not a DID of this principal.
-    assert_eq!(
-        refused_with(local_commit(
-            &device_a,
-            method_of(&device_c),
-            author_a.seed,
-            committed_at
-        ))
-        .await,
-        Some(coland_storage::ConflictCode::SignatureInvalid)
-    );
-    assert_eq!(
-        refused_with(local_commit(
-            &device_a,
-            DidUrl::new(format!("did:web:other.example#{device_a}")).unwrap(),
-            author_a.seed,
-            committed_at
-        ))
-        .await,
-        Some(coland_storage::ConflictCode::SignatureInvalid)
-    );
-    // The revoked device B, even with its own authorized key and method.
-    assert_eq!(
-        refused_with(local_commit(
-            &device_b,
-            method_of(&device_b),
-            [97; 32],
-            committed_at
-        ))
-        .await,
-        Some(coland_storage::ConflictCode::DeviceRevoked)
-    );
-    assert_eq!(
-        rotation_footprint(&pool, &series, &transaction_id).await,
-        footprint
-    );
-
-    // The genuine local commit completes the rotation in one write.
-    let completed = transactions
-        .commit_rotation_local_commit(genuine.clone())
-        .await
-        .unwrap();
-    assert_eq!(completed.resource, genuine.transaction.resource);
+    assert_eq!(completed.rotation().unwrap().accepted_steps.len(), 4);
     assert!(matches!(
         completed.rotation().unwrap().terminal_outcome,
         Some(SecurityTransactionTerminalOutcome::Completed { .. })
     ));
-    let (backups_n, outcomes, attempts) = footprint;
-    assert_eq!(
-        rotation_footprint(&pool, &series, &transaction_id).await,
-        (backups_n, outcomes + 1, attempts + 1)
-    );
-    // Exact replay reads the first result; other bytes are a conflict.
-    assert_eq!(
-        transactions
-            .commit_rotation_local_commit(genuine)
-            .await
-            .unwrap()
-            .resource,
-        completed.resource
-    );
-    let other = local_commit(
-        &device_a,
-        method_of(&device_a),
-        author_a.seed,
-        committed_at + chrono::TimeDelta::seconds(1),
-    );
+    assert_eq!(completed.resource, erased.resource);
+    let footprint = rotation_footprint(&pool, &series, &transaction_id).await;
+    transactions
+        .accept_step(erased.clone(), outcome.clone())
+        .await
+        .unwrap();
+    let mut other = outcome;
+    other.canonical_request.push(b' ');
     assert_eq!(
         transactions
-            .commit_rotation_local_commit(other)
+            .accept_step(erased, other)
             .await
             .unwrap_err()
             .conflict_code(),
         Some(coland_storage::ConflictCode::DuplicateConflict)
     );
     assert_eq!(
-        transactions
-            .get(transaction_id.as_str())
-            .await
-            .unwrap()
-            .unwrap()
-            .resource,
-        completed.resource
+        rotation_footprint(&pool, &series, &transaction_id).await,
+        footprint
     );
 }
 
@@ -6037,6 +5911,7 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
         );
         create_payload.birth_anchor_assertion = Some(
             arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+                requested_scope_digest: requested_scope_digest.clone(),
                 signature_algorithm: "Ed25519".to_owned(),
                 signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
             },
@@ -6107,7 +5982,7 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
     assert_eq!(agent_pcr_footprint(&pool, &agent_pcr).await, empty);
 
     // The controller provisions the Agent, forward-declaring this realm id.
-    let mut provision = agent_provision_event(
+    let provision = agent_provision_event(
         &controller,
         &controller_realm,
         &method,
@@ -6405,6 +6280,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     );
     create_payload.birth_anchor_assertion = Some(
         arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+            requested_scope_digest: requested_scope_digest.clone(),
             signature_algorithm: "Ed25519".to_owned(),
             signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
         },

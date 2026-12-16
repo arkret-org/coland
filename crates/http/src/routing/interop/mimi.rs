@@ -20,8 +20,6 @@ use arkret_signatures::http_signature::{
     SignaturePolicyError, SignatureVerificationPolicy,
 };
 use arkret_wire::{Audience, MimiRoomUri, MimiUri};
-#[cfg(test)]
-use chrono::Duration;
 use coland_http::error::AppError;
 use coland_http::http_signature;
 use coland_http::result::{JsonResult, json_ok};
@@ -56,14 +54,18 @@ use signature::*;
 pub(super) fn router() -> Router {
     Router::with_path("mimi")
         .push(Router::with_path("provider-directory").get(mimi_provider_directory))
-        .push(Router::with_path("key-material").post(mimi_key_material))
+        .push(Router::with_path("identifiers/lookup").post(mimi_identifiers_query))
+}
+
+pub(super) fn peer_router() -> Router {
+    Router::with_path("mimi")
+        .push(Router::with_path("key-material/request").post(mimi_key_material))
         .push(Router::with_path("strands/{strand_id}/update").post(mimi_room_update))
         .push(Router::with_path("strands/{strand_id}/notify").post(mimi_notify))
         .push(Router::with_path("strands/{strand_id}/messages").post(mimi_room_message))
-        .push(Router::with_path("consent/request").post(mimi_consent_request))
-        .push(Router::with_path("consent/update").post(mimi_consent_update))
-        .push(Router::with_path("identifiers/query").post(mimi_identifiers_query))
-        .push(Router::with_path("proxy-download").post(mimi_proxy_download))
+        .push(Router::with_path("consents/request").post(mimi_consent_request))
+        .push(Router::with_path("consents/update").post(mimi_consent_update))
+        .push(Router::with_path("media/proxy-download").post(mimi_proxy_download))
 }
 
 pub(super) fn well_known_router() -> Router {

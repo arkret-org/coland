@@ -195,6 +195,8 @@ pub(crate) async fn project_revoke_proposal_in_connection(
             "device_revocation_proposal_duplicate_conflict".to_owned(),
         ));
     }
+    crate::endpoint_authority::suspend(conn, event, account, &typed.device_id, commit.committed_at)
+        .await?;
     Ok(())
 }
 
@@ -269,9 +271,9 @@ async fn device_snapshot(
                        ORDER BY stream_position DESC LIMIT 1) h ON TRUE \
          LEFT JOIN LATERAL ( \
            SELECT c.commit_id,c.stream_position, \
-             jsonb_build_object('current_device_generation_ref', \
+             jsonb_build_object('current_device_generation', \
                CASE WHEN e.kind='ak.device.reanchor' THEN e.envelope->'payload'->'new_device_generation' \
-                    ELSE e.envelope->'payload'->'authorized_generation_ref' END) AS expected_value \
+                    ELSE e.envelope->'payload'->'authorized_device_generation' END) AS expected_value \
            FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
            WHERE c.realm_id=p.realm_id AND (e.kind='ak.device.reanchor' OR \
              (e.kind='ak.device.authorize' AND e.envelope->'payload'->>'authorization_binding_kind'='registration_anchor')) \
@@ -364,7 +366,7 @@ async fn validate_device_cut(
             if object.len() != 1 {
                 return Err(invalid("PCR generation value is not closed"));
             }
-            value["current_device_generation_ref"]
+            value["current_device_generation"]
                 .as_u64()
                 .filter(|value| *value > 0)
                 .ok_or_else(|| invalid("PCR generation value is invalid"))

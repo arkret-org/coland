@@ -35,6 +35,8 @@ pub enum FailpointId {
     /// proposal — the terminal write is the one durable step. Armed on every
     /// attempt, so `fail_after_durable_steps:0` keeps the proposal pending
     /// until the transaction expires with its `rejected` result.
+    #[cfg(feature = "conformance-harness")]
+    SecurityRotationFirstUpload,
     SecurityRotationRevokeTerminal,
 }
 
@@ -42,6 +44,8 @@ impl FailpointId {
     pub const fn as_str(self) -> &'static str {
         match self {
             FailpointId::BackupSeriesEraseDurableStep => "backup_series_erase_durable_step",
+            #[cfg(feature = "conformance-harness")]
+            FailpointId::SecurityRotationFirstUpload => "security_rotation_first_upload",
             FailpointId::SecurityRotationRevokeTerminal => "security_rotation_revoke_terminal",
         }
     }
@@ -59,6 +63,8 @@ impl FromStr for FailpointId {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "backup_series_erase_durable_step" => Ok(FailpointId::BackupSeriesEraseDurableStep),
+            #[cfg(feature = "conformance-harness")]
+            "security_rotation_first_upload" => Ok(FailpointId::SecurityRotationFirstUpload),
             "security_rotation_revoke_terminal" => Ok(FailpointId::SecurityRotationRevokeTerminal),
             other => Err(format!("unknown failpoint id {other:?}")),
         }

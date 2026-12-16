@@ -97,7 +97,7 @@ pub(crate) async fn resolve_issuer(
     let bundle = arkret_wire::operation_bundles_for_service_kind(role)
         .find(|b| {
             b.contains(
-                ServiceOperationId::SelfCallMediaExchangeIssueTokenV1,
+                ServiceOperationId::SelfCallMediaTokenExchangeIssueV1,
                 arkret_wire::BindingKind::HttpJson,
             )
         })

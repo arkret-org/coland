@@ -36,7 +36,7 @@ fn response(
 ) -> Value {
     json!({"strand_id":discussion.strand_id,"track_name":"discussion","content":{
         "kind":"ak.content.poll.response","body":"Vote","poll_response":{
-        "poll_ref":arkret_wire::MessageId::from_event_id(&poll.authority_commit.event.event_id),"selections":selections}}})
+        "poll_message_id":arkret_wire::MessageId::from_event_id(&poll.authority_commit.event.event_id),"selections":selections}}})
 }
 
 #[tokio::test]
@@ -64,7 +64,7 @@ async fn poll_close_by_another_joined_human_has_zero_durable_effect() {
         &discussion.head.authority_commit,
         EventKind::MemberState,
         &member.principal_id,
-        json!({"member_id": ActorId::account(member.clone()), "membership": "join"}),
+        json!({"member_actor_id": ActorId::account(member.clone()), "membership": "join"}),
         at,
     );
     let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
@@ -80,7 +80,7 @@ async fn poll_close_by_another_joined_human_has_zero_durable_effect() {
     uow.commit_event(poll.clone()).await.unwrap();
     let close = json!({
         "strand_id": discussion.strand_id,
-        "poll_ref": MessageId::from_event_id(&poll.authority_commit.event.event_id),
+        "poll_message_id": MessageId::from_event_id(&poll.authority_commit.event.event_id),
     });
     let before = footprint(&pool).await;
     let refused = ordinary_realm::next_request(
@@ -161,8 +161,8 @@ async fn votes_keep_canonical_history_without_message_rows_and_commit_position_w
     let first = ordinary_realm::source_request(&pool, first).await;
     uow.commit_event(first.clone()).await.unwrap();
     let mut payload = response(&discussion, &poll, json!(["b"]));
-    payload["poll_response_heads"] = json!([{"poll_event_ref":poll.authority_commit.event.event_id,
-        "response_event_ref":first.authority_commit.event.event_id}]);
+    payload["poll_response_heads"] = json!([{"poll_event_id":poll.authority_commit.event.event_id,
+        "response_event_id":first.authority_commit.event.event_id}]);
     let mut second_event = ordinary_realm::event(
         arkret_wire::EventKind::MessageCreate,
         poll.authority_commit.event.scope_ref.clone(),
@@ -233,10 +233,10 @@ async fn semantic_refusals_and_poll_projection_fault_roll_back_the_whole_commit(
     uow.commit_event(poll.clone()).await.unwrap();
     let before = footprint(&pool).await;
     let mut wrong_head = response(&discussion, &poll, json!(["a"]));
-    wrong_head["poll_response_heads"] = json!([{"poll_event_ref":poll.authority_commit.event.event_id,
-        "response_event_ref":poll.authority_commit.event.event_id}]);
+    wrong_head["poll_response_heads"] = json!([{"poll_event_id":poll.authority_commit.event.event_id,
+        "response_event_id":poll.authority_commit.event.event_id}]);
     let mut wrong_poll = response(&discussion, &poll, json!(["a"]));
-    wrong_poll["content"]["poll_response"]["poll_ref"] = json!(
+    wrong_poll["content"]["poll_response"]["poll_message_id"] = json!(
         arkret_wire::MessageId::from_event_id(&discussion.head.authority_commit.event.event_id)
     );
     for payload in [

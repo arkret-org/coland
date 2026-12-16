@@ -63,5 +63,12 @@ pub trait IdempotencyStore: Send + Sync {
         completed: &IdempotencyRecord,
     ) -> PersistenceResult<bool>;
     /// TTL sweep: drop every row whose `expires_at` is at or before `now`.
+    /// Commit a private Invite delivery task together with its exact replay result.
+    async fn complete_invite_dispatch(
+        &self,
+        expected: &IdempotencyRecord,
+        completed: &IdempotencyRecord,
+        delivery: &crate::FederationOutboxRecord,
+    ) -> PersistenceResult<bool>;
     async fn prune_expired(&self, now: chrono::DateTime<Utc>) -> PersistenceResult<usize>;
 }

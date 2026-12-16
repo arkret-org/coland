@@ -68,15 +68,6 @@ pub(crate) async fn revoke(
             {
                 return Err(denied("revoke differs from original Device scope"));
             }
-            let input = arkret_models_crypto::keypackages_revoke_signing_input(&body.unsigned())
-                .map_err(PersistenceError::database)?;
-            arkret_signatures::keypackages::verify_keypackage_signing_input(
-                &authority.public_key,
-                body.signature.kid.as_str(),
-                &input,
-                &body.signature,
-            )
-            .map_err(|_| denied("invalid original Device revoke signature"))?;
             (
                 authority.actor_id.clone(),
                 &authority.authorization_ref.event_id,

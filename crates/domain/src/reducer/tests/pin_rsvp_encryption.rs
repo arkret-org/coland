@@ -103,11 +103,11 @@ fn rsvp_payload(encrypted_response: Value) -> Value {
 /// together and every head can be interpreted on its own.
 fn rsvp_payload_for(status: &str, occurrence: Value, _unused: Value) -> Value {
     serde_json::json!({
-        "event_ref": STRAND_ID,
+        "event_strand_id": STRAND_ID,
         "occurrence": occurrence,
         "sender": "ak:did_core:web:alice.example",
         "entry": {
-            "schedule_basis_refs": [schedule_basis_ref()],
+            "schedule_basis_event_ids": [schedule_basis_ref()],
             "response": {"status": status}
         }
     })
@@ -186,7 +186,7 @@ fn pin_projection_leaves_producer_backup_policy_to_native_admission() {
     let hlc = ServerHlc::new("test");
     seed_pin_target(&mut state, &hlc);
     let mut note = encrypted_payload();
-    note["encryption_context"]["protection"]["backup_refs"] = serde_json::json!([]);
+    note["encryption_context"]["protection"]["backup_ids"] = serde_json::json!([]);
 
     let effect = state.apply(
         &make_operation(arkret_wire::EventKind::PinAdd, REALM_ID, pin_payload(note)),
@@ -205,7 +205,7 @@ fn pin_note_rejects_unregistered_encryption_scheme() {
     let hlc = ServerHlc::new("test");
     seed_pin_target(&mut state, &hlc);
     let mut note = encrypted_payload();
-    note["encryption_scheme"] = serde_json::json!("ak.encryption.unregistered.v1");
+    note["encryption_profile"] = serde_json::json!("ak.encryption.unregistered.v1");
 
     let effect = state.apply(
         &make_operation(
@@ -327,7 +327,7 @@ fn rsvp_projects_the_complete_entry_as_the_settled_value() {
     // The whole signed entry is the state model value: the response and the
     // basis it was given against travel together.
     assert_eq!(rsvp.entry["response"]["status"], "accepted");
-    assert!(rsvp.entry.get("schedule_basis_refs").is_some());
+    assert!(rsvp.entry.get("schedule_basis_event_ids").is_some());
     // Series RSVP keeps the signed JSON null rather than a sentinel string.
     assert_eq!(rsvp.occurrence, None);
 }
@@ -344,7 +344,7 @@ fn rsvp_schedule_basis_requires_one_exact_event_id() {
         let hlc = ServerHlc::new("test");
         seed_pin_target(&mut state, &hlc);
         let mut payload = rsvp_payload(Value::Null);
-        payload["entry"]["schedule_basis_refs"] = invalid_basis.clone();
+        payload["entry"]["schedule_basis_event_ids"] = invalid_basis.clone();
 
         let effect = state.apply(&rsvp_operation(payload), &hlc);
         assert!(

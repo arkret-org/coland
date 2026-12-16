@@ -191,7 +191,7 @@ async fn wrong_terminal_and_stale_controller_bindings_cannot_create_a_bootstrap_
                     serde_json::json!("ak:did_core:web:not-the-accepted-controller.example");
             }
             "terminal_controller" => {
-                binding["controller_terminal_event_ref"] = serde_json::json!(f.controller_join);
+                binding["controller_terminal_event_id"] = serde_json::json!(f.controller_join);
             }
             _ => unreachable!(),
         }
@@ -802,28 +802,19 @@ fn complete_carrier(
         accepted_binding.control_key_digest,
         registration.control_key_digest
     );
-    let mut receipt: AccountBindingReceipt = serde_json::from_value(serde_json::json!({
+    let receipt: AccountBindingReceipt = serde_json::from_value(serde_json::json!({
         "binding_state":"bound", "binding_kind":"identity_creation",
         "account_authority_id":f.station, "account_subject":accepted_binding.account_subject,
         "principal_id":principal.account.principal_id, "did":principal.did,
         "did_version_id":registration.did_version_id, "control_key_digest":registration.control_key_digest,
         "identity_creation_lease_id":accepted_binding.identity_creation_lease_id, "lease_fence":accepted_binding.lease_fence,
         "operation_status":"accepted", "registration_anchor_digest":anchor_digest,
-        "issued_at":arkret_canonical::format_timestamp_canonical(at),
-        "proof":{"verification_method":f.method,
-          "payload_digest":anchor_digest,"created_at":arkret_canonical::format_timestamp_canonical(at),"jws":"pending"}
+        "issued_at":arkret_canonical::format_timestamp_canonical(at)
     })).unwrap();
-    receipt.proof.payload_digest = Some(receipt.canonical_payload_digest().unwrap());
-    receipt.proof.jws = Some(
-        arkret_signatures::sign_ed25519_detached_jws(
-            &f.issuer,
-            &receipt.canonical_proof_binding_bytes().unwrap(),
-        )
-        .unwrap(),
-    );
     receipt.validate_shape().unwrap();
-    // The gate commits to the complete signed receipt, never a state digest
-    // substituted for the receipt digest.
+    assert_eq!(receipt.account_authority_id, principal.account.station_id);
+    // The gate signs the digest of the complete registration receipt
+    // authenticated on the issuing connection.
     let receipt_digest =
         arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&receipt).unwrap()).unwrap();
     let basis = serde_json::json!({"kind":"account_binding_default","binding_version":1,
@@ -875,6 +866,12 @@ fn complete_carrier(
         serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap(),
         state.authorization.accepted_commit_id.clone(),state.authorization.accepted_at).unwrap();
     AgentProducerEvidence {
+        // Resolving this non-cached fixture ID must fail at endpoint admission.
+        endpoint_auth_bundle_id: arkret_wire::EndpointAuthBundleId::new(format!(
+            "ak:endpoint_bundle:sha256:{}",
+            "0".repeat(64)
+        ))
+        .unwrap(),
         authenticated_signer_evidence: signer,
         agent_authority_state_evidence: AgentAuthorityStateEvidence {
             schema: arkret_wire::NonEmptyString::new(

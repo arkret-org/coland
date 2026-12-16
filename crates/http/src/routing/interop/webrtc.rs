@@ -1,10 +1,10 @@
 //! RTC media handlers.
 //!
 //! Surfaces:
-//! - `POST /_arkret/self/rtc/ice-config` (TURN / STUN list)
-//! - `POST /_arkret/self/rtc/token` (media token exchange, AKP-0010)
+//! - `POST /_arkret/self/rtc/ice-configurations/resolve` (TURN / STUN list)
+//! - `POST /_arkret/self/rtc/media-tokens/issue` (media token exchange, AKP-0010)
 //!
-//! - `POST /_arkret/peer/rtc/token` (home Station exchange at the assigned issuer)
+//! - `POST /_arkret/peer/rtc/media-tokens/issue` (home Station exchange at the assigned issuer)
 //!
 //! All three are stateless with
 //! respect to any ephemeral signaling session: the media token issuer reads the
@@ -22,10 +22,9 @@ use arkret_identifiers::{CallId, DeviceId, RealmId};
 use arkret_models_collaboration::events_payloads::RealmMediaServicePayload;
 use arkret_models_collaboration::events_payloads::RealmMediaServiceValue;
 use arkret_models_collaboration::objects::media::{
-    ArkretNativeMediaBackendToken, ArkretNativeMediaPermissions,
-    ArkretNativeMediaSignatureAlgorithm, ArkretNativeMediaTokenPayload, MediaBackendKind,
-    MediaBackendToken, MediaIceConfigurationRequestBody, MediaIceConfigurationResponseBody,
-    MediaIceCredentialType, MediaIceMode, MediaIceServer,
+    ArkretNativeMediaBackendToken, ArkretNativeMediaPermissions, ArkretNativeMediaTokenPayload,
+    ConsentAdmissionCut, MediaBackendKind, MediaBackendToken, MediaIceConfigurationRequestBody,
+    MediaIceConfigurationResponseBody, MediaIceCredentialType, MediaIceMode, MediaIceServer,
 };
 use arkret_wire::{CapabilityActionId, DidUrl, XExtensionMap};
 use base64::Engine;
@@ -50,17 +49,17 @@ use crate::wire::{
 
 /// Spec-canonical RTC media surface. Mounted under the `self` trust segment by
 /// `interop::router()` so the only spec-registered media paths resolve at
-/// `/_arkret/self/rtc/ice-config` and `/_arkret/self/rtc/token` (see
+/// `/_arkret/self/rtc/ice-configurations/resolve` and `/_arkret/self/rtc/media-tokens/issue` (see
 /// `contract-registry.json` / the OpenAPI binding). Call signalling travels
 /// encrypted inside the Signal Extension; the durable call model is the
 /// composite call-cell state model. Token/ICE authz and focus/ban read the
 /// independent durable cells directly.
 pub(super) fn protocol_router() -> Router {
     Router::new()
-        // Spec-canonical signed ICE config (`/_arkret/self/rtc/ice-config`).
-        .push(Router::with_path("rtc/ice-config").post(arkret_ice_config))
-        // AKP-0010 — media token exchange (`/_arkret/self/rtc/token`).
-        .push(Router::with_path("rtc/token").post(arkret_rtc_token))
+        // Spec-canonical signed ICE config (`/_arkret/self/rtc/ice-configurations/resolve`).
+        .push(Router::with_path("rtc/ice-configurations/resolve").post(arkret_ice_config))
+        // AKP-0010 — media token exchange (`/_arkret/self/rtc/media-tokens/issue`).
+        .push(Router::with_path("rtc/media-tokens/issue").post(arkret_rtc_token))
 }
 
 pub(crate) const LIVEKIT_ADMISSION_PATH: &str = "/_coland/media/livekit/admission";
@@ -376,13 +375,13 @@ struct IceConfigRequestContext {
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.media.read.ice_config",
+        operation_id = "ak.self.rtc.ice_configuration.read.resolve",
         summary = "Get media ICE configuration",
         tags("media")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.media.read.ice_config.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.rtc.ice_configuration.read.resolve.v1"))]
 async fn arkret_ice_config(
     aa: AuthArgs,
     body: JsonBody<MediaIceConfigurationRequestBody>,
@@ -614,8 +613,8 @@ fn turn_rest_credential(state: &AppState, username: &str) -> Result<String, AppE
         Some(secret) => secret.as_bytes(),
         None if state.config().development_mode => state.dev_turn_shared_secret(),
         None => {
-            return Err(AppError::new(
-                arkret_wire::ErrorCode::TemporarilyUnavailable,
+            return Err(crate::app_error!(
+                TemporarilyUnavailable,
                 "TURN shared secret is not configured",
             ));
         }
@@ -788,6 +787,7 @@ async fn handle_rtc_token_with_original(
     device_signing_key: &arkret_models_collaboration::objects::media::MediaEndpointSigner,
     body: CallMediaTokenExchangeRequestBody,
     original: Option<Value>,
+    peer_cut: Option<ConsentAdmissionCut>,
 ) -> JsonResult<CallMediaTokenExchangeResponseBody> {
     let body_realm_id = body
         .scope_ref
@@ -1009,7 +1009,12 @@ async fn handle_rtc_token_with_original(
     // The token is prepared privately. This is its final, outstanding release cut.
     #[cfg(feature = "conformance-harness")]
     release_probe::pause(state, &body).await?;
-    final_invitation_token_cut(state, &body, &call_cells, desired_media).await?;
+    let consent_cut = if peer_cut.is_some() {
+        peer_cut
+    } else {
+        crate::routing::call_admission::media_admission(state, &body, &state.service_core_id())
+            .await?
+    };
     let release_allowed = state
         .authority_commits()
         .check_call_media_release(&body, &state.service_core_id())
@@ -1035,6 +1040,7 @@ async fn handle_rtc_token_with_original(
             "media permission or accepted leg changed before token release"
         ));
     }
+    validate_media_cut(&body, consent_cut.as_ref())?;
     json_ok(outcome)
 }
 
@@ -1128,9 +1134,13 @@ async fn validate_token_join_context(
             );
             let bytes = voluntary_join_signing_input_from_value(&value)
                 .map_err(|e| AppError::param_invalid(e.to_string()))?;
-            arkret_signatures::proof::Ed25519DetachedJwsVerifier::new()
-                .verify_detached_jws(&intent.proof.jws, &bytes, &key)
-                .map_err(|_| invalid("voluntary intent signature is invalid"))?;
+            if !arkret_signatures::verify_detached_ed25519_signature(
+                &key,
+                &bytes,
+                &intent.proof.signature,
+            ) {
+                return Err(invalid("voluntary intent signature is invalid"));
+            }
             Ok(None)
         }
         CallMediaJoinContext::Refresh(context) => {
@@ -1224,51 +1234,20 @@ async fn validate_token_join_context(
     }
 }
 
-async fn final_invitation_token_cut(
-    state: &AppState,
+fn validate_media_cut(
     body: &CallMediaTokenExchangeRequestBody,
-    cells: &CallMediaCells,
-    media: (bool, bool, bool),
+    cut: Option<&ConsentAdmissionCut>,
 ) -> Result<(), AppError> {
-    use arkret_models_collaboration::call_invitation::*;
-    if let CallMediaJoinContext::Invitation(context) = &body.join_context {
-        let scope = &cells
-            .accepted
-            .as_ref()
-            .ok_or_else(|| AppError::internal("accepted Call cut is unavailable"))?
-            .scope_ref;
-        if &context.invitation.scope_ref != scope {
-            return Err(AppError::capability_denied("invitation scope changed"));
-        }
-        if context.invitation.expires_at <= Utc::now() {
-            return Err(crate::app_error!(
-                CallExpired,
-                "matching invitation expired before token release"
-            ));
-        }
-        let request = CallInvitationAdmissionRequestBody {
-            invitation: context.invitation.clone(),
-            envelope: context.envelope.clone(),
-            admission_phase: CallInvitationAdmissionPhase::ProductDelivery,
-            audience_actor_id: arkret_wire::ActorId::service(state.service_core_id()),
-            subject_actor_id: body.actor_id.clone(),
-            subject_endpoint: body.endpoint.clone(),
-            nonce: crate::routing::call_admission::nonce(),
-            focus_id: Some(body.focus_id.clone()),
-            desired_media: Some(CallInvitationMedia {
-                audio: media.0,
-                video: media.1,
-                screen: media.2,
-            }),
-        };
-        let outcome = crate::routing::call_admission::media_admission(state, &request).await?;
-        if !outcome.admitted {
-            return Err(AppError::capability_denied(
-                "first-contact media admission was refused",
-            ));
-        }
+    use arkret_models_collaboration::call_invitation::CallMediaJoinContext;
+    match (&body.join_context, cut) {
+        (CallMediaJoinContext::Invitation(context), Some(cut)) => cut
+            .validate(Utc::now(), context.invitation.expires_at)
+            .map_err(|e| AppError::capability_denied(e.to_string())),
+        (CallMediaJoinContext::Invitation(_), None) | (_, Some(_)) => Err(
+            AppError::capability_denied("media invitation and consent cut must occur together"),
+        ),
+        (_, None) => Ok(()),
     }
-    Ok(())
 }
 
 /// MEDIA-2 focus selection against `ak.component.call.focus.v1`.
@@ -1554,9 +1533,8 @@ fn media_token_issuer_for(provider: MediaProviderKind) -> Box<dyn MediaTokenIssu
 
 /// Arkret-native `backend_token` (`bindings/arkret-native.md` §2).
 ///
-/// The wire form is the binding's own object — `{kid, payload, signature,
-/// signature_algorithm}` with the payload carrying exactly `call_id`,
-/// `focus_id`, `participant_id`, `issued_at`, `expires_at` and `media`.
+/// The wire form contains verification_method, payload and signature, with the payload carrying
+/// exactly `call_id`, `focus_id`, `participant_id`, `issued_at`, `expires_at` and `media`.
 /// It is not a private envelope: an arkret-native SFU validates this token
 /// before each SDP negotiation, so a locally invented shape would only be
 /// readable by this deployment's own SFU.
@@ -1595,7 +1573,6 @@ fn issue_arkret_native_backend_token(
         })?,
         payload,
         signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
-        signature_algorithm: ArkretNativeMediaSignatureAlgorithm::Ed25519,
     };
     Ok(IssuedMediaToken {
         backend_token: MediaBackendToken::ArkretNative(token),
@@ -1727,13 +1704,13 @@ fn focus_unavailable_error(message: impl Into<String>) -> AppError {
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.call.media.exchange.issue_token",
+        operation_id = "ak.self.call.media_token.exchange.issue",
         summary = "Exchange a call media token",
         tags("media")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.call.media.exchange.issue_token.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.call.media_token.exchange.issue.v1"))]
 async fn arkret_rtc_token(
     aa: AuthArgs,
     body: JsonBody<CallMediaTokenExchangeRequestBody>,
@@ -1774,9 +1751,15 @@ async fn arkret_rtc_token(
         .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?
         .ok_or_else(|| token_issuer_unauthorised("media service is not assigned"))?;
     let outcome = if descriptor.service_id == state.service_core_id() {
-        handle_rtc_token_with_original(state, &device_signing_key, body.clone(), Some(original))
-            .await?
-            .0
+        handle_rtc_token_with_original(
+            state,
+            &device_signing_key,
+            body.clone(),
+            Some(original),
+            None,
+        )
+        .await?
+        .0
     } else {
         use arkret_models_collaboration::objects::media::PeerCallMediaTokenRequestBody;
         if !descriptor
@@ -1799,6 +1782,12 @@ async fn arkret_rtc_token(
             nonce: crate::routing::call_admission::nonce(),
             endpoint_signer: device_signing_key.clone(),
             request: body.clone(),
+            consent_admission_cut: crate::routing::call_admission::media_admission(
+                state,
+                &body,
+                &descriptor.service_id,
+            )
+            .await?,
         };
         let target = issuer
             .peer
@@ -1809,7 +1798,7 @@ async fn arkret_rtc_token(
             state,
             descriptor.service_id.as_str(),
             &target,
-            arkret_wire::ServiceOperationId::PeerCallMediaExchangeIssueTokenV1
+            arkret_wire::ServiceOperationId::PeerCallMediaTokenExchangeIssueV1
                 .descriptor()
                 .http_path,
             &bytes,
@@ -1886,7 +1875,7 @@ async fn home_media_device_key(
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.peer.call.media.exchange.issue_token")
+    salvo::oapi::endpoint(operation_id = "ak.peer.call.media_token.exchange.issue")
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn peer_rtc_token(
@@ -1915,14 +1904,15 @@ pub(crate) async fn peer_rtc_token(
             "invalid media exchange source or nonce",
         ));
     }
-    let operation = arkret_wire::ServiceOperationId::PeerCallMediaExchangeIssueTokenV1.as_str();
+    validate_media_cut(&relay.request, relay.consent_admission_cut.as_ref())?;
+    let operation = arkret_wire::ServiceOperationId::PeerCallMediaTokenExchangeIssueV1.as_str();
     let received = Utc::now();
     let receipt = coland_storage::IdempotencyRecord {
         authenticated_actor: arkret_wire::ActorId::service(peer.source_service_id),
         operation_id: operation.to_owned(),
         idempotency_key: relay.nonce,
         request_hash: arkret_canonical::sha256_digest(
-            &arkret_canonical::canonical_json_bytes(&relay.request)
+            &arkret_canonical::canonical_json_bytes(&original)
                 .map_err(|e| AppError::param_invalid(e.to_string()))?,
         )
         .to_string(),
@@ -1953,6 +1943,7 @@ pub(crate) async fn peer_rtc_token(
         &relay.endpoint_signer,
         relay.request,
         original.get("request").cloned(),
+        relay.consent_admission_cut,
     )
     .await
 }
@@ -1976,7 +1967,8 @@ mod tests {
         let focus = MediaProviderConfig {
             provider: MediaProviderKind::LiveKit,
             focus_id: "livekit_test".to_owned(),
-            token_endpoint: "https://station.example/_arkret/self/rtc/token".to_owned(),
+            token_endpoint: "https://station.example/_arkret/self/rtc/media-tokens/issue"
+                .to_owned(),
             connect_url: format!("ws://127.0.0.1:{port}"),
         };
         let config = crate::config::LiveKitConfig {
@@ -2093,7 +2085,7 @@ mod tests {
         let focus = MediaProviderConfig {
             provider: MediaProviderKind::ArkretNative,
             focus_id: "arkret_native_test".to_owned(),
-            token_endpoint: "https://media.example/_arkret/self/rtc/token".to_owned(),
+            token_endpoint: "https://media.example/_arkret/self/rtc/media-tokens/issue".to_owned(),
             connect_url: "https://media.example".to_owned(),
         };
         let issued_at = Utc::now();
@@ -2145,7 +2137,7 @@ mod tests {
                 "foci": [{
                     "focus_id": "fra-1",
                     "focus_kind": "livekit",
-                    "token_endpoint": "https://media.example/_arkret/self/rtc/token",
+                    "token_endpoint": "https://media.example/_arkret/self/rtc/media-tokens/issue",
                     "connect_url": "wss://media.example"
                 }]
             }
@@ -2167,7 +2159,8 @@ mod tests {
                 .map(|focus_id| MediaProviderConfig {
                     provider: MediaProviderKind::ArkretNative,
                     focus_id: focus_id.to_owned(),
-                    token_endpoint: "https://media.example/_arkret/self/rtc/token".to_owned(),
+                    token_endpoint: "https://media.example/_arkret/self/rtc/media-tokens/issue"
+                        .to_owned(),
                     connect_url: "https://media.example".to_owned(),
                 })
                 .collect(),
@@ -2191,7 +2184,8 @@ mod tests {
             let focus = MediaProviderConfig {
                 provider: MediaProviderKind::ArkretNative,
                 focus_id: "界".repeat(length),
-                token_endpoint: "https://media.example/_arkret/self/rtc/token".to_owned(),
+                token_endpoint: "https://media.example/_arkret/self/rtc/media-tokens/issue"
+                    .to_owned(),
                 connect_url: "https://media.example".to_owned(),
             };
             let request = MediaTokenIssueRequestBody {

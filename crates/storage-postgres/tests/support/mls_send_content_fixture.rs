@@ -62,6 +62,20 @@ pub async fn enroll(
                 ed25519_dalek::SigningKey::from_bytes(&seed),
             ),
         )
+        .unwrap()
+        .with_endpoint_auth_bundle(
+            coland_storage::PersistenceStore::endpoint_auth_bundle(
+                &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
+                &arkret_wire::AccountId::new(
+                    recipient.principal_id.clone(),
+                    recipient.station_id.clone(),
+                ),
+                &recipient.authorization_ref.event_id,
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap(),
+        )
         .unwrap();
         let next = Box::new(
             Box::pin(mls_local_add_fixture::add_for_identity(
@@ -643,15 +657,16 @@ impl PublishedContent {
         );
         let package = self.packages.get(&actor.canonical_key().unwrap()).unwrap();
         assert_eq!(package.actor_id, actor);
-        let content = ContentContext {
-            root_context: epoch.context.clone(),
+        let content = arkret_models_crypto::ContentKdfContext {
             root_ref: content_root_ref(&epoch.root, &epoch.context).unwrap(),
             purpose: ContentPurpose::EventBody,
             encryption_scheme: arkret_wire::EncryptedPayloadScheme::EpochContentAead,
             encryption_algorithm: ContentEncryptionAlgorithm::Aes128Gcm,
             producer: endpoint,
             content_key_salt: fresh_content_key_salt().unwrap(),
-        };
+        }
+        .resolve(epoch.context.clone())
+        .unwrap();
         let protection = ContentProtection {
             root_refs: vec![content.root_ref.clone()],
             blob_refs: vec![],
@@ -689,12 +704,12 @@ impl PublishedContent {
         let envelope = EncryptedEnvelope {
             version: "1.0".into(),
             content_type: header.content_type,
-            encryption_scheme: content.encryption_scheme,
+            encryption_scheme: content.encryption_scheme.clone(),
             encryption_context: EncryptedEnvelopeEncryptionContext::EpochContent {
                 epoch: epoch.context.epoch,
                 group_state_ref: epoch.context.group_state_ref.clone(),
-                content_key_salt: content.content_key_salt,
-                root_ref: content.root_ref,
+                content_key_salt: content.content_key_salt.clone(),
+                root_ref: content.root_ref.clone(),
                 key_commitment: commitment,
                 protection,
                 routing_context: None,

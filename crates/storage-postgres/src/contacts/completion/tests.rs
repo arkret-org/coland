@@ -4,19 +4,20 @@
 //! different plan, commit reference, result, or delivery.
 
 use arkret_models_collaboration::contact_operations::{
-    ContactAcceptedResponseBody, ContactPeer, ContactProducerSigner, RequestAcceptanceReceipt,
+    ContactPeer, ContactProducerSigner, RequestAcceptanceReceipt,
 };
 use arkret_models_collaboration::governance::peer_contact::{
     ContactIntroductionEvidence, PeerContactAddress,
 };
 use arkret_models_identity::ServiceResolutionCarrier;
 use arkret_wire::{
-    AccountId, CommittedEventRef, DidCoreId, DidUrl, Event, EventId, ProtocolSignature, RealmId,
-    ScopeRef, StreamCommitId, StreamRef,
+    AccountId, CommittedEventRef, DetachedObjectSignature, DidCoreId, DidUrl, Event, EventId,
+    RealmId, ScopeRef, StreamCommitId, StreamRef,
 };
 use chrono::{DateTime, Duration, Utc};
 use coland_storage::{
-    ContactCompletionAction, ContactCompletionDraft, ContactDeliveryTarget, FederationOutboxRecord,
+    ContactCompletionAction, ContactCompletionDraft, ContactCompletionEvidence,
+    ContactDeliveryTarget, FederationOutboxRecord,
 };
 use ed25519_dalek::SigningKey;
 use serde_json::json;
@@ -97,15 +98,18 @@ fn request_result(
     let key = SigningKey::from_bytes(&[41_u8; 32]);
     let receipt =
         RequestAcceptanceReceipt::sign_with(intent.request_receipt_core().unwrap(), |bytes| {
-            Ok(ProtocolSignature {
+            Ok(DetachedObjectSignature {
                 verification_method: DidUrl::new(RECEIPT_METHOD).unwrap(),
                 created_at: signed_at,
-                jws: arkret_signatures::sign_ed25519_detached_jws(&key, bytes).unwrap(),
+                signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                    ed25519_dalek::Signer::sign(&key, bytes).to_bytes(),
+                ))
+                .unwrap(),
             })
         })
         .unwrap();
     ContactCompletionResult::Accepted {
-        outcome: Box::new(ContactAcceptedResponseBody::Request {
+        outcome: Box::new(ContactCompletionEvidence::Request {
             operation_id: intent.plan.operation_id.clone(),
             request_acceptance_receipt: receipt,
         }),
@@ -126,7 +130,7 @@ fn contact_completion_indirection_preserves_closed_json() {
     unknown["unknown"] = json!(true);
     assert!(serde_json::from_value::<ContactCompletionResult>(unknown).is_err());
 
-    let ContactAcceptedResponseBody::Request {
+    let ContactCompletionEvidence::Request {
         request_acceptance_receipt,
         ..
     } = outcome.as_ref()
@@ -522,7 +526,7 @@ async fn different_completion_after_terminal_still_conflicts() {
         // A result that is not a valid terminal for this plan.
         let mut invalid_result = fixture.clone();
         if let ContactCompletionResult::Accepted { outcome } = &mut invalid_result.result
-            && let ContactAcceptedResponseBody::Request { operation_id, .. } = outcome.as_mut()
+            && let ContactCompletionEvidence::Request { operation_id, .. } = outcome.as_mut()
         {
             *operation_id =
                 arkret_wire::ProtocolOperationId::new("ak:operation:ak.self.contact.other")
@@ -587,12 +591,10 @@ async fn different_completion_after_terminal_still_conflicts() {
     }
 }
 
-/// The HTTP replay lookup reads the durable terminal result back into the
-/// typed outcome. A detached-JWS receipt reads back and still verifies; the
-/// retired bare base64url signature of the same bytes is not a readable
-/// result, so the lookup fails closed instead of reinterpreting it.
+/// Raw Contact receipts must remain verifiable after a durable replay.
+/// The removed JWS shape must fail the same lookup.
 #[tokio::test]
-async fn request_lookup_reads_detached_jws_receipts_and_rejects_bare_signatures() {
+async fn request_lookup_reads_raw_receipts_and_rejects_jws() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let fixture = fixture(false);
@@ -612,7 +614,7 @@ async fn request_lookup_reads_detached_jws_receipts_and_rejects_bare_signatures(
     else {
         panic!("the terminal request result is readable");
     };
-    let ContactAcceptedResponseBody::Request {
+    let ContactCompletionEvidence::Request {
         request_acceptance_receipt,
         ..
     } = *outcome
@@ -626,16 +628,20 @@ async fn request_lookup_reads_detached_jws_receipts_and_rejects_bare_signatures(
     )
     .unwrap();
 
-    let jws = &request_acceptance_receipt.signature.jws;
-    let bare = jws.rsplit('.').next().unwrap();
-    assert!(!bare.is_empty() && bare != jws);
+    let legacy = arkret_signatures::sign_ed25519_detached_jws(
+        &SigningKey::from_bytes(&[41_u8; 32]),
+        &request_acceptance_receipt
+            .canonical_signing_bytes()
+            .unwrap(),
+    )
+    .unwrap();
     let mut conn = pg_conn(&pool).await.unwrap();
     sql_query(
-        "UPDATE contact_completion_intents SET result = jsonb_set(result, \
+    "UPDATE contact_completion_intents SET result = jsonb_set(result #- '{outcome,request_acceptance_receipt,signature,signature}', \
          '{outcome,request_acceptance_receipt,signature,jws}', to_jsonb($1::text)) \
          WHERE event_digest=$2",
     )
-    .bind::<Text, _>(bare)
+.bind::<Text,_>(legacy)
     .bind::<Text, _>(fixture.ready.event_digest.as_str())
     .execute(&mut *conn)
     .await
@@ -656,7 +662,7 @@ async fn request_current_and_exact_delivery_freeze_in_the_same_completion() {
     let ContactCompletionResult::Accepted { outcome } = &f.result else {
         unreachable!()
     };
-    let ContactAcceptedResponseBody::Request {
+    let ContactCompletionEvidence::Request {
         request_acceptance_receipt,
         ..
     } = outcome.as_ref()
@@ -679,10 +685,13 @@ async fn request_current_and_exact_delivery_freeze_in_the_same_completion() {
         core.accepted_at,
         core.accepted_at + Duration::minutes(10),
         |bytes| {
-            Ok(ProtocolSignature {
+            Ok(DetachedObjectSignature {
                 verification_method: DidUrl::new(RECEIPT_METHOD).unwrap(),
                 created_at: core.accepted_at,
-                jws: arkret_signatures::sign_ed25519_detached_jws(&key, bytes).unwrap(),
+                signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                    ed25519_dalek::Signer::sign(&key, bytes).to_bytes(),
+                ))
+                .unwrap(),
             })
         },
     )

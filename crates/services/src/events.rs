@@ -320,11 +320,20 @@ pub trait AppletPort: Send + Sync {
     /// Internal exact-candidate lookup for current Account lock planning.
     async fn configuration_review_account(
         &self,
-        _request: &arkret_models_integration::ManagementReviewRequestBody,
+        _request: &coland_storage::management_review::ManagementReviewRequestBody,
     ) -> ServiceResult<Option<arkret_wire::AccountId>> {
         if _request.configuration_ref.is_none() {
             return Ok(None);
         }
+        Err(crate::ServiceError::Internal(
+            "configuration ledger unavailable".into(),
+        ))
+    }
+
+    async fn configuration_review_id(
+        &self,
+        _intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
+    ) -> ServiceResult<Option<arkret_wire::RequestId>> {
         Err(crate::ServiceError::Internal(
             "configuration ledger unavailable".into(),
         ))
@@ -425,6 +434,12 @@ pub trait AppletPort: Send + Sync {
         attester: coland_storage::AppletResolutionAttester,
         finalize: coland_storage::AppletUnitFinalizer,
     ) -> ServiceResult<coland_storage::AppletAuthoringUnitOutcome>;
+    async fn applet_install_authority(
+        &self,
+        intent: &arkret_models_integration::AppletInstallIntent,
+    ) -> ServiceResult<
+        Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
+    >;
     async fn applet_identity(
         &self,
         applet_id: &str,
@@ -886,6 +901,14 @@ impl EventQueryService {
             .applet(applet_id, service_id, effective_scope_key)
             .await
     }
+    pub async fn applet_install_authority(
+        &self,
+        intent: &arkret_models_integration::AppletInstallIntent,
+    ) -> ServiceResult<
+        Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
+    > {
+        self.applets.applet_install_authority(intent).await
+    }
     pub async fn applet_identity(
         &self,
         applet_id: &str,
@@ -981,9 +1004,16 @@ impl EventQueryService {
 
     pub async fn configuration_review_account(
         &self,
-        request: &arkret_models_integration::ManagementReviewRequestBody,
+        request: &coland_storage::management_review::ManagementReviewRequestBody,
     ) -> ServiceResult<Option<arkret_wire::AccountId>> {
         self.applets.configuration_review_account(request).await
+    }
+
+    pub async fn configuration_review_id(
+        &self,
+        intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
+    ) -> ServiceResult<Option<arkret_wire::RequestId>> {
+        self.applets.configuration_review_id(intent).await
     }
 
     pub async fn configuration_candidate_account(

@@ -167,7 +167,7 @@ fn history_scenario<'a>(
             EventKind::StrandCreate,
             json!({"object": {
                 "schema":"ak.schema.strand.v1", "realm_id":realm_id,
-                "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+                "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
                 "metadata":{"title":"History floor"}, "state":"active",
                 "created_by":initial.event.actor_id, "created_at":arkret_canonical::format_timestamp_canonical(initial.commit.committed_at),
             }}),
@@ -230,7 +230,7 @@ fn history_scenario<'a>(
             (
                 before.authority_commit.clone(),
                 EventKind::MemberState,
-                json!({"member_id":bob_actor,"membership":"join"}),
+                json!({"member_actor_id":bob_actor,"membership":"join"}),
             )
         };
         let mut join = ordinary_realm::next_request(

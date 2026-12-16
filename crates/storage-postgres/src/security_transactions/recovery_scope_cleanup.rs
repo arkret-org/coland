@@ -44,7 +44,7 @@ pub(super) async fn reserve(
                 pool,
                 input,
                 authorization,
-                ServiceOperationId::SELF_MLS_COMMAND_RECONCILE_RECOVERY_SCOPE_V1,
+                ServiceOperationId::SELF_MLS_RECOVERY_SCOPE_COMMAND_RECONCILE_V1,
             )
             .await?
             else {

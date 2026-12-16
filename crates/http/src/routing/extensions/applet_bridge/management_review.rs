@@ -1,5 +1,5 @@
 //! Receiver-derived original Event material for private Applet review.
-use arkret_models_integration::management_review::ManagementReviewTarget;
+use coland_storage::management_review::ManagementReviewTarget;
 
 use crate::state::AppState;
 

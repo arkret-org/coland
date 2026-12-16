@@ -12,7 +12,7 @@ async fn membership(
         previous,
         EventKind::MemberState,
         actor.clone(),
-        json!({"realm_id":previous.event.require_realm_id().expect("fixture Realm"),"member_id":actor,"membership":membership}),
+        json!({"realm_id":previous.event.require_realm_id().expect("fixture Realm"),"member_actor_id":actor,"membership":membership}),
         at,
     );
     let request = ordinary_realm::source_request(pool, request).await;

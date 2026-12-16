@@ -220,16 +220,16 @@ impl Fixture {
             device_id: Some(pcr.history.founding_device_id.clone()),
             audience_id: state.service_core_id(),
             scopes: vec![
-                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_COMMAND_PREPARE_V1,
+                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_READ_PREVIEW_V1,
                 arkret_wire::ServiceOperationId::SELF_APPLET_COMMAND_INSTALL_V1,
-                arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_COMMAND_PREVIEW_V1,
+                arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_READ_PREVIEW_V1,
                 arkret_wire::ServiceOperationId::SELF_APPLET_COMMAND_REVOKE_V1,
                 arkret_wire::ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
                 arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
                 arkret_wire::ServiceOperationId::SELF_SIDECAR_COMMAND_ENSURE_V1,
-                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
+                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_MATERIAL_READ_RESOLVE_V1,
                 arkret_wire::ServiceOperationId::SELF_ACTOR_PROFILE_READ_RESOLVE_V1,
-                arkret_wire::ServiceOperationId::SELF_IDENTITY_READ_RESOLUTION_AUDIT_V1,
+                arkret_wire::ServiceOperationId::SELF_IDENTITY_RESOLUTION_AUDIT_READ_LIST_V1,
                 arkret_wire::ServiceOperationId::SELF_CONSENT_READ_LIST_V1,
                 arkret_wire::ServiceOperationId::SELF_MEDIA_SERVICE_BINDING_READ_RESOLVE_V1,
             ]
@@ -346,7 +346,7 @@ impl Fixture {
         for (submission, tx) in unit.submission.events.iter_mut().zip(&unit.transactions) {
             submission.event = tx.event.clone();
         }
-        unit.exact_request_body=arkret_canonical::canonical_json_bytes(&arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone())).unwrap();
+        unit.exact_request_body=arkret_canonical::canonical_json_bytes(&arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()).http_body()).unwrap();
         PgAuthorityCommitStore {
             pool: self.pool.clone(),
         }
@@ -432,6 +432,14 @@ impl Fixture {
         idempotency: Option<&'a str>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (StatusCode, Value)> + Send + 'a>> {
         Box::pin(async move {
+            assert!(
+                arkret_wire::ServiceOperationId::from_wire(operation)
+                    .expect("registered operation")
+                    .matches_http_request(
+                        "POST",
+                        path.split_once('?').map_or(path, |(path, _)| path)
+                    )
+            );
             let htu = format!(
                 "{}{}",
                 self.state.config().public_base_url.trim_end_matches('/'),
@@ -472,6 +480,11 @@ impl Fixture {
         body: &Value,
         idempotency: &str,
     ) -> (StatusCode, Value) {
+        assert!(
+            arkret_wire::ServiceOperationId::from_wire(operation)
+                .expect("registered operation")
+                .matches_http_request("POST", path.split_once('?').map_or(path, |(path, _)| path))
+        );
         // Keep the client scenario off the server's authorization call stack.
         let url = format!(
             "{}{}",
@@ -623,19 +636,7 @@ impl Fixture {
         }
         let signature = sign_http_message_for_scenario(
             &signed_request,
-            if [
-                arkret_wire::ServiceOperationId::SELF_APPLET_BOT_COMMAND_PREPARE_V1,
-                arkret_wire::ServiceOperationId::SELF_APPLET_AUTHORITY_READ_MATERIAL_V1,
-                arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
-                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
-                arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1,
-            ]
-            .contains(&operation)
-            {
-                HttpSignatureScenario::ServiceToServiceV1
-            } else {
-                HttpSignatureScenario::AppletTransactionV1
-            },
+            HttpSignatureScenario::ServiceToServiceV1,
             if operation == arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1 {
                 &[
                     "content-digest",
@@ -643,17 +644,8 @@ impl Fixture {
                     "source-trust-domain",
                     "destination-trust-domain",
                 ]
-            } else if [
-                arkret_wire::ServiceOperationId::SELF_APPLET_BOT_COMMAND_PREPARE_V1,
-                arkret_wire::ServiceOperationId::SELF_APPLET_AUTHORITY_READ_MATERIAL_V1,
-                arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
-                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
-            ]
-            .contains(&operation)
-            {
-                &["content-digest", "idempotency-key"]
             } else {
-                &[]
+                &["content-digest", "idempotency-key"]
             },
             "sig1",
             &transport_method,
@@ -780,9 +772,9 @@ fn signed_applet_package(
     ];
     package.endpoint_policy = AppletEndpointPolicy {
         endpoints: [
-            "/_arkret/edge/applet/transactions",
-            "/_arkret/edge/applet/actors/{actor_id}",
-            "/_arkret/edge/applet/realms/{realm_id_or_alias}",
+            "/_arkret/edge/applets/transactions",
+            "/_arkret/edge/applets/actors/resolve",
+            "/_arkret/edge/applets/realms/{realm_id_or_alias}",
         ]
         .into_iter()
         .map(|path| AppletEndpointEntry {
@@ -1109,7 +1101,7 @@ async fn admin_domain_request(
     };
     let (status, result) = fixture
         .admin_post(
-            "/_arkret/self/keys/query",
+            "/_arkret/self/keys/lookup",
             arkret_wire::ServiceOperationId::SELF_KEYS_READ_LOOKUP_V1,
             &serde_json::to_value(query).unwrap(),
             None,
@@ -1407,7 +1399,7 @@ impl AppletAuthoringFactory {
         let realm = original.require_realm_id().expect("Realm event").clone();
         assert_ne!(extra_scope.require_realm_id().unwrap(), &realm);
         let strand = self.fixture.admin_event(EventKind::StrandCreate, ScopeRef::realm(realm.clone()), json!({"object":{
-            "schema":"ak.schema.strand.v1","realm_id":realm,"tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "schema":"ak.schema.strand.v1","realm_id":realm,"tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Generic grant resource"},"state":"active","created_by":original.actor_id,
             "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
         }}));
@@ -1717,14 +1709,16 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
         })).unwrap();
         let preview_body = serde_json::to_value(AppletInstallPrepareRequestBody {
             applet_package: package.clone(),
-            authoring_request_basis: basis.clone(),
+            install_intent: basis
+                .install_intent()
+                .expect("valid signed installation basis"),
         })
         .unwrap();
         let (status, preview) = self
             .fixture
             .admin_post(
-                "/_arkret/self/applets/install/prepare",
-                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_COMMAND_PREPARE_V1,
+                "/_arkret/self/applets/install/preview",
+                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_READ_PREVIEW_V1,
                 &preview_body,
                 None,
             )
@@ -1885,8 +1879,7 @@ mod realm_native_fixture {
     use arkret_signatures::detached_object::sign_detached_object;
     use arkret_signatures::webvh::{RealmActorInceptionInput, prepare_realm_actor_inception};
     use arkret_wire::{
-        CommittedEventRef, CurrentRevision, DetachedSignatureContext, DidUrl, StreamRef,
-        project_did_to_core_id,
+        CommittedEventRef, DetachedSignatureContext, DidUrl, StreamRef, project_did_to_core_id,
     };
 
     use super::*;
@@ -2075,7 +2068,7 @@ mod realm_native_fixture {
                             return;
                         }
                         let completion=served_completion.lock().unwrap().clone();
-                        if method == "POST" && path == "/_arkret/edge/applet/transactions" && let Some(completion) = completion {
+                        if method == "POST" && path == "/_arkret/edge/applets/transactions" && let Some(completion) = completion {
                             let length=request.lines().skip(1).filter_map(|line|line.split_once(':'))
                                 .find(|(name,_)|name.eq_ignore_ascii_case("content-length"))
                                 .map(|(_,value)|value.trim().parse::<usize>().unwrap()).unwrap();
@@ -2123,10 +2116,10 @@ mod realm_native_fixture {
                                     .map(|value|value.to_str().unwrap().to_owned()).unwrap_or_else(||"application/json".into());
                                 (response.status_code.unwrap_or(StatusCode::OK), response.take_bytes(None).await.unwrap(),content_type)
                             });
-                            if path == "/_arkret/edge/applet/transactions" {
+                            if path == "/_arkret/edge/applets/transactions" {
                                 received_transactions.lock().unwrap().push(super::delivery_observation::received(&bytes[..header_end+length], status.as_u16(), &endpoint));
                             }
-                            if path == "/_arkret/edge/applet/configuration" && status.is_success() {
+                            if path == "/_arkret/edge/applets/configurations/execute" && status.is_success() {
                                 let fault = response_fault.lock().unwrap().take();
                                 if let Some(fault) = fault {
                                     let _ = fault.completed.send(serde_json::from_slice(&body).unwrap());
@@ -2214,6 +2207,10 @@ mod realm_native_fixture {
         body: &Value,
         seed: &[u8; 32],
     ) -> (StatusCode, Value) {
+        assert!(
+            operation
+                .matches_http_request("POST", path.split_once('?').map_or(path, |(path, _)| path))
+        );
         let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
         let digest = content_digest_header(&bytes);
         let metadata = metadata.to_header_value().unwrap();
@@ -2243,7 +2240,7 @@ mod realm_native_fixture {
         };
         let signature = sign_http_message_for_scenario(
             &parts,
-            HttpSignatureScenario::RealmActorControlV1,
+            HttpSignatureScenario::RealmActorDirectV1,
             &["content-digest", "idempotency-key"],
             "sig1",
             method.as_str(),
@@ -2300,6 +2297,10 @@ mod realm_native_fixture {
         seed: &[u8; 32],
         fault: Option<&str>,
     ) -> (StatusCode, Value) {
+        assert!(
+            operation
+                .matches_http_request("POST", path.split_once('?').map_or(path, |(path, _)| path))
+        );
         let mut bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
         let digest = content_digest_header(&bytes);
         let metadata = metadata.to_header_value().unwrap();
@@ -2391,7 +2392,7 @@ mod realm_native_fixture {
     ) -> (StatusCode, Value) {
         let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
         let digest = content_digest_header(&bytes);
-        let path = "/_arkret/peer/realm-actors/material";
+        let path = "/_arkret/peer/realm-actors/material/resolve";
         let request_url = format!(
             "{}{path}",
             destination
@@ -2477,7 +2478,7 @@ mod realm_native_fixture {
     ) -> (StatusCode, Value) {
         let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
         let digest = content_digest_header(&bytes);
-        let path = "/_arkret/peer/keys/query";
+        let path = "/_arkret/peer/keys/lookup";
         let request_url = format!(
             "{}{path}",
             destination
@@ -2578,8 +2579,8 @@ mod realm_native_fixture {
             fixture,
             &metadata,
             &candidate.control_method_kid,
-            "/_arkret/self/realm-actors/material",
-            arkret_wire::ServiceOperationId::SelfRealmActorReadMaterialV1,
+            "/_arkret/self/realm-actors/material/resolve",
+            arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1,
             &body,
         )
         .await;
@@ -2615,9 +2616,9 @@ mod realm_native_fixture {
             .unwrap();
         assert_eq!(original.commit, *commit);
         super::native_read_evidence::capture(
-            arkret_wire::ServiceOperationId::SelfRealmActorReadMaterialV1,
+            arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1,
             "POST",
-            "/_arkret/self/realm-actors/material",
+            "/_arkret/self/realm-actors/material/resolve",
             Some(body.clone()),
             json!(material),
             json!({"creation":{"event":original.event,"commit":original.commit}}),
@@ -2639,8 +2640,8 @@ mod realm_native_fixture {
             fixture,
             &metadata,
             &candidate.control_method_kid,
-            "/_arkret/self/realm-actors/material",
-            arkret_wire::ServiceOperationId::SelfRealmActorReadMaterialV1,
+            "/_arkret/self/realm-actors/material/resolve",
+            arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1,
             &body,
         )
         .await;
@@ -2777,7 +2778,7 @@ mod realm_native_fixture {
             "scopes":scopes,
             "not_before":arkret_canonical::format_timestamp_canonical(at),
             "expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
-            "authorization_binding_kind":"realm_managed_delegation", "authorized_generation_ref":1,
+            "authorization_binding_kind":"realm_managed_delegation", "authorized_device_generation":1,
             "device_signature":"unsigned", "applet_id":candidate.applet_id,
             "expected_control_commit_id":creation_commit.commit_id,
             "expected_device_commit_id":null
@@ -3056,7 +3057,7 @@ mod realm_native_fixture {
             "actor_role":"bot", "request_id":"ak:request:01904100-0000-7000-8000-aaaaaaaaaaaa",
             "creation_scope":{"kind":"realm","realm_id":realm},
             "registration_ref":registration,
-            "creation_authorization_ref":grant,
+            "creation_authorization_grant_id":grant,
             "initial_resolution":{"did":document.id,"method_history_head":head,"version_id":inception.version_id},
             "method_history_evidence":evidence,"control_method_kid":method,
             "expires_at":arkret_canonical::format_timestamp_canonical(at + chrono::Duration::minutes(5)),
@@ -3556,8 +3557,8 @@ mod realm_native_fixture {
             fixture,
             &metadata,
             &candidate.control_method_kid,
-            "/_arkret/self/realm-actors/material",
-            arkret_wire::ServiceOperationId::SelfRealmActorReadMaterialV1,
+            "/_arkret/self/realm-actors/material/resolve",
+            arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1,
             &json!(request),
         )
         .await;
@@ -3585,7 +3586,7 @@ mod realm_native_fixture {
             )
             .unwrap();
             let mut tampered = unsigned.clone();
-            tampered["result"]["outcome"]["authorized_generation_ref"] = json!(999);
+            tampered["result"]["outcome"]["authorized_device_generation"] = json!(999);
             assert!(
                 arkret_signatures::detached_object::verify_detached_object_signature(
                     &material.signature,
@@ -3878,7 +3879,7 @@ mod realm_native_fixture {
             unreachable!()
         };
         let mut conn = fixture.pool.get().await.unwrap();
-        sql_query("UPDATE realm_actor_device_revoke_results SET result_json=jsonb_set(result_json,'{authorized_generation_ref}','999'::jsonb) WHERE proposal_commit_id=$1")
+        sql_query("UPDATE realm_actor_device_revoke_results SET result_json=jsonb_set(result_json,'{authorized_device_generation}','999'::jsonb) WHERE proposal_commit_id=$1")
             .bind::<Text,_>(proposal_ref.commit_id.as_str()).execute(&mut conn).await.unwrap();
         let (status, _) =
             boxed_step(|| revoke_material(fixture, candidate, creation, digest)).await;
@@ -4005,7 +4006,7 @@ mod realm_native_fixture {
             .service_post(
                 &native.package,
                 &authority_path,
-                arkret_wire::ServiceOperationId::SELF_APPLET_AUTHORITY_READ_MATERIAL_V1,
+                arkret_wire::ServiceOperationId::EDGE_APPLET_AUTHORITY_MATERIAL_READ_RESOLVE_V1,
                 &authority_request,
                 "installation-before-revoke",
             )
@@ -4036,7 +4037,7 @@ mod realm_native_fixture {
             .service_post(
                 &native.package,
                 &authority_path,
-                arkret_wire::ServiceOperationId::SELF_APPLET_AUTHORITY_READ_MATERIAL_V1,
+                arkret_wire::ServiceOperationId::EDGE_APPLET_AUTHORITY_MATERIAL_READ_RESOLVE_V1,
                 &authority_request,
                 "installation-after-revoke",
             )
@@ -4078,7 +4079,7 @@ mod realm_native_fixture {
             .service_post(
                 &native.package,
                 &authority_path,
-                arkret_wire::ServiceOperationId::SELF_APPLET_AUTHORITY_READ_MATERIAL_V1,
+                arkret_wire::ServiceOperationId::EDGE_APPLET_AUTHORITY_MATERIAL_READ_RESOLVE_V1,
                 &authority_request,
                 "installation-missing-current-is-not-inactive",
             )
@@ -4133,7 +4134,7 @@ mod realm_native_fixture {
             .service_post(
                 &native.package,
                 &authority_path,
-                arkret_wire::ServiceOperationId::SELF_APPLET_AUTHORITY_READ_MATERIAL_V1,
+                arkret_wire::ServiceOperationId::EDGE_APPLET_AUTHORITY_MATERIAL_READ_RESOLVE_V1,
                 &authority_request,
                 "installation-after-all-grants-revoked",
             )
@@ -4307,7 +4308,7 @@ mod realm_native_fixture {
         assert_eq!(fenced["realm_actor_statusowner"], "paused");
         assert_eq!(fenced["realm_actor_statusgovernance"], "active");
         assert_eq!(
-            fenced["realm_actor_device_generation"]["current_device_generation_ref"],
+            fenced["realm_actor_device_generation"]["current_device_generation"],
             2
         );
         assert_eq!(
@@ -4325,10 +4326,6 @@ mod realm_native_fixture {
             event_id: begin.event_id.clone(),
             commit_id: accepted.commit.commit_id.clone(),
             stream_ref: accepted.commit.stream_ref.clone(),
-            stream_position: accepted.commit.stream_position,
-        };
-        let begin_revision = CurrentRevision {
-            commit_id: accepted.commit.commit_id.clone(),
             stream_position: accepted.commit.stream_position,
         };
         let pending_resume = owner_status_event(
@@ -4427,7 +4424,7 @@ mod realm_native_fixture {
         let finished = snapshot(fixture, &candidate.actor_id).await;
         assert_eq!(finished["realm_actor_statusowner"], "paused");
         assert_eq!(
-            finished["realm_actor_device_generation"]["current_device_generation_ref"],
+            finished["realm_actor_device_generation"]["current_device_generation"],
             2
         );
         assert_eq!(finished["realm_actor_recovery"]["pending"], Value::Null);
@@ -4468,8 +4465,8 @@ mod realm_native_fixture {
         let (status, response) = fixture
             .service_post(
                 &native.package,
-                "/_arkret/self/realm-actors/material",
-                arkret_wire::ServiceOperationId::SelfRealmActorReadMaterialV1.as_str(),
+                "/_arkret/self/realm-actors/material/resolve",
+                arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1.as_str(),
                 &json!(material),
                 "recovery-outcome",
             )
@@ -4587,7 +4584,7 @@ mod realm_native_fixture {
             "explicit Device generation reset: {response}"
         );
         assert_eq!(
-            snapshot(fixture, &candidate.actor_id).await["realm_actor_device_generation"]["current_device_generation_ref"],
+            snapshot(fixture, &candidate.actor_id).await["realm_actor_device_generation"]["current_device_generation"],
             3
         );
         Box::pin(normal_rotation(
@@ -4625,7 +4622,7 @@ mod realm_native_fixture {
             value: Value,
         }
         let mut conn = fixture.pool.get().await.unwrap();
-        let row = sql_query("SELECT jsonb_build_object('event_id',c.commit_json->'event_ref','commit_id',r.current_commit_id,'stream_ref',r.source_stream_ref,'stream_position',r.current_stream_position) AS value FROM realm_actor_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.actor_id=$2 AND r.selector=$3")
+        let row = sql_query("SELECT jsonb_build_object('event_id',c.commit_json->'event_id','commit_id',r.current_commit_id,'stream_ref',r.source_stream_ref,'stream_position',r.current_stream_position) AS value FROM realm_actor_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.actor_id=$2 AND r.selector=$3")
             .bind::<Text,_>(fixture.realm.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(selector)
             .get_result::<Row>(&mut conn).await.unwrap();
         serde_json::from_value(row.value).unwrap()
@@ -4689,7 +4686,7 @@ mod realm_native_fixture {
         let state = snapshot(fixture, actor).await;
         let control: RealmActorControlValue =
             serde_json::from_value(state["realm_actor_control"].clone()).unwrap();
-        let generation = state["realm_actor_device_generation"]["current_device_generation_ref"]
+        let generation = state["realm_actor_device_generation"]["current_device_generation"]
             .as_u64()
             .unwrap();
         let metadata = || RealmActorControlHttpMetadata {
@@ -4776,7 +4773,7 @@ mod realm_native_fixture {
                 "actions":["ak.realm.actor.manager.change"],
                 "resources":[{"kind":"realm_actor","actor_id":actor}],"constraints":[],
                 "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,
-                    "authority_event_ref":fixture.authority_event_ref,"authority_generation":"0"}],
+                    "authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
                 "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}),
         );
         let grant_request = SelfAuthoritySubmitRequestBody::Event(
@@ -5128,7 +5125,7 @@ mod realm_native_fixture {
             before["realm_actor_statusgovernance"]
         );
         assert_eq!(
-            after["realm_actor_device_generation"]["current_device_generation_ref"],
+            after["realm_actor_device_generation"]["current_device_generation"],
             generation + 1
         );
         let mut expected_recovery = before["realm_actor_recovery"].clone();
@@ -5237,8 +5234,8 @@ mod realm_native_fixture {
             let (status, body) = fixture
                 .service_post(
                     package,
-                    "/_arkret/self/realm-actors/material",
-                    arkret_wire::ServiceOperationId::SelfRealmActorReadMaterialV1.as_str(),
+                    "/_arkret/self/realm-actors/material/resolve",
+                    arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1.as_str(),
                     &json!(request),
                     "manager-current-after-transfer",
                 )
@@ -5294,7 +5291,7 @@ mod realm_native_fixture {
             ScopeRef::Realm { realm_id: fixture.realm.clone() }, json!({"grant":{
                 "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_id":admin,"subject":admin,
                 "actions":["ak.realm.actor.manage"],"resources":[{"kind":"realm_actor","actor_id":candidate.actor_id}],"constraints":[],
-                "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_ref":fixture.authority_event_ref,"authority_generation":"0"}],
+                "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
                 "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
         let grant = arkret_wire::GrantId::from_event_id(&permission.event_id);
         let command = |kind, payload| {
@@ -5344,8 +5341,8 @@ mod realm_native_fixture {
         .unwrap();
         let (status, _) = fixture
             .admin_post_network(
-                "/_arkret/self/realm-actors/material",
-                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
+                "/_arkret/self/realm-actors/material/resolve",
+                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_MATERIAL_READ_RESOLVE_V1,
                 &json!(audit_request),
                 "governance-audit",
             )
@@ -5355,13 +5352,13 @@ mod realm_native_fixture {
             ScopeRef::Realm { realm_id: fixture.realm.clone() }, json!({"grant":{
                 "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_id":admin,"subject":admin,
                 "actions":["ak.realm.actor.audit"],"resources":[{"kind":"realm_actor","actor_id":candidate.actor_id}],"constraints":[],
-                "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_ref":fixture.authority_event_ref,"authority_generation":"0"}],
+                "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
                 "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
         accepted_admin_domain_event(fixture, audit_permission).await;
         let (status, response) = fixture
             .admin_post_network(
-                "/_arkret/self/realm-actors/material",
-                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
+                "/_arkret/self/realm-actors/material/resolve",
+                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_MATERIAL_READ_RESOLVE_V1,
                 &json!(audit_request),
                 "governance-audit",
             )
@@ -5524,8 +5521,8 @@ mod realm_native_fixture {
         let (status, response) = fixture
             .service_post(
                 &native.package,
-                "/_arkret/self/realm-actors/material",
-                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
+                "/_arkret/self/realm-actors/material/resolve",
+                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_MATERIAL_READ_RESOLVE_V1,
                 &json!(request),
                 "current-after-admin-recovery-reenable",
             )
@@ -5583,8 +5580,8 @@ mod realm_native_fixture {
         let (status, response) = fixture
             .service_post(
                 &native.package,
-                "/_arkret/self/realm-actors/material",
-                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
+                "/_arkret/self/realm-actors/material/resolve",
+                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_MATERIAL_READ_RESOLVE_V1,
                 &json!(request),
                 "original-admin-recovery-reenable",
             )
@@ -5925,8 +5922,8 @@ mod realm_native_fixture {
         };
         let (status, _) = account_station
             .admin_post(
-                "/_arkret/self/realm-actors/material",
-                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
+                "/_arkret/self/realm-actors/material/resolve",
+                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_MATERIAL_READ_RESOLVE_V1,
                 &json!(request()),
                 None,
             )
@@ -5940,7 +5937,7 @@ mod realm_native_fixture {
             "schema":"ak.schema.capability.v1","realm_id":fixture.realm,
             "issuer_id":ActorId::account(fixture.pcr.history.account.clone()),"subject":requester,
             "actions":["ak.realm.actor.audit"],"resources":[{"kind":"realm_actor","actor_id":candidate.actor_id}],"constraints":[],
-            "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_ref":fixture.authority_event_ref,"authority_generation":"0"}],
+            "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
             "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
         let grant_id = arkret_wire::GrantId::from_event_id(&grant.event_id);
         let (status, response) = fixture
@@ -5990,9 +5987,9 @@ mod realm_native_fixture {
             .unwrap();
         assert_eq!(accepted_grant.event, grant);
         super::native_read_evidence::capture(
-            arkret_wire::ServiceOperationId::PeerRealmActorReadMaterialV1,
+            arkret_wire::ServiceOperationId::PeerRealmActorMaterialReadResolveV1,
             "POST",
-            "/_arkret/peer/realm-actors/material",
+            "/_arkret/peer/realm-actors/material/resolve",
             Some(json!(valid_peer)),
             response,
             json!({"audit_grant":{"event":accepted_grant.event,"commit":accepted_grant.commit},"requester_genesis":super::native_read_evidence::pcr_originals(&account_station.pcr)}),
@@ -6017,8 +6014,8 @@ mod realm_native_fixture {
         let request = request();
         let (status, response) = account_station
             .admin_post(
-                "/_arkret/self/realm-actors/material",
-                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
+                "/_arkret/self/realm-actors/material/resolve",
+                arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_MATERIAL_READ_RESOLVE_V1,
                 &json!(request),
                 None,
             )
@@ -7185,7 +7182,7 @@ mod realm_native_fixture {
                 if unaccepted { "active" } else { "paused" }
             );
             assert_eq!(
-                fenced["realm_actor_device_generation"]["current_device_generation_ref"],
+                fenced["realm_actor_device_generation"]["current_device_generation"],
                 if unaccepted { 1 } else { 2 }
             );
             assert_eq!(
@@ -7309,7 +7306,7 @@ mod realm_native_fixture {
                     "a closed unaccepted original must never be sent later"
                 );
                 assert_eq!(
-                    snapshot(fixture, &actor).await["realm_actor_device_generation"]["current_device_generation_ref"],
+                    snapshot(fixture, &actor).await["realm_actor_device_generation"]["current_device_generation"],
                     1
                 );
             }
@@ -7387,8 +7384,9 @@ mod realm_native_fixture {
                 let (status, response) = boxed_step(|| {
                     fixture.service_post(
                         &native.package,
-                        "/_arkret/self/realm-actors/material",
-                        arkret_wire::ServiceOperationId::SelfRealmActorReadMaterialV1.as_str(),
+                        "/_arkret/self/realm-actors/material/resolve",
+                        arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1
+                            .as_str(),
                         &material_body,
                         "superseded-recovery-outcome",
                     )
@@ -7421,7 +7419,7 @@ mod realm_native_fixture {
             );
             assert_eq!(after["realm_actor_statusgovernance"], "active");
             assert_eq!(
-                after["realm_actor_device_generation"]["current_device_generation_ref"],
+                after["realm_actor_device_generation"]["current_device_generation"],
                 if cancelled || replaced { 3 } else { 2 }
             );
             assert_eq!(
@@ -7599,7 +7597,7 @@ mod realm_native_fixture {
             .endpoints
             .push(AppletEndpointEntry {
                 method: AppletEndpointMethod::Post,
-                path: "/_arkret/edge/applet/configuration".into(),
+                path: "/_arkret/edge/applets/configurations/execute".into(),
                 authentication_kind: Some(AppletEndpointAuth::WebhookSignature),
                 description: None,
                 extra: Default::default(),
@@ -7626,8 +7624,8 @@ mod realm_native_fixture {
                 "verification_method_fragment":"#applet-service-key", "trusted_server_did":factory.fixture.state.service_did(),
                 "applet_namespaces":package.namespaces,
                 "managed_actor_authoring":{"principal_endpoint":package.base_url,"key_encryption_key_hex":"53".repeat(32),
-                    "device":{"actions":["ak.applet.join","ak.event.read","ak.message.create","ak.message.redact","ak.mls.commit","ak.object.read_content","ak.self.blob.resource.get.v1","ak.self.blob.command.presign.v1","ak.self.blob.upload.create.v1","ak.strand.create",
-                        "ak.self.keys.backups.resource.replace.v1","ak.self.keys.backups.read.list.v1","ak.self.keys.backups.command.issue_unlock_challenge.v1","ak.self.keys.backups.command.unlock.v1"],
+                    "device":{"actions":["ak.applet.join","ak.event.read","ak.message.create","ak.message.redact","ak.mls.commit","ak.object.read_content","ak.self.blob.resource.get.v1","ak.self.blob.command.presign.v1","ak.self.blob.command.upload.v1","ak.strand.create",
+                        "ak.self.keys.backups.resource.replace.v1","ak.self.keys.backups.read.list.v1","ak.self.keys.backup.unlock_challenge.command.issue.v1","ak.self.keys.backups.command.unlock.v1"],
                         "lifetime_seconds":3600,"mls":true,"key_package_inventory_target":2}}
             }
         })).unwrap();
@@ -8013,7 +8011,7 @@ mod realm_native_fixture {
                 &[
                     arkret_wire::CapabilityActionId::SelfKeysBackupsResourceReplaceV1,
                     arkret_wire::CapabilityActionId::SelfKeysBackupsReadListV1,
-                    arkret_wire::CapabilityActionId::SelfKeysBackupsCommandIssueUnlockChallengeV1,
+                    arkret_wire::CapabilityActionId::SelfKeysBackupUnlockChallengeCommandIssueV1,
                     arkret_wire::CapabilityActionId::SelfKeysBackupsCommandUnlockV1,
                 ]
             ),
@@ -9786,6 +9784,6 @@ pub async fn realm_native_bridge_epoch_ack_recovery(pool: PgPool) {
     .await;
 }
 
-pub async fn signed_bot_preview(pool: PgPool) {
-    realm_native_fixture::run_signed_bot_preview(pool).await;
+pub async fn retired_bot_preview(pool: PgPool) {
+    realm_native_fixture::run_retired_bot_preview(pool).await;
 }

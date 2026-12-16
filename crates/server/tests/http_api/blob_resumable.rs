@@ -30,10 +30,13 @@ async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
         None,
         Some(format!("purpose {}", b64("file_transfer"))),
         Some(format!("encryption {}", b64("{}"))),
-        Some(format!("encryption {}", b64(r#"{"scheme":"unknown"}"#))),
         Some(format!(
             "encryption {}",
-            b64(r#"{"scheme":"ak.blob.stream_aead.v1","key_ref":"secret"}"#)
+            b64(r#"{"encryption_profile":"unknown"}"#)
+        )),
+        Some(format!(
+            "encryption {}",
+            b64(r#"{"encryption_profile":"ak.blob.stream_aead.v1","key_ref":"secret"}"#)
         )),
         Some(format!(
             "encryption {},filename {}",
@@ -51,7 +54,7 @@ async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
         let response = request.send(&app_from_state(state.clone())).await;
         assert_eq!(response.status_code.unwrap().as_u16(), 422);
     }
-    let scheme = r#"{"scheme":"ak.blob.stream_aead.v1"}"#;
+    let scheme = r#"{"encryption_profile":"ak.blob.stream_aead.v1"}"#;
     let create = TestClient::post("http://server/_arkret/self/blob/resumable")
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("tus-resumable", "1.0.0", true)
@@ -131,7 +134,7 @@ async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
             .encryption,
         blob.encryption
     );
-    let mut presign = TestClient::post("http://server/_arkret/self/blob/presign")
+    let mut presign = TestClient::post("http://server/_arkret/self/blobs/presign")
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("content-type", "application/json", true)
         .body(json!({"blob_ref":outcome["blob_ref"],"purpose":"media_inline"}).to_string())
@@ -331,14 +334,10 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
     assert_eq!(outcome["blob_ref"], format!("ak:blob:{expected_digest}"));
     assert_eq!(outcome["media_type"], "application/octet-stream");
     assert_eq!(outcome["size_bytes"], payload.len());
-    assert_eq!(outcome["upload_receipt"]["blob_ref"], outcome["blob_ref"]);
-    assert!(outcome["upload_receipt"].get("purpose").is_none());
-    assert!(outcome["upload_receipt"].get("upload_binding").is_none());
-    assert!(
-        outcome["upload_receipt"]
-            .get("encrypted_attachment")
-            .is_none()
-    );
+    assert_eq!(outcome.as_object().unwrap().len(), 3);
+    for field in ["blob_ref", "media_type", "size_bytes"] {
+        assert!(outcome.get(field).is_some(), "missing {field}");
+    }
     let stored_resumable_blob = state
         .test_persistence()
         .blobs()
@@ -355,7 +354,7 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
     // for the same bytes.
     let (canonical_content_type, canonical_body) =
         multipart_blob_upload_body(&payload, "application/octet-stream");
-    let canonical: Value = TestClient::post("http://server/_arkret/self/blob/upload")
+    let canonical: Value = TestClient::post("http://server/_arkret/self/blobs/upload")
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("content-type", canonical_content_type, true)
         .body(canonical_body)

@@ -30,10 +30,10 @@ fn private_command_error(error: coland_storage::PersistenceError) -> AppError {
 }
 
 pub(super) fn peer_router() -> Router {
-    Router::with_path("consent")
+    Router::with_path("consents")
         .push(Router::with_path("request").post(peer_request))
         .push(Router::with_path("proxy").post(peer_proxy))
-        .push(Router::with_path("effects").post(peer_effects))
+        .push(Router::with_path("effects/publish").post(peer_effects))
 }
 pub(in crate::routing) fn request_key(req: &Request) -> Result<String, AppError> {
     let mut headers = req.headers().get_all("idempotency-key").iter();
@@ -163,7 +163,7 @@ pub(in crate::routing) async fn request(
             state,
             None,
             body.holder_account_id.station_id.as_str(),
-            "/_arkret/peer/consent/request",
+            "/_arkret/peer/consents/request",
             &hop_key,
             std::str::from_utf8(&request_bytes).map_err(invalid)?,
             None,
@@ -210,7 +210,15 @@ async fn admit_local_request(
             request: request.clone(),
         },
     });
-    execute_with_retry(state, holder, context, command, Some((pending, completed))).await?;
+    execute_with_retry(
+        state,
+        holder,
+        context,
+        command,
+        None,
+        Some((pending, completed)),
+    )
+    .await?;
     Ok(())
 }
 
@@ -238,7 +246,13 @@ async fn peer_proxy(
     request
         .validate_at(&peer.source_service_id, chrono::Utc::now())
         .map_err(invalid)?;
-    let outcome = execute_at_authority(state, &request, &peer.source_service_id).await?;
+    let key = if matches!(request.command, ConsentPrivateCommand::InviteDelivery(_)) {
+        Some(request_key(req)?)
+    } else {
+        None
+    };
+    let outcome =
+        execute_at_authority(state, &request, &peer.source_service_id, key.as_deref()).await?;
     json_ok(outcome)
 }
 
@@ -266,9 +280,10 @@ async fn execute_at_authority(
     state: &AppState,
     request: &ConsentPrivateProxyRequestBody,
     source: &arkret_wire::DidCoreId,
+    key: Option<&str>,
 ) -> Result<ConsentPrivateProxyResponseBody, AppError> {
     require_peer_holder(state, &request.holder_account_id).await?;
-    let prepared = super::invites::prepare_private_invite(state, request).await?;
+    let prepared = super::invites::prepare_private_invite(state, request, key).await?;
     state
         .persistence()
         .consent_private_command_prepared(
@@ -318,14 +333,15 @@ pub(crate) async fn execute(
     context: ConsentPrivateContext,
     command: ConsentPrivateCommand,
 ) -> Result<ConsentPrivateCommandResponseBody, AppError> {
-    execute_with_retry(state, holder, context, command, None).await
+    execute_with_retry(state, holder, context, command, None, None).await
 }
 
-async fn execute_with_retry(
+pub(super) async fn execute_with_retry(
     state: &AppState,
     holder: &AccountId,
     context: ConsentPrivateContext,
     command: ConsentPrivateCommand,
+    key: Option<&str>,
     retry: Option<(&IdempotencyRecord, &IdempotencyRecord)>,
 ) -> Result<ConsentPrivateCommandResponseBody, AppError> {
     if holder.station_id != state.service_core_id() {
@@ -344,7 +360,7 @@ async fn execute_with_retry(
         .is_human()
     {
         super::call_admission::holder_location(state, holder).await?;
-        let prepared = super::invites::prepare_native_invite(state, holder, &command).await?;
+        let prepared = super::invites::prepare_native_invite(state, holder, &command, key).await?;
         return state
             .persistence()
             .consent_native_command(
@@ -377,20 +393,33 @@ async fn execute_with_retry(
         .validate_at(&state.service_core_id(), chrono::Utc::now())
         .map_err(invalid)?;
     let outcome = if service == state.service_core_id() {
-        execute_at_authority(state, &request, &state.service_core_id()).await?
+        execute_at_authority(state, &request, &state.service_core_id(), key).await?
     } else {
         let bytes = arkret_canonical::canonical_json_bytes(&request).map_err(invalid)?;
         if bytes.len() > 65_536 {
             return Err(invalid("private PCR request exceeds 64 KiB"));
         }
-        let response = super::federation::outbox::signed_peer_request(
-            state,
-            service.as_str(),
-            "/_arkret/peer/consent/proxy",
-            &bytes,
-            65_536,
-        )
-        .await
+        let path = "/_arkret/peer/consents/proxy";
+        let response = if let Some(key) = key {
+            super::federation::outbox::signed_peer_command(
+                state,
+                service.as_str(),
+                path,
+                &bytes,
+                key,
+                65_536,
+            )
+            .await
+        } else {
+            super::federation::outbox::signed_peer_request(
+                state,
+                service.as_str(),
+                path,
+                &bytes,
+                65_536,
+            )
+            .await
+        }
         .map_err(unavailable)?;
         if response.status != 200 {
             return Err(unavailable(
@@ -433,7 +462,7 @@ async fn execute_with_retry(
             &publication,
             &service,
             &current.current_authority(),
-            &current.bundle.realm_stream_head,
+            &current.bundle.current_assertion.realm_stream_head,
         )
         .await?;
     }
@@ -464,7 +493,7 @@ pub(crate) async fn list(
 }
 
 #[salvo::handler]
-#[tracing::instrument(skip_all, fields(op = "ak.peer.consent.command.publish_effects.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.consent.effect.command.publish.v1"))]
 async fn peer_effects(
     depot: &mut Depot,
     req: &mut Request,
@@ -504,7 +533,7 @@ async fn project_publication(
         request,
         source,
         &located.current_authority(),
-        &located.bundle.realm_stream_head,
+        &located.bundle.current_assertion.realm_stream_head,
     )
     .await
 }
@@ -619,7 +648,7 @@ async fn publish_pending(state: &AppState) -> Result<(), AppError> {
                 let response = super::federation::outbox::signed_peer_request(
                     state,
                     holder.station_id.as_str(),
-                    "/_arkret/peer/consent/effects",
+                    "/_arkret/peer/consents/effects/publish",
                     &bytes,
                     1_048_576,
                 )

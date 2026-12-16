@@ -54,7 +54,6 @@ fn watch(
 ) -> coland_storage::EventCommitRequest {
     let mut payload = json!({
         "strand_id": discussion.strand_id,
-        "watcher_actor_id": discussion.head.authority_commit.event.actor_id,
         "level": level,
     });
     if let Some(expected) = expected {

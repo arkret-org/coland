@@ -90,7 +90,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
 
         let realm = &fixture.head.event.require_realm_id().expect("Realm fixture");
         let mut conn = pool.get().await.unwrap();
-        let before = diesel::sql_query("SELECT jsonb_build_object('controller_actor_id',controller_actor_id,'controller_epoch',controller_epoch,'authority_generation',authority_generation::text,'authority_event_ref',authority_event_ref) AS value FROM realm_authority_root_current_states WHERE realm_id=$1")
+        let before = diesel::sql_query("SELECT jsonb_build_object('controller_actor_id',controller_actor_id,'controller_epoch',controller_epoch,'authority_generation',authority_generation::text,'authority_event_id',authority_event_ref) AS value FROM realm_authority_root_current_states WHERE realm_id=$1")
             .bind::<Text, _>(realm.as_str()).get_result::<JsonRow>(&mut conn).await.unwrap();
         drop(conn);
         let root: RealmAuthorityRootValue = serde_json::from_value(before.value).unwrap();

@@ -147,8 +147,9 @@ pub(crate) use social::direct_binding_matches_projection;
 use social::*;
 pub(crate) use social::{
     accepted_contact_for_pair, contact_assertion_signer, contact_delivery_address,
-    contact_detached_jws, materialize_contact_completions, validate_request_receipt_cryptography,
-    verify_contact_service_signature_bytes, verify_contact_service_signature_bytes_at,
+    contact_request_key, contact_transcript_signature, materialize_contact_completions,
+    validate_request_receipt_cryptography, verify_contact_service_signature_bytes,
+    verify_contact_service_signature_bytes_at,
 };
 pub(crate) mod lifecycle;
 #[cfg(any(test, feature = "test-support"))]
@@ -166,13 +167,13 @@ pub(super) fn protocol_router() -> Router {
         .push(
             Router::with_path("account")
                 .push(Router::with_path("viewer").get(account_viewer))
-                .push(Router::with_path("current-principal").post(current_principal::resolve)),
+                .push(Router::with_path("current-principal").get(current_principal::resolve)),
         )
         .push(contact_routes())
         .push(direct_conversation_routes())
-        .push(Router::with_path("actor-profiles/query").post(resolve_actor_profiles))
+        .push(Router::with_path("actor-profiles/resolve").post(resolve_actor_profiles))
         .push(
-            Router::with_path("identity/resolution-audit/query")
+            Router::with_path("identity/resolution-audits/list")
                 .post(read_principal_resolution_audit),
         )
         .push(
@@ -199,10 +200,11 @@ pub(in crate::routing) fn local_service_router() -> Router {
 fn contact_routes() -> Router {
     Router::with_path("contacts")
         .get(list_contacts)
+        .push(Router::with_path("prestate/resolve").post(contact_prestate))
         .push(Router::with_path("request").post(contact_request))
         .push(Router::with_path("respond").post(contact_respond))
         .push(Router::with_path("reject").post(contact_reject))
-        .push(Router::with_path("scope-update").post(contact_scope_update))
+        .push(Router::with_path("scope/update").post(contact_scope_update))
         .push(Router::with_path("tombstone").post(contact_tombstone))
 }
 
@@ -1242,12 +1244,15 @@ async fn resolve_actor_profiles(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.identity.read.resolution_audit",
+        operation_id = "ak.self.identity.resolution_audit.read.list",
         tags("identity")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.identity.read.resolution_audit.v1"))]
+#[tracing::instrument(
+    skip_all,
+    fields(op = "ak.self.identity.resolution_audit.read.list.v1")
+)]
 async fn read_principal_resolution_audit(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -1460,7 +1465,7 @@ async fn read_principal_resolution_audit(
         current_resolution_event: record.current_event,
         predecessor_resolution_events,
         predecessor_resolution_commits,
-        history_complete,
+        has_more: !history_complete,
         accepted_commit: current_resolution_commit,
         next_audit_cursor,
         method_history_evidence: Some(method_history_evidence),
@@ -1641,11 +1646,10 @@ async fn resolve_direct_peer(
             .await
             .map_err(|error| AppError::internal(format!("Direct refreshed state: {error}")))?;
     }
-    let raw_binding = durable
-        .as_ref()
-        .and_then(|facts| facts.binding.as_ref())
-        .map(durable_binding_record)
-        .transpose()?;
+    let raw_binding = match durable.as_ref().and_then(|facts| facts.binding.as_ref()) {
+        Some(binding) => Some(durable_binding_record(state, binding).await?),
+        None => None,
+    };
     if let Some(binding) = raw_binding {
         let coordinates = direct_coordinates(pair_key_hash, &binding)?;
         let group_state = durable
@@ -1856,8 +1860,8 @@ async fn resolve_direct_peer(
         });
     }
 
-    // No accepted binding yet. Creation is founder-only: this endpoint never creates, and waiting
-    // never grants create authority to the non-founder — there is no timeout fallback or takeover.
+    // Either Contact participant can author the first proposal. The immutable
+    // anchor still determines the only Station allowed to accept it.
     let founder = direct_founder_for_pair(
         &actor,
         &peer,
@@ -1876,7 +1880,7 @@ async fn resolve_direct_peer(
         );
     }
     match founder {
-        Some(founder) if founder == actor.to_string() => {
+        Some(founder) if agent_basis.is_none() || founder == actor.to_string() => {
             if let Some(basis) = agent_basis.as_ref() {
                 for event_ref in &basis.event_refs {
                     let Some(accepted) = state
@@ -1975,6 +1979,20 @@ async fn resolve_direct_peer(
     }
 }
 
+pub(crate) async fn direct_forward_contact(
+    state: &AppState,
+    actor: &arkret_wire::ActorId,
+    peer: &arkret_wire::ActorId,
+) -> Result<
+    Option<arkret_models_collaboration::contact_operations::ContactRoundEvidenceBundle>,
+    AppError,
+> {
+    let Some(record) = direct_contact_for_pair(state, actor, peer).await? else {
+        return Ok(None);
+    };
+    social::direct::fresh_direct_contact_evidence(state, &record).await
+}
+
 async fn direct_contact_for_pair(
     state: &AppState,
     actor: &arkret_wire::ActorId,
@@ -2016,7 +2034,8 @@ fn direct_coordinates(
     })
 }
 
-pub(crate) fn durable_binding_record(
+pub(crate) async fn durable_binding_record(
+    state: &AppState,
     current: &arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue,
 ) -> Result<DirectConversationBindingRecord, AppError> {
     current
@@ -2024,15 +2043,32 @@ pub(crate) fn durable_binding_record(
         .validate_shape()
         .map_err(|error| AppError::internal(error.to_string()))?;
     let binding = &current.binding;
+    let original = state
+        .authority_commits()
+        .committed_event(&current.binding_event_ref)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .ok_or_else(|| AppError::internal("missing Direct binding Event"))?
+        .event;
+    if serde_json::to_value(&original.payload).map_err(|e| AppError::internal(e.to_string()))?
+        != serde_json::to_value(binding).map_err(|e| AppError::internal(e.to_string()))?
+    {
+        return Err(AppError::internal(
+            "Direct binding differs from its signed Event",
+        ));
+    }
     Ok(DirectConversationBindingRecord {
         participants_unordered: binding
             .unordered_participant_ids
             .iter()
             .map(ToString::to_string)
             .collect(),
-        realm_id: binding.realm_id.to_string(),
+        realm_id: original
+            .require_realm_id()
+            .map_err(|e| AppError::internal(e.to_string()))?
+            .to_string(),
         main_strand_id: binding.main_strand_id.to_string(),
-        created_at: binding.created_at,
+        created_at: original.created_at,
         binding_event_ref: current.binding_event_ref.to_string(),
     })
 }
@@ -2196,7 +2232,7 @@ async fn account_device_summary(
     let generation_fenced = current_generation.is_some_and(|current| {
         device
             .payload
-            .get("authorized_generation_ref")
+            .get("authorized_device_generation")
             .and_then(Value::as_u64)
             != Some(current.current_ref)
     });

@@ -32,19 +32,30 @@ async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() 
     .await;
     let service = app_from_state(state.clone());
 
+    use arkret_models_integration::models_push::{
+        PushRegisterDeviceIntent, PushUnregisterDeviceIntent,
+    };
+    let intent:PushRegisterDeviceIntent=serde_json::from_value(serde_json::json!({
+        "device_id":device_id,"request_id":"ak:request:01964137-0000-7000-8000-000000000001",
+        "push_gateway_url":"https://push.example","push_key":"opaque-provider-token","platform":"desktop","app_id":"inkson"
+    })).unwrap();
+    let gateway = arkret_wire::DidCoreId::new("ak:did_core:web:push.example").unwrap();
+    let route = intent.push_route_id(&gateway).unwrap();
+    let event=fixture.history.event(arkret_wire::EventKind::DevicePushRoute,serde_json::json!({
+        "account_id":fixture.history.account,"device_id":device_id,"expected_server_revision":0,
+        "push_gateway_id":gateway,"push_route":route,
+        "registration_intent_digest":intent.registration_intent_digest().unwrap(),
+        "encryption_key":arkret_canonical::base64url_encode([7_u8;32]),"capabilities":["blind_wakeup"]
+    }));
+    let request = intent.with_event(event);
+    assert_eq!(request.expected_response_revision().unwrap(), 1);
     for attempt in ["first", "retry"] {
-        let mut response = TestClient::post("http://server/_arkret/edge/push/register-device")
-            .add_header("authorization", format!("Bearer {token}"), true)
-            .json(&serde_json::json!({
-                "device_id": device_id,
-                "request_id": "ak:request:01964137-0000-7000-8000-000000000001",
-                "push_gateway_url": "https://push.example",
-                "push_key": "opaque-provider-token",
-                "platform": "desktop",
-                "app_id": "inkson",
-            }))
-            .send(&service)
-            .await;
+        let mut response =
+            TestClient::post("http://server/_arkret/edge/push/device-registrations/register")
+                .add_header("authorization", format!("Bearer {token}"), true)
+                .json(&request)
+                .send(&service)
+                .await;
         let status = response.status_code;
         let body: Value = response.take_json().await.expect("problem JSON");
         assert_eq!(
@@ -70,14 +81,27 @@ async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() 
         "a non-onboarded Gateway must not install a local route"
     );
 
+    let intent: PushUnregisterDeviceIntent = serde_json::from_value(serde_json::json!({
+        "registration_id":"registration-never-installed"
+    }))
+    .unwrap();
+    let event = fixture.history.event(
+        arkret_wire::EventKind::DevicePushRoute,
+        serde_json::json!({
+            "account_id":fixture.history.account,"device_id":device_id,"expected_server_revision":0,
+            "push_route":route,"revoked":true,
+            "registration_intent_digest":intent.registration_intent_digest().unwrap()
+        }),
+    );
+    let request = intent.with_event(event);
+    request.validate().unwrap();
     for attempt in ["first", "repeated"] {
-        let unregistered = TestClient::post("http://server/_arkret/edge/push/unregister-device")
-            .add_header("authorization", format!("Bearer {token}"), true)
-            .json(&serde_json::json!({
-                "registration_id": "registration-never-installed",
-            }))
-            .send(&service)
-            .await;
+        let unregistered =
+            TestClient::post("http://server/_arkret/edge/push/device-registrations/unregister")
+                .add_header("authorization", format!("Bearer {token}"), true)
+                .json(&request)
+                .send(&service)
+                .await;
         assert_eq!(
             unregistered.status_code,
             Some(StatusCode::NO_CONTENT),

@@ -12,7 +12,7 @@ use crate::state::AppState;
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.applet.authority.read.material",
+        operation_id = "ak.edge.applet.authority_material.read.resolve",
         tags("extensions")
     )
 )]

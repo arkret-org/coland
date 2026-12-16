@@ -19,9 +19,12 @@ conformance-harness = []
 # Leased test databases (`test_database`). Coland has one storage
 # implementation, so every test that needs storage takes a real database from
 # this module instead of a second in-memory adapter.
-test-support = ["coland-storage/test-support", "arkret-wire/test-support", "arkret-signatures/signer", "dep:arkret-bootstrap", "dep:ed25519-dalek"]
+test-support = ["coland-storage/test-support", "arkret-wire/test-support", "arkret-signatures/signer", "dep:arkret-bootstrap", "dep:arkret-test-kit", "dep:ed25519-dalek"]
 
 [dependencies]
+arkret-test-kit = { workspace = true, optional = true }
+chacha20poly1305.workspace = true
+zeroize.workspace = true
 pq-sys.workspace = true
 horme.workspace = true
 arkret = { workspace = true, features = ["server"] }
@@ -73,7 +76,6 @@ webpki-roots = "1"
 
 [dev-dependencies]
 tempfile = "3"
-chacha20poly1305 = { workspace = true }
 arkret-http-client.workspace = true
 arkret-bridge-runtime = { version = "0.3.0", path = "../../../bridges/crates/runtime", default-features = false, features = ["full", "postgres"] }
 arkret = { workspace = true, features = ["mls"] }

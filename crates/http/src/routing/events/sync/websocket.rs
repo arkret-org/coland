@@ -302,7 +302,6 @@ async fn send_unmetered(
 
 fn channel_error(id: &str, code: ErrorCode) -> WebSocketServerFrame {
     WebSocketServerFrame::ChannelError {
-        frame_scope: WebSocketChannelScope::Channel,
         channel_id: id.to_owned(),
         error: WebSocketTransportError::new(
             code,
@@ -319,7 +318,6 @@ fn account_frame(id: &str, frame: AccountSubscribeFrame) -> WebSocketServerFrame
         }
     } else {
         WebSocketServerFrame::ChannelControl {
-            frame_scope: WebSocketChannelScope::Channel,
             channel_id: id.to_owned(),
             payload: WebSocketChannelControlPayload::Account(Box::new(frame)),
         }
@@ -333,7 +331,6 @@ fn events_frame(id: &str, frame: CommittedEventSubscribeFrame) -> WebSocketServe
         }
     } else {
         WebSocketServerFrame::ChannelControl {
-            frame_scope: WebSocketChannelScope::Channel,
             channel_id: id.to_owned(),
             payload: WebSocketChannelControlPayload::Events(Box::new(frame)),
         }
@@ -347,7 +344,6 @@ fn signal_frame(id: &str, frame: SignalStreamFrame) -> WebSocketServerFrame {
         }
     } else {
         WebSocketServerFrame::ChannelControl {
-            frame_scope: WebSocketChannelScope::Channel,
             channel_id: id.to_owned(),
             payload: WebSocketChannelControlPayload::Signal(Box::new(frame)),
         }
@@ -369,6 +365,7 @@ async fn current_read_inputs(
     let result = match parameters {
         WebSocketOpenParameters::Account(p) => {
             let body = AccountSubscribeParameters {
+                include_authority_signatures: p.include_authority_signatures,
                 after: p.after.clone(),
                 catchup: p.catchup,
                 filter: p.filter.clone(),
@@ -566,7 +563,7 @@ async fn current_delivery(
                         return Err(ErrorCode::CapabilityDenied);
                     };
                     rows.into_iter()
-                        .find(|r| r.stream_ref == commit.stream_ref)
+                        .find(|r| r.stream_ref(realm) == commit.stream_ref)
                         .ok_or(ErrorCode::CapabilityDenied)?
                 }
             };
@@ -640,7 +637,7 @@ async fn current_delivery(
                 }) {
                     return Err(ErrorCode::StreamResyncRequired);
                 }
-                let Some((_, realm)) = crate::routing::events::pcr_history::private_reader(
+                let Some((reader, realm)) = crate::routing::events::pcr_history::private_reader(
                     state,
                     &credential.session,
                     account,
@@ -654,7 +651,11 @@ async fn current_delivery(
                     .next_position
                     .checked_sub(entry.committed_events.len() as u64)
                     .ok_or(ErrorCode::SchemaViolation)?;
-                let audience_state = entry.audience_state.as_ref().map(|s| s.unsigned());
+                let audience_state = state
+                    .authority_commits()
+                    .owner_sidecar_audience(&reader, &window.stream_ref, &state.service_core_id())
+                    .await
+                    .map_err(|_| ErrorCode::CapabilityDenied)?;
                 if pos.sidecar_audience
                     != audience_state
                         .as_ref()
@@ -701,14 +702,17 @@ async fn current_delivery(
                         return Err(ErrorCode::CapabilityDenied);
                     };
                     for window in detail.streams.as_deref().unwrap_or_default() {
-                        if !rows.iter().any(|r| r.stream_ref == window.stream_ref) {
+                        if !rows
+                            .iter()
+                            .any(|r| r.stream_ref(&realm) == window.stream_ref)
+                        {
                             return Err(ErrorCode::StreamResyncRequired);
                         }
                     }
                     for view in detail.committed_events.as_deref().unwrap_or_default() {
                         let commit = view.commit();
                         if !rows.iter().any(|row| {
-                            row.stream_ref == commit.stream_ref
+                            row.stream_ref(&realm) == commit.stream_ref
                                 && row.readable_floor.as_ref().is_none_or(|floor| {
                                     commit.stream_position >= floor.oldest_position
                                 })
@@ -835,6 +839,7 @@ async fn response_for(
             }
             let request = Request::new();
             let body = AccountSubscribeParameters {
+                include_authority_signatures: p.include_authority_signatures,
                 after: p.after.clone(),
                 catchup: p.catchup,
                 filter: p.filter.clone(),
@@ -1191,7 +1196,6 @@ async fn connection_inner(
         if !service_drain_sent && let Some(notice) = state.connection_drain() {
             service_drain_sent = true;
             let frame = WebSocketServerFrame::ConnectionControl {
-                frame_scope: WebSocketConnectionScope::Connection,
                 payload: WebSocketConnectionDrainPayload {
                     kind: WebSocketDrainMarker::Drain,
                     reconnect_after_ms: notice.reconnect_after_ms,
@@ -1237,7 +1241,7 @@ async fn connection_inner(
                     }
                     if challenge.is_none() && current.session.expires_at-Utc::now()<=chrono::Duration::seconds(5) {
                         let c=match prepare_challenge(&state,&id,&origin,&base_url).await {Ok(c)=>c,Err(code)=>return code};
-                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::ReauthRequired {connection_id:id.clone(),nonce:c.nonce.clone(),expires_at:c.expires_at,reason:WebSocketReauthReason::GrantExpiring}).await {return code;}
+                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::ReauthRequired {nonce:c.nonce.clone(),expires_at:c.expires_at}).await {return code;}
                         challenge=Some(c);
                     }
                 }
@@ -1245,7 +1249,7 @@ async fn connection_inner(
                     return WebSocketCloseCode::GoingAway;
                 }
                 if drain_deadline.is_none() && started.elapsed().as_secs()>=state.config().websocket_max_lifetime_seconds {
-                    let frame=WebSocketServerFrame::ConnectionControl {frame_scope:WebSocketConnectionScope::Connection,payload:WebSocketConnectionDrainPayload {kind:WebSocketDrainMarker::Drain,reconnect_after_ms:250,close_at:Utc::now()+chrono::Duration::seconds(1),reason:None}};
+                    let frame=WebSocketServerFrame::ConnectionControl {payload:WebSocketConnectionDrainPayload {kind:WebSocketDrainMarker::Drain,reconnect_after_ms:250,close_at:Utc::now()+chrono::Duration::seconds(1),reason:None}};
                     if let Err(code)=send(socket,&mut outgoing,&frame).await {return code;}
                     drain_deadline=Some(tokio::time::Instant::now()+Duration::from_secs(1));
                 }
@@ -1335,7 +1339,7 @@ async fn connection_inner(
                 };
                 if message.is_close(){return WebSocketCloseCode::Normal;}
                 if !incoming_budget.take(message.as_bytes().len()) {
-                    let frame=WebSocketServerFrame::ConnectionError {frame_scope:WebSocketConnectionScope::Connection,error:WebSocketTransportError::new(ErrorCode::RateLimited,"connection traffic quota exceeded")};
+                    let frame=WebSocketServerFrame::ConnectionError {error:WebSocketTransportError::new(ErrorCode::RateLimited,"connection traffic quota exceeded")};
                     let _=send(socket,&mut outgoing,&frame).await;
                     return WebSocketCloseCode::Normal;
                 }
@@ -1346,7 +1350,7 @@ async fn connection_inner(
                     WebSocketClientIngress::SelectorRefused {channel_id,error}=>{
                         if credential.is_none()||challenge.is_some(){return WebSocketCloseCode::ProtocolError;}
                         if used.len()>=MAX_USED_CHANNEL_IDS {return WebSocketCloseCode::PolicyViolation;}
-                        let frame=if used.insert(channel_id.clone()){WebSocketServerFrame::ChannelError {frame_scope:WebSocketChannelScope::Channel,channel_id:channel_id.clone(),error}}else{channel_error(&channel_id,ErrorCode::Conflict)};
+                        let frame=if used.insert(channel_id.clone()){WebSocketServerFrame::ChannelError {channel_id:channel_id.clone(),error}}else{channel_error(&channel_id,ErrorCode::Conflict)};
                         channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
                         if let Err(code)=send(socket,&mut outgoing,&frame).await{return code;}
                         if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}
@@ -1359,14 +1363,14 @@ async fn connection_inner(
                         let lease=match connection_lease(&id,&state,&next){Ok(lease)=>lease,Err(code)=>return code};
                         match state.sync().websocket_auth().reserve_connection(&lease).await {
                             Ok(true)=>{},Ok(false)=>{
-                                let frame=WebSocketServerFrame::ConnectionError {frame_scope:WebSocketConnectionScope::Connection,error:WebSocketTransportError::new(ErrorCode::RateLimited,"session or device connection quota exceeded")};
+                                let frame=WebSocketServerFrame::ConnectionError {error:WebSocketTransportError::new(ErrorCode::RateLimited,"session or device connection quota exceeded")};
                                 let _=send(socket,&mut outgoing,&frame).await;return WebSocketCloseCode::Normal;
                             },Err(_)=>return WebSocketCloseCode::InternalError,
                         }
                         lease_renewed=tokio::time::Instant::now();
                         if let Some(tx)=credential_updates.as_ref(){watch::Sender::<Credential>::send_replace(tx,next.clone());}
                         else {let (tx,_)=watch::channel(next.clone());credential_updates=Some(tx);}
-                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Welcome {connection_id:id.clone(),limits:limits(),authentication_expires_at:next.session.expires_at}).await{return code;}
+                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Welcome {limits:limits(),authentication_expires_at:next.session.expires_at}).await{return code;}
                         credential=Some(next);challenge=None;
                     }
                     WebSocketClientIngress::Frame(WebSocketClientFrame::Open {channel_id,operation_id,parameters})=>{
@@ -1390,7 +1394,7 @@ async fn connection_inner(
                             if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}
                             continue;
                         }
-                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Opened {channel_id:channel_id.clone(),operation_id}).await{return code;}
+                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Opened {channel_id:channel_id.clone()}).await{return code;}
                         let channel=start_channel(state.clone(),channel_id.clone(),operation_id,parameters,credential_updates.as_ref().unwrap().subscribe(),ready.clone(),failures.clone(),response);
                         channels.insert(channel_id.clone(),channel);schedule.push_back(channel_id);
                     }

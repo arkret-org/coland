@@ -258,7 +258,7 @@ async fn append_account_state_change_audit(
         "subject": principal_id,
         "from": previous_state,
         "to": next_state,
-        "changed_by": changed_by,
+        "by": changed_by,
         "reason": reason,
         "timestamp": arkret_canonical::format_timestamp_canonical(changed_at),
         "sessions_revoked": sessions_revoked,
@@ -510,7 +510,7 @@ pub(crate) fn account_status_erasure_package(
         ErasureScope {
             storage_boundary: ErasureStorageBoundary::AccountPrivateStore,
             realm_id: None,
-            target_refs: vec![actor.to_owned()],
+            target_refs: None,
             retention_policy_id: None,
             service_scope: Some("account_status.erasure_execution".to_owned()),
         },
@@ -599,23 +599,7 @@ fn build_erasure_receipt_package(
 ) -> Result<ErasureReceiptPackage, AppError> {
     let issuer = arkret_identifiers::DidCoreId::new(state.service_id().clone())
         .map_err(|error| AppError::internal(format!("service DID is invalid: {error}")))?;
-    let retained_stub = erasure_retained_stub(
-        &receipt_id,
-        triggering_status_record_id,
-        &subject,
-        &scope,
-        completed_at,
-    )?;
-    // Canonical timestamp decoding normalizes the stub to millisecond precision.
-    // Bind the receipt to that exact decoded timestamp so the inline-stub
-    // self-check compares the same wire value instead of the pre-serialization
-    // nanoseconds carried by `Utc::now()`.
-    let completed_at = retained_stub.completed_at;
-    let retained_stub_digest = arkret_identifiers::Hash::new(
-        arkret_canonical::canonical_sha256(&retained_stub)
-            .map_err(|error| AppError::internal(format!("erasure retained stub: {error}")))?,
-    )
-    .map_err(|error| AppError::internal(format!("erasure retained stub digest: {error}")))?;
+    let completed_at = arkret_canonical::normalize_timestamp_canonical(completed_at);
     let mut receipt = ErasureReceipt {
         receipt_id,
         trigger: ErasureTrigger::AccountStatusRecord {
@@ -627,16 +611,12 @@ fn build_erasure_receipt_package(
         scope,
         outcome: ErasureAttemptOutcome::Completed,
         erased_classes,
-        retained_stub_digest,
-        retained_stub: None,
+        verification_linkage: None,
         legal_hold_ref: None,
         completed_at,
         issued_at: Some(completed_at),
         proofs: Vec::new(),
     };
-    let payload_digest = receipt
-        .canonical_payload_digest()
-        .map_err(|error| AppError::internal(format!("erasure receipt digest: {error}")))?;
     let proof_payload = receipt
         .canonical_proof_input()
         .map_err(|error| AppError::internal(format!("erasure receipt proof input: {error}")))?;
@@ -649,51 +629,14 @@ fn build_erasure_receipt_package(
             },
         )?;
     let signature = erasure_receipt_proof_signature(state, &proof_payload, &verification_method)?;
-    let mut extra = std::collections::BTreeMap::new();
-    extra.insert(
-        "scheme".to_owned(),
-        Value::String("ed25519-detached-jws".to_owned()),
-    );
-    extra.insert(
-        "signature_input".to_owned(),
-        Value::String("rfc7515-detached-jws".to_owned()),
-    );
     receipt.proofs.push(ErasureReceiptProof {
         verification_method,
-        payload_digest,
         signature,
-        extra,
     });
     receipt
-        .validate_with_retained_stub(&retained_stub)
+        .validate_minimal()
         .map_err(|error| AppError::internal(format!("erasure receipt self-check: {error}")))?;
-    Ok(ErasureReceiptPackage {
-        receipt,
-        retained_stub,
-    })
-}
-
-fn erasure_retained_stub(
-    receipt_id: &str,
-    triggering_status_record_id: &arkret_wire::AccountStatusRecordId,
-    subject: &ErasureSubject,
-    scope: &ErasureScope,
-    completed_at: chrono::DateTime<chrono::Utc>,
-) -> Result<arkret_models_collaboration::events_payloads::event_wire::VerificationStub, AppError> {
-    serde_json::from_value(json!({
-        "stub_schema": "ak.schema.erasure_verification_stub.v1",
-        "receipt_id": receipt_id,
-        "trigger": {
-            "kind": "account_status_record",
-            "account_status_record_id": triggering_status_record_id,
-        },
-        "subject": serde_json::to_value(subject)
-            .map_err(|error| AppError::internal(format!("erasure stub subject: {error}")))?,
-        "scope": serde_json::to_value(scope)
-            .map_err(|error| AppError::internal(format!("erasure stub scope: {error}")))?,
-        "completed_at": arkret_canonical::format_timestamp_canonical(completed_at),
-    }))
-    .map_err(|error| AppError::internal(format!("erasure retained stub encode: {error}")))
+    Ok(ErasureReceiptPackage { receipt })
 }
 
 async fn persist_account_lifecycle_record(

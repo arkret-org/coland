@@ -602,7 +602,7 @@ const FANOUT_JOINED_MEMBERS_SQL: &str = "SELECT m.member_id AS actor_id \
              AND cm.member_id::jsonb=jsonb_build_object('kind','account','account_id', \
                e.envelope->'payload'->'agent_controller_binding'->'controller_account_id') \
              AND ce.envelope->>'event_id'= \
-               e.envelope->'payload'->'agent_controller_binding'->>'controller_membership_generation_ref')) \
+               e.envelope->'payload'->'agent_controller_binding'->>'controller_membership_generation_event_id')) \
      ORDER BY m.member_id";
 
 const FANOUT_WATCH_LEVELS_SQL: &str = "SELECT watcher_actor_id AS actor_id, value->>'level' AS level \

@@ -20,7 +20,7 @@ async fn predecessor_groups(
         serde_json::from_value(source["pcr_cut"].clone()).map_err(invalid)?;
     let id = &endpoint.authorization_event_ref;
     if endpoint.actor_id != subject.actor_id
-        || source["authorization_event_ref"] != json!(id)
+        || source["authorization_event_id"] != json!(id)
         || cut.event_id != *id
         || cut.stream_ref != parent_cut.stream_ref
         || cut.stream_position >= parent_cut.stream_position
@@ -90,7 +90,7 @@ pub(super) async fn groups(
         match row.payload["kind"].as_str() {
             Some("admission") => {
                 let genesis: EventId =
-                    serde_json::from_value(source["genesis_event_ref"].clone()).map_err(invalid)?;
+                    serde_json::from_value(source["genesis_event_id"].clone()).map_err(invalid)?;
                 super::super::recovery_census_cut::verify_admission(
                     conn,
                     &replacement.actor_id,
@@ -104,7 +104,7 @@ pub(super) async fn groups(
             }
             Some("outgoing_event") => {
                 let event: EventId =
-                    serde_json::from_value(source["event_ref"].clone()).map_err(invalid)?;
+                    serde_json::from_value(source["event_id"].clone()).map_err(invalid)?;
                 // Only the durable, non-retryable decision for this exact
                 // frozen submission discharges a forward without admission.
                 let refused=sql_query("SELECT f.terminal_outcome_json AS payload FROM canonical_events e JOIN authority_forward_attempts f ON f.event_pk=e.pk JOIN (SELECT forward_event_pk AS event_pk,evidence_ref FROM account_device_signer_evidence UNION ALL SELECT event_pk,evidence_ref FROM agent_origin_forward_evidence) s ON s.event_pk=e.pk WHERE s.evidence_ref=$1 AND e.envelope->>'event_id'=$2 AND e.scope_ref=$3 AND (f.original_submission_json->'event'=e.envelope OR f.original_submission_json->'commit_event'=e.envelope) AND f.terminal_outcome_json->>'status'='rejected' AND NOT EXISTS(SELECT 1 FROM stream_commits c WHERE c.event_pk=e.pk)")
@@ -131,10 +131,10 @@ pub(super) async fn groups(
             continue;
         }
         let rows = sql_query("SELECT DISTINCT genesis AS payload FROM (
-             SELECT value->'genesis_event_ref' AS genesis FROM mls_group_current_states WHERE scope_key=$1
+             SELECT value->'genesis_event_id' AS genesis FROM mls_group_current_states WHERE scope_key=$1
              UNION ALL SELECT e.envelope->'event_id' FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk
                WHERE e.kind='ak.mls.genesis' AND e.state='committed' AND e.scope_ref=$2 AND c.stream_ref=$2
-             UNION ALL SELECT value->'genesis_event_ref' FROM replica_authorization_rows WHERE selector->>'kind'='mls_group' AND selector->'scope_ref'=$2
+             UNION ALL SELECT value->'genesis_event_id' FROM replica_authorization_rows WHERE selector->>'kind'='mls_group' AND selector->'scope_ref'=$2
              UNION ALL SELECT to_jsonb(genesis_event_ref) FROM content_endpoint_admission_history WHERE effective_scope=$2 AND binding->'actor_id'=$3
              ) AS native")
             .bind::<Text,_>(crate::mls_group_current_states::scope_key(&scope)?)
@@ -192,7 +192,7 @@ pub(in super::super) async fn predecessors_at(
         };
         if associated {
             refs.push(
-                serde_json::from_value::<EventId>(source["authorization_event_ref"].clone())
+                serde_json::from_value::<EventId>(source["authorization_event_id"].clone())
                     .map_err(invalid)?,
             );
         }

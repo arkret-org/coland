@@ -50,20 +50,18 @@ fn backup_value(
     let mut backup: arkret_models_crypto::KeyBackup = serde_json::from_value(json!({
         "backup_id": backup_id,
         "actor_id": ActorId::account(fixture.history.account.clone()),
-        "backup_kind": "secret_storage",
         "backup_version": "kb_1",
         "created_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
         "series_id": series_id,
         "series_sequence": 0,
         "encryption": {
-            "recipient_method": "secret_storage_key",
+            "recipient_kind": "secret_storage_key",
             "recipient_key_ref": "backup-key",
             "aead": {"name": "xchacha20_poly1305", "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
         },
-        "domain_separation": {"subdomain": "secret_storage"},
         "contents": [{"item_kind": "recovery_key_share", "secret_id": label}],
         "ciphertext": arkret_canonical::base64url_encode(label.as_bytes()),
-        "ciphertext_digest": test_hash(label),
+
         "signature_proof": {
             "device_id": fixture.history.founding_device_id,
             "verification_method": fixture.history.device_verification_method,
@@ -236,10 +234,11 @@ async fn erase_fixture() -> EraseFixture {
         }],
     )
     .unwrap();
-    let (resource, canonical_request) =
-        SecurityTransactionCreateRequestBody::SecurityRotation(create)
-            .into_rotation_resource(chrono::Utc::now())
-            .unwrap();
+    let (resource, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
+        coland_test_support::approve_test_rotation(create),
+    )
+    .into_rotation_resource(chrono::Utc::now())
+    .unwrap();
     let SecurityTransaction::SecurityRotation(mut resource) = resource else {
         panic!("Rotation create returned a Recovery completion")
     };
@@ -408,10 +407,11 @@ async fn propose_authorizer_revocation(fixture: &mut EraseFixture) -> SecurityTr
         }],
     )
     .unwrap();
-    let (initial, canonical_request) =
-        SecurityTransactionCreateRequestBody::SecurityRotation(request)
-            .into_rotation_resource(covering.committed_at)
-            .unwrap();
+    let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
+        coland_test_support::approve_test_rotation(request),
+    )
+    .into_rotation_resource(covering.committed_at)
+    .unwrap();
     let SecurityTransaction::SecurityRotation(initial) = initial else {
         panic!("Rotation create returned a Recovery completion")
     };

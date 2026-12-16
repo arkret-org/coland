@@ -139,11 +139,11 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
     if req.headers().contains_key("source-service-id")
         && [
             arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1,
-            arkret_wire::ServiceOperationId::SelfRealmActorReadMaterialV1,
-            arkret_wire::ServiceOperationId::SelfAuthzGrantsReadEffectiveV1,
+            arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1,
+            arkret_wire::ServiceOperationId::SelfAuthzEffectiveGrantReadResolveV1,
             arkret_wire::ServiceOperationId::SelfAgentResourceGetV1,
             arkret_wire::ServiceOperationId::SelfKeysBackupsReadListV1,
-            arkret_wire::ServiceOperationId::SelfKeysBackupsCommandIssueUnlockChallengeV1,
+            arkret_wire::ServiceOperationId::SelfKeysBackupUnlockChallengeCommandIssueV1,
             arkret_wire::ServiceOperationId::SelfKeysBackupsCommandUnlockV1,
         ]
         .into_iter()
@@ -477,7 +477,7 @@ mod tests {
         let route = "/_arkret/self/realms/realm-1/streams";
         assert_eq!(
             ServiceOperationId::from_http_request("GET", route),
-            Some(ServiceOperationId::SelfRealmReadStreamsV1),
+            Some(ServiceOperationId::SelfRealmStreamReadListV1),
         );
         assert_eq!(ServiceOperationId::from_http_request("POST", route), None);
         assert_eq!(

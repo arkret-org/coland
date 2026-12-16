@@ -364,7 +364,7 @@ fn membership_of(event: &arkret_wire::Event) -> Option<String> {
 fn membership_target(event: &arkret_wire::Event) -> Option<ActorId> {
     event
         .payload
-        .get("member_id")
+        .get("member_actor_id")
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
 }
@@ -686,9 +686,9 @@ pub(crate) async fn peer_mls_admission_snapshot(
              CROSS JOIN LATERAL jsonb_array_elements(fan.payload_json::jsonb->'replications') replication(value) \
              CROSS JOIN LATERAL jsonb_array_elements(replication.value->'welcomes') welcome(value) \
              WHERE fan.endpoint='/_arkret/peer/events' AND fan.state='delivered' \
-               AND replication.value #>> '{source_commit,event_ref}'=a.commit_event_ref \
+               AND replication.value #>> '{source_commit,event_id}'=a.commit_event_ref \
                AND welcome.value->>'welcome_id'=att.welcome_id \
-               AND welcome.value->>'keypackage_claim_ref'=att.claim_id \
+               AND welcome.value->>'keypackage_claim_id'=att.claim_id \
                AND fan.peer_id=att.recipient_station_id \
                AND fan.peer_id=c.outcome #>> '{claim_receipt,destination_id}' \
                AND c.consume_receipt #>> '{recipient_durable_receipt,welcome_ref}'=att.welcome_id \
@@ -771,9 +771,10 @@ fn binding_is_exact(
     let normalized_refs = |basis: &DirectConversationAuthorizationBasis| {
         basis.event_refs.iter().cloned().collect::<BTreeSet<_>>()
     };
-    let fields_match = founding.pair().contains(&event.actor_id)
+    let fields_match = event_realm_id
+        == arkret_wire::RealmId::from_event_id(&founding.create_event_id)
+        && founding.pair().contains(&event.actor_id)
         && payload.pair_key.as_str() == founding.pair_key
-        && payload.realm_id == event_realm_id
         && payload.main_strand_id.as_str() == founding.main_strand_id
         && payload.founding_unit_digest.as_str() == founding.founding_unit_digest
         && payload.authorization_basis.kind == founding.authorization_basis.kind
@@ -972,7 +973,7 @@ async fn watch_admits_in_connection(
     >(serde_json::json!(&event.payload)) else {
         return Ok(false);
     };
-    if payload.watcher_actor_id != event.actor_id {
+    if event.actor_id.as_account_id().is_none() {
         return Ok(false);
     }
     let main = arkret_wire::StrandId::new(founding.main_strand_id.clone())
@@ -1221,11 +1222,10 @@ pub(crate) async fn commit_binding_current_state_in_connection(
     }
     let payload = bound_payload(event)
         .ok_or_else(|| PersistenceError::SchemaViolation("invalid bound payload".into()))?;
-    if payload.realm_id != event_realm_id
-        || *commit
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            != event_realm_id
+    if *commit
+        .require_realm_id()
+        .map_err(coland_storage::PersistenceError::wire_validation)?
+        != event_realm_id
         || commit.event_ref != event.event_id
         || event.scope_ref
             != (ScopeRef::Realm {
@@ -1279,7 +1279,7 @@ pub(crate) async fn guard_binding_snapshot_in_connection(
     incoming
         .validate()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
-    if incoming.binding.realm_id != *realm_id || incoming.binding.pair_key != *pair_key {
+    if incoming.binding.pair_key != *pair_key {
         return Err(PersistenceError::SchemaViolation(
             "binding Realm, pair or stream differs".into(),
         ));
@@ -1483,7 +1483,7 @@ mod contact_current_tests {
             b.producer().unwrap(),
             vec![],
             at,
-            |bytes| authority.sign(bytes, at),
+            |bytes| authority.sign_contact(bytes, at),
         )
         .unwrap();
         let operation = ContactOperationEvidence::ScopeUpdate {

@@ -18,11 +18,9 @@
 //!
 //! # Schema freshness
 //!
-//! Slot names carry [`schema_fingerprint`], eight hex characters of
-//! revision keeps the schema it was born with while reporting the migration as
-//! applied (because this repository rewrites its single migration in place, and
-//! Diesel only applies migrations it has not seen). Every "relation does not exist"
-//! run of this suite has been that, never a regression.
+//! Slot names include eight hex digits from the SHA-256 of all ordered
+//! migration names and up.sql bodies. Diesel applies each version once, so a
+//! reused slot could otherwise keep old SQL under a version already recorded.
 //!
 //! Editing the migration therefore renames the whole slot family and the next
 //! run creates it fresh. Leaving it alone reuses the slots, which is what keeps
@@ -452,14 +450,12 @@ fn contract_database(url: &str) -> String {
     format!("{truncated}_s{}_contract", schema_fingerprint())
 }
 
-/// The migration this repository rewrites in place, embedded so its bytes can
-/// be fingerprinted.
-const INITIAL_MIGRATION_SQL: &str = include_str!("../migrations/00000000000000_initial/up.sql");
+const MIGRATION_SQL: &str = include_str!(concat!(env!("OUT_DIR"), "/migration-set.sql"));
 
-/// Eight hex characters of `sha256(up.sql)` -- see the module docs.
+/// Eight hex characters of `sha256(migration-set.sql)` -- see the module docs.
 fn schema_fingerprint() -> &'static str {
     static FINGERPRINT: OnceLock<String> = OnceLock::new();
-    FINGERPRINT.get_or_init(|| fingerprint_of(INITIAL_MIGRATION_SQL))
+    FINGERPRINT.get_or_init(|| fingerprint_of(MIGRATION_SQL))
 }
 
 /// The fingerprint of one migration body. Split out so the property that

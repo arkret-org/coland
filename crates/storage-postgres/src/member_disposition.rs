@@ -135,7 +135,7 @@ async fn no_manager(
     }
     let roster=sql_query("SELECT m.member_id, (a.realm_id IS NOT NULL AND e.pk IS NOT NULL
         AND c.stream_position=m.current_stream_position AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',m.realm_id)
-        AND c.commit_json->>'event_ref'=e.envelope->>'event_id') IS TRUE AS proved
+        AND c.commit_json->>'event_id'=e.envelope->>'event_id') IS TRUE AS proved
         FROM member_state_current_states m
         LEFT JOIN realm_authority_root_current_states a ON a.realm_id=m.realm_id
         LEFT JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id

@@ -128,8 +128,25 @@ pub enum AgentControlAdmissionOutcome {
     Duplicate(StreamCommit),
 }
 
+/// The whole controller command, including its private, replayable result.
+/// The two original Events and the issuing Station's claims are bound in
+/// one transaction. Neither PCR is visible to other readers until commit.
+pub struct OwnedAgentProvisionAdmissionWrite {
+    pub request: arkret_models_collaboration::agent_operations::AgentProvisionRequestBody,
+    pub provision: AgentProvisionAdmissionWrite,
+    pub genesis: AgentPcrGenesisAdmissionWrite,
+    pub origin: AgentControlOriginSource,
+    pub principal: crate::AgentPrincipalRecord,
+    pub outcome: crate::IdempotencyRecord,
+}
+
 #[async_trait]
 pub trait ActorProfileStore: Send + Sync {
+    async fn admit_owned_agent_provision(
+        &self,
+        write: OwnedAgentProvisionAdmissionWrite,
+    ) -> PersistenceResult<crate::IdempotencyRecord>;
+
     /// Admit one profile Event under the owner's PCR authority lock: the
     /// signing device is active at the same cut, create/update presence and
     /// target match the PCR's one profile lineage, the registered projection

@@ -230,11 +230,6 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
             .map_err(|error| {
                 schema_violation(format!("Realm owner transfer payload is invalid: {error}"))
             })?;
-            if payload.realm_id != event_realm_id {
-                return Err(schema_violation(
-                    "Realm owner transfer targets another Realm",
-                ));
-            }
             let mut current = locked_authority_root(conn, &event_realm_id)
                 .await?
                 .ok_or_else(|| conflict("realm_authority_root_missing"))?;
@@ -257,11 +252,6 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
             .map_err(|error| {
                 schema_violation(format!("Realm authority reset payload is invalid: {error}"))
             })?;
-            if payload.realm_id != event_realm_id {
-                return Err(schema_violation(
-                    "Realm authority reset targets another Realm",
-                ));
-            }
             let mut current = locked_authority_root(conn, &event_realm_id)
                 .await?
                 .ok_or_else(|| conflict("realm_authority_root_missing"))?;
@@ -2432,7 +2422,7 @@ mod tests {
             "authority_root_ref": {
                 "kind":"realm_root",
                 "realm_id":REALM_ID,
-                "authority_event_ref":EventId::from_digest(
+                "authority_event_id":EventId::from_digest(
                     arkret_canonical::DigestSuite::Sha256,
                     [0x55; 32],
                 ),

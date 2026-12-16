@@ -42,7 +42,7 @@ pub(super) async fn merge(
     let winners = sql_query(
         "SELECT COALESCE(r.event_ref,e.envelope->>'event_id') AS reference,
              CASE WHEN r.event_ref=e.envelope->>'event_id'
-                 AND r.authorization_event_ref=e.envelope#>>'{payload,recovery_binding,authorization_event_ref}' THEN r.step END AS step,
+                 AND r.authorization_event_ref=e.envelope#>>'{payload,recovery_binding,authorization_event_id}' THEN r.step END AS step,
              r.recovery_source,r.producer_signer_fact
          FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk
          LEFT JOIN content_recovery_group_commits r ON r.commit_id=c.commit_id AND r.scope_key=$2
@@ -72,7 +72,13 @@ pub(super) async fn merge(
             || event.scope_ref != request.effective_scope
             || commit.event_ref != id
             || commit.stream_ref != target.stream_ref
-            || mls.mls_group_id().ok().as_ref() != Some(&request.mls_group_id)
+            || mls.mls_group_id().ok().as_ref()
+                != Some(
+                    &request
+                        .effective_scope
+                        .canonical_mls_group_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
+                )
             || mls.next_epoch() > request.target_epoch
         {
             return Ok(false);
@@ -118,7 +124,13 @@ pub(super) async fn merge(
                     return Ok(false);
                 };
                 if p.next_epoch() != mls.base_epoch()
-                    || p.mls_group_id().ok().as_ref() != Some(&request.mls_group_id)
+                    || p.mls_group_id().ok().as_ref()
+                        != Some(
+                            &request
+                                .effective_scope
+                                .canonical_mls_group_id()
+                                .map_err(coland_storage::PersistenceError::wire_validation)?,
+                        )
                 {
                     return Ok(false);
                 }

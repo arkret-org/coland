@@ -1,4 +1,4 @@
-//! Integration tests — canonical `ak.self.blob.upload.create.v1`.
+//! Integration tests — canonical `ak.self.blob.command.upload.v1`.
 //!
 //! Spec: `blob-operations.schema.json#/$defs/blob_upload_request_body` is a
 //! closed body carried as `multipart/form-data` (`crypto-media/media-and-blob.md`
@@ -6,7 +6,6 @@
 //! members and schema-invalid values are `schema_violation`
 //! (`sync/service-http-binding.md` §6).
 
-use ed25519_dalek::Verifier;
 use serde_json::json;
 
 use super::common::*;
@@ -27,7 +26,7 @@ async fn storage_encryption_is_required_and_ciphertext_cannot_be_presigned_body(
         content_type: Some("application/octet-stream"),
         bytes: b"encrypted bytes",
     };
-    let scheme = r#"{"scheme":"ak.blob.stream_aead.v1"}"#;
+    let scheme = r#"{"encryption_profile":"ak.blob.stream_aead.v1"}"#;
     let invalid = vec![
         vec![content(), Part::Text("size_bytes", "15")],
         vec![
@@ -38,14 +37,14 @@ async fn storage_encryption_is_required_and_ciphertext_cannot_be_presigned_body(
         vec![
             content(),
             Part::Text("size_bytes", "15"),
-            Part::Text("encryption", r#"{"scheme":"unknown"}"#),
+            Part::Text("encryption", r#"{"encryption_profile":"unknown"}"#),
         ],
         vec![
             content(),
             Part::Text("size_bytes", "15"),
             Part::Text(
                 "encryption",
-                r#"{"scheme":"ak.blob.stream_aead.v1","key_ref":"secret"}"#,
+                r#"{"encryption_profile":"ak.blob.stream_aead.v1","key_ref":"secret"}"#,
             ),
         ],
         vec![
@@ -95,25 +94,10 @@ async fn storage_encryption_is_required_and_ciphertext_cannot_be_presigned_body(
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    let receipt = &body["upload_receipt"];
-    assert_eq!(
-        receipt["signature"]["kid"],
-        format!("{}#station-signing", state.service_did())
-    );
-    let mut signed_fields = receipt.clone();
-    signed_fields.as_object_mut().unwrap().remove("signature");
-    let signature_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(receipt["signature"]["signature"].as_str().unwrap())
-        .unwrap();
-    let signature = ed25519_dalek::Signature::from_slice(&signature_bytes).unwrap();
-    state
-        .station_signing_key()
-        .verifying_key()
-        .verify(
-            &arkret_wire::canonical::canonical_json_bytes(&signed_fields).unwrap(),
-            &signature,
-        )
-        .unwrap();
+    assert_eq!(body.as_object().unwrap().len(), 3);
+    for field in ["blob_ref", "media_type", "size_bytes"] {
+        assert!(body.get(field).is_some(), "missing {field}");
+    }
     let blob_ref = body["blob_ref"].as_str().unwrap();
     let stored = state
         .test_persistence()
@@ -149,18 +133,16 @@ async fn storage_encryption_is_required_and_ciphertext_cannot_be_presigned_body(
             .encryption,
         stored.encryption
     );
-    let mut read = TestClient::get(format!(
-        "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
-    ))
-    .add_header("authorization", format!("Bearer {token}"), true)
-    .send(&app_from_state(state.clone()))
-    .await;
+    let mut read = TestClient::get(format!("http://server/_arkret/self/blobs/{blob_ref}"))
+        .add_header("authorization", format!("Bearer {token}"), true)
+        .send(&app_from_state(state.clone()))
+        .await;
     assert_eq!(read.status_code.unwrap().as_u16(), 200);
     assert_eq!(
         read.take_bytes(None).await.unwrap().as_ref(),
         b"encrypted bytes"
     );
-    let mut presign = TestClient::post("http://server/_arkret/self/blob/presign")
+    let mut presign = TestClient::post("http://server/_arkret/self/blobs/presign")
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("content-type", "application/json", true)
         .body(json!({"blob_ref":blob_ref,"purpose":"media_inline"}).to_string())
@@ -220,7 +202,7 @@ fn multipart(parts: &[Part<'_>]) -> (String, Vec<u8>) {
 
 async fn upload(state: &AppState, token: &str, parts: &[Part<'_>]) -> (u16, Value) {
     let (content_type, body) = multipart(parts);
-    let mut response = TestClient::post("http://server/_arkret/self/blob/upload")
+    let mut response = TestClient::post("http://server/_arkret/self/blobs/upload")
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("content-type", content_type, true)
         .body(body)
@@ -398,7 +380,7 @@ async fn canonical_upload_rejects_bodies_outside_the_closed_schema_body() {
     }
 
     // A body that is not multipart/form-data is no canonical upload at all.
-    let mut response = TestClient::post("http://server/_arkret/self/blob/upload")
+    let mut response = TestClient::post("http://server/_arkret/self/blobs/upload")
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("content-type", "application/json", true)
         .body(r#"{"size_bytes":10}"#)
@@ -543,7 +525,7 @@ async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contr
 
     // Authorized GET (default download disposition), Range (206), and metadata-only HEAD.
     let mut full_get = TestClient::get(format!(
-        "http://server/_arkret/self/blob/get?blob_ref={blob_ref}&purpose=profile_avatar"
+        "http://server/_arkret/self/blobs/{blob_ref}?purpose=profile_avatar"
     ))
     .add_header("authorization", format!("Bearer {alice_token}"), true)
     .send(&service)
@@ -564,13 +546,11 @@ async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contr
     );
     assert_eq!(full_get.take_bytes(None).await.unwrap().as_ref(), payload);
 
-    let mut ranged_get = TestClient::get(format!(
-        "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
-    ))
-    .add_header("authorization", format!("Bearer {alice_token}"), true)
-    .add_header("Range", "bytes=4-9", true)
-    .send(&service)
-    .await;
+    let mut ranged_get = TestClient::get(format!("http://server/_arkret/self/blobs/{blob_ref}"))
+        .add_header("authorization", format!("Bearer {alice_token}"), true)
+        .add_header("Range", "bytes=4-9", true)
+        .send(&service)
+        .await;
     assert_eq!(ranged_get.status_code, Some(StatusCode::PARTIAL_CONTENT));
     assert_eq!(ranged_get.headers()["Content-Length"], "6");
     assert_eq!(ranged_get.headers()["Content-Range"], "bytes 4-9/16");
@@ -583,13 +563,11 @@ async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contr
         &payload[4..=9]
     );
 
-    let head = TestClient::head(format!(
-        "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
-    ))
-    .add_header("authorization", format!("Bearer {alice_token}"), true)
-    .add_header("Range", "bytes=4-9", true)
-    .send(&service)
-    .await;
+    let head = TestClient::head(format!("http://server/_arkret/self/blobs/{blob_ref}"))
+        .add_header("authorization", format!("Bearer {alice_token}"), true)
+        .add_header("Range", "bytes=4-9", true)
+        .send(&service)
+        .await;
     assert_eq!(head.status_code, Some(StatusCode::OK));
     assert!(head.body.is_none());
     assert_eq!(head.headers()["Content-Length"], "16");
@@ -597,7 +575,7 @@ async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contr
     assert_eq!(head.headers()["Content-Type"], "image/png");
 
     // Presigned GET, Range, and HEAD continue to work for deployment-public blobs.
-    let mut presign = TestClient::post("http://server/_arkret/self/blob/presign")
+    let mut presign = TestClient::post("http://server/_arkret/self/blobs/presign")
         .add_header("authorization", format!("Bearer {alice_token}"), true)
         .add_header("content-type", "application/json", true)
         .body(json!({"blob_ref": blob_ref, "purpose": "download"}).to_string())
@@ -606,6 +584,38 @@ async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contr
     assert_eq!(presign.status_code, Some(StatusCode::OK));
     let presigned: Value = presign.take_json().await.unwrap();
     let presign_url = presigned["url"].as_str().unwrap();
+
+    let issued = url::Url::parse(presign_url).unwrap();
+    let parameters: Vec<_> = issued.query_pairs().collect();
+    assert_eq!(parameters.len(), 2);
+    let bearer = &parameters.iter().find(|(k, _)| k == "presign").unwrap().1;
+    let mut token = arkret_canonical::base64url_decode(bearer.as_ref()).unwrap();
+    assert_eq!(token.len(), 32);
+    assert_eq!(
+        arkret_canonical::base64url_encode(&token).as_str(),
+        bearer.as_ref()
+    );
+    token[0] ^= 1;
+    let mut changed = issued.clone();
+    changed
+        .query_pairs_mut()
+        .clear()
+        .append_pair("purpose", "download")
+        .append_pair("presign", &arkret_canonical::base64url_encode(&token));
+    for rejected in [
+        changed.to_string(),
+        format!("{presign_url}&%70resign="),
+        format!("{presign_url}&purpose=download"),
+        presign_url.replace("purpose=download", "purpose=thumbnail"),
+    ] {
+        let denied = TestClient::get(rejected).send(&service).await;
+        assert_eq!(denied.status_code, Some(StatusCode::NOT_FOUND));
+    }
+    let mixed = TestClient::get(presign_url)
+        .add_header("authorization", format!("Bearer {alice_token}"), true)
+        .send(&service)
+        .await;
+    assert_eq!(mixed.status_code, Some(StatusCode::BAD_REQUEST));
 
     let mut presigned_get = TestClient::get(presign_url)
         .add_header("Range", "bytes=0-3", true)
@@ -626,12 +636,8 @@ async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contr
     // Private object visibility: another user gets indistinguishable 404 not_found.
     for method in ["GET", "HEAD"] {
         let mut denied = match method {
-            "HEAD" => TestClient::head(format!(
-                "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
-            )),
-            _ => TestClient::get(format!(
-                "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
-            )),
+            "HEAD" => TestClient::head(format!("http://server/_arkret/self/blobs/{blob_ref}")),
+            _ => TestClient::get(format!("http://server/_arkret/self/blobs/{blob_ref}")),
         }
         .add_header("authorization", format!("Bearer {bob_token}"), true)
         .send(&service)
@@ -677,24 +683,19 @@ async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contr
             .await
             .unwrap();
 
-        let mut bob_denied = TestClient::get(format!(
-            "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
-        ))
-        .add_header("authorization", format!("Bearer {bob_token}"), true)
-        .send(&service)
-        .await;
+        let mut bob_denied =
+            TestClient::get(format!("http://server/_arkret/self/blobs/{blob_ref}"))
+                .add_header("authorization", format!("Bearer {bob_token}"), true)
+                .send(&service)
+                .await;
         assert_eq!(bob_denied.status_code, Some(StatusCode::NOT_FOUND));
         let bob_body: Value = bob_denied.take_json().await.unwrap();
         assert_eq!(problem_code(&bob_body), "not_found");
 
         for (method, range) in [("GET", None), ("GET", Some("bytes=0-3")), ("HEAD", None)] {
             let mut req = match method {
-                "HEAD" => TestClient::head(format!(
-                    "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
-                )),
-                _ => TestClient::get(format!(
-                    "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
-                )),
+                "HEAD" => TestClient::head(format!("http://server/_arkret/self/blobs/{blob_ref}")),
+                _ => TestClient::get(format!("http://server/_arkret/self/blobs/{blob_ref}")),
             }
             .add_header("authorization", format!("Bearer {alice_token}"), true);
             if let Some(range) = range {
@@ -733,13 +734,11 @@ async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contr
         .put(&blob_ref, &original)
         .await
         .unwrap();
-    let mut bad_range = TestClient::get(format!(
-        "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
-    ))
-    .add_header("authorization", format!("Bearer {alice_token}"), true)
-    .add_header("Range", "bytes=100-200", true)
-    .send(&service)
-    .await;
+    let mut bad_range = TestClient::get(format!("http://server/_arkret/self/blobs/{blob_ref}"))
+        .add_header("authorization", format!("Bearer {alice_token}"), true)
+        .add_header("Range", "bytes=100-200", true)
+        .send(&service)
+        .await;
     assert_eq!(bad_range.status_code, Some(StatusCode::BAD_REQUEST));
     for header in [
         "digest",

@@ -85,7 +85,7 @@ async fn realm_counts(pool: &PgPool, realm_id: &arkret_wire::RealmId) -> (i64, i
 
 fn encrypted_entry(basis: &arkret_wire::EventId, ciphertext: &str) -> Value {
     json!({
-        "schedule_basis_refs": [basis],
+        "schedule_basis_event_ids": [basis],
         "encrypted_response": {
             "version": "1.0",
             "content_type": "application/vnd.arkret.calendar-rsvp-response+json",
@@ -150,7 +150,7 @@ async fn rsvp_current_accepts_encrypted_entry_and_rejects_without_partial_commit
             "resources": [{"kind":"strand", "realm_id":realm_id, "strand_id":discussion.strand_id}],
             "issuer_authority_refs": [{
                 "kind":"realm_root", "realm_id":realm_id,
-                "authority_event_ref":root_event_ref(&pool, &realm_id).await,
+                "authority_event_id":root_event_ref(&pool, &realm_id).await,
                 "authority_generation":"0"
             }],
             "issued_at": arkret_canonical::format_timestamp_canonical(at)
@@ -160,7 +160,7 @@ async fn rsvp_current_accepts_encrypted_entry_and_rejects_without_partial_commit
     uow.commit_event(grant.clone()).await.unwrap();
     let response = |ciphertext: &str| {
         json!({
-            "event_ref": discussion.strand_id,
+            "event_strand_id": discussion.strand_id,
             "occurrence": null,
             "entry": encrypted_entry(basis, ciphertext)
         })
@@ -250,8 +250,8 @@ async fn rsvp_current_accepts_encrypted_entry_and_rejects_without_partial_commit
         arkret_wire::EventKind::RsvpSet,
         &author,
         json!({
-            "event_ref": discussion.strand_id, "occurrence": null,
-            "entry": {"schedule_basis_refs":[basis], "response":{"status":"accepted"}}
+            "event_strand_id": discussion.strand_id, "occurrence": null,
+            "entry": {"schedule_basis_event_ids":[basis], "response":{"status":"accepted"}}
         }),
         at,
     );
@@ -260,7 +260,7 @@ async fn rsvp_current_accepts_encrypted_entry_and_rejects_without_partial_commit
         arkret_wire::EventKind::RsvpSet,
         &author,
         json!({
-            "event_ref": discussion.strand_id, "occurrence": null,
+            "event_strand_id": discussion.strand_id, "occurrence": null,
             "entry": encrypted_entry(&discussion.head.authority_commit.event.event_id, "rsvpCharlie")
         }),
         at,
@@ -270,7 +270,7 @@ async fn rsvp_current_accepts_encrypted_entry_and_rejects_without_partial_commit
         arkret_wire::EventKind::RsvpSet,
         &author,
         json!({
-            "event_ref": discussion.strand_id, "occurrence": "2026-02-30",
+            "event_strand_id": discussion.strand_id, "occurrence": "2026-02-30",
             "entry": encrypted_entry(basis, "rsvpDelta")
         }),
         at,
@@ -280,7 +280,7 @@ async fn rsvp_current_accepts_encrypted_entry_and_rejects_without_partial_commit
         arkret_wire::EventKind::RsvpSet,
         &author,
         json!({
-            "event_ref": arkret_wire::StrandId::from_event_id(&second.authority_commit.event.event_id),
+            "event_strand_id": arkret_wire::StrandId::from_event_id(&second.authority_commit.event.event_id),
             "occurrence": null,
             "entry": encrypted_entry(basis, "rsvpFoxtrot")
         }),

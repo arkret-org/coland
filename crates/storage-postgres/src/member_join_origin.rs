@@ -63,7 +63,7 @@ pub(crate) async fn record(
             )
             .map_err(PersistenceError::database)?;
             let source=sql_query("SELECT e.envelope->'actor_id' AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk
-                WHERE c.realm_id=$1 AND c.commit_json->>'event_ref'=$2 AND e.kind='ak.invite.create' AND e.state='committed'")
+                WHERE c.realm_id=$1 AND c.commit_json->>'event_id'=$2 AND e.kind='ak.invite.create' AND e.state='committed'")
                 .bind::<Text,_>(realm.as_str()).bind::<Text,_>(invite.event_id().as_str())
                 .get_result::<crate::query_rows::JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(missing)?;
             let inviter: ActorId =

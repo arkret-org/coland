@@ -69,14 +69,18 @@ fn validate_handoff_admission(
 ) -> ServiceResult<()> {
     // Keep absent/invalid mandatory new-admission material a schema failure.
     request.handoff.validate_shape().map_err(refused)?;
-    let management: arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest =
-        serde_json::from_value(
-            request
-                .private_state
-                .clone()
-                .ok_or_else(|| refused("new authority handoff requires private_state manifest"))?,
-        )
-        .map_err(refused)?;
+    let source = request
+        .private_state
+        .as_ref()
+        .ok_or_else(|| refused("new authority handoff requires private_state manifest"))?;
+    let management =
+        arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
+            realm_id: source.realm_id.clone(),
+            governance_generation: source.governance_generation,
+            final_stream_heads_digest: source.final_stream_heads_digest.clone(),
+            nonce: source.nonce.clone(),
+            state_digest: source.state_digest.clone(),
+        };
     management
         .validate_handoff(&request.handoff)
         .map_err(refused)?;
@@ -252,7 +256,6 @@ async fn require_imported_mls_public_material(
         payload.validate().map_err(refused)?;
         let request = MlsGroupStateMaterialRequestBody {
             effective_scope: payload.effective_scope().clone(),
-            mls_group_id: payload.mls_group_id().map_err(refused)?,
             epoch: 0,
             group_state_event_id: event.event_id.clone(),
             caller_actor_id: None,
@@ -523,7 +526,7 @@ mod tests {
                 "trust_domain":"ak:trust_domain:handoff.example","security_class":"standard",
                 "governance_station_id":"ak:did_core:web:handoff-origin.example",
                 "initial_join_rule":"closed","initial_history_access":"since_join",
-                "initial_encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1",
+                "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1",
                 "initial_discoverability":"invite_only"
             }}),
             crate::wire::now(),

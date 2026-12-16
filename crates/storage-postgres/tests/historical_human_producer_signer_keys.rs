@@ -604,21 +604,21 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
         &joining,
         previous,
         arkret_wire::EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.require_realm_id().expect("Realm fixture"),"member_id":actor,"membership":"join","reason":"true source upgrade reader"}),
+        serde_json::json!({"realm_id":previous.event.require_realm_id().expect("Realm fixture"),"member_actor_id":actor,"membership":"join","reason":"true source upgrade reader"}),
         at,
     );
     let mut join = historical_human::request_for_event(&joining, previous, event, at);
-    let evidence = coland_http::test_fresh_producer_device_evidence(
+    let forward = coland_http::test_fresh_producer_forward_request(
         &member_state,
         &join.authority_commit.event,
         &source.pcr.history.account.station_id,
     )
     .await
-    .unwrap()
     .unwrap();
+    let evidence = forward.producer_device_evidence.unwrap();
     let core = &evidence.device_projection_attestation.attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        &evidence,
+        (&evidence, &forward.service_resolutions),
         &join.authority_commit.event,
         &member_account.station_id,
         &source.pcr.history.account.station_id,
@@ -632,8 +632,14 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     join.authority_commit.commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
     join.authority_commit.commit.committed_at = core.attested_at;
     join.self_producer_guard = None;
-    join.forwarded_producer_evidence =
-        Some(coland_storage::ForwardedProducerDeviceEvidence::new(evidence, fact).unwrap());
+    join.forwarded_producer_evidence = Some(
+        coland_storage::ForwardedProducerDeviceEvidence::new(
+            evidence,
+            forward.service_resolutions,
+            fact,
+        )
+        .unwrap(),
+    );
     // The author is the member; the governance Station seals the actual target.
     historical_human::seal_commit(
         &mut join.authority_commit.commit,
@@ -650,6 +656,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     };
     let authority = join.authority_commit.expected_authority.clone();
     let replica = |request: &coland_storage::EventCommitRequest, role| CommittedReplica {
+        endpoint_auth_bundle: None,
         join_admission_receipt_digest: None,
         local_service_id: member_account.station_id.clone(),
         authority: authority.clone(),

@@ -122,7 +122,7 @@ mod agent_key_tests {
                 "accepted_event_id": new_event,
                 "supersedes": [{
                     "key_id": old_key,
-                    "authorized_event_ref": old_event,
+                    "authorized_event_id": old_event,
                 }],
             }),
         ));
@@ -183,7 +183,7 @@ mod agent_key_tests {
                 "approval_evidence": { "kind": "pairing_request" },
                 "supersedes": [{
                     "key_id": key_id,
-                    "authorized_event_ref": old_event,
+                    "authorized_event_id": old_event,
                 }],
             }),
         ));

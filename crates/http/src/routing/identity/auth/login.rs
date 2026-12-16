@@ -321,7 +321,7 @@ mod tests {
             payload: json!({
                 "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
                 "device_public_key_did": "z6Mkexample",
-                "authorized_generation_ref": 1
+                "authorized_device_generation": 1
             }),
             created_at,
             updated_at: created_at,
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(
             refreshed
                 .payload
-                .get("authorized_generation_ref")
+                .get("authorized_device_generation")
                 .and_then(serde_json::Value::as_u64),
             Some(1)
         );
@@ -372,7 +372,7 @@ mod tests {
             payload: json!({
                 "device_id": "ak:device:01904100-0000-7000-8000-000000000002",
                 "device_authorize_event_id": "ak:event:ATyaOl1JkDDCC-6ZytsgoAKvlQJ6s6NJuDC_bmWKARBa",
-                "authorized_generation_ref": 1
+                "authorized_device_generation": 1
             }),
             created_at: seen_at,
             updated_at: seen_at,

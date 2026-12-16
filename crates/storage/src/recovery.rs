@@ -153,18 +153,13 @@ pub struct RotationPointerSwitchWrite {
     pub queued_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// SecurityRotation `local_commit`: the client-attested terminal step. The
-/// attesting device's `client_attestation` is re-verified inside the unit
-/// against that device's current accepted PCR authorization key at the locked
-/// PCR cut (never a device mirror), and `accepted_steps[4]` commits together
-/// with the `completed` terminal outcome and the first response.
+/// A verified AA approval bound to one immutable registration and one
+/// exact paused prefix. Only the Station can authorize the actual window.
 #[derive(Clone, Debug)]
-pub struct RotationLocalCommitWrite {
+pub struct RotationContinuationWrite {
     pub transaction: SecurityTransactionRecord,
-    pub step_outcome: SecurityTransactionStepOutcomeRecord,
-    pub attestation: arkret_models_crypto::ClientStepAttestation,
+    pub request: arkret_models_crypto::SecurityTransactionContinueRequestBody,
 }
-
 fn single_backup_rotation(
     plan: &arkret_models_crypto::SecurityRotationPlan,
 ) -> PersistenceResult<&arkret_models_crypto::BackupRotationPlan> {
@@ -228,69 +223,6 @@ impl RotationUploadCommitWrite {
             arkret_models_crypto::SecurityTransactionStep::UploadNewMaterial,
             1,
         )
-    }
-}
-
-impl RotationLocalCommitWrite {
-    /// Structural binding of the attestation to the frozen plan and to the
-    /// appended step. Signature and device status are durable-state checks
-    /// and belong to the unit.
-    pub fn validate(&self) -> PersistenceResult<()> {
-        use arkret_models_crypto::{SecurityTransactionStep, SecurityTransactionTerminalOutcome};
-        let invalid = |reason: &str| PersistenceError::SchemaViolation(reason.to_owned());
-        let resource = self.transaction.rotation()?;
-        resource
-            .validate_structural()
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        let plan = &resource.prepared_plan;
-        self.attestation
-            .validate()
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        let artifact = &self.attestation.artifact;
-        let accepted = resource.accepted_steps.get(4);
-        if resource.accepted_steps.len() != 5
-            || resource.step_order().ok().and_then(|order| order.get(4).copied())
-                != Some(SecurityTransactionStep::LocalCommit)
-            || !matches!(
-                resource.terminal_outcome,
-                Some(SecurityTransactionTerminalOutcome::Completed {
-                    receipt_id: None,
-                    completion_attestation: None,
-                    ..
-                })
-            )
-            || self.attestation.step != SecurityTransactionStep::LocalCommit
-            || self.attestation.output_ref != plan.local_commit_digest.as_str()
-            || self.attestation.transaction_id != resource.transaction_id
-            || self.attestation.transaction_request_digest != resource.request_digest
-            || self.attestation.prepared_plan_digest != resource.prepared_plan_digest
-            || artifact.transaction_id != resource.transaction_id
-            || artifact.transaction_request_digest != resource.request_digest
-            || artifact.prepared_plan_digest != resource.prepared_plan_digest
-            || artifact.local_commit_digest != plan.local_commit_digest
-            || self.step_outcome.step != SecurityTransactionStep::LocalCommit
-            || self.step_outcome.transaction_id != resource.transaction_id.as_str()
-            || self.step_outcome.participant_outcome
-                != Some(
-                    serde_json::to_value(artifact)
-                        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?,
-                )
-            || self.step_outcome.response
-                != serde_json::to_value(resource)
-                    .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
-            || accepted.is_none_or(|accepted| {
-                !matches!(
-                        accepted.acceptor,
-                        arkret_models_crypto::SecurityTransactionAcceptor::Principal { ref principal_id }
-                            if *principal_id == resource.account_id.station_id
-                    )
-            })
-        {
-            return Err(invalid(
-                "rotation local commit differs from its frozen plan, attestation or resource",
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -760,13 +692,10 @@ pub trait SecurityTransactionStore: Send + Sync {
         &self,
         write: RotationPointerSwitchWrite,
     ) -> PersistenceResult<SecurityTransactionRecord>;
-    /// Re-verifies the client attestation against the attesting device's
-    /// current accepted PCR authorization key at the locked PCR cut and
-    /// accepts `local_commit` with the `completed` terminal outcome in one
-    /// PostgreSQL transaction.
-    async fn commit_rotation_local_commit(
+    /// Renew the window against the locked durable prefix.
+    async fn commit_rotation_continuation(
         &self,
-        write: RotationLocalCommitWrite,
+        write: RotationContinuationWrite,
     ) -> PersistenceResult<SecurityTransactionRecord>;
     async fn step_outcome(
         &self,

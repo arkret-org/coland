@@ -9,7 +9,7 @@ pub(crate) use direct::{direct_binding_matches_projection, direct_pair_key};
 mod contact_write;
 
 pub(crate) use contact_write::{
-    contact_assertion_signer, contact_delivery_address, contact_detached_jws,
+    contact_assertion_signer, contact_delivery_address, contact_transcript_signature,
     materialize_contact_completions, validate_request_receipt_cryptography,
     verify_contact_service_signature_bytes, verify_contact_service_signature_bytes_at,
 };
@@ -22,23 +22,41 @@ fn contact_summary_diagnostic(branch: &'static str) {
     let _ = branch;
 }
 
-fn validate_contact_request_key(req: &Request, body_key: &str) -> Result<(), AppError> {
+pub(crate) fn contact_request_key(req: &Request) -> Result<arkret_wire::IdempotencyKey, AppError> {
     let mut headers = req.headers().get_all("idempotency-key").iter();
-    if let Some(header) = headers.next() {
-        if header.to_str().ok() != Some(body_key) || headers.next().is_some() {
-            return Err(AppError::schema_violation(
-                "Idempotency-Key must match the Contact phase idempotency_key",
-            ));
-        }
-    }
-    Ok(())
+    let key = headers
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .filter(|_| headers.next().is_none())
+        .ok_or_else(|| AppError::schema_violation("exactly one Idempotency-Key is required"))?;
+    arkret_wire::IdempotencyKey::new(key.to_owned())
+        .map_err(|e| AppError::schema_violation(e.to_string()))
+}
+
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.contact.prestate.read.resolve",
+        tags("contacts")
+    )
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
+pub(crate) async fn contact_prestate(
+    aa: AuthArgs,
+    depot: &mut Depot,
+    req: &mut Request,
+    body: JsonBody<arkret_models_collaboration::contact_operations::ContactPrestateRequestBody>,
+) -> JsonResult<arkret_models_collaboration::contact_operations::ContactPrestateResponseBody> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let session = aa.authenticated_session(state, req).await?;
+    json_ok(contact_write::prestate(state, &session, body.into_inner()).await?)
 }
 
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
         operation_id = "ak.self.contact.command.request",
-        summary = "Prepare or commit a holder-signed Contact request",
+        summary = "Submit a holder-signed Contact request",
         tags("contacts")
     )
 )]
@@ -53,19 +71,20 @@ pub(crate) async fn contact_request(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();
-    let idempotency_key = match &body {
-        ContactOperationRequestBody::Prepare(phase) => &phase.idempotency_key,
-        ContactOperationRequestBody::Commit(phase) => &phase.idempotency_key,
-    };
-    validate_contact_request_key(req, idempotency_key.as_str())?;
-    Box::pin(contact_write::request(state, &session, body)).await
+    Box::pin(contact_write::request(
+        state,
+        &session,
+        body,
+        contact_request_key(req)?,
+    ))
+    .await
 }
 
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
         operation_id = "ak.self.contact.command.respond",
-        summary = "Prepare or commit a normal Contact acceptance",
+        summary = "Submit a normal Contact acceptance",
         tags("contacts")
     )
 )]
@@ -80,19 +99,20 @@ pub(crate) async fn contact_respond(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();
-    let idempotency_key = match &body {
-        ContactAcceptRequestBody::Prepare(phase) => &phase.idempotency_key,
-        ContactAcceptRequestBody::Commit(phase) => &phase.idempotency_key,
-    };
-    validate_contact_request_key(req, idempotency_key.as_str())?;
-    Box::pin(contact_write::respond(state, &session, body)).await
+    Box::pin(contact_write::respond(
+        state,
+        &session,
+        body,
+        contact_request_key(req)?,
+    ))
+    .await
 }
 
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
         operation_id = "ak.self.contact.command.reject",
-        summary = "Prepare or commit a terminal Contact request rejection",
+        summary = "Submit a terminal Contact request rejection",
         tags("contacts")
     )
 )]
@@ -107,24 +127,25 @@ pub(crate) async fn contact_reject(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();
-    let idempotency_key = match &body {
-        ContactRejectRequestBody::Prepare(phase) => &phase.idempotency_key,
-        ContactRejectRequestBody::Commit(phase) => &phase.idempotency_key,
-    };
-    validate_contact_request_key(req, idempotency_key.as_str())?;
-    Box::pin(contact_write::reject(state, &session, body)).await
+    Box::pin(contact_write::reject(
+        state,
+        &session,
+        body,
+        contact_request_key(req)?,
+    ))
+    .await
 }
 
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.contact.command.scope_update",
-        summary = "Prepare or commit a directional Contact scope replacement",
+        operation_id = "ak.self.contact.scope.command.update",
+        summary = "Submit a directional Contact scope replacement",
         tags("contacts")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.contact.command.scope_update.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.contact.scope.command.update.v1"))]
 pub(crate) async fn contact_scope_update(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -134,19 +155,20 @@ pub(crate) async fn contact_scope_update(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();
-    let idempotency_key = match &body {
-        ContactScopeUpdateRequestBody::Prepare(phase) => &phase.idempotency_key,
-        ContactScopeUpdateRequestBody::Commit(phase) => &phase.idempotency_key,
-    };
-    validate_contact_request_key(req, idempotency_key.as_str())?;
-    Box::pin(contact_write::scope_update(state, &session, body)).await
+    Box::pin(contact_write::scope_update(
+        state,
+        &session,
+        body,
+        contact_request_key(req)?,
+    ))
+    .await
 }
 
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
         operation_id = "ak.self.contact.command.tombstone",
-        summary = "Prepare or commit a terminal Contact tombstone",
+        summary = "Submit a terminal Contact tombstone",
         tags("contacts")
     )
 )]
@@ -161,12 +183,13 @@ pub(crate) async fn contact_tombstone(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();
-    let idempotency_key = match &body {
-        ContactTombstoneRequestBody::Prepare(phase) => &phase.idempotency_key,
-        ContactTombstoneRequestBody::Commit(phase) => &phase.idempotency_key,
-    };
-    validate_contact_request_key(req, idempotency_key.as_str())?;
-    Box::pin(contact_write::tombstone(state, &session, body)).await
+    Box::pin(contact_write::tombstone(
+        state,
+        &session,
+        body,
+        contact_request_key(req)?,
+    ))
+    .await
 }
 
 #[cfg_attr(
@@ -532,7 +555,7 @@ async fn contact_list_rows(
                 })?
             && let Some(current) = facts.binding.as_ref()
         {
-            let binding = super::durable_binding_record(current)?;
+            let binding = super::durable_binding_record(state, current).await?;
             let summary_state = if direct_binding_matches_projection(state, &binding) {
                 contact_summary_diagnostic("found");
                 DirectConversationSummaryState::Found

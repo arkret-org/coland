@@ -10,7 +10,7 @@ use coland_storage::{MlsRemovalTargetsProjection, MlsRemovalTargetsRead};
 use super::*;
 
 const MAX_PEER_RESPONSE_BYTES: usize = 256 * 1024;
-const PATH_PEER_MLS_REMOVAL_TARGETS: &str = "/_arkret/peer/mls/removal-targets";
+const PATH_PEER_MLS_REMOVAL_TARGETS: &str = "/_arkret/peer/mls/removal-targets/resolve";
 
 fn not_found() -> AppError {
     AppError::not_found("MLS removal targets not found")
@@ -56,13 +56,13 @@ fn sign_projection(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.mls.read.removal_targets",
+        operation_id = "ak.self.mls.removal_target.read.resolve",
         request_body = serde_json::Value,
         tags("mls.rs")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.mls.read.removal_targets.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.mls.removal_target.read.resolve.v1"))]
 pub(super) async fn resolve_self_mls_removal_targets(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -168,13 +168,13 @@ pub(super) async fn resolve_self_mls_removal_targets(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.peer.mls.read.removal_targets",
+        operation_id = "ak.peer.mls.removal_target.read.resolve",
         request_body = serde_json::Value,
         tags("mls.rs")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.peer.mls.read.removal_targets.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.mls.removal_target.read.resolve.v1"))]
 pub(super) async fn resolve_peer_mls_removal_targets(
     depot: &mut Depot,
     req: &mut Request,

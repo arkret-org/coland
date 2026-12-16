@@ -92,7 +92,7 @@ fn discussion<'a>(
             member,
             serde_json::json!({
                 "realm_id": realm_id,
-                "member_id": member,
+                "member_actor_id": member,
                 "membership": "join",
                 "reason": "fixture join",
             }),
@@ -150,7 +150,7 @@ fn grant<'a>(
                     "issuer_authority_refs": [{
                         "kind": "realm_root",
                         "realm_id": realm_id,
-                        "authority_event_ref": discussion.root_event_ref,
+                        "authority_event_id": discussion.root_event_ref,
                         "authority_generation": "0"
                     }],
                     "issued_at": arkret_canonical::format_timestamp_canonical(
@@ -462,7 +462,7 @@ async fn a_deny_constraint_of_any_grant_refuses_and_recurrence_bounds_a_grant() 
         &bob,
         serde_json::json!({
             "realm_id": discussion.realm_id,
-            "member_id": bob,
+            "member_actor_id": bob,
             "membership": "join",
             "reason": "fixture join",
         }),
@@ -1200,7 +1200,7 @@ async fn issuer_did_path_qualifies_only_the_original_delegation_route() {
         let discussion = discussion(&pool, shape, &issuer).await;
         let uow = PgEventCommitUnitOfWork::new(pool.clone());
         let join = by(&pool,&discussion.head.authority_commit,EventKind::MemberState,&recipient,
-            json!({"realm_id":discussion.realm_id,"member_id":recipient,"membership":"join","reason":"recipient"})).await;
+            json!({"realm_id":discussion.realm_id,"member_actor_id":recipient,"membership":"join","reason":"recipient"})).await;
         uow.commit_event(join.clone()).await.unwrap();
         let permission = grant(
             &pool,
@@ -1358,7 +1358,7 @@ async fn issuer_did_path_qualifies_only_the_original_delegation_route() {
                     value: serde_json::Value,
                 }
                 let mut conn = pool.get().await.unwrap();
-                let row = diesel::sql_query("SELECT jsonb_build_object('controller_actor_id',controller_actor_id,'controller_epoch',controller_epoch,'authority_generation',authority_generation::text,'authority_event_ref',authority_event_ref) AS value FROM realm_authority_root_current_states WHERE realm_id=$1")
+                let row = diesel::sql_query("SELECT jsonb_build_object('controller_actor_id',controller_actor_id,'controller_epoch',controller_epoch,'authority_generation',authority_generation::text,'authority_event_id',authority_event_ref) AS value FROM realm_authority_root_current_states WHERE realm_id=$1")
                     .bind::<Text,_>(discussion.realm_id.as_str()).get_result::<RootRow>(&mut conn).await.unwrap();
                 drop(conn);
                 let root: arkret_wire::RealmAuthorityRootValue =

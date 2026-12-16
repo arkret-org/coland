@@ -12,7 +12,7 @@ use arkret_models_integration::{
     AppletGhostActorMode, AppletInstallAuthoringRequestBasis, AppletInstallEffectiveStatus,
     AppletInstallPlan, AppletInstallRequestBody, AppletInstallResponseBody, AppletPackage,
     AppletRegistrationEpochEvidence, AppletScopeRejection, AppletWireNamespaces, DeniedScope,
-    E2eeEffect, NamespaceConflict, PlannedEvent, ScopeGrant, WidgetEffect,
+    E2eeEffect, NamespaceConflict, ScopeGrant, WidgetEffect,
 };
 use arkret_wire::{ActorId, CapabilityActionId, Event, ScopeRef, WireResourceSelector};
 use coland_http::error::AppError;
@@ -30,27 +30,22 @@ use crate::state::AppState;
 pub(super) struct ValidatedAdminInstallEvents {
     pub approved_actions: Vec<String>,
     pub grant_ids: Vec<GrantId>,
-    pub approved_scopes: Vec<ScopeGrant>,
 }
 
-pub(super) fn approved_scopes_from_formal_install_events(
-    state: &AppState,
-    commit: &AppletInstallRequestBody,
-    install_actor: &ActorId,
-    station_id: &str,
-) -> Result<Vec<ScopeGrant>, AppError> {
-    let validated = validate_formal_install_events(state, commit, install_actor, station_id)?;
-    Ok(validated.approved_scopes)
-}
-
-fn validate_formal_install_events(
+pub(super) fn validate_formal_install_events(
     _state: &AppState,
     commit: &AppletInstallRequestBody,
     install_actor: &ActorId,
-    _station_id: &str,
+    station_id: &str,
 ) -> Result<ValidatedAdminInstallEvents, AppError> {
     let package = &commit.applet_package;
     let basis = &commit.authoring_request_basis;
+    if basis.target_station_id.as_str() != station_id {
+        return Err(crate::app_error!(
+            AppletInstallPlanMismatch,
+            "wrong target Station"
+        ));
+    }
     validate_admin_install_events(package, basis, install_actor)
 }
 
@@ -122,7 +117,6 @@ pub(super) fn validate_admin_install_events(
         .collect::<BTreeSet<_>>();
     let mut approved_actions = BTreeSet::new();
     let mut grant_ids = Vec::with_capacity(basis.capability_grant_events.len());
-    let mut approved_scopes = Vec::with_capacity(basis.capability_grant_events.len());
     let mut event_ids = BTreeSet::new();
 
     for event in &basis.capability_grant_events {
@@ -194,30 +188,26 @@ pub(super) fn validate_admin_install_events(
             ));
         }
         for action in &grant.actions {
-            if !requested.contains(action) || !approved_actions.insert(action.clone()) {
+            approved_actions.insert(action.clone());
+            if !requested.contains(action) {
                 return Err(crate::app_error!(
                     AppletInstallPlanMismatch,
-                    "capability grant actions must be unique and requested by the Applet package",
+                    "capability grant actions must be requested by the Applet package",
                 ));
             }
         }
         grant_ids.push(arkret_identifiers::GrantId::from_event_id(&event.event_id));
-        approved_scopes.push(ScopeGrant {
-            actions: grant.actions.clone(),
-            realm_ids: vec![realm_id.clone()],
-            constraints: grant.constraints.clone(),
-        });
     }
 
     Ok(ValidatedAdminInstallEvents {
         approved_actions: approved_actions.into_iter().collect(),
         grant_ids,
-        approved_scopes,
     })
 }
 
 pub(super) struct VerifiedInstallPlan {
     pub plan: AppletInstallPlan,
+    pub validated_events: ValidatedAdminInstallEvents,
     pub service_document: DidDocument,
 }
 
@@ -234,8 +224,7 @@ pub(super) async fn register_package_install(
         crate::routing::identity::session_actor::session_actor_from_credential(state, session)?;
     let owner_actor_key = owner_actor.to_string();
     let owner_actor_id = owner_actor_key.as_str();
-    let validated_events =
-        validate_formal_install_events(state, &commit, &owner_actor, state.service_id())?;
+    let validated_events = verified.validated_events;
     let approved_actions = validated_events.approved_actions;
     let capability_grant_refs = validated_events.grant_ids;
     let basis = &commit.authoring_request_basis;
@@ -487,7 +476,7 @@ pub(super) async fn register_package_install(
             "applet_id": audit_package.applet_id,
             "namespaces": &audit_package.namespaces,
             "service_id": audit_package.service_id,
-            "registration_event_ref": response.registration_event_ref,
+            "registration_event_id": response.registration_event_ref,
             "registration_epoch": audit_package.registration_epoch,
         }),
         "accepted",
@@ -627,13 +616,36 @@ pub(super) async fn validate_applet_package(
     package: &AppletPackage,
     registration_epoch_evidence: &AppletRegistrationEpochEvidence,
 ) -> Result<DidDocument, AppError> {
+    package
+        .validate_with_epoch_evidence(registration_epoch_evidence)
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    validate_preview_package(state, package)?;
+    let document =
+        crate::jws_verify::resolve_did_document_async(state, &registration_epoch_evidence.did)
+            .await
+            .map_err(|reason| {
+                AppError::param_invalid("applet service DID document could not be resolved")
+                    .with_reason_detail(format!(
+                        "applet_registration_epoch_evidence_mismatch: {reason}"
+                    ))
+            })?;
+    validate_registration_epoch_evidence_for_document(
+        package,
+        registration_epoch_evidence,
+        &document,
+    )?;
+    Ok(document)
+}
+
+pub(super) fn validate_preview_package(
+    state: &AppState,
+    package: &AppletPackage,
+) -> Result<(), AppError> {
     validate_applet_controller_principal(package)?;
     validate_requested_capability_actions(package)?;
     package
-        .validate_with_epoch_evidence(registration_epoch_evidence)
-        .map_err(|error| {
-            crate::app_error!(SchemaViolation, format!("applet package invalid: {error}"),)
-        })?;
+        .validate()
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
     if let Some(expires_at) = package.expires_at
         && expires_at <= chrono::Utc::now()
     {
@@ -656,46 +668,8 @@ pub(super) async fn validate_applet_package(
     proof.validate().map_err(|error| {
         AppError::param_invalid(format!("applet package proof invalid: {error}"))
     })?;
-    let mut unsigned = package.clone();
-    unsigned.proof = None;
-    let unsigned_canonical_bytes =
-        arkret_canonical::canonical_json_bytes(&unsigned).map_err(|error| {
-            AppError::internal(format!("package proof canonical bytes failed: {error}"))
-        })?;
-    let expected_payload_digest =
-        arkret_identifiers::Hash::new(arkret_canonical::sha256_digest(&unsigned_canonical_bytes))
-            .map_err(|error| AppError::internal(format!("package proof digest invalid: {error}")))?;
-    if proof.payload_digest != expected_payload_digest {
-        return Err(
-            AppError::param_invalid("applet package proof payload_digest mismatch")
-                .with_reason_code("proof_invalid"),
-        );
-    }
-    // applet-integration.md §4.1 line 193/199 + §4b line 229: the controller
-    // detached proof MUST be a real signature by `controller_principal_id` covering the
-    // canonical package body. Digest equality alone is forgeable — anyone can
-    // recompute `payload_digest` over `unsigned` and sign it with an arbitrary
-    // key. Anchor the proof's verification_method to `controller_principal_id` and run
-    // the same detached-JWS verifier every other coland proof path uses
-    // (DID-resolved Ed25519 in every mode). Preview/commit MUST
-    // fail closed (`proof_invalid`) when the controller proof is invalid or its
-    // key cannot be resolved.
-    validate_controller_proof(state, package, &unsigned_canonical_bytes)?;
-    let document =
-        crate::jws_verify::resolve_did_document_async(state, &registration_epoch_evidence.did)
-            .await
-            .map_err(|reason| {
-                AppError::param_invalid("applet service DID document could not be resolved")
-                    .with_reason_detail(format!(
-                        "applet_registration_epoch_evidence_mismatch: {reason}"
-                    ))
-            })?;
-    validate_registration_epoch_evidence_for_document(
-        package,
-        registration_epoch_evidence,
-        &document,
-    )?;
-    Ok(document)
+    validate_controller_proof(state, package)?;
+    Ok(())
 }
 
 fn validate_applet_controller_principal(package: &AppletPackage) -> Result<(), AppError> {
@@ -782,11 +756,7 @@ pub(super) async fn package_controller_document(
         .map_err(AppError::param_invalid)
 }
 
-fn validate_controller_proof(
-    state: &AppState,
-    package: &AppletPackage,
-    unsigned_canonical_bytes: &[u8],
-) -> Result<(), AppError> {
+fn validate_controller_proof(state: &AppState, package: &AppletPackage) -> Result<(), AppError> {
     let proof = package
         .proof
         .as_ref()
@@ -801,18 +771,22 @@ fn validate_controller_proof(
             .with_reason_code("proof_invalid")
             .with_reason_detail(reason)
     })?;
-    crate::jws_verify::verify_did_controlled_jws(
-        unsigned_canonical_bytes,
-        &proof.jws,
-        &proof.verification_method,
-        controller_principal_id,
-        state,
-    )
-    .map_err(|reason| {
-        AppError::param_invalid("applet package controller proof signature is invalid")
-            .with_reason_code("proof_invalid")
-            .with_reason_detail(reason)
-    })
+    let transcript = package
+        .package_proof_transcript(proof)
+        .map_err(|error| AppError::param_invalid(error.to_string()))?;
+    crate::jws_verify::resolve_ed25519_pubkey(state, proof.verification_method.as_str())
+        .and_then(|key| {
+            crate::jws_verify::verify_ed25519_signature_with_public_key(
+                &transcript,
+                &proof.signature,
+                key.as_bytes(),
+            )
+        })
+        .map_err(|reason| {
+            AppError::param_invalid("applet package controller proof signature is invalid")
+                .with_reason_code("proof_invalid")
+                .with_reason_detail(reason)
+        })
 }
 
 fn validate_registration_epoch_evidence_for_document(
@@ -842,11 +816,50 @@ fn validate_registration_epoch_evidence_for_document(
 pub(super) async fn build_install_plan(
     state: &AppState,
     package: &AppletPackage,
-    registration_epoch_evidence: &AppletRegistrationEpochEvidence,
-    scope: &ScopeRef,
-    approved_scopes: Vec<ScopeGrant>,
-    expected_commit_id: Option<arkret_wire::StreamCommitId>,
+    intent: &arkret_models_integration::AppletInstallIntent,
+    signed: Option<&AppletInstallAuthoringRequestBasis>,
 ) -> Result<AppletInstallPlan, AppError> {
+    let scope = &intent.effective_scope;
+    let authority = state
+        .event_queries()
+        .applet_install_authority(intent)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .ok_or_else(|| {
+            crate::app_error!(
+                AppletInstallPlanMismatch,
+                "registration revision or authority changed"
+            )
+        })?;
+    let (approved_scopes, grants) = intent
+        .project_grants(package, authority)
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    if let Some(basis) = signed {
+        let mut submitted = basis
+            .capability_grant_events
+            .iter()
+            .map(|e| arkret_wire::canonical::canonical_json_bytes(&e.payload))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::schema_violation(e.to_string()))?;
+        submitted.sort();
+        let projected = grants
+            .iter()
+            .map(|e| arkret_wire::canonical::canonical_json_bytes(&e.payload))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::schema_violation(e.to_string()))?;
+        if submitted != projected {
+            return Err(crate::app_error!(
+                AppletInstallPlanMismatch,
+                "signed grants differ from normalized plan"
+            ));
+        }
+    }
+    let mut planned_events = vec![
+        intent
+            .planned_registration(package)
+            .map_err(|e| AppError::schema_violation(e.to_string()))?,
+    ];
+    planned_events.extend(grants);
     let namespace_conflicts =
         namespace_conflicts_for(state, package.applet_id.as_str(), &package.namespaces).await?;
     if !namespace_conflicts.is_empty() {
@@ -855,20 +868,10 @@ pub(super) async fn build_install_plan(
     }
     let approved_actions = actions_from_approved_scopes(&approved_scopes);
     let denied_scopes = denied_scope_values(package, &approved_actions);
-    let registration_payload = registration_payload_from_package(
-        package,
-        registration_epoch_evidence,
-        expected_commit_id,
-    )?;
     let package_digest = package
         .package_digest
         .clone()
         .ok_or_else(|| AppError::param_missing("applet_package.package_digest is required"))?;
-    let event_payload = serde_json::from_value(registration_payload).map_err(|error| {
-        AppError::internal(format!(
-            "applet registration payload is not an object: {error}"
-        ))
-    })?;
     let mut plan = AppletInstallPlan {
         schema: arkret_wire::SchemaId::APPLET_INSTALL_PLAN_V1.to_owned(),
         plan_id: arkret_wire::PlanId::new(UNASSIGNED_PLAN_ID)
@@ -881,13 +884,7 @@ pub(super) async fn build_install_plan(
         requested_scopes: package.requested_scopes.clone(),
         approved_scopes,
         denied_scopes,
-        planned_events: vec![PlannedEvent {
-            event_kind: arkret_wire::EventKind::AppletRegistration
-                .as_str()
-                .to_owned(),
-            payload: event_payload,
-            semantic_refs: None,
-        }],
+        planned_events,
         namespace_conflicts: Vec::<NamespaceConflict>::new(),
         e2ee_effect: e2ee_effect_for_package(package),
         widget_effect: widget_effect_for_package(package),
@@ -1227,10 +1224,20 @@ mod tests {
         package.sign(&signer, &verification_method).unwrap();
 
         let payload = registration_payload_from_package(&package, &evidence, None).unwrap();
-        assert_eq!(payload["created_at"], "2026-01-01T00:00:00.000Z");
+        let transcript = package.registration_epoch_transcript(&evidence).unwrap();
+        let derived = serde_json::to_value(&transcript.derived_registration).unwrap();
+        assert_eq!(derived["created_at"], "2026-01-01T00:00:00.000Z");
+        assert!(payload.get("created_at").is_none());
         let registration: arkret_models_integration::AppletRegistrationPayload =
             serde_json::from_value(payload).unwrap();
-        assert_eq!(registration.created_at, package.created_at);
+        assert_eq!(
+            transcript.derived_registration.created_at,
+            package.created_at
+        );
+        assert_eq!(
+            registration.registration_epoch,
+            package.compute_registration_epoch(&evidence).unwrap()
+        );
         assert_eq!(
             serde_json::to_value(&registration.proof).unwrap(),
             serde_json::to_value(package.proof.as_ref().unwrap()).unwrap()
@@ -1250,10 +1257,7 @@ mod tests {
         let (_, controller_vm) = did_key_for_seed(controller_seed);
         let package = signed_did_key_package(controller_seed, signer_seed, &controller_vm);
 
-        let mut unsigned = package.clone();
-        unsigned.proof = None;
-        let bytes = arkret_canonical::canonical_json_bytes(&unsigned).unwrap();
-        let error = validate_controller_proof(&state, &package, &bytes)
+        let error = validate_controller_proof(&state, &package)
             .expect_err("wrong-key controller proof must be rejected");
         assert_eq!(error.wire_code(), "param_invalid");
         assert_eq!(
@@ -1298,10 +1302,7 @@ mod tests {
         let (_, other_vm) = did_key_for_seed(other_seed);
         let package = signed_did_key_package(controller_seed, other_seed, &other_vm);
 
-        let mut unsigned = package.clone();
-        unsigned.proof = None;
-        let bytes = arkret_canonical::canonical_json_bytes(&unsigned).unwrap();
-        let error = validate_controller_proof(&state, &package, &bytes).expect_err(
+        let error = validate_controller_proof(&state, &package).expect_err(
             "controller proof not anchored to controller_principal_id must be rejected",
         );
         assert_eq!(error.wire_code(), "param_invalid");
@@ -1320,11 +1321,7 @@ mod tests {
         let (_, vm) = did_key_for_seed(seed);
         let package = signed_did_key_package(seed, seed, &vm);
 
-        let mut unsigned = package.clone();
-        unsigned.proof = None;
-        let bytes = arkret_canonical::canonical_json_bytes(&unsigned).unwrap();
-        validate_controller_proof(&state, &package, &bytes)
-            .expect("genuine controller proof must verify");
+        validate_controller_proof(&state, &package).expect("genuine controller proof must verify");
     }
 
     fn sample_package() -> AppletPackage {
@@ -1482,7 +1479,7 @@ mod tests {
         let mut web_evidence = serde_json::to_value(&evidence).unwrap();
         web_evidence["did"] = json!("did:web:test-applet.example");
         web_evidence["method_version_evidence"] =
-            json!({"method": "did:web", "unversioned_refetch": true});
+            json!({"method": "did:web", "unversioned_refetch_performed": true});
         assert!(
             serde_json::from_value::<arkret_models_integration::AppletRegistrationEpochEvidence>(
                 web_evidence

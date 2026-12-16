@@ -168,7 +168,7 @@ pub(crate) async fn verify(
                 operation,
                 ServiceOperationId::SelfKeysBackupsResourceReplaceV1
                     | ServiceOperationId::SelfKeysBackupsReadListV1
-                    | ServiceOperationId::SelfKeysBackupsCommandIssueUnlockChallengeV1
+                    | ServiceOperationId::SelfKeysBackupUnlockChallengeCommandIssueV1
                     | ServiceOperationId::SelfKeysBackupsCommandUnlockV1
             ))
     {

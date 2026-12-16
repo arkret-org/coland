@@ -133,6 +133,7 @@ async fn realm_native_read_boundaries(
     };
     committed_event_ref.stream_position += 1;
     let query = SignerKeysQueryRequestBody {
+        known_endpoint_bundle_ids: Vec::new(),
         request_id: arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
             .unwrap(),
         stream_ref: stream,
@@ -260,7 +261,10 @@ async fn realm_native_read_boundaries(
     assert_eq!(join.commit.stream_ref, stream);
     assert_eq!(join.commit.stream_position, floor.oldest_position);
     assert_eq!(join.event.kind, EventKind::MemberState);
-    assert_eq!(join.event.payload["member_id"], json!(reader.actor_id));
+    assert_eq!(
+        join.event.payload["member_actor_id"],
+        json!(reader.actor_id)
+    );
     assert_eq!(join.event.payload["membership"], "join");
     let predecessor = fixture
         .state

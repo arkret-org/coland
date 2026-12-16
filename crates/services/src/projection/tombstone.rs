@@ -32,7 +32,7 @@ const TOMBSTONE_DERIVED_FIELD_KEYS: &[&str] = &[
     "reactions",
     "redacted_at",
     "redaction",
-    "redaction_ref",
+    "redaction_event_id",
     "relations",
     "reply_to",
     "search_terms",
@@ -398,7 +398,7 @@ mod tests {
         assert_eq!(message_event.payload["redacted"], json!(true));
         assert_eq!(message_event.payload["state"], json!("redacted"));
         assert_eq!(
-            message_event.payload["redaction_ref"],
+            message_event.payload["redaction_event_id"],
             json!(redaction_event_id)
         );
         assert!(!message_event.payload.to_string().contains("secret"));

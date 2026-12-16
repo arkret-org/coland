@@ -31,7 +31,7 @@ pub(crate) fn is_approval_constraint(constraint: &GrantConstraint) -> bool {
     constraint.constraint_kind == GrantConstraintKind::ClaimBased
         && matches!(
             constraint.constraint_subkind,
-            Some(GrantConstraintSubkind::Approval | GrantConstraintSubkind::Accountability)
+            Some(GrantConstraintSubkind::Approval)
         )
 }
 
@@ -65,9 +65,7 @@ pub(crate) fn grant_vote_is_current(
         .iter()
         .filter(|constraint| {
             is_approval_constraint(constraint)
-                && (constraint.approval_required == Some(true)
-                    || constraint.guardian_approval_required == Some(true)
-                    || constraint.controller_approval_required == Some(true))
+                && constraint.approval_required == Some(true)
                 && (constraint.applies_to_actions.is_empty()
                     || constraint
                         .applies_to_actions
@@ -168,9 +166,7 @@ async fn require_with_source(
         {
             continue;
         }
-        let required = constraint.approval_required == Some(true)
-            || constraint.guardian_approval_required == Some(true)
-            || constraint.controller_approval_required == Some(true);
+        let required = constraint.approval_required == Some(true);
         if !required {
             continue;
         }

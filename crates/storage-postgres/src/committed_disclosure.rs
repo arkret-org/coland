@@ -491,7 +491,7 @@ pub(crate) async fn member_event_visible_in_connection(
                 Some(StrandWatchLevel::All | StrandWatchLevel::Participating)
             ) && level_public == Some(true)
         };
-        return Ok(&watch.watcher_actor_id == caller
+        return Ok(&event.actor_id == caller
             || (public(watch.level, watch.level_public)
                 && watch.expected_value.as_ref().is_none_or(|previous| {
                     previous

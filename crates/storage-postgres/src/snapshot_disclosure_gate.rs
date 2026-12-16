@@ -418,7 +418,7 @@ pub(crate) async fn continuation_heads_covered_in_material(
                    AND c.commit_json->>'stream_position'=c.stream_position::text \
                    AND c.commit_json->'stream_ref'=c.stream_ref \
                    AND (c.event_pk IS NULL OR (e.state='committed' \
-                     AND c.commit_json->>'event_ref'=e.envelope->>'event_id'))) \
+                     AND c.commit_json->>'event_id'=e.envelope->>'event_id'))) \
                  OR EXISTS(SELECT 1 FROM replica_stream_anchors a \
                  WHERE a.stream_key=$1 AND a.anchor_stream_position=$2 \
                    AND a.anchor_commit_id=$3)) AS present",
@@ -805,7 +805,7 @@ async fn prove_handoff_tenure_in_connection(
         "SELECT h.handoff_json,s.snapshot_json FROM realm_authorities a \
          JOIN realm_authority_handoffs h ON h.handoff_id=a.last_handoff_ref \
            AND h.realm_id=a.realm_id AND h.to_generation=a.generation AND h.to_service_id=a.service_id \
-         JOIN realm_state_snapshots s ON s.snapshot_id=h.handoff_json->>'snapshot_ref' \
+         JOIN realm_state_snapshots s ON s.snapshot_id=h.handoff_json->>'snapshot_id' \
          WHERE a.realm_id=$1 AND a.generation=$2",
     )
     .bind::<Text, _>(material.realm_id.as_str())
@@ -1342,11 +1342,12 @@ async fn disclosure_facts_in_connection(
             ..
         } = entry
         {
-            let relation: arkret_wire::relation::Relation =
-                serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-            relation
-                .validate_current_for_domain(realm_id, primary_conflict_domain)
-                .map_err(PersistenceError::database)?;
+            let relation = arkret_wire::relation::Relation::from_current_value(
+                value,
+                realm_id,
+                primary_conflict_domain,
+            )
+            .map_err(PersistenceError::database)?;
             if crate::relation_disclosure::relation_visible_in_connection(conn, &relation, &caller)
                 .await?
             {
@@ -2097,9 +2098,10 @@ fn disclose_proved_rows(
             | CurrentSelector::SidecarExchangeControls { realm_id, .. } => Some(StreamRef::Realm {
                 realm_id: realm_id.clone(),
             }),
-            CurrentSelector::Strand { .. }
-            | CurrentSelector::Space { .. }
-            | CurrentSelector::Relation { .. } => Some(object_scope(value)?),
+            CurrentSelector::Strand { .. } | CurrentSelector::Space { .. } => {
+                Some(object_scope(value)?)
+            }
+            CurrentSelector::Relation { .. } => Some(realm_stream.clone()),
             CurrentSelector::StrandWatch { strand_id, .. } => {
                 Some(object_scope(strands.get(strand_id).ok_or_else(|| {
                     rejected("Watch target has no Strand current")
@@ -2415,7 +2417,6 @@ fn disclose_proved_rows(
                     })?;
                 if binding.binding.validate_shape().is_err()
                     || binding.binding.pair_key != *pair_key
-                    || binding.binding.realm_id != material.realm_id
                     || !binding.binding.unordered_participant_ids.contains(&caller)
                 {
                     return Err(rejected(
@@ -2460,10 +2461,7 @@ fn disclose_proved_rows(
                             })?,
                         )
                         .map_err(PersistenceError::database)?;
-                    if payload.realm_id != material.realm_id
-                        || payload.member_id != *member_id
-                        || payload.segment != *segment
-                    {
+                    if payload.member_id != *member_id || payload.segment != *segment {
                         return Err(rejected(
                             "member identity assertion differs from its current tuple",
                         ));
@@ -2478,7 +2476,6 @@ fn disclose_proved_rows(
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 if statement.organization_id != *organization_id
                     || statement.relationship != *relationship
-                    || statement.realm_id != material.realm_id
                 {
                     return Err(rejected(
                         "organization statement differs from its typed relationship cell",
@@ -2529,11 +2526,12 @@ fn disclose_proved_rows(
             CurrentSelector::Relation {
                 primary_conflict_domain,
             } => {
-                let relation: arkret_wire::relation::Relation =
-                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                relation
-                    .validate_current_for_domain(&material.realm_id, primary_conflict_domain)
-                    .map_err(PersistenceError::database)?;
+                let relation = arkret_wire::relation::Relation::from_current_value(
+                    value,
+                    &material.realm_id,
+                    primary_conflict_domain,
+                )
+                .map_err(PersistenceError::database)?;
                 if !relation
                     .id
                     .as_ref()
@@ -3938,14 +3936,12 @@ mod tests {
                 ActorId::account(alice.clone()),
                 ActorId::account(bob.clone()),
             ],
-            realm_id: realm_id(),
             main_strand_id: StrandId::from_event_id(&event_id(0x72)),
             founding_unit_digest: arkret_wire::Hash::new(format!("sha256:{}", "73".repeat(32))).unwrap(),
             authorization_basis: arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationBasis::accepted_contact(
                 vec![event_id(0x74), event_id(0x75)],
             ),
             initial_exact_pair_group_state_ref: event_id(0x76),
-            created_at: chrono::Utc::now(),
         };
         let value = serde_json::to_value(DirectConversationBindingCurrentValue {
             binding_event_ref: event_id(0x77),

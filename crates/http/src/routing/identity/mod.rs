@@ -24,6 +24,7 @@ pub(crate) mod device_signing;
 pub(super) mod did;
 pub(in crate::routing) mod key_backup;
 pub(crate) mod keys;
+pub(crate) mod reconfirmation;
 pub(crate) use keys::{device_signature_kid_points_to_device_key, peer_router as peer_keys_router};
 pub(crate) mod agent_pcr;
 mod organization_registration;
@@ -58,16 +59,19 @@ pub fn protocol_router() -> Router {
                 Router::with_path("identity")
                     .push(Router::with_path("describe").get(did::identity_describe))
                     .push(Router::with_path("resolve").post(did::identity_resolve))
-                    .push(Router::with_path("document").get(did::identity_document))
-                    .push(Router::with_path("log").get(did::identity_log))
+                    .push(Router::with_path("documents/resolve").get(did::identity_document))
+                    .push(Router::with_path("logs").get(did::identity_log))
                     .push(
                         Router::with_path("service-registrations")
-                            .get(service_registration::get)
+                            .push(Router::with_path("resolve").post(service_registration::get))
                             .push(Router::with_path("ensure").post(service_registration::ensure)),
                     )
                     .push(
                         Router::with_path("organization-registrations")
-                            .get(organization_registration::get)
+                            .push(
+                                Router::with_path("{organization_id}")
+                                    .get(organization_registration::get),
+                            )
                             .push(
                                 Router::with_path("prepare")
                                     .post(organization_registration::prepare),
@@ -76,15 +80,11 @@ pub fn protocol_router() -> Router {
                                 Router::with_path("ensure").post(organization_registration::ensure),
                             )
                             .push(
-                                Router::with_path("refresh")
-                                    .post(organization_registration::refresh),
-                            )
-                            .push(
                                 Router::with_path("revoke").post(organization_registration::revoke),
                             ),
                     )
                     .push(
-                        Router::with_path("submit-did-operation")
+                        Router::with_path("did-operations")
                             .post(did::identity_submit_did_operation),
                     )
                     .push(Router::with_path("receipts").get(did::identity_receipts)),

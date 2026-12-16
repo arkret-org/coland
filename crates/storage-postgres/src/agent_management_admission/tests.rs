@@ -406,8 +406,7 @@ fn broad_authorization_cannot_hide_a_narrow_management_restriction() {
 #[test]
 fn join_only_policy_keeps_existing_scoped_and_aggregate_authorization_open() {
     let policies = [policy(None, vec!["join"], "deny")];
-    let mut subtree = WireResourceSelector::realm(realm());
-    subtree.match_scope = Some(arkret_wire::ResourceMatchScope::Subtree);
+    let all_spaces = WireResourceSelector::all_spaces(realm());
     for resource in [
         WireResourceSelector::strand(
             realm(),
@@ -421,7 +420,7 @@ fn join_only_policy_keeps_existing_scoped_and_aggregate_authorization_open() {
                 .parse()
                 .unwrap(),
         ),
-        subtree,
+        all_spaces,
     ] {
         for actions in [
             vec!["ak.message.create".to_owned()],
@@ -892,7 +891,8 @@ fn public_output_classification_preserves_original_private_self_exceptions() {
     }
     event.kind = arkret_wire::EventKind::MemberState;
     event.payload =
-        serde_json::from_value(json!({"member_id":event.actor_id,"membership":"leave"})).unwrap();
+        serde_json::from_value(json!({"member_actor_id":event.actor_id,"membership":"leave"}))
+            .unwrap();
     assert!(!crate::agent_interaction_current_states::requires_shared_public_mode(&event));
     event.executed_by = Some(ActorId::account(account("other")));
     assert!(crate::agent_interaction_current_states::requires_shared_public_mode(&event));

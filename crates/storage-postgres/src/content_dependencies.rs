@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use arkret_event_draft::{EventContentEnvelopesExt as _, EventPayloadExt as _};
 use arkret_models_collaboration::events_payloads::RealmPurpose;
 use arkret_models_crypto::{
-    ContentContext, ContentRootContext, EncryptedEnvelopeEncryptionContext, KeyBackup,
-    SecretStorageItemKind,
+    ContentRootContext, EncryptedEnvelopeEncryptionContext, KeyBackup, SecretStorageItemKind,
 };
 use arkret_wire::{ActorId, CommittedEventRef, Event, EventKind, MlsGroupValue, RealmId};
 use coland_storage::{AuthorityCommitTransaction, PersistenceError, PersistenceResult};
@@ -588,7 +587,10 @@ async fn foreign_original_dependencies_in_connection(
     endpoint: &arkret_models_crypto::ContentEndpoint,
 ) -> Result<LocalOriginalDependencies, PgTransactionError> {
     let event = &transaction.event;
-    let source = transaction.content_backup_source.as_ref().ok_or_else(|| {
+    let coland_storage::BoundContentBackupSource {
+        source,
+        service_resolutions,
+    } = transaction.content_backup_source.as_ref().ok_or_else(|| {
         missing("foreign encrypted original requires its native owning-Station root source")
     })?;
     let now = chrono::Utc::now();
@@ -608,9 +610,11 @@ async fn foreign_original_dependencies_in_connection(
             &event
                 .event_content_protections_digest()
                 .map_err(|e| invalid(e.to_string()))?,
+            service_resolutions,
         )
         .map_err(|e| invalid(e.to_string()))?;
-    arkret::verify_content_backup_source_signature(source).map_err(|e| invalid(e.to_string()))?;
+    arkret::verify_content_backup_source_signature(source, service_resolutions)
+        .map_err(|e| invalid(e.to_string()))?;
     let group = &current.group;
     let tracker = arkret_mls::MlsPublicGroupTracker::restore(
         &current.public_state,
@@ -932,18 +936,16 @@ async fn persist_original(
                 invalid("primary content root is not the current accepted MLS result").into(),
             );
         }
-        let context = ContentContext {
-            root_context: root.clone(),
+        let context = arkret_models_crypto::ContentKdfContext {
             root_ref: root_ref.clone(),
             purpose: arkret_models_crypto::ContentPurpose::EventBody,
             encryption_scheme: carrier.envelope.encryption_scheme,
             encryption_algorithm: arkret_models_crypto::ContentEncryptionAlgorithm::Aes128Gcm,
             producer: endpoint.clone(),
             content_key_salt: content_key_salt.clone(),
-        };
-        context
-            .validate()
-            .map_err(|error| invalid(error.to_string()))?;
+        }
+        .resolve(root.clone())
+        .map_err(|error| invalid(error.to_string()))?;
         let value = serde_json::to_value(&context).map_err(PersistenceError::database)?;
         sql_query("INSERT INTO content_key_domains(root_ref,producer_digest,purpose,content_key_salt,event_id,content_path,content_context) VALUES($1,$2,'event_body',$3,$4,$5,$6) ON CONFLICT(root_ref,producer_digest,purpose,content_key_salt) DO NOTHING")
             .bind::<Text,_>(root_ref.as_str()).bind::<Text,_>(&producer_digest).bind::<Text,_>(content_key_salt)

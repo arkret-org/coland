@@ -86,7 +86,7 @@ fn strict_empty_native_page(
     assert!(!page.has_more);
     assert!(page.acknowledgement_token.is_none());
     assert!(page.next_cursor.is_none());
-    assert_eq!(page.limited, Some(false));
+    assert!(serde_json::to_value(page).unwrap().get("limited").is_none());
     assert_eq!(page.lost, Some(false));
 }
 
@@ -355,6 +355,10 @@ pub(super) async fn native_boundary_response(
     operation: arkret_wire::ServiceOperationId,
     body: Option<Value>,
 ) -> salvo::Response {
+    assert!(operation.matches_http_request(
+        if body.is_some() { "POST" } else { "GET" },
+        path.split_once('?').map_or(path, |(path, _)| path)
+    ));
     let state = &fixture.state;
     let metadata = AppletManagedDeviceMetadata {
         actor_id: authority.actor_id.clone(),

@@ -898,7 +898,7 @@ pub fn decode_sync_cursor_value(token: &str) -> Result<serde_json::Value, SyncCu
 const FILTER_DIGEST_COLLECTION_KEYS: &[&str] =
     &["realms", "actors", "event_kinds", "not_event_kinds", "kind"];
 const FILTER_DIGEST_FALSE_DEFAULT_KEYS: &[&str] =
-    &["lazy_load_members", "include_redundant_members"];
+    &["member_lazy_loading_requested", "include_redundant_members"];
 
 pub(crate) fn normalized_filter_digest_value(filter: Option<&serde_json::Value>) -> Value {
     filter
@@ -1233,7 +1233,7 @@ fn recipient_queue_cursor_binding(
             None,
             json!({"kind":"agent_runtime","agent_id":agent_id,
                 "verification_method":verification_method,
-                "authorization_event_ref":authorization_event_ref}),
+                "authorization_event_id":authorization_event_ref}),
         )),
     }
 }

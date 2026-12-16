@@ -2061,10 +2061,10 @@ pub(crate) mod tests {
         };
         metadata.scope_details = Some(serde_json::from_value(serde_json::json!({
             "controller_principal_id":"ak:did_core:web:alice.example",
-            "agent_key_authorization_ref": arkret_identifiers::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[0x43;32]),
+            "agent_key_authorization_event_id": arkret_identifiers::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[0x43;32]),
             "realm_ids":[],"strand_ids":[],"resources":{"realm_ids":[],"strand_ids":[]},
             "constraints":{"allowed_tracks":["discussion"],"allowed_data_labels":[],"allowed_endpoints":[]},
-            "capability_grant_refs":[],"policy_refs":[]
+            "capability_grant_ids":[],"policy_refs":[]
         })).unwrap());
         metadata
     }

@@ -19,7 +19,7 @@ fn record() -> SignalRelayRecord {
     ));
     let device = DeviceId::new("ak:device:01904100-0000-7000-8000-000000002801").unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let mut envelope = SignalEnvelope {
+    let envelope = SignalEnvelope {
         scope_ref: ScopeRef::Realm { realm_id: realm },
         sender_actor_id: actor,
         sender_device_id: Some(device.clone()),
@@ -43,15 +43,14 @@ fn record() -> SignalRelayRecord {
             ciphertext: "Q2lwaGVydGV4dFBsYWNlaG9sZGVy".to_owned(),
         },
         proof: SignalProof {
-            kind: proof_kind::DETACHED_JWS.to_owned(),
+            signature: Some(arkret_canonical::base64url_encode([0x41; 64])),
             verification_method: DidUrl::new(format!("did:web:alice.example#{device}")).unwrap(),
-            envelope_digest: Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
+
             domain: None,
             audience: None,
-            jws: "a..b".to_owned(),
+            jws: None,
         },
     };
-    envelope.proof.envelope_digest = envelope.envelope_digest().unwrap();
     envelope.validate_structural().unwrap();
     SignalRelayRecord {
         realm_id: envelope
@@ -132,7 +131,6 @@ async fn same_principal_at_two_stations_keeps_distinct_admitted_relay_envelopes(
         .clone();
     account.station_id = "ak:did_core:web:other-station.example".parse().unwrap();
     second.envelope.sender_actor_id = ActorId::account(account);
-    second.envelope.proof.envelope_digest = second.envelope.envelope_digest().unwrap();
     second.envelope.validate_structural().unwrap();
     second.sender_actor_id = second.envelope.sender_actor_id.to_string();
     second.envelope_digest = second.envelope.envelope_digest().unwrap().to_string();

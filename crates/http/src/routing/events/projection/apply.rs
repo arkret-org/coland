@@ -38,7 +38,7 @@ mod tests {
             RealmId::new("ak:realm:AeMdjqxM9dnJ8ik-DD-XWcNeb1liwy0eVEWHTvxfesqr").unwrap(),
             arkret_wire::EventKind::MemberState,
             json!({
-                "member_id": "ak:did_core:web:bob.example",
+                "member_actor_id": "ak:did_core:web:bob.example",
                 "membership": "join"
             }),
         );

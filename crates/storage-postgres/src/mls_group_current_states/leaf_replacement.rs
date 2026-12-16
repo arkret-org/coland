@@ -26,6 +26,7 @@ fn matching_creation(
             endpoint,
             authorization_event_ref,
             leaf_signature_key_base64url,
+            ..
         } => (
             actor_id,
             endpoint,
@@ -113,7 +114,7 @@ pub(super) async fn check_grants(
         }
         let positions=sql_query("SELECT jsonb_build_array(j.stream_position,g.stream_position) AS payload
             FROM member_state_current_states m JOIN stream_commits j ON j.commit_id=m.current_commit_id
-            JOIN stream_commits g ON g.stream_key=j.stream_key AND g.commit_json->>'event_ref'=$4
+            JOIN stream_commits g ON g.stream_key=j.stream_key AND g.commit_json->>'event_id'=$4
             WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND m.current_commit_id=$3")
             .bind::<Text,_>(tx.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(grant.target.actor_id.to_string())
             .bind::<Text,_>(grant.target_membership_commit_id.as_str()).bind::<Text,_>(grant.genesis_event_ref.as_str())
@@ -125,7 +126,6 @@ pub(super) async fn check_grants(
             installation_nonce: None,
             full_manifest_digest: None,
             effective_scope: group.effective_scope.clone(),
-            mls_group_id: grant.mls_group_id.clone(),
             genesis_event_ref: group.genesis_event_ref.clone(),
             target_commit_event_ref: group.current_mls_commit_event_ref.clone(),
             target_epoch: group.epoch,

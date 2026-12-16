@@ -69,7 +69,7 @@ mod tests {
             "authorized_by":"ak:did_core:web:alice.example",
             "not_before":"2026-09-16T00:00:00.000Z",
             "authorization_binding_kind":"registration_anchor",
-            "authorized_generation_ref":1,
+            "authorized_device_generation":1,
             "device_signature":"c2lnbmF0dXJl"
         }))
         .unwrap()

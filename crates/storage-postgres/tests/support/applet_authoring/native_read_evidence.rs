@@ -220,17 +220,17 @@ pub async fn run(pool: PgPool) {
     let records = records.lock().unwrap();
     let expected = [
         "ak.edge.applet.actor.read.resolve.v1",
-        "ak.open.identity.read.resolution.v1",
-        "ak.self.identity.read.resolution_audit.v1",
+        "ak.open.principal.resolution.resource.get.v1",
+        "ak.self.identity.resolution_audit.read.list.v1",
         "ak.self.actor_profile.read.resolve.v1",
         "ak.self.consent.read.list.v1",
         "ak.self.media_service_binding.read.resolve.v1",
-        "ak.self.mls.read.group_state_material.v1",
-        "ak.self.mls.read.roster_authority.v1",
-        "ak.peer.mls.read.group_state_material.v1",
-        "ak.peer.mls.read.roster_authority.v1",
-        "ak.self.realm_actor.read.material.v1",
-        "ak.peer.realm_actor.read.material.v1",
+        "ak.self.mls.group_state_material.read.resolve.v1",
+        "ak.self.mls.roster_authority.read.resolve.v1",
+        "ak.peer.mls.group_state_material.read.resolve.v1",
+        "ak.peer.mls.roster_authority.read.resolve.v1",
+        "ak.self.realm_actor.material.read.resolve.v1",
+        "ak.peer.realm_actor.material.read.resolve.v1",
     ]
     .into_iter()
     .collect::<std::collections::BTreeSet<_>>();

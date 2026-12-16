@@ -59,7 +59,7 @@ pub(crate) async fn roster(
     let row=sql_query("SELECT s.value AS state,r.value AS roster,e.envelope AS create
         FROM call_state_current_states s
         JOIN call_component_current_states r ON r.source_stream_ref=s.source_stream_ref AND r.call_id=s.call_id AND r.selector->>'kind'='call_roster'
-        JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.commit_json->>'event_ref'=s.create_event_id
+        JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.commit_json->>'event_id'=s.create_event_id
         JOIN canonical_events e ON e.pk=c.event_pk AND e.kind='ak.call.create' AND e.state='committed'
         WHERE s.source_stream_ref=$1 AND s.call_id=$2")
         .bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(call_id.as_str()).get_result::<Row>(conn).await.optional().map_err(PersistenceError::database)?;
@@ -227,8 +227,8 @@ pub(crate) async fn leg_current(
             crate::project_head::require_current(conn, &realm, &account.station_id).await?;
             let key = scope_key(parent_scope)?;
             Ok(sql_query("SELECT EXISTS(SELECT 1 FROM mls_endpoint_current_bindings b
-                JOIN mls_group_current_states g ON g.scope_key=b.scope_key AND b.current_event_ref=g.value->>'current_mls_commit_event_ref'
-                WHERE b.scope_key=$1 AND b.actor_id=$2 AND b.binding->'endpoint'=$3 AND b.binding->>'authorization_event_ref'=$4
+                JOIN mls_group_current_states g ON g.scope_key=b.scope_key AND b.current_event_ref=g.value->>'current_mls_commit_event_id'
+                WHERE b.scope_key=$1 AND b.actor_id=$2 AND b.binding->'endpoint'=$3 AND b.binding->>'authorization_event_id'=$4
                 AND g.value->>'current_key_access_revision'=g.value->>'covered_key_access_revision') AS present")
                 .bind::<Text,_>(key).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(endpoint)).bind::<Text,_>(authorization.as_str())
                 .get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?.present)
@@ -471,7 +471,7 @@ async fn install(
                 .await?;
             }
             let known=sql_query("SELECT EXISTS(SELECT 1 FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND actor_id=$2
-                 AND current_event_ref=$3 AND binding->'endpoint'=$4 AND binding->>'authorization_event_ref'=$5) AS present")
+                 AND current_event_ref=$3 AND binding->'endpoint'=$4 AND binding->>'authorization_event_id'=$5) AS present")
                 .bind::<Text,_>(&key).bind::<Jsonb,_>(json!(event.actor_id)).bind::<Text,_>(current.current_mls_commit_event_ref.as_str())
                 .bind::<Jsonb,_>(json!(endpoint)).bind::<Text,_>(authorization.as_str()).get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?.present;
             if !known {

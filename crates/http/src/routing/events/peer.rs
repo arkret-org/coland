@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 
 use arkret_identifiers::DidCoreId;
 use arkret_models_collaboration::account_lifecycle::{
-    AccountStatusPropagationState, AccountStatusPublication, AccountStatusPublicationRequestBody,
+    AccountStatusPropagationState, AccountStatusPublicationRequestBody,
     AccountStatusPublicationResponseBody, AccountStatusPublicationStatus,
-    AccountStatusReceiptedPublication, AccountStatusResolveRequestBody,
-    AccountStatusResolveResponseBody,
+    AccountStatusResolveRequestBody, AccountStatusResolveResponseBody,
 };
 use arkret_models_collaboration::account_status::UnsignedAccountStatusReceipt;
 use arkret_models_collaboration::authority_commit::{
@@ -44,7 +43,7 @@ pub(super) fn router() -> Router {
         .push(Router::with_path("events").post(peer_events_submit))
         .push(Router::with_path("account-status").post(peer_account_status_submit))
         .push(Router::with_path("account-status/resolve").post(peer_account_status_resolve))
-        .push(Router::with_path("signal").post(peer_signal_relay))
+        .push(Router::with_path("signals/relay").post(peer_signal_relay))
 }
 
 #[handler]
@@ -213,7 +212,7 @@ async fn peer_account_status_submit(
     request
         .validate_shape()
         .map_err(|error| schema_violation(error.to_string()))?;
-    let record = request.publication.record();
+    let record = request.record();
     validate_account_status_publication(state, &source_id, &request).await?;
     let request_hash = arkret_canonical::canonical_sha256(&request).map_err(|error| {
         AppError::internal(format!("account-status request digest failed: {error}"))
@@ -338,7 +337,7 @@ async fn peer_account_status_submit(
         .await?;
     }
     let (propagation_state, pending_destination_count) =
-        enqueue_account_status_fanout(state, record, &receipt).await?;
+        enqueue_account_status_fanout(state, record).await?;
     let outcome = AccountStatusPublicationResponseBody {
         status,
         account_status_record_id: record.account_status_record_id.clone(),
@@ -423,7 +422,6 @@ async fn refresh_current_account_status_inner(
     state: &AppState,
     account: &arkret_wire::AccountId,
 ) -> Result<coland_storage::AccountStatusCurrentObservation, AppError> {
-    use arkret_models_collaboration::account_lifecycle::AccountStatusInitialPublication;
     let authority = account.station_id.clone();
     let local = authority == state.service_core_id();
     let endpoint = if local {
@@ -496,9 +494,7 @@ async fn refresh_current_account_status_inner(
         })?;
         for record in &outcome.records {
             let publication = AccountStatusPublicationRequestBody {
-                publication: AccountStatusPublication::Initial(AccountStatusInitialPublication {
-                    record: record.clone(),
-                }),
+                record: record.clone(),
             };
             if local {
                 validate_account_status_publication(state, authority.as_str(), &publication)
@@ -534,7 +530,7 @@ async fn refresh_current_account_status_inner(
                     AppError::capability_denied("foreign Account Authority proof is invalid")
                 })?;
             }
-            let (receipt, accepted) = match append_validated_account_status_record(state, record)
+            let (_receipt, accepted) = match append_validated_account_status_record(state, record)
                 .await?
             {
                 coland_storage::AccountStatusReplicaAppend::Accepted(receipt) => (receipt, true),
@@ -549,7 +545,7 @@ async fn refresh_current_account_status_inner(
                 crate::account_erasure_worker::ensure_intent(state, authority.as_str(), account,
                     &account.principal_id, &record.account_status_record_id).await?;
             }
-            enqueue_account_status_fanout(state, record, &receipt).await?;
+            enqueue_account_status_fanout(state, record).await?;
             expected = Some(record.clone());
         }
         if outcome.has_more {
@@ -706,7 +702,6 @@ fn account_status_resolve_source_authorized(
 async fn enqueue_account_status_fanout(
     state: &AppState,
     record: &arkret_models_collaboration::account_status::AccountStatusRecord,
-    receipt: &arkret_models_collaboration::account_status::AccountStatusReceipt,
 ) -> Result<(AccountStatusPropagationState, Option<u64>), AppError> {
     if record.account_id.station_id.as_str() != state.service_id() {
         return Ok((AccountStatusPropagationState::NotRequired, None));
@@ -760,10 +755,7 @@ async fn enqueue_account_status_fanout(
         .map(|peer| (peer.service_id.clone(), peer))
         .collect::<BTreeMap<_, _>>();
     let body = AccountStatusPublicationRequestBody {
-        publication: AccountStatusPublication::Receipted(AccountStatusReceiptedPublication {
-            record: record.clone(),
-            account_status_receipts: vec![receipt.clone()],
-        }),
+        record: record.clone(),
     };
     let payload = arkret_canonical::canonical_json_string(&body)
         .map_err(|error| AppError::internal(format!("account-status fanout encode: {error}")))?;
@@ -954,7 +946,7 @@ async fn validate_account_status_publication(
     source_id: &str,
     request: &AccountStatusPublicationRequestBody,
 ) -> Result<(), AppError> {
-    let record = request.publication.record();
+    let record = request.record();
     record
         .validate_shape()
         .map_err(|error| schema_violation(error.to_string()))?;
@@ -993,35 +985,8 @@ async fn validate_account_status_publication(
                 "account-status fanout source is not the origin Station",
             ));
         }
-        let source_receipt = request
-            .publication
-            .receipts()
-            .iter()
-            .find(|receipt| receipt.receiver_id.as_str() == source_id)
-            .ok_or_else(|| {
-                AppError::capability_denied(
-                    "account-status fanout omits the origin Station receipt",
-                )
-            })?;
-        let receipt_method = source_receipt.proof.verification_method.as_str();
-        let receipt_key = historical_account_status_service_key(
-            state,
-            &source_receipt.receiver_id,
-            None,
-            receipt_method,
-            source_receipt.accepted_at,
-            "receipt issuer",
-        )
-        .await?;
-        arkret_signatures::account_status::verify_account_status_receipt(
-            source_receipt,
-            &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-                bytes: receipt_key.to_bytes().to_vec(),
-            },
-        )
-        .map_err(|error| {
-            AppError::capability_denied(format!("account-status receipt proof invalid: {error}"))
-        })?;
+        // The peer signature authenticates the origin Station and the
+        // original Account Authority signature has been verified above.
         return Ok(());
     }
 
@@ -1139,13 +1104,23 @@ fn validate_signal_signature_window(req: &Request) -> Result<(), AppError> {
 
 /// Valid JSON outside the registered closed carrier is a schema failure;
 /// only malformed JSON uses the transport's `json_invalid` code.
-fn parse_peer_event_submission(body: &[u8]) -> Result<PeerAuthoritySubmitRequestBody, AppError> {
-    serde_json::from_slice(body).map_err(|error| match error.classify() {
-        serde_json::error::Category::Data => {
-            schema_violation("invalid ak.peer.events.command.submit.v1 closed request body")
-        }
-        _ => AppError::json_invalid("invalid ak.peer.events.command.submit.v1 JSON body"),
-    })
+fn parse_peer_event_submission(
+    body: &[u8],
+    key: Option<arkret_wire::UuidV7>,
+) -> Result<PeerAuthoritySubmitRequestBody, AppError> {
+    use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitHttpBody;
+    let parsed =
+        serde_json::from_slice::<PeerAuthoritySubmitHttpBody>(body).map_err(|error| match error
+            .classify()
+        {
+            serde_json::error::Category::Data => {
+                schema_violation("invalid ak.peer.events.command.submit.v1 closed request body")
+            }
+            _ => AppError::json_invalid("invalid ak.peer.events.command.submit.v1 JSON body"),
+        })?;
+    parsed
+        .into_submission(key)
+        .map_err(|e| schema_violation(e.to_string()))
 }
 
 #[cfg(test)]
@@ -1155,13 +1130,13 @@ mod peer_event_submission_parse_tests {
     #[test]
     fn valid_json_outside_the_closed_peer_carrier_is_schema_violation() {
         for body in [
-            json!({"branch":"committed_replication", "replications":[{}]}),
-            json!({"branch":"committed_replication", "replications":[], "processing":{}}),
-            json!({"branch":"authority_forward", "event_submission":{}}),
-            json!({"branch":"retired_generic_batch", "events":[]}),
+            json!({"submission_kind":"committed_replication", "replications":[{}]}),
+            json!({"submission_kind":"committed_replication", "replications":[], "processing":{}}),
+            json!({"submission_kind":"authority_forward", "event_submission":{}}),
+            json!({"submission_kind":"retired_generic_batch", "events":[]}),
         ] {
             let error =
-                parse_peer_event_submission(&serde_json::to_vec(&body).unwrap()).unwrap_err();
+                parse_peer_event_submission(&serde_json::to_vec(&body).unwrap(), None).unwrap_err();
             assert_eq!(error.wire_code(), "schema_violation");
         }
     }
@@ -1169,7 +1144,7 @@ mod peer_event_submission_parse_tests {
     #[test]
     fn malformed_peer_json_retains_json_invalid() {
         for body in [b"{".as_slice(), b"not-json".as_slice()] {
-            let error = parse_peer_event_submission(body).unwrap_err();
+            let error = parse_peer_event_submission(body, None).unwrap_err();
             assert_eq!(error.wire_code(), "json_invalid");
         }
     }
@@ -1190,6 +1165,15 @@ async fn peer_events_submit(depot: &mut Depot, req: &mut Request, res: &mut Resp
             return;
         }
     };
+    let key = match crate::routing::authority_commit::single_idempotency_key::<arkret_wire::UuidV7>(
+        req,
+    ) {
+        Ok(key) => key,
+        Err(error) => {
+            render_app_error(res, schema_violation(error));
+            return;
+        }
+    };
     let exact_body = match req.payload().await {
         Ok(body) => body,
         Err(_) => {
@@ -1200,7 +1184,7 @@ async fn peer_events_submit(depot: &mut Depot, req: &mut Request, res: &mut Resp
             return;
         }
     };
-    let submission = match parse_peer_event_submission(exact_body) {
+    let submission = match parse_peer_event_submission(exact_body, key) {
         Ok(body) => body,
         Err(error) => {
             render_app_error(res, error);
@@ -1372,7 +1356,7 @@ impl PeerReadAuthz {
             return;
         };
         let Some(actor_id) = payload
-            .get("member_id")
+            .get("member_actor_id")
             .and_then(|value| serde_json::from_value::<arkret_wire::ActorId>(value.clone()).ok())
         else {
             return;
@@ -1802,7 +1786,7 @@ mod membership_identity_tests {
         let mut member = record(
             "ak.member.state",
             &local,
-            json!({"member_id": foreign, "membership": "join"}),
+            json!({"member_actor_id": foreign, "membership": "join"}),
         );
         let realm = member.realm_id.clone().unwrap();
         authz.apply_member_record(&member);
@@ -1813,7 +1797,7 @@ mod membership_identity_tests {
             authz.realm_members.is_empty(),
             "retired member carrier must not grant access"
         );
-        member.envelope["payload"] = json!({"member_id": local, "membership": "join"});
+        member.envelope["payload"] = json!({"member_actor_id": local, "membership": "join"});
         authz.apply_member_record(&member);
         assert!(authz.realm_members[&realm].contains_key(&local.to_string()));
         assert!(!authz.realm_members[&realm].contains_key(&foreign.to_string()));
@@ -1821,7 +1805,7 @@ mod membership_identity_tests {
         let state_only = record(
             "ak.member.state",
             &local,
-            json!({"member_id": foreign, "state": "join"}),
+            json!({"member_actor_id": foreign, "state": "join"}),
         );
         authz.apply_member_record(&state_only);
         assert!(
@@ -1854,7 +1838,7 @@ mod membership_identity_tests {
         let mut control = record(
             arkret_wire::EventKind::MemberState.as_str(),
             &actor,
-            json!({"member_id": actor, "membership": "leave"}),
+            json!({"member_actor_id": actor, "membership": "leave"}),
         );
         // Only a complete accepted Event envelope proves its kind; a partial
         // envelope falls back to fail-closed payload inspection.
@@ -1866,7 +1850,7 @@ mod membership_identity_tests {
                         .unwrap(),
                 },
                 actor.clone(),
-                json!({"member_id": actor, "membership": "leave"}),
+                json!({"member_actor_id": actor, "membership": "leave"}),
                 Utc::now(),
             )
             .unwrap(),
@@ -2456,13 +2440,15 @@ mod account_status_refresh_http_pg_tests {
                     // Exercise a real verified incoming publication between the
                     // resolve baseline read and its response; do not mock PG append.
                     if let Some(record) = concurrent {
-                        validate_account_status_publication(&state, state.service_id(),
-                            &AccountStatusPublicationRequestBody { publication:
-                                AccountStatusPublication::Initial(
-                                    arkret_models_collaboration::account_lifecycle::AccountStatusInitialPublication { record: record.clone() },
-                                ),
+                        validate_account_status_publication(
+                            &state,
+                            state.service_id(),
+                            &AccountStatusPublicationRequestBody {
+                                record: record.clone(),
                             },
-                        ).await.unwrap();
+                        )
+                        .await
+                        .unwrap();
                         let append = append_validated_account_status_record(&state, &record)
                             .await
                             .unwrap();

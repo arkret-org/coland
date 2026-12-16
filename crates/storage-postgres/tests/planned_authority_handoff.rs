@@ -5,9 +5,7 @@ mod device_authorization_history;
 #[path = "support/historical_human.rs"]
 mod historical_human;
 
-use arkret_models_collaboration::authority_commit::{
-    HistoricalProducerSignerFactEntry, historical_signer_facts_digest,
-};
+use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFactEntry;
 use arkret_wire::{ActorId, DetachedSignatureContext, EventKind, StreamCommitAuthorityRef};
 use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork, SelfProducerCommitGuard};
 use coland_storage_postgres::test_database::TestDatabase;
@@ -712,7 +710,7 @@ async fn call_current_handoff_scenario() {
             &watch_tail,
             EventKind::StrandCreate,
             serde_json::json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
-                "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+                "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
                 "metadata":{"title":label},"state":"active","created_by":watcher,
                 "created_at":arkret_canonical::format_timestamp_canonical(created_at)}}),
         ))
@@ -726,11 +724,17 @@ async fn call_current_handoff_scenario() {
         ));
         watch_tail = create.authority_commit;
     }
-    let set = Box::pin(isolated_request(&fixture, &pool, &watch_tail, EventKind::StrandWatchSet,
-        serde_json::json!({"strand_id":strands[0],"watcher_actor_id":watcher,"level":"all","level_public":true}))).await;
+    let set = Box::pin(isolated_request(
+        &fixture,
+        &pool,
+        &watch_tail,
+        EventKind::StrandWatchSet,
+        serde_json::json!({"strand_id":strands[0],"level":"all","level_public":true}),
+    ))
+    .await;
     Box::pin(isolated_commit(&pool, set.clone())).await.unwrap();
     let clear = Box::pin(isolated_request(&fixture, &pool, &set.authority_commit, EventKind::StrandWatchSet,
-        serde_json::json!({"strand_id":strands[0],"watcher_actor_id":watcher,"level":null,"expected_value":{"level":"all","level_public":true}}))).await;
+        serde_json::json!({"strand_id":strands[0],"level":null,"expected_value":{"level":"all","level_public":true}}))).await;
     Box::pin(isolated_commit(&pool, clear.clone()))
         .await
         .unwrap();
@@ -1066,19 +1070,39 @@ async fn call_current_handoff_scenario() {
     );
 
     for (index, strand) in strands.iter().enumerate() {
-        let query =
-            arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentRequestBody {
-                realm_id: realm.clone(),
-                strand_id: strand.clone(),
-                watcher_actor_id: watcher.clone(),
-            };
-        match store.strand_watch_current_for_account(&query, &account, &next).await.unwrap() {
-            coland_storage::SelfExactCurrentRead::Answer(arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody::Current { governance_generation, current_state: result, .. }) if index == 0 => {
+        let query = coland_storage::WatchCellKey {
+            realm_id: realm.clone(),
+            strand_id: strand.clone(),
+            watcher_actor_id: watcher.clone(),
+        };
+        match store
+            .strand_watch_current_for_account(&query, &account, &next)
+            .await
+            .unwrap()
+        {
+            coland_storage::SelfExactCurrentRead::Answer(
+                coland_storage::WatchCellRead::Current {
+                    governance_generation,
+                    current_state: result,
+                    ..
+                },
+            ) if index == 0 => {
                 assert_eq!(governance_generation, 1);
-                assert_eq!(result.revision.commit_id, clear.authority_commit.commit.commit_id);
-                assert_eq!(serde_json::to_value(result.value).unwrap(), serde_json::Value::Null);
-            },
-            coland_storage::SelfExactCurrentRead::Answer(arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody::NeverWritten { governance_generation, .. }) if index == 1 => assert_eq!(governance_generation, 1),
+                assert_eq!(
+                    result.revision.commit_id,
+                    clear.authority_commit.commit.commit_id
+                );
+                assert_eq!(
+                    serde_json::to_value(result.value).unwrap(),
+                    serde_json::Value::Null
+                );
+            }
+            coland_storage::SelfExactCurrentRead::Answer(
+                coland_storage::WatchCellRead::NeverWritten {
+                    governance_generation,
+                    ..
+                },
+            ) if index == 1 => assert_eq!(governance_generation, 1),
             other => panic!("complete nonzero tenure must retain Watch presence: {other:?}"),
         }
     }

@@ -39,7 +39,7 @@ async fn account_detail_unavailable_realm_does_not_block_an_independent_window()
     let healthy = &realms[1].head;
     let body: AccountSubscribeParameters = serde_json::from_value(json!({
         "filter": {"realm_ids": [broken.event.require_realm_id().unwrap(), healthy.event.require_realm_id().unwrap()]},
-        "catchup": true,
+        "catchup_requested": true,
     }))
     .unwrap();
     let mut conn = pool.get().await.unwrap();
@@ -50,7 +50,7 @@ async fn account_detail_unavailable_realm_does_not_block_an_independent_window()
             .await
             .unwrap()
             .value;
-    diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{event_ref}','null'::jsonb) WHERE commit_id=$1")
+    diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{event_id}','null'::jsonb) WHERE commit_id=$1")
         .bind::<Text, _>(broken.commit.commit_id.as_str())
         .execute(&mut conn).await.unwrap();
     let result =
@@ -164,7 +164,7 @@ async fn inconsistent_continuation_head_returns_503_without_issuing_or_resetting
     };
     let realm = CommittedRealm::bootstrap(&state, store.as_ref(), &genesis.history).await;
     let mut body: AccountSubscribeParameters = serde_json::from_value(json!({
-        "filter": {"realm_ids": [realm.head.event.require_realm_id().unwrap()]}, "catchup": true,
+        "filter": {"realm_ids": [realm.head.event.require_realm_id().unwrap()]}, "catchup_requested": true,
     }))
     .unwrap();
     let initial = build_sync_snapshot(&state, Some(&session), &body, &SyncCursor::default()).await;
@@ -191,7 +191,7 @@ async fn inconsistent_continuation_head_returns_503_without_issuing_or_resetting
             .await
             .unwrap()
             .value;
-    diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{event_ref}','null'::jsonb) WHERE commit_id=$1")
+    diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{event_id}','null'::jsonb) WHERE commit_id=$1")
         .bind::<Text, _>(realm.head.commit.commit_id.as_str())
         .execute(&mut conn)
         .await
@@ -285,7 +285,7 @@ async fn accepted_leave_preserves_the_ordinary_unavailable_continuation() {
         .member_state(&state, store.as_ref(), &peer.history, account, "join")
         .await;
     let mut body: AccountSubscribeParameters = serde_json::from_value(json!({
-        "filter": {"realm_ids": [realm.head.event.require_realm_id().unwrap()]}, "catchup": true,
+        "filter": {"realm_ids": [realm.head.event.require_realm_id().unwrap()]}, "catchup_requested": true,
     }))
     .unwrap();
     let initial = build_sync_snapshot(&state, Some(&session), &body, &SyncCursor::default()).await;
@@ -352,7 +352,7 @@ async fn obsolete_private_cursor_context_returns_resync_frame() {
     let session = roster_session(&state, ROSTER_CALLER);
     let cursor = "ak:cursor:01964137000070008000000000000001";
     let body: AccountSubscribeParameters =
-        serde_json::from_value(json!({"after": cursor, "catchup": true})).unwrap();
+        serde_json::from_value(json!({"after": cursor, "catchup_requested": true})).unwrap();
     let after = SyncCursor {
         global_baseline: Some(json!({
             "snapshot_cursor": cursor,
@@ -420,7 +420,7 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
         device_id: device.device_id,
     };
     let body: AccountSubscribeParameters =
-        serde_json::from_value(json!({"catchup": true})).unwrap();
+        serde_json::from_value(json!({"catchup_requested": true})).unwrap();
     let initial = build_sync_snapshot(&state, Some(&session), &body, &SyncCursor::default()).await;
     let list_token = initial.realm_list.unwrap().snapshot_cursor;
     let token = initial.cursor.unwrap();
@@ -501,7 +501,7 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
     progress["snapshot_expires_at_ms"] = json!(0);
     progress["completed"] = json!([]);
     let body: AccountSubscribeParameters =
-        serde_json::from_value(json!({"after": token.clone(), "catchup": true})).unwrap();
+        serde_json::from_value(json!({"after": token.clone(), "catchup_requested": true})).unwrap();
     let frame = super::build_sync_snapshot(&state, Some(&session), &body, &expired)
         .await
         .unwrap();
@@ -525,7 +525,7 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
             > 0
     );
     let body: AccountSubscribeParameters = serde_json::from_value(json!({
-        "after": token, "catchup": true, "realm_list_parameters": {"after": list_token},
+        "after": token, "catchup_requested": true, "realm_list_parameters": {"after": list_token},
     }))
     .unwrap();
     let refused = super::build_sync_snapshot(&state, Some(&session), &body, &after)
@@ -637,7 +637,7 @@ fn signal_envelope(
     ttl_seconds: i64,
 ) -> arkret_wire::SignalEnvelope {
     let realm = arkret_identifiers::RealmId::new(realm_id.to_owned()).unwrap();
-    let mut envelope = arkret_wire::SignalEnvelope {
+    let envelope = arkret_wire::SignalEnvelope {
         scope_ref: arkret_wire::ScopeRef::Realm { realm_id: realm },
         sender_actor_id: roster_actor(sender_actor),
         sender_device_id: Some(
@@ -659,19 +659,17 @@ fn signal_envelope(
             ciphertext: "Q2lwaGVydGV4dFBsYWNlaG9sZGVy".to_owned(),
         },
         proof: arkret_wire::SignalProof {
-            kind: "detached_jws".to_owned(),
+            signature: Some(arkret_canonical::base64url_encode([0x41; 64])),
             verification_method: arkret_wire::DidUrl::new(format!(
                 "{ROSTER_ACTOR_DID}#{sender_device}"
             ))
             .unwrap(),
-            envelope_digest: arkret_identifiers::Hash::new(format!("sha256:{}", "0".repeat(64)))
-                .unwrap(),
+
             domain: None,
             audience: None,
-            jws: "a..b".to_owned(),
+            jws: None,
         },
     };
-    envelope.proof.envelope_digest = envelope.envelope_digest().unwrap();
     envelope
 }
 
@@ -700,7 +698,7 @@ fn signal_record(
 /// "all expired means offline" projection in the first place.
 #[test]
 fn session_class_signal_ttl_is_capped_at_the_rail_ceiling() {
-    let sent_at = now();
+    let sent_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     signal_envelope(
         ROSTER_REALM,
         ROSTER_ACTOR,
@@ -732,7 +730,7 @@ fn session_class_signal_ttl_is_capped_at_the_rail_ceiling() {
 #[tokio::test]
 async fn signals_from_two_devices_of_one_principal_stay_independent() {
     let state = test_state();
-    let sent_at = now();
+    let sent_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     for (device, position) in [
         ("ak:device:01904100-0000-7000-8000-a11ce0000001", 1),
         ("ak:device:01904100-0000-7000-8000-a11ce0000002", 2),
@@ -785,13 +783,13 @@ async fn signal_delivery_is_once_per_subscriber_device_watermark() {
             display_name: None,
             biography: None,
             avatar_blob_ref: None,
-            created_at: now(),
+            created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
         })
         .await
         .unwrap();
     let subscriber = arkret_wire::ActorId::account(account.clone()).to_string();
     let subscriber_device = "ak:device:01904100-0000-7000-8000-b0b0b0000001";
-    let sent_at = now();
+    let sent_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     state
         .deliveries()
         .append_signal(signal_record(
@@ -887,7 +885,7 @@ async fn cursor_session_for_account(
                 display_name: None,
                 biography: None,
                 avatar_blob_ref: None,
-                created_at: now(),
+                created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
             })
             .await
             .unwrap();
@@ -910,8 +908,9 @@ pub(crate) fn roster_session(state: &AppState, actor: &str) -> SessionIdentitySt
         audience: state.service_id().clone(),
         session_public_key: None,
         session_grant: None,
-        expires_at: now() + chrono::Duration::hours(1),
-        created_at: now(),
+        expires_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+            + chrono::Duration::hours(1),
+        created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
         revoked_at: None,
     }
 }
@@ -938,7 +937,12 @@ pub(crate) fn roster_realm(
 }
 
 fn insert_projected_membership(state: &AppState, actor: &str, membership: &str) {
-    insert_projected_membership_at(state, actor, membership, now());
+    insert_projected_membership_at(
+        state,
+        actor,
+        membership,
+        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+    );
 }
 
 pub(crate) fn insert_projected_membership_at(
@@ -1198,7 +1202,7 @@ impl CommittedRealm {
                 "governance_station_id":founder.account.station_id,
                 "initial_join_rule":"public",
                 "initial_history_access":"since_join",
-                "initial_encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1",
+                "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1",
                 "initial_discoverability":"invite_only"
             }}),
             at,
@@ -1231,7 +1235,7 @@ impl CommittedRealm {
             ),
             (
                 arkret_wire::EventKind::MemberState,
-                json!({"member_id":arkret_wire::ActorId::account(founder.account.clone()),"membership":"join"}),
+                json!({"member_actor_id":arkret_wire::ActorId::account(founder.account.clone()),"membership":"join"}),
             ),
         ] {
             events.push(realm_fixture_event(
@@ -1269,7 +1273,8 @@ impl CommittedRealm {
         let unit = coland_storage::OrdinaryRealmBootstrapCommitUnit {
             event_approvals: Vec::new(),
             exact_request_body: serde_json::to_vec(
-                &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(submission.clone()),
+                &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(submission.clone())
+                    .http_body(),
             )
             .unwrap(),
             submission,
@@ -1300,7 +1305,7 @@ impl CommittedRealm {
                 realm_id: self.head.event.require_realm_id().expect("Realm fixture"),
             },
             author,
-            json!({"member_id":arkret_wire::ActorId::account(member.clone()),"membership":membership}),
+            json!({"member_actor_id":arkret_wire::ActorId::account(member.clone()),"membership":membership}),
             self.head.commit.committed_at,
         );
         let transaction = Self::transaction(
@@ -1409,12 +1414,11 @@ async fn admit_sync_revoke_terminal(
     let old_backup = BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7())).unwrap();
     let mut backup: arkret_models_crypto::KeyBackup = serde_json::from_value(json!({
         "backup_id": backup_id, "actor_id": arkret_wire::ActorId::account(account.clone()),
-        "backup_kind": "secret_storage", "backup_version": "kb_1",
+        "backup_version": "kb_1",
         "created_at": "2026-09-09T00:00:00.000Z", "series_id": new_series, "series_sequence": 0,
-        "encryption": {"recipient_method":"secret_storage_key","recipient_key_ref":"backup-key","aead":{"name":"xchacha20_poly1305","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-        "domain_separation":{"subdomain":"secret_storage"},
+        "encryption": {"recipient_kind":"secret_storage_key","recipient_key_ref":"backup-key","aead":{"name":"xchacha20_poly1305","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
         "contents":[{"item_kind":"recovery_key_share","secret_id":"share"}],
-        "ciphertext":"AAAA", "ciphertext_digest":"sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
+        "ciphertext":"AAAA",
         "signature_proof": {"device_id": authorizer, "verification_method": fixture.history.device_verification_method,
             "signature_algorithm":"Ed25519", "signature":"AAAA", "device_authorize_event_id":fixture.history.events[1].event_id}
     })).unwrap();
@@ -1492,10 +1496,11 @@ async fn admit_sync_revoke_terminal(
         }],
     )
     .unwrap();
-    let (initial, canonical_request) =
-        SecurityTransactionCreateRequestBody::SecurityRotation(request)
-            .into_rotation_resource(at)
-            .unwrap();
+    let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
+        coland_test_support::approve_test_rotation(request),
+    )
+    .into_rotation_resource(at)
+    .unwrap();
     let transaction_id = initial.transaction_id().clone();
     let transactions = store.security_transactions();
     transactions
@@ -1907,7 +1912,7 @@ fn account_filter_digest_retains_explicit_empty_and_false() {
     );
     assert_ne!(
         absent,
-        cursor::account_filter_digest(Some(&json!({"lazy_load_members": false})))
+        cursor::account_filter_digest(Some(&json!({"member_lazy_loading_requested": false})))
     );
 }
 
@@ -2148,8 +2153,9 @@ async fn revoked_cursor_returns_revoked_error() {
             session_id: None,
             scope: "this_cursor".to_owned(),
             reason_code: "compromised".to_owned(),
-            revoked_at: now(),
-            expires_at: now() + chrono::Duration::seconds(CURSOR_MAX_TTL_SECONDS),
+            revoked_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+            expires_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+                + chrono::Duration::seconds(CURSOR_MAX_TTL_SECONDS),
         })
         .await
         .unwrap();
@@ -2443,7 +2449,7 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
     depot.insert_typed(coland_http::route_dispatch::WaitForSyncToken(token));
     let mut response = Response::new();
     let request = Request::new();
-    let body = serde_json::from_value(json!({"catchup": true})).unwrap();
+    let body = serde_json::from_value(json!({"catchup_requested": true})).unwrap();
     let started = tokio::time::Instant::now();
     tokio::join!(
         Box::pin(super::subscribe::account_response(
@@ -2520,8 +2526,10 @@ async fn expired_revocation_entry_is_pruned_and_does_not_block() {
             session_id: None,
             scope: "this_cursor".to_owned(),
             reason_code: "stale".to_owned(),
-            revoked_at: now() - chrono::Duration::seconds(2 * CURSOR_MAX_TTL_SECONDS),
-            expires_at: now() - chrono::Duration::seconds(CURSOR_MAX_TTL_SECONDS),
+            revoked_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+                - chrono::Duration::seconds(2 * CURSOR_MAX_TTL_SECONDS),
+            expires_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+                - chrono::Duration::seconds(CURSOR_MAX_TTL_SECONDS),
         })
         .await
         .unwrap();
@@ -2532,7 +2540,9 @@ async fn expired_revocation_entry_is_pruned_and_does_not_block() {
     assert!(
         state
             .sync()
-            .active_cursor_revocations(now())
+            .active_cursor_revocations(arkret_canonical::normalize_timestamp_canonical(
+                chrono::Utc::now()
+            ))
             .await
             .unwrap()
             .is_empty(),

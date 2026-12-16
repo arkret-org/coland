@@ -38,7 +38,7 @@ fn observed_signer_lookup<T, E>(result: Result<T, E>, stage: &'static str) -> Op
 }
 
 pub(crate) fn self_router() -> Router {
-    Router::with_path("signer-keys/query").post(self_query)
+    Router::with_path("signer-keys/resolve").post(self_query)
 }
 
 #[cfg_attr(
@@ -53,20 +53,21 @@ async fn self_query(
     req: &mut Request,
 ) -> GuardedJsonResult<SignerKeyQueryResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let body = body.into_inner();
+    let mut body = body.into_inner();
     if let Ok(device) =
         depot.get_typed::<super::applet_managed_device::VerifiedAppletManagedDevice>()
     {
+        body.recipient_actor_id = Some(device.authority.actor_id.clone());
         return native_self_query(state, device, &body).await;
     }
     let session = aa.authenticated_session(state, req).await?;
-    body.validate().map_err(self_request_error)?;
     let actor = super::session_actor::validated_session_actor(state, &session).await?;
-    if actor.as_account_id() != body.recipient_account_id.as_ref()
-        || body
-            .recipient_account_id
-            .as_ref()
-            .is_none_or(|account| account.station_id != state.service_core_id())
+    body.recipient_account_id = actor.as_account_id().cloned();
+    body.validate().map_err(self_request_error)?;
+    if body
+        .recipient_account_id
+        .as_ref()
+        .is_none_or(|account| account.station_id != state.service_core_id())
     {
         return Err(AppError::not_found("signer key unavailable"));
     }
@@ -111,7 +112,8 @@ async fn self_query(
             .await
             .map_err(|_| hidden())?
             .ok_or_else(hidden)?;
-        let outcome = SignerKeyQueryResponseBody {
+        let mut outcome = SignerKeyQueryResponseBody {
+            endpoint_auth_bundles: Vec::new(),
             request_id: body.request_id.clone(),
             stream_ref: body.stream_ref.clone(),
             recipient_account_id: body.recipient_account_id.clone(),
@@ -130,6 +132,7 @@ async fn self_query(
                 })
                 .collect(),
         };
+        deliver_bundles(state, &body, &mut outcome).await?;
         outcome
             .validate_for_request(&body)
             .map_err(self_result_error)?;
@@ -226,13 +229,15 @@ async fn native_self_query(
                 .map_err(|_| AppError::not_found("signer key unavailable"))?,
         )
     };
-    let outcome = SignerKeyQueryResponseBody {
+    let mut outcome = SignerKeyQueryResponseBody {
+        endpoint_auth_bundles: Vec::new(),
         request_id: body.request_id.clone(),
         stream_ref: body.stream_ref.clone(),
         recipient_account_id: body.recipient_account_id.clone(),
         recipient_actor_id: body.recipient_actor_id.clone(),
         resolutions: results,
     };
+    deliver_bundles(state, body, &mut outcome).await?;
     outcome
         .validate_for_request(body)
         .map_err(self_result_error)?;
@@ -299,6 +304,20 @@ pub(crate) async fn resolve_self_signer_keys(
         .ok()
         .is_some_and(|actor| actor.as_account_id() == Some(recipient))
         && recipient.station_id == state.service_core_id();
+    if !ordinary
+        && body.queries.iter().any(|selector| {
+            matches!(
+                selector,
+                SignerKeyQuerySelector::CurrentAdmission {
+                    sender: CurrentSignerKeyQuerySender::Agent { .. }
+                }
+            ) && selector.actor() == &requester
+        })
+    {
+        return Err(AppError::capability_denied(
+            "runtime self-check requires the holder-bound Agent view",
+        ));
+    }
     let mut results = Vec::with_capacity(body.queries.len());
     for selector in &body.queries {
         let category = match selector {
@@ -426,17 +445,108 @@ pub(crate) async fn resolve_self_signer_keys(
             }),
         );
     }
-    let outcome = SignerKeyQueryResponseBody {
+    let mut outcome = SignerKeyQueryResponseBody {
+        endpoint_auth_bundles: Vec::new(),
         request_id: body.request_id.clone(),
         stream_ref: body.stream_ref.clone(),
         recipient_account_id: body.recipient_account_id.clone(),
         recipient_actor_id: body.recipient_actor_id.clone(),
         resolutions: results,
     };
+    deliver_bundles(state, body, &mut outcome).await?;
     outcome
         .validate_for_request(body)
         .map_err(self_result_error)?;
     Ok(outcome)
+}
+
+/// Authorization and selector visibility are resolved before any dictionary
+/// access. A cache hint exempts delivery only, never validation or visibility.
+async fn deliver_bundles(
+    state: &AppState,
+    request: &SignerKeysQueryRequestBody,
+    output: &mut SignerKeyQueryResponseBody,
+) -> Result<(), AppError> {
+    let mut bundles = std::collections::BTreeMap::new();
+    for row in &mut output.resolutions {
+        let Some(id) = row.endpoint_auth_bundle_id().cloned() else {
+            continue;
+        };
+        let bundle = state
+            .persistence()
+            .endpoint_auth_bundle_by_id(&id)
+            .await
+            .ok()
+            .filter(|entry| {
+                entry.endpoint_auth_bundle_id == id
+                    && entry.validate_content_address().is_ok()
+                    && matches_signer_endpoint(row, entry)
+            });
+        if let Some(entry) = bundle {
+            if !request.known_endpoint_bundle_ids.contains(&id) {
+                bundles.insert(id, entry);
+            }
+        } else {
+            *row = SignerKeyResolution::Unavailable {
+                selector: row.selector().clone(),
+            };
+        }
+    }
+    output.endpoint_auth_bundles = bundles.into_values().collect();
+    Ok(())
+}
+
+fn matches_signer_endpoint(
+    row: &SignerKeyResolution,
+    entry: &arkret_wire::EndpointAuthBundleEntry,
+) -> bool {
+    let selector = row.selector();
+    let Some(actor) = selector.actor().as_account_id() else {
+        return false;
+    };
+    let raw = match row {
+        SignerKeyResolution::CurrentDeviceResolved { key, .. } => &key.public_key_base64url,
+        SignerKeyResolution::CurrentResolved { key, .. }
+        | SignerKeyResolution::HistoricalResolved { key, .. }
+        | SignerKeyResolution::CompensationDeviceResolved { key, .. } => &key.public_key_base64url,
+        _ => return false,
+    };
+    let bundle = &entry.bundle;
+    match bundle
+        .capability_certificates
+        .last()
+        .map(|leaf| &leaf.endpoint_subject)
+    {
+        Some(arkret_wire::EndpointSubject::OwnedAgentRuntime {
+            agent_id,
+            verification_method,
+            signing_key,
+            ..
+        }) => {
+            selector.device_id().is_none()
+                && agent_id == &actor.principal_id
+                && actor.station_id == bundle.account_id.station_id
+                && verification_method == selector.verification_method()
+                && signing_key == raw
+        }
+        Some(arkret_wire::EndpointSubject::HumanDevice {
+            device_id,
+            signing_key,
+            ..
+        }) => {
+            actor == &bundle.account_id
+                && selector.device_id() == Some(device_id)
+                && signing_key == raw
+        }
+        None => {
+            actor == &bundle.account_id
+                && bundle.generation_entries.last().is_some_and(|last| {
+                    selector.device_id() == Some(&last.certificate.anchor_device_id)
+                        && raw == &last.certificate.anchor_signing_key
+                })
+        }
+        _ => false,
+    }
 }
 
 async fn current_device_key(
@@ -485,6 +595,7 @@ async fn current_device_key(
     };
     key.validate().ok()?;
     Some(SignerKeyResolution::CurrentDeviceResolved {
+        endpoint_auth_bundle_id: projection.endpoint_auth_bundle_id,
         selector: selector.clone(),
         key,
     })
@@ -727,10 +838,23 @@ async fn current_agent_key(
         realm_id,
     )
     .ok()?;
-    Some(SignerKeyResolution::CurrentResolved {
+    let owner = &payload.endpoint_capability_cert.as_ref()?.account_id;
+    if owner.principal_id != payload.accountable_principal_id
+        || owner.station_id != selector.actor().as_account_id()?.station_id
+    {
+        return None;
+    }
+    let entry = state
+        .persistence()
+        .endpoint_auth_bundle(owner, &key.authorization_ref.event_id, chrono::Utc::now())
+        .await
+        .ok()?;
+    let result = SignerKeyResolution::CurrentResolved {
+        endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id.clone(),
         selector: selector.clone(),
         key,
-    })
+    };
+    matches_signer_endpoint(&result, &entry).then_some(result)
 }
 
 /// Resolve the active Agent producer key for an Event being admitted now.
@@ -863,7 +987,7 @@ async fn current_realm_device_key(
     {
         return None;
     }
-    Some(SignerKeyResolution::CurrentDeviceResolved {
+    Some(SignerKeyResolution::CurrentRealmDeviceResolved {
         selector: selector.clone(),
         key: CurrentDeviceSigningKey {
             public_key_base64url: arkret_wire::Base64UrlString::new(

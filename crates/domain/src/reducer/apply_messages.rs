@@ -599,7 +599,11 @@ impl ProjectionState {
             };
         };
 
-        let Some(event_ref) = operation.payload.get("event_ref").and_then(Value::as_str) else {
+        let Some(event_ref) = operation
+            .payload
+            .get("event_strand_id")
+            .and_then(Value::as_str)
+        else {
             return ProjectionEffect::Rejected {
                 reason: "rsvp_event_ref_missing".to_owned(),
             };

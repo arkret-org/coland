@@ -4,14 +4,14 @@
 //! Surfaces for the current sync/event wire layout:
 //! - `GET  /_arkret/self/account/subscribe`       — `ak.self.account.stream.subscribe.v1`
 //!   (account-aggregate NDJSON: timeline, account data, to_device).
-//! - `POST /_arkret/self/signal`                  — `ak.self.signal.command.send.v1` (Signal
+//! - `POST /_arkret/self/signals`                  — `ak.self.signal.command.send.v1` (Signal
 //!   Extension send rail; encrypted-only)
-//! - `GET  /_arkret/self/signal/subscribe`        — `ak.self.signal.stream.subscribe.v1` (Signal
+//! - `GET  /_arkret/self/signals/subscribe`        — `ak.self.signal.stream.subscribe.v1` (Signal
 //!   Extension receive rail; verbatim envelope NDJSON)
 //! - `GET  /_arkret/self/committed-events/subscribe` — committed Event live tail. Multi-Realm /
 //!   multi-actor stream; frame `kind` field replaces `type`.
-//! - `GET  /_arkret/self/realm-state-snapshot/head`
-//! - `GET  /_arkret/self/realm-state-snapshot/{snapshot_id}` — exact issued by-ref read
+//! - `GET  /_arkret/self/realm-state-snapshots/head/resolve`
+//! - `GET  /_arkret/self/realm-state-snapshots/{snapshot_id}` — exact issued by-ref read
 //!
 //! `SyncCursor`, `SyncCursorError`, `parse_and_validate_sync_cursor`,
 //! `decode_sync_cursor_value`, `sync_token_for_client_sync`, `sync_filter_digest`,
@@ -46,7 +46,7 @@ pub(crate) use tokio::sync::broadcast::error::RecvError;
 #[cfg(test)]
 use super::realm_event_visible_to_session;
 use super::{
-    authenticated_session, is_realm_deleted, now, query_param, realm_id_accessible,
+    authenticated_session, is_realm_deleted, query_param, realm_id_accessible,
     realm_state_snapshot_manifest_for_realm, render_error, sha256_hex,
 };
 pub(crate) use crate::ids;
@@ -455,7 +455,13 @@ async fn account_frame_delivery_guard(
             return Err(denied());
         };
         let frozen = publication.ok_or_else(denied)?;
-        if entry.audience_state.as_ref().map(|s| s.unsigned()) != frozen.audience_state {
+        let projected = frozen
+            .audience_state
+            .clone()
+            .map(|s| s.into_authenticated_view(&state.service_core_id()))
+            .transpose()
+            .map_err(|_| denied())?;
+        if entry.audience_state != projected {
             return Err(denied());
         }
         if frame.realms.is_some()
@@ -483,7 +489,6 @@ async fn account_frame_delivery_guard(
         let detail = arkret_models_collaboration::sync_frames::account_subscribe::RealmSyncEntry {
             streams: Some(vec![entry.window.clone()]),
             committed_events: Some(entry.committed_events.clone()),
-            event_states: entry.event_states.clone(),
             window_snapshot_cursor: Some(frozen.cursor.clone()),
             ..Default::default()
         };
@@ -547,15 +552,15 @@ pub(crate) use events_query::*;
 
 pub(super) fn protocol_router() -> Router {
     Router::new()
-        .push(Router::with_path("account/subscribe").get(subscribe::account_subscribe))
-        .push(Router::with_path("signal").post(signal::submit_signal))
-        .push(Router::with_path("signal/subscribe").get(signal::signal_subscribe))
+        .push(Router::with_path("account/subscribe").post(subscribe::account_subscribe))
+        .push(Router::with_path("signals").post(signal::submit_signal))
+        .push(Router::with_path("signals/subscribe").get(signal::signal_subscribe))
         .push(
-            Router::with_path("realm-state-snapshot/head")
-                .get(events_query::realm_state_snapshot_head),
+            Router::with_path("realm-state-snapshots/head/resolve")
+                .post(events_query::realm_state_snapshot_head),
         )
         .push(
-            Router::with_path("realm-state-snapshot/{snapshot_id}")
+            Router::with_path("realm-state-snapshots/{snapshot_id}")
                 .get(events_query::realm_state_snapshot_by_ref),
         )
 }

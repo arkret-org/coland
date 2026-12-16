@@ -11,8 +11,9 @@ use ed25519_dalek::SigningKey;
 use salvo::http::StatusCode;
 use salvo::test::{ResponseExt, TestClient};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[path = "support/holder_grant.rs"]
+mod holder_grant;
+use holder_grant::admit_local_holder;
 
 #[path = "../../storage-postgres/tests/support/ordinary_realm.rs"]
 #[allow(dead_code)]
@@ -22,7 +23,6 @@ const ACCOUNT_DATA_PATH: &str = "/_arkret/self/account-data/ak.push_rules";
 const PRIVATE_EVENT_PATH: &str = "/_arkret/self/actor-private-events";
 const PRIVATE_EVENT_OPERATION: &str =
     arkret_wire::ServiceOperationId::SELF_ACTOR_PRIVATE_EVENTS_COMMAND_SUBMIT_V1;
-const INTROSPECTION_PATH: &str = "/_coauth/internal/session-grants/introspect";
 
 fn test_config() -> AppConfig {
     coland_test_support::with_account_projection_channel(
@@ -148,70 +148,6 @@ fn signed_account_data_tombstone(
     )
 }
 
-async fn spawn_introspection_mock(outcome: Value) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("introspection mock binds");
-    let address = listener.local_addr().expect("introspection mock address");
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                return;
-            };
-            let body = serde_json::to_vec(&outcome).expect("serialize introspection outcome");
-            tokio::spawn(async move {
-                let mut request = Vec::new();
-                let mut expected = None;
-                loop {
-                    let mut chunk = [0_u8; 2048];
-                    let read = stream
-                        .read(&mut chunk)
-                        .await
-                        .expect("read introspection request");
-                    assert!(read > 0, "introspection request ended early");
-                    request.extend_from_slice(&chunk[..read]);
-                    if expected.is_none()
-                        && let Some(index) = request.windows(4).position(|part| part == b"\r\n\r\n")
-                    {
-                        let headers = String::from_utf8_lossy(&request[..index]);
-                        let length = headers
-                            .lines()
-                            .find_map(|line| {
-                                line.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .and_then(|value| value.trim().parse::<usize>().ok())
-                            })
-                            .unwrap_or(0);
-                        expected = Some(index + 4 + length);
-                    }
-                    if expected.is_some_and(|total| request.len() >= total) {
-                        break;
-                    }
-                }
-                let split = request
-                    .windows(4)
-                    .position(|part| part == b"\r\n\r\n")
-                    .unwrap();
-                let body = if String::from_utf8_lossy(&request[..split])
-                    .starts_with("POST /_arkret/peer/account-status/resolve ")
-                {
-                    let query: Value = serde_json::from_slice(&request[split + 4..]).unwrap();
-                    serde_json::to_vec(&json!({"account_authority_id":query["account_authority_id"], "account_id":query["account_id"], "records":[], "has_more":false})).unwrap()
-                } else {
-                    body
-                };
-                let headers = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                    body.len()
-                );
-                stream.write_all(headers.as_bytes()).await.unwrap();
-                stream.write_all(&body).await.unwrap();
-            });
-        }
-    });
-    format!("http://{address}")
-}
-
 struct GrantSession {
     state: AppState,
     token: String,
@@ -226,15 +162,6 @@ async fn account_grant_session_at(
     fixture: &PcrGenesisFixture,
     base: Option<String>,
 ) -> GrantSession {
-    let holder_key = SigningKey::from_bytes(&Sha256::digest(b"account-data-sync").into());
-    let token = arkret_identifiers::SessionGrantSecret::from_bytes(
-        Sha256::digest(uuid::Uuid::now_v7().as_bytes()).into(),
-    )
-    .into_string();
-    let holder_jwk =
-        arkret_signatures::JsonWebKey::from_ed25519_verifying_key(&holder_key.verifying_key());
-    let cnf_jkt = arkret_signatures::dpop::dpop_jwk_thumbprint(&holder_jwk).expect("holder jkt");
-    let device_id = fixture.history.founding_device_id.clone();
     let scopes = {
         let mut scopes = vec![
             PRIVATE_EVENT_OPERATION,
@@ -248,46 +175,17 @@ async fn account_grant_session_at(
         scopes.dedup();
         scopes
     };
-    let origin = spawn_introspection_mock(json!({
-        "active": true,
-        "status": "active",
-        "proof_required": false,
-        "one_time_use_consumed": false,
-        "grant": {
-            "id": arkret_identifiers::SessionGrantId::new(format!("ak:session_grant:{}", uuid::Uuid::now_v7())).unwrap(),
-            "issuer_id": fixture.history.account.station_id,
-            "account_id": fixture.history.account,
-            "device_id": device_id,
-            "audience_id": fixture.history.account.station_id,
-            "scopes": scopes,
-            "not_before": arkret_canonical::format_timestamp_canonical(chrono::Utc::now() - chrono::Duration::seconds(1)),
-            "session_id": format!("session-{}",uuid::Uuid::now_v7()),
-            "expires_at": arkret_canonical::format_timestamp_canonical(
-                chrono::Utc::now() + chrono::Duration::minutes(5),
-            ),
-            "revocation_ref": format!("ak:session:{}", uuid::Uuid::now_v7().simple()),
-            "session_public_key": format!(
-                "{{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"{}\"}}",
-                arkret_canonical::base64url_encode(holder_key.verifying_key().to_bytes()),
-            ),
-            "cnf_jkt": cnf_jkt,
-            "credential_class": "standard",
-            "holder_binding": {"kind": "human_device", "device_binding": device_id},
-            "device_binding": {
-                "device_id": device_id,
-                "authorization_event_id": fixture.history.events[1].event_id,
-                "model_generation_ref": 1,
-            },
-        }
-    }))
-    .await;
     let mut config = test_config();
     if let Some(base) = base {
         config.public_base_url = base;
     }
-    config.session_grant_introspection_url = Some(format!("{origin}{INTROSPECTION_PATH}"));
-    config.account_authority_url = Some(origin);
-    config.register_test_internal_authority_channel("account-data-sync".to_owned());
+    let (token, holder_key) = holder_grant::configure_grant(
+        &mut config,
+        fixture,
+        &scopes,
+        format!("ak:session:{}", uuid::Uuid::now_v7().simple()),
+    )
+    .await;
     let state = coland_test_support::app_state(config);
     admit_local_holder(&state, fixture).await;
     GrantSession {
@@ -295,25 +193,6 @@ async fn account_grant_session_at(
         token,
         holder_key,
     }
-}
-
-async fn admit_local_holder(state: &AppState, fixture: &PcrGenesisFixture) {
-    fixture.admit(state).await.expect("accepted PCR genesis");
-    state
-        .test_persistence()
-        .accounts()
-        .put(&coland_storage::AccountRecord {
-            pk: coland_storage::AccountPk(0),
-            principal_id: fixture.history.account.principal_id.clone(),
-            station_id: state.service_core_id(),
-            localpart: format!("account-data-{}", uuid::Uuid::now_v7().simple()),
-            display_name: None,
-            biography: None,
-            avatar_blob_ref: None,
-            created_at: chrono::Utc::now(),
-        })
-        .await
-        .expect("seed local private holder");
 }
 
 /// Exercise the public SDK over TCP against the production router and real PG.
@@ -603,6 +482,13 @@ impl GrantSession {
         operation: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        let route = path.split_once('?').map_or(path, |(route, _)| route);
+        assert!(
+            arkret_wire::ServiceOperationId::from_wire(operation)
+                .unwrap()
+                .matches_http_request(method, route),
+            "{method} {route} differs from {operation}"
+        );
         let htu = format!(
             "{}{}",
             self.state.config().public_base_url.trim_end_matches('/'),
@@ -813,13 +699,13 @@ async fn verified_device_summary_carries_only_authorization_provenance() {
     assert_eq!(device["verification_state"], "verified", "{device}");
     assert!(device["verification_source"].is_string(), "{device}");
     assert!(
-        device["authorized_event_ref"]
+        device["authorized_event_id"]
             .as_str()
             .is_some_and(|reference| reference.starts_with("ak:event:")),
         "{device}"
     );
     assert!(
-        device.get("signer_resolution_evidence_ref").is_none(),
+        device.get("signer_resolution_evidence_id").is_none(),
         "device_summary carries no signer evidence reference: {device}"
     );
 }
@@ -981,7 +867,7 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
     unit.exact_request_body = arkret_canonical::canonical_json_bytes(
         &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(
             unit.submission.clone(),
-        ),
+        ).http_body(),
     )
     .unwrap();
     unit.validate().unwrap();

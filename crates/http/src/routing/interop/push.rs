@@ -1,8 +1,10 @@
 //! Station-owned authenticated push registration surfaces.
 //!
 //! Surfaces:
-//! - `POST /_arkret/edge/push/register-device` — register a device token + push gateway
-//! - `POST /_arkret/edge/push/unregister-device` — remove an authenticated actor's device token
+//! - `POST /_arkret/edge/push/device-registrations/register` — register a device token + push
+//!   gateway
+//! - `POST /_arkret/edge/push/device-registrations/unregister` — remove an authenticated actor's
+//!   device token
 //!
 //! Both operations require a DPoP-bound account device grant.
 //! Spec rule: no DID in push payload / TURN username.
@@ -16,7 +18,7 @@ use salvo::prelude::*;
 use serde_json::json;
 
 use super::audit::append_audit_log;
-use super::{authenticated_session, hmac_sha256, now, sha256_hex};
+use super::{authenticated_session, hmac_sha256, now};
 use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
 use crate::wire::{PushRegisterDeviceRequestBody, PushUnregisterDeviceRequestBody};
@@ -56,10 +58,16 @@ pub(super) fn derive_push_target_id(
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.edge.push.command.register_device", tags("interop"))
+    salvo::oapi::endpoint(
+        operation_id = "ak.edge.push.device_registration.command.register",
+        tags("interop")
+    )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.edge.push.command.register_device.v1"))]
+#[tracing::instrument(
+    skip_all,
+    fields(op = "ak.edge.push.device_registration.command.register.v1")
+)]
 pub(super) async fn push_register(
     body: JsonBody<PushRegisterDeviceRequestBody>,
     depot: &mut Depot,
@@ -125,10 +133,22 @@ pub(super) async fn push_register(
             ));
         }
     };
+    let submission = signed_route(
+        state,
+        &session,
+        &account_id,
+        &body.device_id,
+        &body.event,
+        body.registration_intent_digest()
+            .map_err(|e| AppError::param_invalid(e.to_string()))?,
+        false,
+    )
+    .await?;
     let outcome = super::push_handoff::register(
         state,
         super::push_handoff::PublicPushRegistration {
             account_id,
+            submission,
             authorization: &authorization,
             body,
             prepared_at,
@@ -139,32 +159,73 @@ pub(super) async fn push_register(
     json_ok(outcome)
 }
 
+async fn signed_route(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    account: &arkret_wire::AccountId,
+    device: &arkret_wire::DeviceId,
+    event: &arkret_wire::Event,
+    digest: arkret_wire::Hash,
+    revoking: bool,
+) -> Result<coland_storage::ActorPrivateEventSubmission, AppError> {
+    use arkret_models_identity::device_push_route::DevicePushRoutePayload;
+    arkret_wire::ActorPrivateEventSubmitRequestBody {
+        event: event.clone(),
+    }
+    .validate()
+    .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    let payload: DevicePushRoutePayload = serde_json::from_value(serde_json::json!(&event.payload))
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    let scope = payload.scope();
+    let matches = match &payload {
+        DevicePushRoutePayload::Active(p) => !revoking && p.registration_intent_digest == digest,
+        DevicePushRoutePayload::Revoked(p) => revoking && p.registration_intent_digest == digest,
+    };
+    if !matches
+        || event.kind != arkret_wire::EventKind::DevicePushRoute
+        || event.actor_id.as_account_id() != Some(account)
+        || &scope.account_id != account
+        || &scope.device_id != device
+    {
+        return Err(AppError::capability_denied(
+            "push event differs from authenticated route intent",
+        ));
+    }
+    let guard = crate::state::verify_self_event_producer(state, session, event)
+        .await
+        .map_err(crate::state::actor_private_refusal)?;
+    Ok(coland_storage::ActorPrivateEventSubmission {
+        canonical_event_digest: crate::state::canonical_event_digest(event)
+            .map_err(crate::state::actor_private_refusal)?,
+        event: event.clone(),
+        owner: account.clone(),
+        effect: coland_storage::ActorPrivateEventEffect::DevicePushRoute(payload),
+        producer_guard: Some(guard),
+        accepted_at: now(),
+    })
+}
+
 pub(super) fn push_route_id_for_registration(
     gateway_id: &arkret_wire::DidCoreId,
     body: &PushRegisterDeviceRequestBody,
 ) -> Result<String, AppError> {
-    // Bind the onboarded Gateway identity and the exact provider channel.
-    // A token or opt-in update replaces the installation on this same route;
-    // neither changes its target context. URL spelling is only a locator.
-    let channel = json!({
-        "destination_gateway_id": gateway_id,
-        "platform": body.platform,
-        "app_id": body.app_id,
-    });
-    let canonical = arkret_canonical::canonical_json_bytes(&channel)
-        .map_err(|error| AppError::internal(format!("push route canonicalize: {error}")))?;
-    Ok(format!("gateway:{}", sha256_hex(&canonical)))
+    body.intent()
+        .push_route_id(gateway_id)
+        .map_err(|e| AppError::param_invalid(e.to_string()))
 }
 
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.edge.push.command.unregister_device",
+        operation_id = "ak.edge.push.device_registration.command.unregister",
         tags("interop")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.edge.push.command.unregister_device.v1"))]
+#[tracing::instrument(
+    skip_all,
+    fields(op = "ak.edge.push.device_registration.command.unregister.v1")
+)]
 pub(super) async fn push_unregister(
     aa: AuthArgs,
     body: JsonBody<PushUnregisterDeviceRequestBody>,
@@ -214,27 +275,84 @@ pub(super) async fn push_unregister(
     )
     .await
     .map_err(|error| AppError::capability_denied(error.to_string()))?;
+    let submission = signed_route(
+        state,
+        &session,
+        &account_id,
+        &device_id,
+        &body.event,
+        body.registration_intent_digest()
+            .map_err(|e| AppError::param_invalid(e.to_string()))?,
+        true,
+    )
+    .await?;
     let public_confirmed = super::push_handoff::unregister(
         state,
         &account_id,
         &device_id,
         Some(body.registration_id.as_str()),
+        Some(&submission),
         None,
     )
     .await?;
-    append_audit_log(
-        state,
-        Some(&session.actor),
-        "push.unregister_device",
-        json!({
-            "device_id": device_id,
-            "public_handoffs_confirmed": public_confirmed,
-        }),
-        "accepted",
-    )
-    .await;
+    // No matching installation or a completed exact retry is a write-free 204.
+    if public_confirmed > 0 {
+        append_audit_log(
+            state,
+            Some(&session.actor),
+            "push.unregister_device",
+            json!({
+                "device_id": device_id,
+                "public_handoffs_confirmed": public_confirmed,
+            }),
+            "accepted",
+        )
+        .await;
+    }
     res.status_code(StatusCode::NO_CONTENT);
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn registration_fixture(value: serde_json::Value) -> PushRegisterDeviceRequestBody {
+    use arkret_wire::{
+        AccountId, ActorId, DidCoreId, DidUrl, EventId, ProducerEventProof, RealmId, ScopeRef,
+    };
+    let intent: arkret_models_integration::models_push::PushRegisterDeviceIntent =
+        serde_json::from_value(value).unwrap();
+    let device = &intent.device_id;
+    let account = AccountId::new(
+        DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
+        DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+    );
+    let gateway = DidCoreId::new("ak:did_core:web:push.example").unwrap();
+    let digest = intent.registration_intent_digest().unwrap();
+    let payload = json!({"account_id":account,"device_id":device,"push_route":intent.push_route_id(&gateway).unwrap(),"expected_server_revision":0,"registration_intent_digest":digest,"push_gateway_id":gateway,"encryption_key":"public-key","capabilities":["blind_wakeup"]});
+    let realm_id = RealmId::from_event_id(&EventId::from_digest(
+        arkret_canonical::DigestSuite::Sha256,
+        [4; 32],
+    ));
+    let created_at = "2026-04-26T00:00:00.000Z".parse().unwrap();
+    let mut event = arkret_wire::test_support::raw_event_for_actor_at(
+        "ak.device.push_route",
+        ScopeRef::Realm { realm_id },
+        ActorId::account(account),
+        payload,
+        created_at,
+    )
+    .unwrap();
+    event.producer_proof = Some(ProducerEventProof {
+        verification_method: DidUrl::new(format!("did:web:alice.example#{device}")).unwrap(),
+        created_at,
+        domain: None,
+        audience: None,
+        proof_purpose: None,
+        signature: None,
+        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            &digest,
+        )),
+    });
+    intent.with_event(event)
 }
 
 #[cfg(test)]
@@ -242,7 +360,7 @@ mod tests {
     use super::*;
 
     fn registration() -> PushRegisterDeviceRequestBody {
-        serde_json::from_value(json!({
+        registration_fixture(json!({
             "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
             "request_id": "ak:request:01964137-0000-7000-8000-000000000001",
             "push_gateway_url": "https://push.example/",
@@ -250,7 +368,6 @@ mod tests {
             "platform": "ios",
             "app_id": "inkson"
         }))
-        .unwrap()
     }
 
     #[test]
@@ -357,7 +474,7 @@ mod tests {
         let route = push_route_id_for_registration(&gateway, &body).unwrap();
         let mut changed = body.clone();
         changed.push_key = arkret_models_integration::PushKey::new("rotated-token").unwrap();
-        changed.visible_notification_opt_in = true;
+        changed.visible_notification_opt_in = Some(true);
         changed.push_gateway_url = "https://PUSH.example:443/_arkret/edge/push/notify".to_owned();
         assert_eq!(
             route,

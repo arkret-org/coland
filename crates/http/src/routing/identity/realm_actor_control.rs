@@ -69,7 +69,7 @@ pub(crate) async fn verify(
             matches!(
                 operation,
                 ServiceOperationId::SelfEventsCommandSubmitV1
-                    | ServiceOperationId::SelfRealmActorReadMaterialV1
+                    | ServiceOperationId::SelfRealmActorMaterialReadResolveV1
             )
         })
         .ok_or_else(|| refused("operation is outside the Realm control surface"))?;
@@ -93,7 +93,7 @@ pub(crate) async fn verify(
         conditional.push("idempotency-key");
     }
     let policy = SignatureVerificationPolicy::for_scenario(
-        HttpSignatureScenario::RealmActorControlV1,
+        HttpSignatureScenario::RealmActorDirectV1,
         &conditional,
     )
     .map_err(refused)?;

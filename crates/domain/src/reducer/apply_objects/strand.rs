@@ -709,7 +709,7 @@ fn apply_strand_tracks_update_to_map(
             [
                 "tracks",
                 "discussion" | "synthesis",
-                "enabled" | "is_primary" | "profile",
+                "enabled" | "primary" | "profile",
             ] => true,
             ["tracks", "discussion" | "synthesis", "metadata", rest @ ..] => {
                 rest.iter().all(|part| {
@@ -814,8 +814,8 @@ mod track_configuration_tests {
     #[test]
     fn configuration_rejects_ancestor_replacement_and_preserves_body() {
         let current = serde_json::from_value(serde_json::json!({
-            "discussion": {"enabled": true, "is_primary": true, "profile": "discussion"},
-            "synthesis": {"enabled": true, "is_primary": false, "profile": "synthesis", "content": {"kind": "ak.content.text", "body": "Protected"}}
+            "discussion": {"enabled": true, "primary": true, "profile": "discussion"},
+            "synthesis": {"enabled": true, "primary": false, "profile": "synthesis", "content": {"kind": "ak.content.text", "body": "Protected"}}
         })).unwrap();
         for path in [
             "tracks",

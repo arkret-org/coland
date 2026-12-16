@@ -21,6 +21,30 @@ use arkret_wire::*;
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signer, SigningKey};
 
+fn founding_recovery_policy(
+    account: &AccountId,
+    method: &DidUrl,
+    seed: [u8; 32],
+    issued_at: DateTime<Utc>,
+) -> arkret_models_crypto::RecoveryPolicy {
+    let id = arkret_canonical::sha256_hex(account.principal_id.as_str());
+    let mut policy:arkret_models_crypto::RecoveryPolicy=serde_json::from_value(serde_json::json!({
+        "schema":"ak.schema.recovery_policy.v1",
+        "policy_id": format!("ak:policy:01904100-0000-7000-8000-{}", &id[..12]),
+        "account_id": account,"policy_revision":1,"supersedes_id":null,
+        "trust_domain":"ak:trust_domain:fixture.example",
+        "issued_at":arkret_canonical::format_timestamp_canonical(issued_at),
+        "signature_proof":{"verification_method":method,"signature_algorithm":"Ed25519","signature":"AA"},
+        "methods":[{"kind":"did_root"}]
+    })).unwrap();
+    policy.signature_proof.signature = arkret_signatures::endpoint_auth::sign_endpoint_input(
+        &arkret_models_crypto::recovery_policy_signature_transcript_bytes(&policy).unwrap(),
+        &seed,
+    )
+    .unwrap();
+    policy
+}
+
 fn hash(label: &str) -> Hash {
     Hash::new(arkret_canonical::sha256_digest(label.as_bytes())).unwrap()
 }
@@ -63,21 +87,119 @@ pub fn possession_with(
     account: &AccountId,
     spec: DeviceAuthorizationSpec,
 ) -> DeviceAuthorizePayload {
+    let default = DeviceHistoryFixtureOptions::default();
+    possession_with_authority(
+        account,
+        spec,
+        default.root_seed,
+        default.founding_device_signing_seed,
+    )
+}
+
+fn possession_with_authority(
+    account: &AccountId,
+    spec: DeviceAuthorizationSpec,
+    root_seed: [u8; 32],
+    issuer_seed: [u8; 32],
+) -> DeviceAuthorizePayload {
+    use arkret_models_collaboration::device_pairing::{DevicePairingNonce, PairingProofContext};
+    use arkret_signatures::endpoint_auth::{
+        capability_candidate_pop_input, countersign_endpoint_capability,
+        generation_certificate_input, sign_endpoint_input, sign_generation_anchor_pop,
+    };
     let key = SigningKey::from_bytes(&spec.signing_seed);
     let public =
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(&key.verifying_key().to_bytes());
     let mut hpke = vec![0xec, 0x01];
     hpke.extend(spec.hpke_seed);
+    let algorithms = vec!["ak.hpke_x25519_aead_chacha20poly1305.v1".to_owned()];
+    let account_generation_cert = matches!(
+        spec.binding,
+        DeviceAuthorizationBindingKind::RegistrationAnchor
+            | DeviceAuthorizationBindingKind::PcrRecovery
+    )
+    .then(|| {
+        let root = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+            SigningKey::from_bytes(&root_seed)
+                .verifying_key()
+                .as_bytes(),
+        );
+        let mut cert = arkret_test_kit::endpoint_auth::generation_cert_with_hpke(
+            account.clone(),
+            spec.device_id.clone(),
+            DidUrl::new(format!("did:key:{root}#{root}")).unwrap(),
+            root_seed,
+            spec.signing_seed,
+            spec.not_before,
+            spec.hpke_seed,
+        )
+        .unwrap();
+        cert.anchor_algorithms = algorithms.clone();
+        cert.device_generation = spec.authorized_generation_ref;
+        sign_generation_anchor_pop(&mut cert, &spec.signing_seed).unwrap();
+        cert.authority_proof.signatures = vec![
+            sign_endpoint_input(&generation_certificate_input(&cert).unwrap(), &root_seed).unwrap(),
+        ];
+        cert
+    });
+    let endpoint_capability_cert = (spec.binding == DeviceAuthorizationBindingKind::AcceptedDevice)
+        .then(|| {
+            let DeviceOrPrincipalRef::DeviceId(issuer_device_id) = &spec.authorized_by else {
+                panic!("accepted device issuer")
+            };
+            let b64 =
+                |raw: &[u8]| Base64UrlString::new(arkret_canonical::base64url_encode(raw)).unwrap();
+            let mut cert = EndpointCapabilityCert {
+                account_id: account.clone(),
+                device_generation: spec.authorized_generation_ref,
+                issuer_device_id: issuer_device_id.clone(),
+                delegation_depth: 1,
+                endpoint_subject: EndpointSubject::HumanDevice {
+                    device_id: spec.device_id.clone(),
+                    signing_key: b64(key.verifying_key().as_bytes()),
+                    hpke_key: b64(&spec.hpke_seed),
+                    algorithms,
+                },
+                not_before: spec.not_before,
+                expires_at: spec
+                    .expires_at
+                    .unwrap_or(spec.not_before + chrono::Duration::days(90))
+                    .min(spec.not_before + chrono::Duration::days(90)),
+                candidate_pop_signature: b64(&[0; 64]),
+                issuer_signature: b64(&[0; 64]),
+            };
+            cert.candidate_pop_signature = sign_endpoint_input(
+                &capability_candidate_pop_input(&cert).unwrap(),
+                &spec.signing_seed,
+            )
+            .unwrap();
+            countersign_endpoint_capability(&mut cert, &issuer_seed).unwrap();
+            cert
+        });
+    let expires_at = endpoint_capability_cert
+        .as_ref()
+        .map(|c| c.expires_at)
+        .or(spec.expires_at);
     let mut payload = DeviceAuthorizePayload {
+        pairing_proof_context: endpoint_capability_cert
+            .as_ref()
+            .map(|_| PairingProofContext {
+                gate_audience_uri: "https://gate.example.net".into(),
+                client_nonce: DevicePairingNonce::new(arkret_canonical::base64url_encode([22; 32]))
+                    .unwrap(),
+                issued_at: spec.not_before,
+            }),
+        account_generation_cert,
+        endpoint_capability_cert,
         device_id: spec.device_id,
-        device_public_key_did: NonEmptyString::new(format!("did:key:{public}")).unwrap(),
+        device_public_key_did: arkret_wire::DidKey::new(format!("did:key:{public}")).unwrap(),
         hpke_key: NonEmptyString::new(arkret_canonical::encode_multibase_base58btc(hpke)).unwrap(),
         algorithms: vec![NonEmptyString::new("ak.hpke_x25519_aead_chacha20poly1305.v1").unwrap()],
         device_key_algorithm: NonEmptyString::new("Ed25519").unwrap(),
         authorized_by: spec.authorized_by,
         scopes: None,
         not_before: spec.not_before,
-        expires_at: spec.expires_at.map(Some),
+        expires_at: expires_at.map(Some),
         authorization_binding_kind: spec.binding,
         authorized_generation_ref: spec.authorized_generation_ref,
         // The possession transcript excludes this field, so the placeholder is
@@ -171,6 +293,7 @@ pub struct DeviceHistoryFixture {
     /// The governance Station DID whose controller signs every fixture commit.
     pub station_did: Did,
     pub inception: arkret_models_identity::DidOperationSubmitRequestBody,
+    pub initial_policy: arkret_models_crypto::RecoveryPolicy,
     pub registration_anchor: PrincipalRegistrationAnchor,
     pub events: Vec<Event>,
     /// One accepted `StreamCommit` per Event in `events`, in the same order.
@@ -233,7 +356,7 @@ impl DeviceHistoryFixture {
             project_did_to_core_id(&did).unwrap(),
             project_did_to_core_id(&station_did).unwrap(),
         );
-        let payload = possession_with(
+        let mut payload = possession_with_authority(
             &account,
             DeviceAuthorizationSpec {
                 device_id: options.founding_device_id.clone(),
@@ -246,9 +369,42 @@ impl DeviceHistoryFixture {
                 authorized_generation_ref: 1,
                 applet_id: None,
             },
+            options.root_seed,
+            options.founding_device_signing_seed,
         );
         let device_verification_method =
             DidUrl::new(format!("{did}#{}", options.founding_device_id)).unwrap();
+        use arkret_signatures::endpoint_auth::{
+            generation_certificate_input, sign_endpoint_input, sign_generation_anchor_pop,
+        };
+        let initial_policy = founding_recovery_policy(
+            &account,
+            &device_verification_method,
+            options.founding_device_signing_seed,
+            options.founding_not_before,
+        );
+        let cert = payload.account_generation_cert.as_mut().unwrap();
+        cert.initial_recovery_policy.policy_digest =
+            Hash::new(arkret_canonical::canonical_sha256(&initial_policy).unwrap()).unwrap();
+        sign_generation_anchor_pop(cert, &options.founding_device_signing_seed).unwrap();
+        cert.authority_proof.signatures = vec![
+            sign_endpoint_input(
+                &generation_certificate_input(cert).unwrap(),
+                &options.root_seed,
+            )
+            .unwrap(),
+        ];
+        payload.device_signature = SignatureMaterial::NonEmptyString(
+            NonEmptyString::new(
+                sign_endpoint_input(
+                    &payload.device_possession_signature_input(&account).unwrap(),
+                    &options.founding_device_signing_seed,
+                )
+                .unwrap()
+                .as_str(),
+            )
+            .unwrap(),
+        );
         let root = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
             &SigningKey::from_bytes(&options.root_seed)
                 .verifying_key()
@@ -301,6 +457,7 @@ impl DeviceHistoryFixture {
             station_did,
             inception: prepared.submit_body,
             registration_anchor,
+            initial_policy,
             events: Vec::new(),
             commits: Vec::new(),
             founding_device_id: options.founding_device_id,
@@ -320,6 +477,46 @@ impl DeviceHistoryFixture {
         );
         fixture.append(vec![create, authorize]);
         fixture
+    }
+
+    /// Reconstruct the exact original root bundle used by the founding Event.
+    pub fn founding_endpoint(&self) -> EndpointAuthBundleEntry {
+        let PrincipalRegistrationAnchor::WebvhRegistration {
+            normalized_did_document,
+            log_entries,
+            witness_records,
+            ..
+        } = &self.registration_anchor;
+        let history = arkret_identity::build_webvh_method_history_evidence(
+            normalized_did_document,
+            log_entries
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<std::result::Result<_, _>>()
+                .unwrap(),
+            witness_records
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<std::result::Result<_, _>>()
+                .unwrap(),
+        )
+        .unwrap();
+        let payload: DeviceAuthorizePayload =
+            serde_json::from_value(serde_json::to_value(&self.events[1].payload).unwrap()).unwrap();
+        let bundle = EndpointAuthBundle {
+            account_id: self.account.clone(),
+            did_webvh_control_proof: history,
+            service_resolutions: vec![],
+            generation_entries: vec![EndpointGenerationEntry {
+                certificate: payload.account_generation_cert.unwrap(),
+                policy_updates: vec![],
+            }],
+            capability_certificates: vec![],
+        };
+        EndpointAuthBundleEntry {
+            endpoint_auth_bundle_id: bundle.content_id().unwrap(),
+            bundle,
+        }
     }
 
     pub fn raw_event(&self, kind: EventKind, payload: serde_json::Value, realm: &RealmId) -> Event {

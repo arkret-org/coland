@@ -103,7 +103,7 @@ pub(super) fn self_router() -> Router {
 pub(super) fn peer_router() -> Router {
     Router::new()
         .push(
-            Router::with_path("realm-actors/material")
+            Router::with_path("realm-actors/material/resolve")
                 .post(super::identity::realm_actor_account_material::peer_read),
         )
         .push(Router::with_path("streams/scan").post(peer_scan_stream))
@@ -112,15 +112,11 @@ pub(super) fn peer_router() -> Router {
                 .post(super::self_current_reads::peer_exact_current_state),
         )
         .push(Router::with_path("realm-authority/handoff").post(peer_handoff))
-        .push(
-            Router::with_path("strands/watch/current")
-                .post(super::self_current_reads::peer_strand_watch_current),
-        )
 }
 
-/// `ak.open.realm_authority.read.bundle.v1`, under the unauthenticated `open` tree.
+/// `ak.open.realm_authority_bundle.read.resolve.v1`, under the unauthenticated `open` tree.
 pub(super) fn open_router() -> Router {
-    Router::with_path("realm-authority/bundle").post(authority_bundle)
+    Router::with_path("realm-authority-bundles/resolve").post(authority_bundle)
 }
 
 /// Responses carrying authorization results, authority bundles, or Commits
@@ -173,12 +169,41 @@ async fn parse_exact_closed_body<T: serde::de::DeserializeOwned>(
     }
 }
 
+pub(super) fn single_idempotency_key<T: serde::de::DeserializeOwned>(
+    req: &Request,
+) -> Result<Option<T>, String> {
+    let mut keys = req.headers().get_all("idempotency-key").iter();
+    let Some(header) = keys.next() else {
+        return Ok(None);
+    };
+    if keys.next().is_some() {
+        return Err("multiple Idempotency-Key headers".into());
+    }
+    let raw = header
+        .to_str()
+        .map_err(|_| "invalid Idempotency-Key encoding".to_string())?;
+    T::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(raw))
+        .map(Some)
+        .map_err(|e| format!("invalid Idempotency-Key: {e}"))
+}
+
 async fn parse_self_submission(
     req: &mut Request,
     res: &mut Response,
 ) -> Option<(SelfAuthoritySubmitRequestBody, Vec<u8>)> {
-    let (request, bytes) =
-        parse_exact_closed_body::<SelfAuthoritySubmitRequestBody>(req, res).await?;
+    let (request, bytes) = parse_exact_closed_body::<
+        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitHttpBody,
+    >(req, res)
+    .await?;
+    let request = match single_idempotency_key(req)
+        .and_then(|key| request.into_submission(key).map_err(|e| e.to_string()))
+    {
+        Ok(request) => request,
+        Err(error) => {
+            crate::error::render_error_code(ErrorCode::SchemaViolation, res, &error);
+            return None;
+        }
+    };
     if let Err(error) = request.validate() {
         let code = if error.error_code() == Some(ErrorCode::PayloadTooLarge) {
             ErrorCode::PayloadTooLarge
@@ -901,7 +926,7 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                 commit,
             }
         } else {
-            let target = arkret_models_integration::ManagementReviewTarget::Event {
+            let target = coland_storage::management_review::ManagementReviewTarget::Event {
                 event: Box::new(event.clone()),
             };
             let current =
@@ -1136,7 +1161,7 @@ async fn submit_applet_control(
                 == arkret_wire::EventKind::RealmActorManagerChange
             {
                 let target =
-                    arkret_models_integration::management_review::ManagementReviewTarget::Event {
+                    coland_storage::management_review::ManagementReviewTarget::Event {
                         event: Box::new(submission.event.clone()),
                     };
                 let current = crate::routing::extensions::applet_bridge::prepare_event_current(
@@ -1474,8 +1499,8 @@ impl ProjectSnapshotDelivery {
     ) -> Result<Box<dyn coland_storage::HostedAgentHistoryRead>, crate::error::AppError> {
         let denied = || crate::error::AppError::capability_denied("project history is unavailable");
         let unavailable = || {
-            crate::error::AppError::new(
-                ErrorCode::RealmStateSnapshotUnavailable,
+            crate::app_error!(
+                RealmStateSnapshotUnavailable,
                 "the archived project generation is unavailable",
             )
         };
@@ -2170,8 +2195,8 @@ mod tests {
                 arkret_wire::ServiceOperationId::PeerCommittedEventReadScanV1,
             ),
             (
-                "/_arkret/open/realm-authority/bundle",
-                arkret_wire::ServiceOperationId::OpenRealmAuthorityReadBundleV1,
+                "/_arkret/open/realm-authority-bundles/resolve",
+                arkret_wire::ServiceOperationId::OpenRealmAuthorityBundleReadResolveV1,
             ),
         ] {
             let descriptor = operation.descriptor();
@@ -2551,13 +2576,20 @@ mod tests {
             crate::config::AppConfig::test_default(),
             coland_storage_postgres::Db { pool: None },
         ));
-        let post = |path: &str, operation: &str| TestClient::post(format!("http://server{path}"));
-        let bundle = arkret_wire::ServiceOperationId::OPEN_REALM_AUTHORITY_READ_BUNDLE_V1;
+        let post = |path: &str, operation: &str| {
+            assert!(
+                arkret_wire::ServiceOperationId::from_wire(operation)
+                    .unwrap()
+                    .matches_http_request("POST", path)
+            );
+            TestClient::post(format!("http://server{path}"))
+        };
+        let bundle = arkret_wire::ServiceOperationId::OPEN_REALM_AUTHORITY_BUNDLE_READ_RESOLVE_V1;
         let scan = arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1;
 
         // The open bundle needs no session; a body outside the closed
         // request schema never reaches the application port.
-        let mut response = post("/_arkret/open/realm-authority/bundle", bundle)
+        let mut response = post("/_arkret/open/realm-authority-bundles/resolve", bundle)
             .json(&serde_json::json!({}))
             .send(&service)
             .await;
@@ -2567,7 +2599,7 @@ mod tests {
             body["type"], "https://arkret.org/problems/schema_violation",
             "{body}"
         );
-        let mut response = post("/_arkret/open/realm-authority/bundle", bundle)
+        let mut response = post("/_arkret/open/realm-authority-bundles/resolve", bundle)
             .raw_json("{")
             .send(&service)
             .await;

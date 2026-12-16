@@ -65,7 +65,6 @@ pub(crate) async fn refresh(
                 effective_scope: ScopeRef::Realm {
                     realm_id: realm.clone(),
                 },
-                mls_group_id: payload.mls_group_id().map_err(|error| error.to_string())?,
                 epoch: 0,
                 group_state_event_id: genesis.event_id.clone(),
                 caller_actor_id: caller.clone(),
@@ -541,7 +540,6 @@ mod tests {
                     authorization_event_ref: id(97),
                 },
             governance_binding: genesis_binding,
-            created_at: chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
         };
         let genesis = arkret_wire::test_support::raw_event_for_actor_at(
             "ak.mls.genesis",
@@ -889,7 +887,7 @@ mod tests {
         }
         diesel::sql_query("INSERT INTO realm_bootstrap_current_states(realm_id,state_family,current_commit_id,current_stream_position,value,updated_at) VALUES($1,'realm_history_access',$2,0,'\"since_join\"',now())")
             .bind::<Text,_>(input.realm_id.as_str()).bind::<Text,_>(opening.commit_id.as_str()).execute(&mut conn).await.unwrap();
-        let payload:arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBoundPayload=serde_json::from_value(serde_json::json!({"pair_key":arkret_canonical::sha256_digest(b"pair"),"unordered_participant_ids":input.participants,"realm_id":input.realm_id,"main_strand_id":arkret_wire::StrandId::from_event_id(&id(89)),"founding_unit_digest":arkret_canonical::sha256_digest(b"founding"),"authorization_basis":{"kind":"accepted_contact","event_refs":[id(88),id(87)]},"initial_exact_pair_group_state_ref":input.expected_initial_pair_ref,"created_at":arkret_canonical::format_timestamp_canonical(join.created_at)})).unwrap();
+        let payload:arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBoundPayload=serde_json::from_value(serde_json::json!({"pair_key":arkret_canonical::sha256_digest(b"pair"),"unordered_participant_ids":input.participants,"realm_id":input.realm_id,"main_strand_id":arkret_wire::StrandId::from_event_id(&id(89)),"founding_unit_digest":arkret_canonical::sha256_digest(b"founding"),"authorization_basis":{"kind":"accepted_contact","event_refs":[id(88),id(87)]},"initial_exact_pair_group_state_event_id":input.expected_initial_pair_ref,"created_at":arkret_canonical::format_timestamp_canonical(join.created_at)})).unwrap();
         diesel::sql_query("INSERT INTO direct_conversation_founding_slots(founder_id,trust_domain_id,pair_key,peer_id,founding_unit_digest,realm_id,main_strand_id,authorization_basis,event_ids,commits_json,idempotency_key,accepted_at) VALUES($1,'ak:trust_domain:foreign-direct-fixture',$2,$3,$4,$5,$6,$7,$8,$9,'verified-read-fixture',now())")
             .bind::<Text,_>(input.caller.to_string()).bind::<Text,_>(payload.pair_key.as_str()).bind::<Text,_>(actor("bob").to_string()).bind::<Text,_>(payload.founding_unit_digest.as_str()).bind::<Text,_>(input.realm_id.as_str()).bind::<Text,_>(payload.main_strand_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&payload.authorization_basis).unwrap()).bind::<Jsonb,_>(serde_json::json!([id(83),id(84),id(85),id(86)])).bind::<Jsonb,_>(serde_json::json!([opening,opening,opening,opening])).execute(&mut conn).await.unwrap();
         let binding=arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue{binding_event_ref:id(86),binding:payload};
@@ -1154,7 +1152,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        diesel::sql_query("UPDATE stream_commits c SET event_pk=e.pk FROM canonical_events e WHERE e.envelope->>'event_id'=c.commit_json->>'event_ref' AND c.event_pk IS NULL").execute(&mut conn).await.unwrap();
+        diesel::sql_query("UPDATE stream_commits c SET event_pk=e.pk FROM canonical_events e WHERE e.envelope->>'event_id'=c.commit_json->>'event_id' AND c.event_pk IS NULL").execute(&mut conn).await.unwrap();
         diesel::sql_query("DELETE FROM replica_authorization_cuts")
             .execute(&mut conn)
             .await

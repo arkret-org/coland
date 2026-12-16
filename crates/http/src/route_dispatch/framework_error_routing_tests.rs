@@ -39,8 +39,8 @@ async fn wait_carriers_are_closed_and_duplicates_are_rejected() {
         .await;
     assert_eq!(unregistered.status_code, Some(StatusCode::BAD_REQUEST));
     for builder in [
-        TestClient::get("http://localhost/_arkret/self/blob/get"),
-        TestClient::head("http://localhost/_arkret/self/blob/get"),
+        TestClient::get("http://localhost/_arkret/self/blobs/{blob_ref}"),
+        TestClient::head("http://localhost/_arkret/self/blobs/{blob_ref}"),
     ] {
         let response = builder
             .add_header("X-Arkret-Wait-For", "ak:cursor:01", true)

@@ -535,7 +535,12 @@ pub(crate) async fn prepare(
     station: &DidCoreId,
     remote_devices: &[coland_storage::MlsClaimRemoteDeviceEvidence],
 ) -> PersistenceResult<Vec<ClaimEndpoint>> {
-    outcome.validate_shape().map_err(denied)?;
+    let request = if let Some(command) = command {
+        outcome.validate_for_request(command).map_err(denied)?;
+        command.clone()
+    } else {
+        crate::realm_claim_history::verified_command(conn, outcome).await?
+    };
     let mut result = Vec::new();
     if let Some(command) = command {
         if arkret_canonical::canonical_sha256(command).map_err(denied)?
@@ -616,7 +621,6 @@ pub(crate) async fn prepare(
     }
     for claim in &outcome.claims {
         if claim.actor_id.as_realm_actor_id().is_some() {
-            let request = &outcome.claim_receipt.request;
             let scope = group_scope(
                 conn,
                 request
@@ -647,7 +651,6 @@ pub(crate) async fn prepare(
             continue;
         }
         if claim.actor_id.fixed_route_service_id() != Some(station) {
-            let request = &outcome.claim_receipt.request;
             if request
                 .requester_actor_id
                 .as_ref()
@@ -766,6 +769,15 @@ pub(crate) fn remote_device_window(
     )
     .map_err(denied)?;
     let bytes = arkret_canonical::base64url_decode(&claim.keypackage).map_err(denied)?;
+    let reference =
+        arkret_mls::endpoint_auth_bundle_id_from_key_package_bytes(&bytes).map_err(denied)?;
+    if reference.as_ref() != Some(&core.endpoint_auth_bundle_id)
+        || claim.claim_attestation.endpoint_auth_bundle_id != reference
+    {
+        return Err(denied(
+            "remote claim, MLS leaf and Device attestation disagree on endpoint authorization",
+        ));
+    }
     let leaf = arkret_mls::author_leaf_from_key_package_bytes(&bytes, 0).map_err(denied)?;
     let credential =
         arkret_models_crypto::mls_basic_credential_identity(&claim.actor_id).map_err(denied)?;

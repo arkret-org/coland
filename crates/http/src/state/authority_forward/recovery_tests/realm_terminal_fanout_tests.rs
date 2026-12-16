@@ -167,7 +167,8 @@ async fn admitted_owner(
         owner.unit.submission.events[index] = EventAdmissionSubmission::new(tx.event.clone());
     }
     owner.unit.exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(owner.unit.submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(owner.unit.submission.clone())
+            .http_body(),
     )
     .unwrap();
     Box::pin(owner.admit(&source.pool)).await;
@@ -186,6 +187,7 @@ async fn install_opening_anchor(
     let tx = &join.authority_commit;
     store
         .install_committed_replica(&CommittedReplica {
+            endpoint_auth_bundle: None,
             join_admission_receipt_digest: None,
             local_service_id: receiver.state.service_core_id(),
             authority: tx.expected_authority.clone(),
@@ -284,6 +286,7 @@ fn replication_body(request: &coland_storage::EventCommitRequest) -> Vec<u8> {
     let tx = &request.authority_commit;
     let body =
         PeerAuthoritySubmitRequestBody::CommittedReplication(PeerCommittedReplicationRequestBody {
+            endpoint_auth_bundles: Vec::new(),
             branch: CommittedReplicationBranch::CommittedReplication,
             replications: vec![CommittedEventSubmission::from_source_submission(
                 &EventAdmissionSubmission::new(tx.event.clone()),
@@ -450,7 +453,7 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
     let previous = owner.unit.transactions.last().unwrap();
     register_local_account(&receiver.pool, &member).await;
     let mut join = Box::pin(foreign_request(&receiver.state, &member, &owner, previous, EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_id":ActorId::account(member.pcr.history.account.clone()),"membership":"join","reason":"terminal replica holder"}))).await;
+        serde_json::json!({"realm_id":previous.event.require_realm_id().unwrap(),"member_actor_id":ActorId::account(member.pcr.history.account.clone()),"membership":"join","reason":"terminal replica holder"}))).await;
     seal_service_commit(&mut join.authority_commit.commit, &source.state);
     let uow = PgEventCommitUnitOfWork::new(source.pool.clone());
     Box::pin(uow.commit_event(join.clone())).await.unwrap();

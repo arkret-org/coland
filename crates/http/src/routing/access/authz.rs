@@ -1,7 +1,7 @@
 //! Authorization HTTP surface.
 //!
 //! Surfaces:
-//! - `GET  /_arkret/self/authz/effective-grants`  — direct grants visible to a subject
+//! - `GET  /_arkret/self/authz/effective-grants/resolve`  — direct grants visible to a subject
 //!
 //! Read the visible grants from their durable typed current results at one cut.
 
@@ -20,14 +20,14 @@ use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
 
 pub(super) fn protocol_router() -> Router {
-    Router::new().push(Router::with_path("authz/effective-grants").get(effective_grants))
+    Router::new().push(Router::with_path("authz/effective-grants/resolve").post(effective_grants))
 }
 
 #[cfg(test)]
 mod tests {
 
     #[test]
-    fn effective_grants_query_preserves_explicit_actor_id_variant_and_credential_default() {
+    fn effective_grants_body_preserves_explicit_actor_id_variant_and_credential_default() {
         let principal = arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap();
         let station = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
         let account =
@@ -38,8 +38,7 @@ mod tests {
         ));
         let service = super::ActorId::service(principal);
         for actor in [&account, &foreign, &service] {
-            let parsed =
-                super::effective_grants_subject(Some(&actor.to_string()), &account).unwrap();
+            let parsed = super::effective_grants_subject(Some(actor.clone()), &account).unwrap();
             assert_eq!(&parsed, actor);
             assert_eq!(
                 super::effective_grants_subject(None, actor).unwrap(),
@@ -53,16 +52,15 @@ mod tests {
             &service, &account, false
         ));
         assert!(
-            super::effective_grants_subject(
-                Some(account.signing_principal_id().as_str()),
-                &account
-            )
+            serde_json::from_value::<super::ActorId>(serde_json::json!(
+                account.signing_principal_id()
+            ))
             .is_err()
         );
     }
 
     #[test]
-    fn effective_grants_query_rejects_same_principal_foreign_station_without_owner_scope() {
+    fn effective_grants_body_rejects_same_principal_foreign_station_without_owner_scope() {
         let principal = arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap();
         let station = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
         let other = arkret_wire::DidCoreId::new("ak:did_core:web:other.example").unwrap();
@@ -73,8 +71,7 @@ mod tests {
             let local =
                 super::ActorId::account(super::AccountId::new(principal.clone(), station.clone()));
             let foreign = super::ActorId::account(super::AccountId::new(principal, other.clone()));
-            let parsed =
-                super::effective_grants_subject(Some(&foreign.to_string()), &local).unwrap();
+            let parsed = super::effective_grants_subject(Some(foreign.clone()), &local).unwrap();
             assert_eq!(parsed, foreign);
             assert!(!super::effective_grants_subject_allowed(
                 &parsed, &local, false
@@ -89,85 +86,32 @@ mod tests {
     }
 
     #[test]
-    fn authorization_identity_selectors_reject_empty_unknown_and_noncanonical_values() {
-        let account = super::AccountId::new(
-            arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
-            arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
-        );
-        let actor = super::ActorId::account(account.clone());
-        assert!(super::effective_grants_subject_allowed(
-            &actor, &actor, false
-        ));
-        let name = "subject_actor_id";
-        let identity = actor.to_string();
-        let query = |value: &str| {
-            url::form_urlencoded::Serializer::new(String::new())
-                .append_pair(name, value)
-                .finish()
-        };
-        let valid = query(&identity);
-        let empty = query("");
-        let mut unknown: serde_json::Value = serde_json::from_str(&identity).unwrap();
-        unknown["unknown"] = serde_json::json!(true);
+    fn authorization_body_rejects_null_unknown_and_string_actors() {
+        let realm = "ak:realm:ATdMSXE70ijF1u9M9PvT4WFuWRgKpqVf-tiHDAD-_stf";
+        let mut body = serde_json::json!({"realm_id":realm});
+        let decode = |v| serde_json::from_value::<arkret_wire::EffectiveGrantsRequestBody>(v);
+        assert!(decode(body.clone()).is_ok());
         for value in [
-            String::new(),
-            unknown.to_string(),
-            format!(" {identity}"),
-            "null".to_owned(),
-            account.principal_id.to_string(),
+            serde_json::Value::Null,
+            serde_json::json!(""),
+            serde_json::json!({"unknown":true}),
         ] {
-            let parsed = super::effective_grants_subject(Some(&value), &actor);
-            assert!(parsed.is_err(), "accepted invalid identity: {value}");
+            body["subject_actor_id"] = value;
+            assert!(decode(body.clone()).is_err());
         }
-        for invalid in [
-            format!("{valid}&{valid}"),
-            format!("{valid}&{empty}"),
-            format!("{empty}&{valid}"),
-            format!("{valid}&{}=", name.replace('_', "%5F")),
-        ] {
-            assert!(super::authorization_query(&invalid, &[name]).is_err());
-        }
-    }
-
-    #[test]
-    fn authorization_queries_reject_retired_names_and_duplicate_selectors() {
-        for query in [
-            "subject=x",
-            "subject_station_id=x",
-            "at=2026-01-01T00%3A00%3A00.000Z",
-            "realm_id=a&realm_id=b",
-            "subject_actor_id=a&subject_actor_id=b",
-            "subject_account_id=a&subject_account_id=b",
-        ] {
-            assert!(
-                super::authorization_query(
-                    query,
-                    &[
-                        "realm_id",
-                        "subject_actor_id",
-                        "subject_account_id",
-                        "evaluation_at"
-                    ]
-                )
-                .is_err()
-            );
-        }
-        assert!(
-            super::authorization_query(
-                "evaluation_at=2026-01-01T00%3A00%3A00.000Z",
-                &["evaluation_at"]
-            )
-            .is_ok()
-        );
+        assert!(decode(serde_json::json!({"realm_id":realm,"unknown":true})).is_err());
     }
 }
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.self.authz.grants.read.effective", tags("access"))
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.authz.effective_grant.read.resolve",
+        tags("access")
+    )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.authz.grants.read.effective.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.authz.effective_grant.read.resolve.v1"))]
 async fn effective_grants(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -184,28 +128,18 @@ async fn effective_grants(
         let session = aa.authenticated_session(state, req).await?;
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?
     };
-    let query = authorization_query(
-        req.uri().query().unwrap_or_default(),
-        &["realm_id", "subject_actor_id", "evaluation_at"],
-    )?;
-    let subject_actor = effective_grants_subject(
-        query.get("subject_actor_id").map(String::as_str),
-        &session_actor,
-    )?;
-    let realm_id = query
-        .get("realm_id")
-        .ok_or_else(|| AppError::param_invalid("realm_id is required"))
-        .and_then(|value| {
-            RealmId::new(value).map_err(|_| AppError::param_invalid("realm_id is invalid"))
-        })?;
-    let evaluated_at = query
-        .get("evaluation_at")
-        .map(|value| {
-            arkret_canonical::parse_timestamp_canonical(value)
-                .map_err(|_| AppError::param_invalid("evaluation_at is not a canonical timestamp"))
-        })
-        .transpose()?
-        .unwrap_or_else(now);
+    if req.uri().query().is_some() {
+        return Err(AppError::param_invalid(
+            "authorization selectors belong in the body",
+        ));
+    }
+    let body: arkret_wire::EffectiveGrantsRequestBody = req
+        .parse_json()
+        .await
+        .map_err(|_| AppError::param_invalid("invalid effective grant selection"))?;
+    let realm_id = body.realm_id;
+    let subject_actor = effective_grants_subject(body.subject_actor_id, &session_actor)?;
+    let evaluated_at = body.evaluation_at.unwrap_or_else(now);
     let caller_can_query_subject = effective_grants_subject_allowed(
         &subject_actor,
         &session_actor,
@@ -233,48 +167,16 @@ async fn effective_grants(
     })
 }
 
-fn authorization_query(
-    query: &str,
-    allowed: &[&str],
-) -> Result<std::collections::BTreeMap<String, String>, AppError> {
-    let mut selected = std::collections::BTreeMap::new();
-    for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        if !allowed.contains(&name.as_ref())
-            || selected
-                .insert(name.into_owned(), value.into_owned())
-                .is_some()
-        {
-            return Err(AppError::param_invalid(
-                "unknown or duplicate authorization query parameter",
-            ));
-        }
-    }
-    Ok(selected)
-}
-
 fn effective_grants_subject(
-    subject_actor_id: Option<&str>,
-    session_actor: &ActorId,
+    subject: Option<ActorId>,
+    session: &ActorId,
 ) -> Result<ActorId, AppError> {
-    match subject_actor_id {
-        Some(value) => {
-            let actor: ActorId = serde_json::from_str(value).map_err(|_| {
-                AppError::param_invalid("subject_actor_id must be a complete ActorId")
-            })?;
-            actor
-                .validate()
-                .map_err(|_| AppError::param_invalid("subject_actor_id is invalid"))?;
-            if actor.to_string() != value {
-                return Err(AppError::param_invalid(
-                    "subject_actor_id must use canonical JCS",
-                ));
-            }
-            Ok(actor)
-        }
-        None => Ok(session_actor.clone()),
-    }
+    let actor = subject.unwrap_or_else(|| session.clone());
+    actor
+        .validate()
+        .map_err(|_| AppError::param_invalid("invalid subject_actor_id"))?;
+    Ok(actor)
 }
-
 fn effective_grants_subject_allowed(
     subject: &ActorId,
     session_actor: &ActorId,

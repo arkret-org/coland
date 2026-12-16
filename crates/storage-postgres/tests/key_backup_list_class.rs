@@ -3,9 +3,11 @@
 //! key-management §7.5.0 / §7.6.1 (decision 0097): the list producer returns
 //! the confirmed `secret_storage` pointer and nothing else, and the metadata
 //! page it serves can only hold `secret_storage` envelopes. `mls_history`,
-//! private classes and class-less rows are rejected by the initial schema,
+//! private classes and unclassifiable rows are rejected by the initial schema,
 //! not filtered out at read time.
 
+#[path = "support/native_backup_series.rs"]
+mod native_backup_series;
 mod support;
 
 use std::sync::OnceLock;
@@ -158,20 +160,23 @@ async fn seed_confirmed_pcr(pool: &PgPool) -> (AccountId, StreamCommit) {
 }
 
 fn envelope(id: &str, actor: &ActorId, series: &str, backup_kind: &str) -> serde_json::Value {
-    serde_json::json!({
-        "backup_id":id, "actor_id":actor, "backup_kind":backup_kind, "backup_version":"kb_1",
+    let mut value = serde_json::json!({
+        "backup_id":id, "actor_id":actor,  "backup_version":"kb_1",
         "created_at":"2026-09-09T00:00:00.000Z", "series_id":series, "series_sequence":0,
-        "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-        "domain_separation":{"subdomain":"secret_storage"},
+        "encryption":{"recipient_kind":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
         "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
-        "ciphertext":"AAAA", "ciphertext_digest":"sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
+        "ciphertext":"AAAA",
         "signature_proof":{
             "device_id":"ak:device:01904100-0000-7000-8000-000000000001",
             "verification_method":"did:web:backup.example#device-signer",
             "signature_algorithm":"Ed25519", "signature":"AAAA",
             "device_authorize_event_id":"ak:event:AcIMom-0qqAXx_hmDJfxxaUJb_oJ64S3ARW1-WKFDCoD"
         }
-    })
+    });
+    if backup_kind != "secret_storage" {
+        value["backup_kind"] = serde_json::json!(backup_kind);
+    }
+    value
 }
 
 fn assert_closed_absent_state(
@@ -222,8 +227,16 @@ fn page_query(actor: &ActorId, backup_kind: Option<&str>) -> KeyBackupListQuery 
 
 #[tokio::test]
 async fn confirmed_list_pointer_is_the_single_secret_storage_class() {
-    let pool = test_pool().await;
-    let (account, head) = seed_confirmed_pcr(&pool).await;
+    use coland_storage::AuthorityCommitStore as _;
+    let fixture = Box::pin(native_backup_series::active_holder_fixture()).await;
+    let pool = fixture.pool.clone();
+    let account = fixture.controller.history.account.clone();
+    let stream = &fixture.controller.history.commits[0].stream_ref;
+    let head = coland_storage_postgres::PgAuthorityCommitStore { pool: pool.clone() }
+        .held_stream_head_commit(stream)
+        .await
+        .unwrap()
+        .unwrap();
     let backups = PgKeyBackupStore { pool: pool.clone() };
     let actor = ActorId::account(account.clone());
 
@@ -234,13 +247,10 @@ async fn confirmed_list_pointer_is_the_single_secret_storage_class() {
         .expect("confirmed PCR head yields a pointer result");
     assert_closed_absent_state(&initial, &account, &head);
 
-    let series = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
-    let backup_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
+    let packet = native_backup_series::private_packet(&fixture);
+    let backup_id = packet.backup_id.to_string();
     backups
-        .put(
-            backup_id.clone(),
-            envelope(&backup_id, &actor, &series, "secret_storage"),
-        )
+        .put(backup_id.clone(), serde_json::to_value(&packet).unwrap())
         .await
         .unwrap();
 
@@ -308,7 +318,7 @@ async fn initial_schema_rejects_every_other_backup_class() {
     }
     let class_less_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
     let mut class_less = envelope(&class_less_id, &actor, &series, "secret_storage");
-    class_less.as_object_mut().unwrap().remove("backup_kind");
+    class_less.as_object_mut().unwrap().remove("ciphertext");
     raw_payloads.push(("<missing>".to_owned(), class_less_id, class_less));
     for (class, backup_id, payload) in raw_payloads {
         let error =

@@ -27,11 +27,11 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         KeypackageClaimId::new(format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7())).unwrap();
     let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
     let expires_at = now + chrono::TimeDelta::hours(1);
-    let request = serde_json::from_value(json!({
+    let request: arkret_models_crypto::PeerKeyPackagesClaimFields = serde_json::from_value(json!({
         "claim_request_id": request_id, "requester_account_id": actor,
-        "intended_realm_id": scope.realm_id(), "effective_scope": scope,
+        "intended_scope": scope,
         "mls_group_id": scope.canonical_mls_group_id().unwrap(),
-        "claim_purpose": "realm_membership", "required_capabilities": [ARKRET_CONTENT_V1],
+        "claim_kind": "realm_membership", "required_capabilities": [ARKRET_CONTENT_V1],
         "expires_at": arkret_canonical::format_timestamp_canonical(expires_at),
         "target_agent_id": actor.principal_id, "target_agent_verification_method": method,
         "target_agent_key_authorize_event_id": authorization
@@ -40,6 +40,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
     let digest = Hash::new(arkret_canonical::canonical_sha256(&request).unwrap()).unwrap();
     let keypackage_ref = format!("reservation-package-{index}");
     let proof = coland_test_support::signed_claim::issue(
+        None,
         &scope,
         &ActorId::account(actor.clone()),
         &ActorId::account(actor.clone()),
@@ -81,13 +82,12 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         claims_digest: Hash::new(arkret_canonical::canonical_sha256(&[&record]).unwrap()).unwrap(),
         source_id: actor.station_id.clone(),
         destination_id: actor.station_id.clone(),
-        request,
         claim_authority_ref: None,
         claimed_at: now,
         expires_at,
         signature: arkret_models_crypto::KeyOperationSignature {
             kid: NonEmptyString::new("did:web:queue-station.example#authority").unwrap(),
-            signature_algorithm: Some(NonEmptyString::new("Ed25519").unwrap()),
+            signature_algorithm: None,
             signature: Base64UrlString::new("AA").unwrap(),
         },
     };
@@ -98,6 +98,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
     )
     .unwrap();
     let outcome = KeyPackagesClaimResponseBody {
+        endpoint_auth_bundles: Vec::new(),
         claim_request_id: request_id.clone(),
         claims: vec![record],
         claim_receipt: receipt,

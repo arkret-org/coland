@@ -183,16 +183,9 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
             &mut conn, account, device_id,
         )
         .await?;
-        cut.and_then(|cut| cut.authorization)
-            .map(|authorization| {
-                arkret_wire::DidKey::new(authorization.payload.device_public_key_did.into_string())
-                    .map_err(|error| {
-                        PersistenceError::SchemaViolation(format!(
-                            "accepted PCR device authorization key is not did:key: {error}"
-                        ))
-                    })
-            })
-            .transpose()
+        Ok(cut
+            .and_then(|cut| cut.authorization)
+            .map(|authorization| authorization.payload.device_public_key_did))
     }
 
     async fn gate_status(

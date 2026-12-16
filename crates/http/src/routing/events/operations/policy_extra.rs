@@ -7,7 +7,7 @@ use super::*;
 pub(crate) fn membership_target(operation: &Operation) -> Option<arkret_wire::ActorId> {
     operation
         .payload
-        .get("member_id")
+        .get("member_actor_id")
         .cloned()
         .map(serde_json::from_value)
         .transpose()

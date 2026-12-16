@@ -115,10 +115,11 @@ async fn joined(
     conn: &mut AsyncPgConnection,
     component: &RealmOwnerTransferAcceptance,
 ) -> PersistenceResult<()> {
-    let realm = &component
+    let realm = component
         .intent
-        .payload_without_successor_acceptance
-        .realm_id;
+        .scope_ref
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
     for actor in [
         &component.intent.actor_id,
         &component
@@ -200,6 +201,14 @@ async fn source(
     joined(conn, component).await?;
     Ok((
         DeviceProjectionAttestationCore {
+            endpoint_auth_bundle_id: crate::endpoint_authority::resolve_in_connection(
+                conn,
+                account,
+                &source.key.authorization_ref.event_id,
+                at,
+            )
+            .await?
+            .endpoint_auth_bundle_id,
             account_id: account.clone(),
             device_id: device,
             device_signing_key_did: DidKey::new(payload.device_public_key_did.to_string())

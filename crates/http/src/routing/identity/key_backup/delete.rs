@@ -40,7 +40,7 @@ pub(super) const DELETE_CHALLENGE_TTL_SECONDS: i64 = 300;
 
 /// The operation every delete challenge and transcript is bound to.
 pub(super) const KEY_BACKUP_DELETE_OPERATION: &str =
-    ServiceOperationId::SELF_KEYS_BACKUPS_COMMAND_DELETE_V1;
+    ServiceOperationId::SELF_KEYS_BACKUPS_COMMAND_ERASE_V1;
 
 /// How long the `(account_id, backup_id, request_id)` terminal outcome is
 /// replayable (§7.8.1 step 4). Matches the generic `Idempotency-Key` TTL.
@@ -73,7 +73,7 @@ fn random_base64url(bytes: usize) -> Base64UrlString {
         .expect("base64url of random bytes is a valid Base64UrlString")
 }
 
-/// `POST /_arkret/self/keys/backups/{backup_id}/delete-challenge`.
+/// `POST /_arkret/self/keys/backups/{backup_id}/delete-challenges`.
 ///
 /// Owning the backup is checked here rather than only at DELETE time so an
 /// unrelated principal cannot use this endpoint to learn whether a backup id
@@ -81,14 +81,14 @@ fn random_base64url(bytes: usize) -> Base64UrlString {
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.keys.backups.command.issue_delete_challenge",
+        operation_id = "ak.self.keys.backup.delete_challenge.command.issue",
         tags("identity")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(
     skip_all,
-    fields(op = "ak.self.keys.backups.command.issue_delete_challenge.v1")
+    fields(op = "ak.self.keys.backup.delete_challenge.command.issue.v1")
 )]
 pub(super) async fn issue_key_backup_delete_challenge(
     aa: AuthArgs,
@@ -113,7 +113,7 @@ pub(super) async fn issue_key_backup_delete_challenge(
             );
             if state
                 .jobs()
-                .scoped_idempotency_record(&actor, "ak.self.keys.backups.command.delete", &key)
+                .scoped_idempotency_record(&actor, "ak.self.keys.backups.command.erase", &key)
                 .await
                 .map_err(|e| AppError::internal(format!("delete outcome lookup failed: {e}")))?
                 .is_some()

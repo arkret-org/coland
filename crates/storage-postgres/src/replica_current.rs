@@ -1928,7 +1928,7 @@ pub(crate) async fn advance_in_connection(
                 conn,
                 &event_realm_id,
                 &payload.strand_id,
-                &payload.watcher_actor_id,
+                &event.actor_id,
                 &arkret_wire::CurrentRevision {
                     commit_id: commit.commit_id.clone(),
                     stream_position: commit.stream_position,
@@ -2589,7 +2589,7 @@ mod tests {
             "realm_id":realm,"main_strand_id":arkret_wire::StrandId::from_event_id(&id(2)),
             "founding_unit_digest":format!("sha256:{}", "2".repeat(64)),
             "authorization_basis":{"kind":"accepted_contact","event_refs":[id(3),id(6)]},
-            "initial_exact_pair_group_state_ref":id(4),"created_at":arkret_canonical::format_timestamp_canonical(at),
+            "initial_exact_pair_group_state_event_id":id(4),"created_at":arkret_canonical::format_timestamp_canonical(at),
         }))
         .unwrap();
         let initial = DirectConversationBindingCurrentValue {
@@ -3599,8 +3599,8 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(row.value["tracks"]["discussion"]["enabled"], true);
-        assert_eq!(row.value["tracks"]["discussion"]["is_primary"], true);
-        assert_eq!(row.value["tracks"]["synthesis"]["is_primary"], false);
+        assert_eq!(row.value["tracks"]["discussion"]["primary"], true);
+        assert_eq!(row.value["tracks"]["synthesis"]["primary"], false);
         assert_eq!(row.value["metadata"]["title"], "Tracks");
         assert_eq!(
             row.value["updated_by"],
@@ -4042,21 +4042,21 @@ mod tests {
         };
         let entry = |ciphertext| {
             json!({
-                "schedule_basis_refs": [id(83)],
+                "schedule_basis_event_ids": [id(83)],
                 "encrypted_response": {
                     "version": "1.0",
                     "content_type": "application/vnd.arkret.calendar-rsvp-response+json",
-                    "encryption_scheme": arkret_wire::EncryptedPayloadScheme::EpochContentAead,
+                    "encryption_profile": arkret_wire::EncryptedPayloadScheme::EpochContentAead,
                     "encryption_context": {
                         "epoch": "7",
-                        "group_state_ref": id(84),
+                        "group_state_event_id": id(84),
                         "content_key_salt": arkret_canonical::base64url_encode([9; 32]),
                         "root_ref": arkret_canonical::sha256_digest([8; 32]),
                         "key_commitment": arkret_canonical::sha256_digest([7; 32]),
                         "protection": {
                             "root_refs": [arkret_canonical::sha256_digest([8; 32])],
                             "blob_refs": [],
-                            "backup_refs": ["ak:backup:01904100-0000-7000-8000-000000000001"]
+                            "backup_ids": ["ak:backup:01904100-0000-7000-8000-000000000001"]
                         }
                     },
                     "ciphertext": ciphertext
@@ -4090,7 +4090,7 @@ mod tests {
                 realm_id: realm.clone(),
             },
             actor.clone(),
-            json!({"event_ref":strand,"occurrence":null,"entry":entry("second")}),
+            json!({"event_strand_id":strand,"occurrence":null,"entry":entry("second")}),
             at,
         )
         .unwrap();

@@ -256,6 +256,16 @@ impl HistoricalControlStation {
             device_projection_attestation:
                 arkret_signatures::device_projection::sign_device_projection_attestation(
                     arkret_models_crypto::DeviceProjectionAttestationCore {
+                        endpoint_auth_bundle_id:
+                            coland_storage::PersistenceStore::endpoint_auth_bundle(
+                                &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
+                                controller,
+                                authorization,
+                                at,
+                            )
+                            .await
+                            .unwrap()
+                            .endpoint_auth_bundle_id,
                         account_id: controller.clone(),
                         device_id: device.clone(),
                         device_signing_key_did: arkret_wire::DidKey::new(
@@ -286,7 +296,7 @@ impl HistoricalControlStation {
             &root, controller, device).unwrap();
         let dependency = arkret_models_identity::AgentSignerDependency::AccountDevice {
             signer_resolution_evidence_ref: root.signer_evidence_ref().unwrap(),
-            account_device_signer_evidence: root,
+            account_device_signer_evidence: root.into(),
         };
         store
             .stage_agent_control_source(

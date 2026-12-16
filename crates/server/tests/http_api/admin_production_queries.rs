@@ -540,7 +540,7 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
         1,
     ))
     .unwrap();
-    let root = json!({"kind":"realm_root","realm_id":realm,"authority_event_ref":realm_event,"authority_generation":"0"});
+    let root = json!({"kind":"realm_root","realm_id":realm,"authority_event_id":realm_event,"authority_generation":"0"});
     let revision = CurrentRevision {
         commit_id: commit.clone(),
         stream_position: 41,

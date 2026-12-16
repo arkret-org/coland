@@ -21,7 +21,7 @@ pub(super) async fn validate_member_state_policy(
     let carries_cascade_cause = operation.payload.get("membership_cause").is_some()
         || operation
             .payload
-            .pointer("/agent_controller_binding/controller_terminal_event_ref")
+            .pointer("/agent_controller_binding/controller_terminal_event_id")
             .is_some();
     if carries_cascade_cause
         && (!agent_membership_cascade
@@ -33,7 +33,7 @@ pub(super) async fn validate_member_state_policy(
                 != Some("controller_membership_ended")
             || operation
                 .payload
-                .pointer("/agent_controller_binding/controller_terminal_event_ref")
+                .pointer("/agent_controller_binding/controller_terminal_event_id")
                 .and_then(Value::as_str)
                 .is_none())
     {
@@ -321,6 +321,7 @@ pub(super) async fn validate_set_default_strand_policy(
 /// and no external party (not even a Realm admin) can forge it.
 pub(super) async fn verify_realm_organization_proof_signature(
     state: &AppState,
+    realm_id: &arkret_wire::RealmId,
     payload: &arkret_models_collaboration::RealmOrganizationPayload,
 ) -> Result<(), &'static str> {
     use base64::Engine as _;
@@ -357,7 +358,7 @@ pub(super) async fn verify_realm_organization_proof_signature(
     .map_err(|_| "organization_statement_unverified")?;
 
     let signing_bytes =
-        arkret_models_collaboration::realm_organization_statement_signing_bytes(payload)
+        arkret_models_collaboration::realm_organization_statement_signing_bytes(realm_id, payload)
             .map_err(|_| "organization_statement_unverified")?;
     public_key
         .verify_strict(&signing_bytes, &signature)
@@ -399,7 +400,12 @@ pub(super) async fn validate_realm_organization_policy(
     // Cryptographic organization-side proof verification (model C): the proof
     // MUST be a real detached signature at the organization's historical
     // signed_at state, including in development deployments.
-    verify_realm_organization_proof_signature(state, &payload).await?;
+    verify_realm_organization_proof_signature(
+        state,
+        &operation.require_realm_id().map_err(|_| "realm_required")?,
+        &payload,
+    )
+    .await?;
 
     // Realm side — explicit `ak.realm.admin`. The executor identity comes from
     // the envelope sender / authorization.executed_by; a bare OIDC session is
@@ -576,7 +582,8 @@ pub(super) async fn active_direct_conversation_binding_for_realm(
     let Some(current) = facts.binding.as_ref() else {
         return Ok(None);
     };
-    let binding = crate::routing::identity::account::durable_binding_record(current)
+    let binding = crate::routing::identity::account::durable_binding_record(state, current)
+        .await
         .map_err(|_| "agent_context_authorization_ref_binding")?;
     Ok(
         crate::routing::identity::account::direct_binding_matches_projection(state, &binding)

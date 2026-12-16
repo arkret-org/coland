@@ -8,8 +8,7 @@
 //!
 //! Keep it in step with `src/test_database.rs`.
 
-/// The migration this repository rewrites in place.
-const INITIAL_MIGRATION_SQL: &str = include_str!("../../migrations/00000000000000_initial/up.sql");
+const MIGRATION_SQL: &str = include_str!(concat!(env!("OUT_DIR"), "/migration-set.sql"));
 
 /// `COLAND_TEST_DATABASE_URL` wins, `DATABASE_URL` is the fallback -- the same
 /// order `test_database::configured_url` uses. Reading only `DATABASE_URL`, as
@@ -33,16 +32,9 @@ fn configured_url() -> String {
     );
 }
 
-/// Eight hex characters of `sha256(up.sql)`.
-///
-/// This repository rewrites its single migration in place and Diesel only
-/// applies migrations it has not seen, so a database built from an older
-/// revision keeps that schema while reporting the migration as applied. The
-/// failure reads `column "..." does not exist` and looks like a regression.
-/// Naming the database for the migration removes the class: an edit renames it
-/// and the next run builds it fresh.
+/// Shared with the lease allocator so both see the same schema revision.
 fn schema_fingerprint() -> String {
-    arkret_canonical::sha256_hex(INITIAL_MIGRATION_SQL.as_bytes())
+    arkret_canonical::sha256_hex(MIGRATION_SQL.as_bytes())
         .chars()
         .take(8)
         .collect()

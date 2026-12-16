@@ -1,13 +1,13 @@
 //! Blob upload + download handlers.
 //!
 //! Surfaces:
-//! - `POST /_arkret/self/blob/upload`         — `ak.self.blob.upload.create.v1`: the closed
+//! - `POST /_arkret/self/blobs/upload`         — `ak.self.blob.command.upload.v1`: the closed
 //!   `blob-operations.schema.json#/$defs/blob_upload_request_body` carried as `multipart/form-data`
 //!   parts (and nowhere else), normalises MIME / filename, enforces per-actor / per-Realm /
 //!   per-upload quotas.
-//! - `HEAD /_arkret/self/blob/get`            — metadata + size for range planning
-//! - `GET  /_arkret/self/blob/get`            — content (supports `Range` and the `?purpose=`
-//!   discriminator)
+//! - `HEAD /_arkret/self/blobs/{blob_ref}`            — metadata + size for range planning
+//! - `GET  /_arkret/self/blobs/{blob_ref}`            — content (supports `Range` and the
+//!   `?purpose=` discriminator)
 //!
 //! Blob metadata carries the parent scope. Storing bytes on the
 //! uploader's own Station forwards nothing to a third-party service, so the
@@ -15,11 +15,12 @@
 //! §5.4, `conformance/conformance-profiles.md`).
 
 use arkret_canonical as canonical;
-use arkret_identifiers::{BlobRef, DidCoreId, RealmId};
+#[cfg(test)]
+use arkret_identifiers::DidCoreId;
+use arkret_identifiers::{BlobRef, RealmId};
 use arkret_models_collaboration::objects::blob::{
-    BlobPresignAccessScope, BlobPresignDetachedJwsProof, BlobPresignEnvelope, BlobPresignPayload,
     BlobPresignRequestBody, BlobPresignResponseBody, BlobStorageEncryption, BlobUploadResponseBody,
-    BlobVisibility, SignatureValue, UploadReceipt,
+    BlobVisibility,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -27,14 +28,12 @@ use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::delivery::BlobState as BlobRecord;
 use coland_services::identity::SessionIdentityState as SessionRecord;
-use coland_storage::BlobPresignDenial;
-use ed25519_dalek::Signer;
+use coland_storage::{BlobPresignAccess, BlobPresignDenial, BlobPresignGrant};
 use futures_util::StreamExt as _;
 use salvo::extract::JsonBody;
 use salvo::http::{Method, ParseError, StatusCode};
 use salvo::prelude::*;
 use serde_json::{Value, json};
-use subtle::ConstantTimeEq as _;
 
 use super::{
     append_audit_log, auth_or_render, authenticated_session, is_valid_sha256_hex, now, query_param,
@@ -45,14 +44,24 @@ use crate::state::AppState;
 pub(super) fn router() -> Router {
     Router::new()
         .hoop(native_blob_credentials)
-        .push(Router::with_path("blob/upload").post(blob_upload))
-        .push(Router::with_path("blob/presign").post(blob_presign))
-        .push(Router::with_path("blob/get").get(blob_get).head(blob_get))
+        .push(Router::with_path("blobs/upload").post(blob_upload))
+        .push(Router::with_path("blobs/presign").post(blob_presign))
+        .push(
+            Router::with_path("blobs/{blob_ref}")
+                .get(blob_get)
+                .head(blob_get),
+        )
 }
 
 #[handler]
 pub(crate) async fn normalize_blob_head_errors(req: &mut Request, res: &mut Response) {
-    if req.method() == Method::HEAD && req.uri().path() == "/_arkret/self/blob/get" {
+    if req.method() == Method::HEAD
+        && req
+            .uri()
+            .path()
+            .strip_prefix("/_arkret/self/blobs/")
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
         res.after_response_hook(|_, res| {
             if res
                 .status_code
@@ -180,46 +189,16 @@ async fn protected_access(
 }
 
 pub(super) fn blob_upload_response_body(
-    state: &AppState,
     blob_ref: String,
     size_bytes: u64,
     media_type: String,
-    received_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<BlobUploadResponseBody, AppError> {
     let blob_ref = BlobRef::new(blob_ref)
         .map_err(|error| AppError::internal(format!("blob_ref construction failed: {error}")))?;
-    let issuer_id = arkret_identifiers::DidCoreId::new(state.service_id().clone())
-        .map_err(|error| AppError::internal(format!("service DID is invalid: {error}")))?;
-    let signing_payload = json!({
-        "blob_ref": blob_ref.as_str(),
-        "size_bytes": size_bytes,
-        "received_at": canonical::format_timestamp_canonical(received_at),
-        "issuer_id": issuer_id.as_str(),
-    });
-    let canonical_bytes = canonical::canonical_json_bytes(&signing_payload).map_err(|error| {
-        AppError::internal(format!("upload receipt canonicalization failed: {error}"))
-    })?;
-    let signature = state.station_signing_key().sign(&canonical_bytes);
-    let signature_kid =
-        arkret_wire::DidUrl::new(format!("{}#station-signing", state.service_did())).map_err(
-            |error| AppError::internal(format!("notary key DID URL is invalid: {error}")),
-        )?;
-    let upload_receipt = UploadReceipt {
-        blob_ref: blob_ref.clone(),
-        size_bytes,
-        received_at,
-        issuer_id,
-        signature: SignatureValue {
-            kid: signature_kid,
-            signature_algorithm: "Ed25519".to_owned(),
-            signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
-        },
-    };
     Ok(BlobUploadResponseBody {
         blob_ref,
         size_bytes,
         media_type: Some(media_type),
-        upload_receipt: Some(upload_receipt),
     })
 }
 
@@ -462,13 +441,7 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 return;
             }
         };
-        match blob_upload_response_body(
-            state,
-            blob_ref,
-            retained.size_bytes as u64,
-            retained.media_type,
-            retained.created_at,
-        ) {
+        match blob_upload_response_body(blob_ref, retained.size_bytes as u64, retained.media_type) {
             Ok(outcome) => res.render(Json(outcome)),
             Err(error) => render_error(res, error.http_status(), error.wire_code(), &error.message),
         }
@@ -498,19 +471,18 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         );
         return;
     }
-    let outcome =
-        match blob_upload_response_body(state, blob_ref, size as u64, media_type, received_at) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                render_error(
-                    res,
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal_error",
-                    &error.to_string(),
-                );
-                return;
-            }
-        };
+    let outcome = match blob_upload_response_body(blob_ref, size as u64, media_type) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            render_error(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                &error.to_string(),
+            );
+            return;
+        }
+    };
     res.render(Json(outcome));
 }
 
@@ -521,7 +493,16 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let native = depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>()
         .ok();
-    let Some(blob_ref) = query_param(req, "blob_ref") else {
+    if query_param(req, "blob_ref").is_some() {
+        render_error(
+            res,
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            "blob_ref must be in the path",
+        );
+        return;
+    }
+    let Some(blob_ref) = req.param::<String>("blob_ref") else {
         render_error(
             res,
             StatusCode::BAD_REQUEST,
@@ -530,39 +511,6 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         );
         return;
     };
-    // `purpose` is authorization-bearing on the presign path and nowhere else:
-    // `validate_presign_query` compares it against the signed payload, so a
-    // presign URL without one cannot be checked and is refused here rather than
-    // silently mismatching. On the session path nothing reads it for the access
-    // decision — `blob_visible_to_session` does that — and requiring it made
-    // every registered caller that follows the binding contract fail, including
-    // the SDK's own realm-state-snapshot restore, which downloads its chunks
-    // with `blob_download(chunk_ref, None)`. `service-http-binding.md` §3 lists
-    // `purpose` as optional on this surface. Absent, it defaults the way the
-    // presign issuer already defaults it, and "download" keeps
-    // `Content-Disposition: attachment` — the safe direction.
-    let purpose = match query_param(req, "purpose") {
-        Some(purpose) => purpose,
-        None if query_param(req, "presign").is_some() => {
-            render_error(
-                res,
-                StatusCode::BAD_REQUEST,
-                "param_missing",
-                "purpose is required with presign",
-            );
-            return;
-        }
-        None => DEFAULT_BLOB_PURPOSE.to_owned(),
-    };
-    if !is_valid_blob_purpose(&purpose) {
-        render_error(
-            res,
-            StatusCode::BAD_REQUEST,
-            "param_invalid",
-            "invalid blob purpose",
-        );
-        return;
-    }
     let presign_present = query_param(req, "presign").is_some();
     if presign_present && native.is_some() {
         render_error(
@@ -586,8 +534,40 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         );
         return;
     }
+    // `purpose` is authorization-bearing on the presign path and nowhere else:
+    // `validate_presign_query` compares it against the private grant, so a
+    // presign URL without one cannot be checked and is refused here rather than
+    // silently mismatching. On the session path nothing reads it for the access
+    // decision — `blob_visible_to_session` does that — and requiring it made
+    // every registered caller that follows the binding contract fail, including
+    // the SDK's own realm-state-snapshot restore, which downloads its chunks
+    // with `blob_download(chunk_ref, None)`. `service-http-binding.md` §3 lists
+    // `purpose` as optional on this surface. Absent, it defaults the way the
+    // presign issuer already defaults it, and "download" keeps
+    // `Content-Disposition: attachment` — the safe direction.
+    let purpose = match query_param(req, "purpose") {
+        Some(purpose) => purpose,
+        None if presign_present => {
+            render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
+            return;
+        }
+        None => DEFAULT_BLOB_PURPOSE.to_owned(),
+    };
+    if presign_present && !is_valid_blob_purpose(&purpose) {
+        render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
+        return;
+    }
+    if !is_valid_blob_purpose(&purpose) {
+        render_error(
+            res,
+            StatusCode::BAD_REQUEST,
+            "param_invalid",
+            "invalid blob purpose",
+        );
+        return;
+    }
     let presign_payload = if presign_present {
-        match validate_presign_query(state, req, &blob_ref, &purpose) {
+        match validate_presign_query(state, req, &blob_ref, &purpose).await {
             Ok(payload) => Some(payload),
             Err(()) => {
                 render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
@@ -1559,18 +1539,18 @@ async fn blob_presign(
     let ttl_ms = body.max_age_ms.unwrap_or(300_000).clamp(1_000, 300_000);
     let issued_at = now();
     let expires_at = issued_at + chrono::Duration::milliseconds(ttl_ms as i64);
-    let presign = issue_presign_envelope(
+    let presign = issue_presign_grant(
         state,
         blob_ref,
         blob.scope_ref.as_ref(),
         purpose,
-        actor,
         issued_at,
         expires_at,
-    )?;
+    )
+    .await?;
     let base = state.config().public_base_url.trim_end_matches('/');
     let url = format!(
-        "{base}/_arkret/self/blob/get?blob_ref={}&purpose={}&presign={}",
+        "{base}/_arkret/self/blobs/{}?purpose={}&presign={}",
         query_escape(blob_ref),
         query_escape(purpose),
         query_escape(&presign),
@@ -1591,94 +1571,91 @@ async fn blob_presign(
     })
 }
 
-const BLOB_PRESIGN_SCHEME: &str = "ak.blob.presign.v1";
-const BLOB_PRESIGN_PROOF_KIND: &str = "detached_jws";
-const BLOB_PRESIGN_KID_FRAGMENT: &str = "station-signing";
 pub(super) const BLOB_PRESIGN_MAX_TTL_SECONDS: i64 = 300;
 const BLOB_PRESIGN_CLOCK_SKEW_SECONDS: i64 = 30;
 
-pub(super) fn issue_presign_envelope(
+pub(super) async fn issue_presign_grant(
     state: &AppState,
     blob_ref: &str,
     scope_ref: Option<&arkret_wire::ScopeRef>,
     purpose: &str,
-    actor: &str,
     issued_at: chrono::DateTime<chrono::Utc>,
     expires_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<String, AppError> {
     let blob_ref = BlobRef::new(blob_ref.to_owned())
         .map_err(|error| AppError::internal(format!("blob_ref is invalid: {error}")))?;
-    let issuer_id = arkret_identifiers::DidCoreId::new(state.service_id().clone())
-        .map_err(|error| AppError::internal(format!("service DID is invalid: {error}")))?;
-    let audience_hint = DidCoreId::new(actor.to_owned()).ok();
-    let mut nonce_bytes = [0u8; 16];
-    {
-        use rand::RngExt;
-
-        rand::rng().fill(&mut nonce_bytes[..]);
-    }
-    let payload = BlobPresignPayload {
-        scheme: BLOB_PRESIGN_SCHEME.to_owned(),
+    use rand::RngExt;
+    let token: [u8; 32] = rand::rng().random();
+    let nonce: [u8; 16] = rand::rng().random();
+    let grant = BlobPresignGrant {
         blob_ref,
         scope_ref: scope_ref.cloned(),
-        issuer_id: issuer_id.clone(),
+        issuer_id: state.service_core_id(),
         issued_at,
         expires_at,
         purpose: purpose.to_owned(),
-        nonce: URL_SAFE_NO_PAD.encode(nonce_bytes),
-        access_scope: BlobPresignAccessScope {
+        nonce: URL_SAFE_NO_PAD.encode(nonce),
+        access_scope: BlobPresignAccess {
             method: vec!["GET".to_owned(), "HEAD".to_owned()],
             byte_range: None,
         },
-        audience_hint,
     };
-    let canonical_payload = canonical::canonical_json_bytes(&payload).map_err(|error| {
-        AppError::internal(format!(
-            "blob presign payload canonicalization failed: {error}"
-        ))
-    })?;
-    let jws = arkret_signatures::jws::sign_jws_ed25519(
-        &canonical_payload,
-        state.station_signing_key().as_ref(),
-    )
-    .map_err(|error| AppError::internal(format!("blob presign signing failed: {error}")))?;
-    let envelope = BlobPresignEnvelope {
-        payload: payload.clone(),
-        proof: BlobPresignDetachedJwsProof {
-            kind: BLOB_PRESIGN_PROOF_KIND.to_owned(),
-            kid: blob_presign_kid(state),
-            jws,
-        },
-    };
-    let envelope_bytes = canonical::canonical_json_bytes(&envelope).map_err(|error| {
-        AppError::internal(format!(
-            "blob presign envelope canonicalization failed: {error}"
-        ))
-    })?;
-    Ok(URL_SAFE_NO_PAD.encode(envelope_bytes))
+    if !matches!(purpose, "media_inline" | "thumbnail" | "download")
+        || !presign_is_current(&grant, now())
+    {
+        return Err(AppError::param_invalid(
+            "invalid presign purpose or lifetime",
+        ));
+    }
+    let purge_after = expires_at + chrono::Duration::seconds(BLOB_PRESIGN_CLOCK_SKEW_SECONDS);
+    state
+        .authority_commits()
+        .store_blob_presign_grant(&canonical::sha256_bytes(token), &grant, purge_after)
+        .await
+        .map_err(|_| AppError::internal("presign storage unavailable"))?;
+    Ok(URL_SAFE_NO_PAD.encode(token))
 }
 
-fn validate_presign_query(
+fn presign_token_digest(query: &str) -> Result<[u8; 32], ()> {
+    let mut tokens = url::form_urlencoded::parse(query.as_bytes()).filter(|(k, _)| k == "presign");
+    let (_, token) = tokens.next().ok_or(())?;
+    if tokens.next().is_some()
+        || token.len() != 43
+        || url::form_urlencoded::parse(query.as_bytes())
+            .filter(|(k, _)| k == "purpose")
+            .count()
+            != 1
+    {
+        return Err(());
+    }
+    let bytes: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(token.as_bytes())
+        .map_err(|_| ())?
+        .try_into()
+        .map_err(|_| ())?;
+    if URL_SAFE_NO_PAD.encode(bytes) != token {
+        return Err(());
+    }
+    Ok(canonical::sha256_bytes(bytes))
+}
+
+async fn validate_presign_query(
     state: &AppState,
     req: &Request,
     blob_ref: &str,
     purpose: &str,
-) -> Result<BlobPresignPayload, ()> {
-    let encoded = query_param(req, "presign").ok_or(())?;
-    let bytes = URL_SAFE_NO_PAD.decode(encoded.as_bytes()).map_err(|_| ())?;
-    let envelope: BlobPresignEnvelope = serde_json::from_slice(&bytes).map_err(|_| ())?;
-    let expected_kid = blob_presign_kid(state);
-    if envelope.proof.kind != BLOB_PRESIGN_PROOF_KIND
-        || envelope.proof.kid != expected_kid
-        || envelope.proof.jws.trim().is_empty()
-    {
-        return Err(());
-    }
-    let payload = envelope.payload;
-    if payload.scheme != BLOB_PRESIGN_SCHEME
-        || payload.blob_ref.as_str() != blob_ref
+) -> Result<BlobPresignGrant, ()> {
+    let digest = presign_token_digest(req.uri().query().ok_or(())?)?;
+    let payload = state
+        .authority_commits()
+        .blob_presign_grant(&digest)
+        .await
+        .map_err(|_| ())?
+        .ok_or(())?;
+    if payload.blob_ref.as_str() != blob_ref
         || payload.purpose != purpose
-        || payload.issuer_id.as_str() != state.service_id().as_str()
+        || !matches!(purpose, "media_inline" | "thumbnail" | "download")
+        || payload.issuer_id != state.service_core_id()
         || payload.nonce.len() < 16
     {
         return Err(());
@@ -1701,31 +1678,16 @@ fn validate_presign_query(
     if !presign_is_current(&payload, now()) {
         return Err(());
     }
-    let canonical_payload = canonical::canonical_json_bytes(&payload).map_err(|_| ())?;
-    let expected_jws = arkret_signatures::jws::sign_jws_ed25519(
-        &canonical_payload,
-        state.station_signing_key().as_ref(),
-    )
-    .map_err(|_| ())?;
-    let expected = expected_jws.as_bytes();
-    let actual = envelope.proof.jws.as_bytes();
-    if expected.len() != actual.len() || !bool::from(expected.ct_eq(actual)) {
-        return Err(());
-    }
     Ok(payload)
 }
 
-fn presign_is_current(payload: &BlobPresignPayload, at: chrono::DateTime<chrono::Utc>) -> bool {
+fn presign_is_current(payload: &BlobPresignGrant, at: chrono::DateTime<chrono::Utc>) -> bool {
     let skew = chrono::Duration::seconds(BLOB_PRESIGN_CLOCK_SKEW_SECONDS);
     payload.expires_at > payload.issued_at
         && payload.issued_at <= at + skew
         && payload.expires_at >= at - skew
         && payload.expires_at - payload.issued_at
             <= chrono::Duration::seconds(BLOB_PRESIGN_MAX_TTL_SECONDS)
-}
-
-fn blob_presign_kid(state: &AppState) -> String {
-    format!("{}#{BLOB_PRESIGN_KID_FRAGMENT}", state.service_id())
 }
 
 /// The deployment-public branch is explicit and exact, never inferred from
@@ -1741,7 +1703,7 @@ pub(super) fn public_global_blob_allowed(
             .is_ok_and(|reference| state.config().public_blob_refs.contains(&reference))
 }
 
-fn presign_payload_matches_blob(blob: &BlobRecord, payload: &BlobPresignPayload) -> bool {
+fn presign_payload_matches_blob(blob: &BlobRecord, payload: &BlobPresignGrant) -> bool {
     blob.scope_ref == payload.scope_ref
         && (blob.scope_ref.is_some() || blob.visibility == BlobVisibility::Public)
 }
@@ -2406,8 +2368,34 @@ mod presign_block_tests {
     use super::*;
 
     #[test]
+    fn presign_bearer_is_unique_canonical_and_opaque() {
+        let token = URL_SAFE_NO_PAD.encode([17_u8; 32]);
+        let query = format!("purpose=download&presign={token}");
+        assert_eq!(
+            presign_token_digest(&query),
+            Ok(canonical::sha256_bytes([17_u8; 32]))
+        );
+        for invalid in [
+            format!("{query}&presign="),
+            format!("{query}&%70resign={token}"),
+            format!("{query}&purpose=thumbnail"),
+            format!("{query}="),
+            format!(
+                "purpose=download&presign={}",
+                URL_SAFE_NO_PAD.encode([17_u8; 31])
+            ),
+            format!(
+                "purpose=download&presign={}",
+                URL_SAFE_NO_PAD.encode(br#"{"payload":"old"}"#)
+            ),
+        ] {
+            assert!(presign_token_digest(&invalid).is_err());
+        }
+    }
+
+    #[test]
     fn presign_blob_e2ee_blocked() {
-        let blob = json!({"encryption": {"scheme": "ak.blob.whole_file_aead.v1"}, "uploaded_by": "ak:did_core:web:alice.example"});
+        let blob = json!({"encryption": {"encryption_profile": "ak.blob.whole_file_aead.v1"}, "uploaded_by": "ak:did_core:web:alice.example"});
         assert_eq!(
             classify_presign_blob_block(&blob, "ak:did_core:web:alice.example"),
             Some(PresignBlobBlock::E2ee)
@@ -2480,10 +2468,10 @@ mod tests {
         }
 
         let service = crate::finish_service(
-            Router::with_path("_arkret/self/blob/get").head(unavailable),
+            Router::with_path("_arkret/self/blobs/{blob_ref}").head(unavailable),
             None,
         );
-        let response = TestClient::head("http://server/_arkret/self/blob/get")
+        let response = TestClient::head("http://server/_arkret/self/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000")
             .send(&service)
             .await;
         assert_eq!(response.status_code, Some(StatusCode::SERVICE_UNAVAILABLE));
@@ -2525,10 +2513,10 @@ mod tests {
         }
 
         let service = crate::finish_service(
-            Router::with_path("_arkret/self/blob/get").head(preview),
+            Router::with_path("_arkret/self/blobs/{blob_ref}").head(preview),
             None,
         );
-        let response = TestClient::head("http://server/_arkret/self/blob/get")
+        let response = TestClient::head("http://server/_arkret/self/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000")
             .add_header("Range", "bytes=0-3", true)
             .send(&service)
             .await;
@@ -2671,7 +2659,7 @@ mod tests {
                 .await
                 .unwrap();
             let before = state.identities().account_lifecycles_snapshot();
-            let mut response = TestClient::get("http://server/_arkret/self/blob/get?blob_ref=sha256:0000000000000000000000000000000000000000000000000000000000000000")
+            let mut response = TestClient::get("http://server/_arkret/self/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000")
                 .add_header("Authorization", format!("Bearer {token}"), true)
                 .send(&service).await;
             assert_eq!(response.status_code, Some(StatusCode::UNAUTHORIZED));
@@ -2875,7 +2863,7 @@ mod tests {
             let router = Router::new()
                 .hoop(salvo::affix_state::inject(fixture))
                 .push(
-                    Router::with_path("_arkret/self/blob/get")
+                    Router::with_path("_arkret/self/blobs/{blob_ref}")
                         .get(serve_fixture)
                         .head(serve_fixture),
                 );
@@ -2902,8 +2890,12 @@ mod tests {
                 finished: finished.clone(),
             });
             let mut req = match method {
-                "HEAD" => TestClient::head("http://server/_arkret/self/blob/get"),
-                _ => TestClient::get("http://server/_arkret/self/blob/get"),
+                "HEAD" => TestClient::head(
+                    "http://server/_arkret/self/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                ),
+                _ => TestClient::get(
+                    "http://server/_arkret/self/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                ),
             };
             if let Some(range) = range {
                 req = req.add_header("Range", range, true);
@@ -2957,7 +2949,7 @@ mod tests {
                 semaphore: sem.clone(),
                 finished: finished.clone(),
             });
-            let mut response = TestClient::get("http://server/_arkret/self/blob/get")
+            let mut response = TestClient::get("http://server/_arkret/self/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000")
                 .add_header("Range", "items=0-3", true)
                 .send(&service)
                 .await;
@@ -3001,8 +2993,12 @@ mod tests {
                     finished: finished.clone(),
                 });
                 let mut req = match method {
-                    "HEAD" => TestClient::head("http://server/_arkret/self/blob/get"),
-                    _ => TestClient::get("http://server/_arkret/self/blob/get"),
+                    "HEAD" => TestClient::head(
+                        "http://server/_arkret/self/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                    ),
+                    _ => TestClient::get(
+                        "http://server/_arkret/self/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                    ),
                 };
                 if let Some(range) = range {
                     req = req.add_header("Range", range, true);
@@ -3049,7 +3045,7 @@ mod tests {
                 semaphore: sem.clone(),
                 finished: finished.clone(),
             });
-            let response = TestClient::get("http://server/_arkret/self/blob/get")
+            let response = TestClient::get("http://server/_arkret/self/blobs/sha256:0000000000000000000000000000000000000000000000000000000000000000")
                 .send(&service)
                 .await;
             assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
@@ -3062,12 +3058,12 @@ mod tests {
     fn upload_encryption_is_a_closed_registered_classification() {
         assert!(parse_blob_storage_encryption("null").unwrap().is_none());
         assert!(
-            parse_blob_storage_encryption(r#"{"scheme":"ak.blob.whole_file_aead.v1"}"#)
+            parse_blob_storage_encryption(r#"{"encryption_profile":"ak.blob.whole_file_aead.v1"}"#)
                 .unwrap()
                 .is_some()
         );
         assert!(
-            parse_blob_storage_encryption(r#"{"scheme":"ak.blob.stream_aead.v1"}"#)
+            parse_blob_storage_encryption(r#"{"encryption_profile":"ak.blob.stream_aead.v1"}"#)
                 .unwrap()
                 .is_some()
         );
@@ -3075,8 +3071,8 @@ mod tests {
             "",
             "{}",
             "true",
-            r#"{"scheme":"unknown"}"#,
-            r#"{"scheme":"ak.blob.stream_aead.v1","key_ref":"secret"}"#,
+            r#"{"encryption_profile":"unknown"}"#,
+            r#"{"encryption_profile":"ak.blob.stream_aead.v1","key_ref":"secret"}"#,
         ] {
             assert!(parse_blob_storage_encryption(invalid).is_err(), "{invalid}");
         }

@@ -26,17 +26,14 @@ use serde_json::{Value, json};
 
 use super::ghost::revoke_applet_record_after_admin_gate;
 use super::install::{
-    approved_scopes_from_formal_install_events, build_install_plan, effective_scope_realm_id,
-    register_package_install, registration_epoch_evidence_from_event, require_realm_admin,
-    validate_admin_install_events, validate_applet_package,
+    build_install_plan, effective_scope_realm_id, register_package_install,
+    registration_epoch_evidence_from_event, require_realm_admin, validate_applet_package,
+    validate_formal_install_events, validate_preview_package,
 };
 use super::record::{
     applet_id_param, applet_record, ensure_not_revoked, idempotency_key, persist_applet_record,
 };
-use super::signature::{
-    VerifiedAppletServiceSignature, require_inbound_transaction_signature,
-    require_provision_preview_signature,
-};
+use super::signature::{VerifiedAppletServiceSignature, require_inbound_transaction_signature};
 use super::transaction::process_verified_transaction;
 use super::types::{AppletRecord, COLAND_EDGE_APPLET_ID};
 use crate::routing::system::extract::AuthArgs;
@@ -117,7 +114,12 @@ pub(in crate::routing::extensions) fn protocol_router() -> Router {
         )
         .push(
             Router::with_path("edge").push(
-                Router::with_path("applet")
+                Router::with_path("applets")
+                    .push(
+                        Router::with_path("{applet_id}/authority-material/resolve")
+                            .hoop(super::signature::require_authority_material_signature)
+                            .post(super::authority_material::read),
+                    )
                     .push(Router::with_path("ping").get(protocol_ping_endpoint))
                     .push(Router::with_path("ghosts/resolve").get(resolve_ghost))
                     .push(Router::with_path("describe").get(protocol_describe_endpoint))
@@ -133,7 +135,7 @@ pub(in crate::routing::extensions) fn protocol_router() -> Router {
                 Router::with_path("applets")
                     .push(
                         Router::with_path("install")
-                            .push(Router::with_path("prepare").post(install_preview_endpoint))
+                            .push(Router::with_path("preview").post(install_preview_endpoint))
                             .post(install_endpoint),
                     )
                     .push(
@@ -141,16 +143,6 @@ pub(in crate::routing::extensions) fn protocol_router() -> Router {
                             .push(
                                 Router::with_path("configuration")
                                     .post(super::configuration::self_submit),
-                            )
-                            .push(
-                                Router::with_path("authority/material")
-                                    .hoop(super::signature::require_authority_material_signature)
-                                    .post(super::authority_material::read),
-                            )
-                            .push(
-                                Router::with_path("bots/provision")
-                                    .hoop(require_provision_preview_signature)
-                                    .push(Router::with_path("prepare").post(super::bot::preview)),
                             )
                             .push(
                                 Router::with_path("revoke")
@@ -201,12 +193,12 @@ async fn protocol_describe_endpoint(depot: &mut Depot) -> JsonResult<ServiceDesc
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.applet.install.command.prepare",
+        operation_id = "ak.self.applet.install.read.preview",
         tags("extensions")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.applet.install.command.prepare.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.applet.install.read.preview.v1"))]
 async fn install_preview_endpoint(
     aa: AuthArgs,
     body: JsonBody<AppletInstallPrepareRequestBody>,
@@ -218,45 +210,21 @@ async fn install_preview_endpoint(
     let preview = body.into_inner();
     let session_actor =
         crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
-    let basis = &preview.authoring_request_basis;
-    require_current_install_purpose(basis)?;
+    let basis = &preview.install_intent;
+    basis
+        .validate_for(&preview.applet_package)
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
     if basis.target_station_id.as_str() != state.service_id()
         || basis.install_actor_id != session_actor
-        || basis.applet_id != preview.applet_package.applet_id
-        || basis.service_id != preview.applet_package.service_id
-        || preview.applet_package.package_digest.as_ref() != Some(&basis.package_digest)
     {
-        return Err(AppError::conflict("install authoring request basis does not match the authenticated actor, target Station, or Applet package")
-            .with_wire_code("applet_install_plan_mismatch"));
+        return Err(crate::app_error!(
+            AppletInstallPlanMismatch,
+            "installation actor or Station mismatch"
+        ));
     }
-    for event in
-        std::iter::once(&basis.registration_event).chain(basis.capability_grant_events.iter())
-    {
-        crate::state::verify_self_event_producer(state, &session, event)
-            .await
-            .map_err(|error| {
-                crate::app_error!(
-                    SignatureInvalid,
-                    "install admin Event producer is invalid: {error}"
-                )
-            })?;
-    }
-    let validated_admin =
-        validate_admin_install_events(&preview.applet_package, basis, &session_actor)?;
-    let registration_epoch_evidence =
-        registration_epoch_evidence_from_event(&basis.registration_event)?;
-    validate_applet_package(state, &preview.applet_package, &registration_epoch_evidence).await?;
-    let approved_scopes = validated_admin.approved_scopes;
-    let plan = build_install_plan(
-        state,
-        &preview.applet_package,
-        &registration_epoch_evidence,
-        &basis.effective_scope,
-        approved_scopes,
-        super::install::registration_revision_from_event(&basis.registration_event)?,
-    )
-    .await?;
     require_realm_admin(state, &session, &basis.effective_scope).await?;
+    validate_preview_package(state, &preview.applet_package)?;
+    let plan = build_install_plan(state, &preview.applet_package, basis, None).await?;
     json_ok(AppletInstallPrepareResponseBody { plan })
 }
 
@@ -287,6 +255,16 @@ async fn install_endpoint(
         .map_err(|error| AppError::internal(format!("install commit serialize: {error}")))?;
     let body_digest = crate::util::canonical_digest(&body)?;
     let basis = &commit.authoring_request_basis;
+    let session_actor =
+        crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
+    if basis.install_actor_id != session_actor
+        || basis.target_station_id.as_str() != state.service_id()
+    {
+        return Err(crate::app_error!(
+            AppletInstallPlanMismatch,
+            "installation actor or Station mismatch"
+        ));
+    }
     if let Some(existing) = applet_record(
         state,
         commit.applet_package.applet_id.as_str(),
@@ -305,7 +283,9 @@ async fn install_endpoint(
         res.status_code(StatusCode::OK);
         return json_ok(existing.install_response);
     }
-    require_current_install_purpose(basis)?;
+    basis
+        .validate()
+        .map_err(|e| AppError::param_invalid(e.to_string()))?;
     let registration_epoch_evidence =
         registration_epoch_evidence_from_event(&basis.registration_event)?;
     let service_document =
@@ -316,23 +296,13 @@ async fn install_endpoint(
         &registration_epoch_evidence,
         &service_document,
     )?;
-    let session_actor =
-        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
-    let approved_scopes = approved_scopes_from_formal_install_events(
-        state,
-        &commit,
-        &session_actor,
-        state.service_id(),
-    )?;
-    let recomputed_plan = build_install_plan(
-        state,
-        &commit.applet_package,
-        &registration_epoch_evidence,
-        &basis.effective_scope,
-        approved_scopes,
-        super::install::registration_revision_from_event(&basis.registration_event)?,
-    )
-    .await?;
+    let validated_events =
+        validate_formal_install_events(state, &commit, &session_actor, state.service_id())?;
+    let intent = basis
+        .install_intent()
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    let recomputed_plan =
+        build_install_plan(state, &commit.applet_package, &intent, Some(basis)).await?;
     if commit.plan_digest != recomputed_plan.plan_digest {
         return Err(
             AppError::conflict("install plan digest does not match recomputed plan")
@@ -352,6 +322,7 @@ async fn install_endpoint(
         commit,
         super::install::VerifiedInstallPlan {
             plan: recomputed_plan,
+            validated_events,
             service_document,
         },
         idempotency_key,
@@ -360,17 +331,6 @@ async fn install_endpoint(
     )
     .await?;
     json_ok(response)
-}
-
-fn require_current_install_purpose(
-    basis: &arkret_models_integration::AppletInstallAuthoringRequestBasis,
-) -> Result<(), AppError> {
-    if basis.purpose != arkret_models_integration::AppletManagedActorPurpose::InstallService {
-        return Err(AppError::param_invalid(
-            "a new Applet install requires purpose install_applet",
-        ));
-    }
-    Ok(())
 }
 
 fn require_exact_successful_install_replay(
@@ -478,12 +438,12 @@ pub(super) fn verified_preview_record(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.self.applet.revoke.command.preview",
+        operation_id = "ak.self.applet.revoke.read.preview",
         tags("extensions")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.applet.revoke.command.preview.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.applet.revoke.read.preview.v1"))]
 async fn revoke_preview_endpoint(
     aa: AuthArgs,
     body: JsonBody<AppletRevokePreviewRequestBody>,
@@ -1284,7 +1244,7 @@ async fn exact_managed_membership_removals(
             EventKind::MemberState => serde_json::from_value::<arkret_wire::ActorId>(
                 event
                     .payload
-                    .get("member_id")
+                    .get("member_actor_id")
                     .cloned()
                     .unwrap_or(Value::Null),
             )
@@ -1334,7 +1294,7 @@ fn classify_current_managed_membership(
         EventKind::MemberState => {
             let member_id = event
                 .payload
-                .get("member_id")
+                .get("member_actor_id")
                 .cloned()
                 .and_then(|value| serde_json::from_value::<arkret_wire::ActorId>(value).ok())
                 .ok_or_else(|| {
@@ -1493,7 +1453,7 @@ fn validate_revoke_submissions(
         }
         let payload = &event.payload;
         let member_id = payload
-            .get("member_id")
+            .get("member_actor_id")
             .cloned()
             .and_then(|value| serde_json::from_value::<arkret_wire::ActorId>(value).ok())
             .ok_or_else(|| {
@@ -1659,12 +1619,12 @@ fn revoke_outcome_ready_for_local_effect(outcome: &AppletRevokeResponseBody) -> 
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = "ak.edge.applet.command.transaction",
+        operation_id = "ak.edge.applet.transaction.command.submit",
         tags("extensions")
     )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.edge.applet.command.transaction.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.edge.applet.transaction.command.submit.v1"))]
 async fn transaction_endpoint(
     body: JsonBody<AppletTransactionRequestBody>,
     depot: &mut Depot,
@@ -1739,7 +1699,7 @@ mod revoke_saga_tests {
             EventKind::MemberState.as_str(),
             scope,
             member.clone(),
-            json!({"member_id": member, "membership": "join"}),
+            json!({"member_actor_id": member, "membership": "join"}),
             "2026-10-21T00:00:00.000Z".parse().unwrap(),
         )
         .unwrap();
@@ -1899,7 +1859,7 @@ mod revoke_saga_tests {
             scope.clone(),
             actor.signing_principal_id().clone(),
             actor.as_account_id().unwrap().station_id.clone(),
-            json!({"member_id": member, "membership": "leave", "reason": "requested_by_admin"}),
+            json!({"member_actor_id": member, "membership": "leave", "reason": "requested_by_admin"}),
         )
         .unwrap();
         let plan: AppletRevokePlan = serde_json::from_value(json!({
@@ -1910,7 +1870,7 @@ mod revoke_saga_tests {
             "reason_code": "requested_by_admin",
             "revoke_mode": "revoke_runtime_only",
             "capability_revocations": [],
-            "membership_removals": [{"event_kind": "ak.member.state", "member_id": member, "membership": "leave", "reason_code": "requested_by_admin"}],
+            "membership_removals": [{"event_kind": "ak.member.state", "member_actor_id": member, "membership": "leave", "reason_code": "requested_by_admin"}],
             "widget_token_refs": []
         })).unwrap();
         let mut request = AppletRevokeRequestBody {
@@ -1945,14 +1905,14 @@ mod revoke_saga_tests {
             request.membership_state_events[0]
                 .event
                 .payload
-                .insert("member_id".to_owned(), wrong);
+                .insert("member_actor_id".to_owned(), wrong);
             assert!(validate_revoke_submissions(&actor, &plan, &request).is_err());
         }
         request.membership_state_events[0].event.payload = original;
         request.membership_state_events[0]
             .event
             .payload
-            .remove("member_id");
+            .remove("member_actor_id");
         request.membership_state_events[0]
             .event
             .payload

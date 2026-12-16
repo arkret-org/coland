@@ -346,17 +346,17 @@ mod tests {
         let envelope = json!({
             "version": "1.0",
             "content_type": "application/json",
-            "encryption_scheme": arkret_wire::EncryptedPayloadScheme::EpochContentAead,
+            "encryption_profile": arkret_wire::EncryptedPayloadScheme::EpochContentAead,
             "encryption_context": {
                 "epoch": (7u64).to_string(),
-                "group_state_ref": "ak:event:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19",
+                "group_state_event_id": "ak:event:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19",
                 "content_key_salt": arkret_canonical::base64url_encode([9;32]),
                 "root_ref": arkret_canonical::sha256_digest([8;32]),
                 "key_commitment": arkret_canonical::sha256_digest([7;32]),
                 "protection": {
                     "root_refs":[arkret_canonical::sha256_digest([8;32])],
                     "blob_refs":[],
-                    "backup_refs":["ak:backup:01904100-0000-7000-8000-000000000001"]
+                    "backup_ids":["ak:backup:01904100-0000-7000-8000-000000000001"]
                 },
             },
             "ciphertext": "Y2lwaGVydGV4dA",
@@ -364,7 +364,7 @@ mod tests {
 
         assert_eq!(validate_encrypted_payload_envelope(&envelope), Ok(()));
 
-        for forbidden in ["counter", "scheme"] {
+        for forbidden in ["counter", "scheme", "group_state_ref"] {
             let mut widened = envelope.clone();
             widened["encryption_context"][forbidden] = json!(9u64);
             assert_eq!(

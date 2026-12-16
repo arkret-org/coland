@@ -61,7 +61,7 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
         scope.clone(),
         json!({"object": {
             "schema":"ak.schema.strand.v1","realm_id":g.realm,
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Foreign project"},"state":"active","created_by":admin,
             "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
         }}),
@@ -70,7 +70,6 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
         arkret_canonical::format_timestamp_canonical(strand.created_at)
     );
     strand = g.sign_admin(strand);
-    let strand_id = arkret_wire::StrandId::from_event_id(&strand.event_id);
     boxed_step(|| accepted_admin_domain_event(&g, strand)).await;
 
     boxed_step(|| join_foreign_project(&g, &h)).await;
@@ -100,7 +99,7 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
             "genesis_salt":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","trust_domain":"ak:trust_domain:station.example",
             "security_class":"standard","governance_station_id":h.state.service_core_id(),
             "initial_join_rule":"closed","initial_history_access":"since_join","initial_discoverability":"invite_only",
-            "initial_encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1","encryption_mode":"plaintext_allowed"}}),
+            "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1","encryption_mode":"plaintext_allowed"}}),
     );
     let id = arkret_wire::RealmId::from_event_id(&create.event_id);
     let realm_id = id.clone();
@@ -129,13 +128,9 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
     let project = &g.realm;
     let device = &h.pcr.history.founding_device_id;
     let sign = |unsigned: arkret_models_collaboration::sidecar::SidecarAudienceUnsigned| {
-        let signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-            &[8; 32],
-            "did:web:station.example#assertion",
-            &unsigned.signing_bytes().unwrap(),
-        )
-        .unwrap();
-        Ok(unsigned.signed(signature))
+        unsigned
+            .into_authenticated_view(&owner.station_id)
+            .map_err(coland_storage::PersistenceError::wire_validation)
     };
     let view = store
         .sidecar_views_for_controller(owner, Some(project), device, &sign)
@@ -295,7 +290,7 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
     let remove = g.admin_event(
         EventKind::MemberState,
         scope,
-        json!({"member_id":actor,"membership":"leave","reason":"end project participation"}),
+        json!({"member_actor_id":actor,"membership":"leave","reason":"end project participation"}),
     );
     let (status, response) = g
         .admin_post("/_arkret/self/events", op, &post(remove), None)

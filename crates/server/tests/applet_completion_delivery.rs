@@ -97,7 +97,7 @@ async fn durable_completion_retries_real_signed_delivery_before_ack() {
         let end=raw.windows(4).position(|bytes|bytes==b"\r\n\r\n").unwrap();
         let block=std::str::from_utf8(&raw[..end]).unwrap();
         let mut lines=block.lines();
-        assert_eq!(lines.next().unwrap(),"POST /_arkret/edge/applet/transactions HTTP/1.1");
+        assert_eq!(lines.next().unwrap(),"POST /_arkret/edge/applets/transactions HTTP/1.1");
         let headers=lines.map(|line|line.split_once(':').unwrap()).map(|(name,value)|(name.to_owned(),value.trim().to_owned())).collect::<Vec<_>>();
         let header=|name:&str| headers.iter().find(|(key,_)|key.eq_ignore_ascii_case(name)).unwrap().1.as_str();
         assert_eq!(header("Source-Service-ID"),exact.source_id.as_str());
@@ -109,11 +109,11 @@ async fn durable_completion_retries_real_signed_delivery_before_ack() {
         let decoded:AppletTransactionRequestBody=serde_json::from_slice(bytes).unwrap();
         decoded.validate().unwrap();
         assert!(matches!(decoded,AppletTransactionRequestBody::Authoring(_)));
-        let target=format!("{}/_arkret/edge/applet/transactions",exact.endpoint.trim_end_matches('/'));
+        let target=format!("{}/_arkret/edge/applets/transactions",exact.endpoint.trim_end_matches('/'));
         let url=url::Url::parse(&target).unwrap();
         let policy=SignatureVerificationPolicy::for_scenario(HttpSignatureScenario::ServiceToServiceV1,&["content-digest","idempotency-key"]).unwrap();
         verify_signed_http_message("POST",&target,&url[url::Position::BeforeHost..url::Position::AfterPort],
-            "/_arkret/edge/applet/transactions",headers.iter().map(|(name,value)|(name.as_str(),value.as_str())),
+            "/_arkret/edge/applets/transactions",headers.iter().map(|(name,value)|(name.as_str(),value.as_str())),
             bytes,&key,&policy,chrono::Utc::now().timestamp()).unwrap();
         send.blocking_send((bytes.to_vec(),header("Signature-Input").to_owned())).unwrap();
         if attempt==0 {
@@ -350,11 +350,11 @@ async fn failing_completion_prefix_does_not_starve_a_later_accepted_creation() {
         assert_eq!(header("Source-Service-ID"),source.as_str());
         assert_eq!(header("Destination-Service-ID"),destination.as_str());
         assert!(!headers.iter().any(|(name,_)|name.eq_ignore_ascii_case("authorization")));
-        let target=format!("{}/_arkret/edge/applet/transactions",endpoint.trim_end_matches('/'));
+        let target=format!("{}/_arkret/edge/applets/transactions",endpoint.trim_end_matches('/'));
         let url=url::Url::parse(&target).unwrap();
         let policy=SignatureVerificationPolicy::for_scenario(HttpSignatureScenario::ServiceToServiceV1,&["content-digest","idempotency-key"]).unwrap();
         verify_signed_http_message("POST",&target,&url[url::Position::BeforeHost..url::Position::AfterPort],
-            "/_arkret/edge/applet/transactions",headers.iter().map(|(name,value)|(name.as_str(),value.as_str())),
+            "/_arkret/edge/applets/transactions",headers.iter().map(|(name,value)|(name.as_str(),value.as_str())),
             &raw[end+4..],&key,&policy,chrono::Utc::now().timestamp()).unwrap();
         let body:AppletTransactionRequestBody=serde_json::from_slice(&raw[end+4..]).unwrap();
         body.validate().unwrap();

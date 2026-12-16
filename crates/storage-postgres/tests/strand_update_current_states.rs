@@ -215,7 +215,7 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
         accepted.value["tracks"]["synthesis"]["content"]["body"],
         "Accepted synthesis"
     );
-    assert_eq!(accepted.value["tracks"]["synthesis"]["is_primary"], false);
+    assert_eq!(accepted.value["tracks"]["synthesis"]["primary"], false);
     let disable = Box::pin(ordinary_realm::source_request(
         &pool,
         next_request(

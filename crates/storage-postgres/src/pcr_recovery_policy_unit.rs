@@ -563,6 +563,7 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
             .as_str()
             .to_owned(),
     };
+    crate::endpoint_authority::policy(conn, event, account, &payload, commit.committed_at).await?;
     upsert_policy_current_in_connection(conn, &record, event, commit).await?;
     insert_accepted_policy_in_connection(conn, &record, policy.revokes_recovery()).await?;
     consume_approval(conn, write).await?;

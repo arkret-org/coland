@@ -424,7 +424,7 @@ pub(crate) async fn commit_mimi_room_binding_current_state_in_connection(
         "SELECT b.mimi_room_uri,b.realm_id,b.current_commit_id,b.current_stream_position,b.current_event_id,b.value,c.stream_ref AS source_stream_ref \
          FROM mimi_room_binding_current_states b LEFT JOIN stream_commits c \
          ON c.commit_id=b.current_commit_id AND c.realm_id=b.realm_id \
-         AND c.stream_position=b.current_stream_position AND c.commit_json->>'event_ref'=b.current_event_id \
+         AND c.stream_position=b.current_stream_position AND c.commit_json->>'event_id'=b.current_event_id \
          WHERE b.mimi_room_uri=$1 FOR UPDATE OF b",
     )
     .bind::<Text, _>(room_uri)
@@ -787,8 +787,10 @@ pub(crate) async fn stream_page_above_floor_in_connection(
     let committed_events = committed_events
         .into_iter()
         .take(usize::from(request.limit))
-        .collect();
+        .collect::<Vec<_>>();
     let outcome = arkret_wire::StreamScanResponseBody {
+        endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(conn, &committed_events)
+            .await?,
         committed_events,
         readable_floor,
         truncated,
@@ -834,7 +836,7 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
                 current_commit_id, current_stream_position, \
                 jsonb_build_object('controller_actor_id',controller_actor_id, \
                     'controller_epoch',controller_epoch,'authority_generation',authority_generation::text, \
-                    'authority_event_ref',authority_event_ref) AS value \
+                    'authority_event_id',authority_event_ref) AS value \
            FROM realm_authority_root_current_states WHERE realm_id = $1 \
          UNION ALL \
          SELECT 'realm_policy_bundle'::text AS selector_kind, NULL::jsonb AS selector_subject, \
@@ -871,13 +873,13 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
            FROM applet_registration_current_states WHERE realm_id = $1 \
          UNION ALL \
          SELECT 'member_identity_updates'::text AS selector_kind, \
-                jsonb_build_object('kind','member_identity_updates','member_id',member_id::jsonb,'segment',segment) AS selector_subject, \
+                jsonb_build_object('kind','member_identity_updates','member_actor_id',member_id::jsonb,'segment',segment) AS selector_subject, \
                 current_commit_id, current_stream_position, value \
            FROM member_identity_updates_current_states WHERE realm_id = $1 \
          UNION ALL \
          SELECT 'policy_action'::text AS selector_kind, \
-                CASE subject_kind WHEN 'realm_action' THEN jsonb_build_object('kind','policy_action','branch','realm_action','action_id',subject_id) \
-                  ELSE jsonb_build_object('kind','policy_action','branch','policy_ref','policy_id',subject_id,'action',action_key) END AS selector_subject, \
+                CASE subject_kind WHEN 'realm_action' THEN jsonb_build_object('kind','policy_action','target_kind','realm_action','action_id',subject_id) \
+                  ELSE jsonb_build_object('kind','policy_action','target_kind','policy_ref','policy_id',subject_id,'action',action_key) END AS selector_subject, \
                 current_commit_id,current_stream_position,value FROM policy_action_current_states WHERE realm_id=$1 \
          UNION ALL \
          SELECT 'call_state'::text AS selector_kind, to_jsonb(call_id) AS selector_subject, \
@@ -901,7 +903,7 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
            FROM strand_current_states WHERE realm_id=$1 AND calendar_schedule_source_value IS NOT NULL \
          UNION ALL \
          SELECT 'rsvp'::text AS selector_kind, \
-                jsonb_build_object('kind','rsvp','event_ref',event_ref, \
+                jsonb_build_object('kind','rsvp','event_strand_id',event_ref, \
                     'occurrence',occurrence,'responder_actor_id',responder_actor_id) AS selector_subject, \
                 current_commit_id,current_stream_position,value \
            FROM rsvp_current_states WHERE realm_id = $1 \
@@ -1041,7 +1043,7 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
                  AND source_event.realm_id=$1 AND source_event.kind='ak.mimi.room_binding' \
                  AND source_event.envelope->'payload'=result.value \
                  AND source_event.envelope->'payload'->'mimi_room_uri'=result.selector_subject \
-                 AND source_event.envelope->>'event_id'=stream_commits.commit_json->>'event_ref')) \
+                 AND source_event.envelope->>'event_id'=stream_commits.commit_json->>'event_id')) \
              LIMIT 1) covering ON TRUE";
 
 pub(crate) async fn realm_state_snapshot_material_in_connection(
@@ -3528,8 +3530,8 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         exact_request_body: &[u8],
     ) -> PersistenceResult<Option<Vec<arkret_wire::StreamCommit>>> {
         submission.validate().map_err(invalid)?;
-        match serde_json::from_slice::<arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody>(exact_request_body) {
-            Ok(arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(parsed)) if parsed == *submission => {},
+        match serde_json::from_slice::<arkret_models_collaboration::authority_commit::SelfAuthoritySubmitHttpBody>(exact_request_body) {
+            Ok(arkret_models_collaboration::authority_commit::SelfAuthoritySubmitHttpBody::OrdinaryRealmBootstrap(parsed)) if *parsed == submission.http_body() => {},
             _ => return Err(invalid("ordinary Realm bootstrap exact body differs")),
         }
         let mut conn = crate::pg_db(&self.pool);
@@ -3572,6 +3574,22 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .validate()
         .map_err(invalid)?;
         Ok(Some(commits))
+    }
+
+    async fn store_blob_presign_grant(
+        &self,
+        digest: &[u8; 32],
+        grant: &coland_storage::BlobPresignGrant,
+        purge_after: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<()> {
+        blob_presign::store(&self.pool, digest, grant, purge_after).await
+    }
+
+    async fn blob_presign_grant(
+        &self,
+        digest: &[u8; 32],
+    ) -> PersistenceResult<Option<coland_storage::BlobPresignGrant>> {
+        blob_presign::lookup(&self.pool, digest).await
     }
 
     async fn check_blob_presign(
@@ -4506,6 +4524,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                     conn, &transaction.event, &transaction.commit,
                 ).await?;
                 commit_capability_grant_current_state_in_connection(conn, &transaction.event, &transaction.commit, None).await?;
+                if transaction.event.kind==arkret_wire::EventKind::DeviceAuthorize{
+                crate::endpoint_authority::authorize_device(conn,&transaction.event,transaction.commit.committed_at,Some(&submission.principal_registration_anchor)).await?;
+                }
                 crate::pcr_device_current_states::project_pcr_device_current_in_connection(
                     conn,
                     &transaction.event,
@@ -4595,7 +4616,39 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         crate::direct_conversation_founding::admit_self_direct_conversation_founding_unit(
             &self.pool,
             unit,
-            producer_guards,
+            crate::direct_conversation_founding::Origin::Local(producer_guards),
+            queued_at,
+        )
+        .await
+    }
+
+    async fn direct_forward_intent(
+        &self,
+        intent: &coland_storage::DirectForwardKey,
+        candidate: Option<&[u8]>,
+    ) -> PersistenceResult<Option<Vec<u8>>> {
+        crate::direct_conversation_founding::forward_intent(&self.pool, intent, candidate).await
+    }
+    async fn direct_forward_replay(
+        &self,
+        origin: &coland_storage::DirectForwardKey,
+    ) -> PersistenceResult<Option<[arkret_wire::StreamCommit; 4]>> {
+        crate::direct_conversation_founding::forward_replay(
+            &mut *crate::pg_conn(&self.pool).await?,
+            origin,
+        )
+        .await
+    }
+    async fn admit_forwarded_direct_founding(
+        &self,
+        unit: &coland_storage::DirectConversationFoundingCommitUnit,
+        admission: &coland_storage::DirectForwardAdmission,
+        queued_at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<coland_storage::DirectConversationFoundingCommitOutcome> {
+        crate::direct_conversation_founding::admit_self_direct_conversation_founding_unit(
+            &self.pool,
+            unit,
+            crate::direct_conversation_founding::Origin::Forwarded(admission),
             queued_at,
         )
         .await
@@ -4682,11 +4735,11 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
              FROM direct_conversation_group_states g \
              JOIN federation_outbox fan \
                ON fan.endpoint='/_arkret/peer/events' \
-              AND fan.payload_json::jsonb #>> '{replications,0,source_commit,event_ref}' \
+              AND fan.payload_json::jsonb #>> '{replications,0,source_commit,event_id}' \
                   =g.initial_exact_pair_group_state_ref \
              JOIN peer_keypackage_claims c \
                ON c.outcome #>> '{claims,0,claim_id}' \
-                  =fan.payload_json::jsonb #>> '{replications,0,welcomes,0,keypackage_claim_ref}' \
+                  =fan.payload_json::jsonb #>> '{replications,0,welcomes,0,keypackage_claim_id}' \
              JOIN federation_outbox o \
                ON o.idempotency_key=c.claim_request_id \
               AND o.endpoint='/_arkret/peer/keys/keypackages/claim' \
@@ -4998,7 +5051,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                                 ELSE 'join' END AS membership
                     FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
                     WHERE c.stream_key=a.stream_key AND c.stream_position<$2 AND e.state='committed'
-                      AND ((e.kind='ak.member.state' AND e.envelope->'payload'->'member_id'=$7)
+                      AND ((e.kind='ak.member.state' AND e.envelope->'payload'->'member_actor_id'=$7)
                         OR (e.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND e.envelope->'actor_id'=$7))
                     ORDER BY c.stream_position DESC LIMIT 1) prior ON true
                 WHERE a.stream_key=$1 AND (
@@ -5129,7 +5182,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                      AND prior.stream_position<c.stream_position \
                      AND ((pe.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND pe.envelope->'actor_id'=$8) \
                        OR (pe.kind='ak.member.state' \
-                           AND pe.envelope->'payload'->'member_id'=$8)) \
+                           AND pe.envelope->'payload'->'member_actor_id'=$8)) \
                    ORDER BY prior.stream_position DESC LIMIT 1) jc ON true \
                  JOIN canonical_events j ON j.pk=jc.event_pk \
                  JOIN agent_producer_signer_keys k ON k.commit_id=c.commit_id \
@@ -5144,7 +5197,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                        AND oe.envelope->'actor_id'=jsonb_build_object('kind','account','account_id',a.member_account_id)) \
                      OR (oe.kind='ak.member.state' \
                        AND oe.envelope->'payload'->>'membership'='join' \
-                       AND oe.envelope->'payload'->'member_id'=jsonb_build_object('kind','account','account_id',a.member_account_id))) \
+                       AND oe.envelope->'payload'->'member_actor_id'=jsonb_build_object('kind','account','account_id',a.member_account_id))) \
                    AND jc.realm_id=c.realm_id AND jc.stream_key=c.stream_key AND jc.stream_ref=c.stream_ref \
                    AND jc.stream_position<c.stream_position \
                    AND f.original_submission_json IS NOT NULL AND f.terminal_outcome_json->'commit' IS NOT NULL \
@@ -5483,7 +5536,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                  AND agent_member.membership='join' \
                  AND controller_member.member_id=$3 AND controller_member.membership='join' \
                  AND agent_event.envelope->'payload'->'agent_controller_binding'->'controller_account_id'=$4 \
-                 AND agent_event.envelope->'payload'->'agent_controller_binding'->>'controller_membership_generation_ref' \
+                 AND agent_event.envelope->'payload'->'agent_controller_binding'->>'controller_membership_generation_event_id' \
                      =controller_event.envelope->>'event_id' \
                  AND agent_event.kind='ak.member.state' \
              ) AS present",
@@ -6717,7 +6770,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn commit_sidecar_ensure(
         &self,
-        request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureRequestBody,
+        request: &arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry,
         positions: &[coland_storage::PrivatePosition; 2],
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
@@ -7084,6 +7137,13 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         )
         .await
     }
+    async fn issued_snapshot_stream(
+        &self,
+        actor: &arkret_wire::ActorId,
+        snapshot_id: &arkret_wire::RealmSnapshotId,
+    ) -> PersistenceResult<Option<arkret_wire::StreamRef>> {
+        crate::issued_realm_snapshots::issued_snapshot_stream(&self.pool, actor, snapshot_id).await
+    }
     async fn is_private_snapshot_stream(
         &self,
         stream: &arkret_wire::StreamRef,
@@ -7351,14 +7411,11 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn strand_watch_current_for_account(
         &self,
-        request: &arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentRequestBody,
+        request: &coland_storage::WatchCellKey,
         account: &arkret_wire::AccountId,
         issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<
-        coland_storage::SelfExactCurrentRead<
-            arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody,
-        >,
-    > {
+    ) -> PersistenceResult<coland_storage::SelfExactCurrentRead<coland_storage::WatchCellRead>>
+    {
         crate::self_current_reads::strand_watch_current_for_account(
             &self.pool, request, account, issuer,
         )
@@ -7552,7 +7609,7 @@ mod tests {
             },
             {
                 let mut v = value.clone();
-                v.as_object_mut().unwrap().remove("authority_event_ref");
+                v.as_object_mut().unwrap().remove("authority_event_id");
                 v
             },
         ] {
@@ -7783,7 +7840,7 @@ impl PgAuthorityCommitStore {
                     let payload: arkret_models_collaboration::events_payloads::strand::StrandWatchSetPayload = serde_json::from_value(
                         serde_json::to_value(&full.event.payload).map_err(PersistenceError::database)?
                     ).map_err(PersistenceError::database)?;
-                    watch_cells.insert((full.commit.stream_ref.clone(), payload.strand_id, payload.watcher_actor_id));
+                    watch_cells.insert((full.commit.stream_ref.clone(), payload.strand_id, full.event.actor_id.clone()));
                 }
             }
             for row in &snapshot.current_state_entries {
@@ -8023,7 +8080,7 @@ mod native_series_unit_tests;
 const MIMI_BINDING_CURRENT_SQL: &str = "SELECT b.mimi_room_uri,b.realm_id,b.current_commit_id,b.current_stream_position,b.current_event_id,b.value,c.stream_ref AS source_stream_ref \
              FROM mimi_room_binding_current_states b LEFT JOIN stream_commits c \
              ON c.commit_id=b.current_commit_id AND c.realm_id=b.realm_id \
-             AND c.stream_position=b.current_stream_position AND c.commit_json->>'event_ref'=b.current_event_id \
+             AND c.stream_position=b.current_stream_position AND c.commit_json->>'event_id'=b.current_event_id \
              WHERE b.mimi_room_uri=$1";
 
 use arkret_models_collaboration::events_payloads::realm::{RealmGenesis, RealmPurpose};

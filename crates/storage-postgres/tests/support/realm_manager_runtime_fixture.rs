@@ -77,7 +77,7 @@ async fn freeze_manager_revoke_request(
     let (status, body) = fixture
         .admin_post(
             &format!("/_arkret/self/applets/{}/revoke/preview", package.applet_id),
-            arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_COMMAND_PREVIEW_V1,
+            arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_READ_PREVIEW_V1,
             &json!(preview_request),
             None,
         )
@@ -98,14 +98,14 @@ async fn freeze_manager_revoke_request(
         }).collect(),
         membership_state_events: preview.revoke_plan.membership_removals.iter().map(|intent| {
             arkret_wire::EventAdmissionSubmission::new(fixture.admin_event(EventKind::MemberState,
-                candidate.creation_scope.clone(), json!({"member_id":intent.member_id,"membership":intent.membership,"reason":intent.reason_code})))
+                candidate.creation_scope.clone(), json!({"member_actor_id":intent.member_id,"membership":intent.membership,"reason":intent.reason_code})))
         }).collect(),
     };
     let effect = request
         .membership_state_events
         .iter()
         .find(|submission| {
-            submission.event.payload.get("member_id") == Some(&json!(candidate.actor_id))
+            submission.event.payload.get("member_actor_id") == Some(&json!(candidate.actor_id))
         })
         .unwrap()
         .clone();
@@ -404,7 +404,7 @@ async fn run_manager_runtime_transfer(
         .endpoints
         .push(AppletEndpointEntry {
             method: AppletEndpointMethod::Post,
-            path: "/_arkret/edge/applet/configuration".into(),
+            path: "/_arkret/edge/applets/configurations/execute".into(),
             authentication_kind: Some(AppletEndpointAuth::WebhookSignature),
             description: None,
             extra: Default::default(),
@@ -458,7 +458,7 @@ async fn run_manager_runtime_transfer(
             "issuer_id":ActorId::account(fixture.pcr.history.account.clone()),
             "subject":ActorId::service(receiving.package.service_id.clone()),"actions":["ak.realm.actor.manager.change"],
             "resources":[{"kind":"realm_actor","actor_id":actor}],"constraints":[],
-            "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_ref":fixture.authority_event_ref,"authority_generation":"0"}],
+            "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
             "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
     let (status, body) = fixture
         .admin_post_network(
@@ -634,10 +634,10 @@ async fn run_manager_runtime_transfer(
         json!(receiving.package.service_id)
     );
     assert_eq!(
-        accepted["realm_actor_device_generation"]["current_device_generation_ref"]
+        accepted["realm_actor_device_generation"]["current_device_generation"]
             .as_u64()
             .unwrap(),
-        before["realm_actor_device_generation"]["current_device_generation_ref"]
+        before["realm_actor_device_generation"]["current_device_generation"]
             .as_u64()
             .unwrap()
             + 1
@@ -1227,7 +1227,7 @@ async fn run_manager_runtime_transfer(
             .is_none()
     );
     let independent_leave = fixture.admin_event(EventKind::MemberState, candidate.creation_scope.clone(),
-        json!({"member_id":actor,"membership":"leave","reason":"independent admin decision after transfer"}));
+        json!({"member_actor_id":actor,"membership":"leave","reason":"independent admin decision after transfer"}));
     let (status, body) = fixture
         .admin_post_network(
             "/_arkret/self/events",

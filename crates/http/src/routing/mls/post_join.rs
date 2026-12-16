@@ -149,8 +149,9 @@ pub(super) async fn issue_receipt(
         .parse_json()
         .await
         .map_err(|_| AppError::json_invalid("invalid join receipt request"))?;
-    let (event, r) = command.originals();
-    r.verify_member_event(event)
+    let (_, r) = command.originals();
+    command
+        .validate()
         .map_err(|e| peer_claim_schema_violation(e.to_string()))?;
     let account = local_keypackage_owner_account_id(state, &session).await?;
     let denied = || AppError::capability_denied("join receipt unavailable to this endpoint");
@@ -159,7 +160,7 @@ pub(super) async fn issue_receipt(
         || !matches!(&r.committer.endpoint, arkret_wire::EndpointId::Device {device_id} if Some(device_id.as_str()) == session.human_device_id().map(String::as_str))
         || r.issuer_station_id != state.service_core_id()
         || r.post_join_claim_max_count != Some(1)
-        || r.effective_scope.canonical_mls_group_id().ok().as_ref() != Some(&r.mls_group_id)
+        || r.effective_scope.canonical_mls_group_id().is_err()
     {
         return Err(denied());
     }
@@ -204,6 +205,7 @@ pub(super) async fn issue_receipt(
     query.validate().map_err(|_| denied())?;
     let response = if target.station_id == state.service_core_id() {
         arkret_models_crypto::PeerKeysQueryResponseBody {
+            endpoint_auth_bundles: Vec::new(),
             request_id: query.request_id.clone(),
             requester_account_id: query.requester_account_id.clone(),
             requester_actor_id: None,
@@ -226,50 +228,44 @@ pub(super) async fn issue_receipt(
     arkret::verify_mls_join_device_check(&query, &response, &history, now())
         .map_err(|_| denied())?;
     let roster = super::mls_roster_read::reservation_roster(state, r).await?;
-    let result = match &command {
-        Command::Reserve {
-            claim_request_id, ..
-        } => {
-            if !(22..=128).contains(&claim_request_id.as_str().len()) {
-                return Err(peer_claim_schema_violation("invalid claim request id"));
-            }
-            ResultBody::Reserved {
-                reservation: Box::new(r.clone()),
-            }
+    let result = {
+        let commitment = &command.commitment;
+        if !(22..=128).contains(&command.claim_request_id.as_str().len()) {
+            return Err(peer_claim_schema_violation("invalid claim request id"));
         }
-        Command::Issue { commitment, .. } => {
-            if commitment.claim_attestation.is_some() {
-                return Err(peer_claim_schema_violation(
-                    "pre-join commitment carries a claim",
-                ));
-            }
-            authorize_allocation(
-                state,
-                &r.committer,
-                r.issued_at,
-                r.expires_at,
-                &commitment.signing_bytes().map_err(|_| denied())?,
-                &commitment.signature,
+        authorize_allocation(
+            state,
+            &r.committer,
+            r.issued_at,
+            r.expires_at,
+            &commitment.signing_bytes().map_err(|_| denied())?,
+            &commitment.signature,
+        )
+        .await?;
+        let mut receipt = arkret_wire::MlsJoinSignedReceipt {
+            commitment_digest: arkret_wire::Hash::new(
+                arkret_canonical::canonical_sha256(commitment.as_ref()).map_err(|_| denied())?,
             )
-            .await?;
-            let mut receipt = arkret_wire::MlsJoinAdmissionReceipt {
+            .map_err(|_| denied())?,
+            issued_at: arkret_canonical::normalize_timestamp_canonical(now()),
+            signature: commitment.signature.clone(),
+        };
+        let key = state.station_signing_key();
+        receipt.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+            &key.to_bytes(),
+            &format!(
+                "{}#station-signing",
+                state.service_resolution_commitment().did
+            ),
+            &receipt.signing_bytes().map_err(|_| denied())?,
+        )
+        .map_err(|err| AppError::internal(err.to_string()))?;
+        ResultBody::Issued {
+            admission_receipt: Box::new(arkret_wire::MlsJoinAdmissionReceipt {
+                reservation: r.clone(),
                 commitment: commitment.as_ref().clone(),
-                issued_at: arkret_canonical::normalize_timestamp_canonical(now()),
-                signature: commitment.signature.clone(),
-            };
-            let key = state.station_signing_key();
-            receipt.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-                &key.to_bytes(),
-                &format!(
-                    "{}#station-signing",
-                    state.service_resolution_commitment().did
-                ),
-                &receipt.signing_bytes().map_err(|_| denied())?,
-            )
-            .map_err(|err| AppError::internal(err.to_string()))?;
-            ResultBody::Issued {
-                admission_receipt: Box::new(receipt),
-            }
+                receipt,
+            }),
         }
     };
     let evidence =

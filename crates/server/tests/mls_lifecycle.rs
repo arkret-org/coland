@@ -76,6 +76,7 @@ fn test_config() -> AppConfig {
 /// One accepted PCR Account with a development session bound to its
 /// founding device, and that device's key.
 struct Member {
+    endpoint_bundle: arkret_wire::EndpointAuthBundleEntry,
     account: AccountId,
     actor: ActorId,
     device: arkret_wire::DeviceId,
@@ -147,6 +148,7 @@ impl Member {
         assert_eq!(login.status_code, Some(StatusCode::OK));
         let body: Value = login.take_json().await.expect("dev-login JSON");
         Self {
+            endpoint_bundle: fixture.history.founding_endpoint(),
             actor: ActorId::account(fixture.history.account.clone()),
             account: fixture.history.account.clone(),
             device: fixture.history.founding_device_id.clone(),
@@ -212,6 +214,8 @@ impl Member {
             ArkretMlsSigner::from_ed25519_signing_key(self.key.clone()),
         )
         .expect("device MLS identity")
+        .with_endpoint_auth_bundle(self.endpoint_bundle.clone())
+        .unwrap()
     }
 
     async fn post(
@@ -221,6 +225,13 @@ impl Member {
         operation: &str,
         body: &impl serde::Serialize,
     ) -> Response {
+        let registered = arkret_wire::ServiceOperationId::from_http_request("POST", path)
+            .expect("registered self-service POST route");
+        assert_eq!(registered.as_str(), operation);
+        assert_ne!(
+            registered.descriptor().idempotency_mechanism,
+            Some("idempotency_key")
+        );
         let mut response = TestClient::post(format!("http://server{path}"))
             .add_header("authorization", format!("Bearer {}", self.token), true)
             .add_header("content-type", "application/json", true)
@@ -244,8 +255,8 @@ impl Member {
     async fn claim_query(&self, state: &AppState, claim_id: &str) -> Response {
         self.post(
             state,
-            "/_arkret/self/keys/keypackages/claims/query",
-            arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_READ_CLAIM_V1,
+            "/_arkret/self/keys/keypackage-claims/resolve",
+            arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGE_CLAIM_READ_RESOLVE_V1,
             &KeyPackagesClaimQueryRequestBody {
                 claim_id: arkret_wire::KeypackageClaimId::new(claim_id.to_owned())
                     .expect("claim id"),
@@ -346,7 +357,7 @@ fn bootstrap(
             "governance_station_id":station,
             "initial_join_rule":"public",
             "initial_history_access":"since_join",
-            "initial_encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1",
+            "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1",
             "initial_discoverability":"invite_only"
         }}),
         at,
@@ -376,7 +387,7 @@ fn bootstrap(
         ),
         (
             EventKind::MemberState,
-            json!({"member_id":founder.actor,"membership":"join"}),
+            json!({"member_actor_id":founder.actor,"membership":"join"}),
         ),
     ] {
         events.push(founder.signed_event(kind, realm_scope(), payload, at));
@@ -435,7 +446,7 @@ fn bootstrap(
             .collect(),
     };
     let exact_request_body = serde_json::to_vec(
-        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(submission.clone()),
+        &SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(submission.clone()).http_body(),
     )
     .unwrap();
     OrdinaryRealmBootstrapCommitUnit {
@@ -453,13 +464,10 @@ async fn commit_next(
     state: &AppState,
     kind: EventKind,
     actor: &Member,
-    mut payload: Value,
+    payload: Value,
     mls_state: Option<MlsStateInstallation>,
 ) -> EventCommitRequest {
     let label = kind.as_str().to_owned();
-    if kind == EventKind::MlsGenesis {
-        payload["created_at"] = serde_json::to_value(previous.commit.committed_at).unwrap();
-    }
     let mut request = ordinary_realm::next_request_for_actor(
         previous,
         kind,
@@ -557,7 +565,6 @@ fn first_leaf_allocation(
         genesis_event_ref: genesis.authority_commit.event.event_id.clone(),
         target_membership_commit_id: join.authority_commit.commit.commit_id.clone(),
         effective_scope: scope.clone(),
-        mls_group_id: scope.canonical_mls_group_id().unwrap(),
         target: signer(target),
         committer: signer(committer),
         issued_at: at,
@@ -595,11 +602,10 @@ fn claim_request(
         "target_device_ids": [target.device],
         "requester_account_id": requester.account,
         "intended_scope": grant.effective_scope,
-        "mls_group_id": grant.mls_group_id,
+        "mls_group_id": grant.effective_scope.canonical_mls_group_id().unwrap(),
         "target_membership_commit_id": grant.target_membership_commit_id,
         "leaf_allocation": grant,
-        "leaf_allocation_digest": arkret_canonical::canonical_sha256(grant).unwrap(),
-        "claim_purpose": "realm_membership",
+        "claim_kind": "realm_membership",
         "required_capabilities": ["ak.content.v1"],
         "expires_at": arkret_canonical::format_timestamp_canonical(signed_at + lifetime),
         "service_binding": {"source_id": station, "destination_id": station},
@@ -609,7 +615,7 @@ fn claim_request(
             "requester_device_id": requester.device,
             "device_authorize_event_id": requester.authorize_event_id,
             "signed_at": arkret_canonical::format_timestamp_canonical(signed_at),
-            "signature": {"kid": requester.method, "signature_algorithm": "Ed25519", "signature": "AA"},
+            "signature": {"verification_method": requester.method, "signature": "AA"},
         },
     }))
     .expect("typed claim request");
@@ -650,7 +656,7 @@ async fn assert_closed_upload_boundary(
     client: &Member,
     state: &AppState,
     upload: &arkret_models_crypto::KeyPackagesUploadRequestBody,
-    key: &SigningKey,
+    _key: &SigningKey,
     database_url: &str,
 ) -> anyhow::Result<arkret_models_crypto::KeyPackagesUploadRequestBody> {
     let original = serde_json::to_value(upload)?;
@@ -670,7 +676,7 @@ async fn assert_closed_upload_boundary(
     }
     let mut mixed = original.clone();
     mixed["device_id"] = serde_json::to_value(&client.device)?;
-    mixed["agent_verification_method"] = original["endpoint_signature"]["kid"].clone();
+    mixed["agent_verification_method"] = json!(client.method.as_str());
     mixed["agent_key_authorize_event_id"] =
         json!("ak:event:ARELvWOpF6BRrks3DlbQy-9XIE6aAQQumDQp7fA4ApeM");
     negatives.push(("mixed_authority".to_owned(), mixed));
@@ -683,11 +689,7 @@ async fn assert_closed_upload_boundary(
         no_endpoint.as_object_mut().unwrap().remove(field);
     }
     negatives.push(("missing_endpoint".to_owned(), no_endpoint));
-    assert!(
-        original["endpoint_signature"]
-            .get("signature_algorithm")
-            .is_none()
-    );
+    assert!(original.get("endpoint_signature").is_none());
     for field in ["principal_id", "intended_scope"] {
         assert!(original.get(field).is_none());
         let mut candidate = original.clone();
@@ -702,61 +704,42 @@ async fn assert_closed_upload_boundary(
     let mut candidate = original.clone();
     candidate["endpoint_signature"]["signature"] = json!("AA");
     negatives.push(("invalid_signature_bytes".to_owned(), candidate));
-    let mut signed_optional = upload.unsigned();
-    signed_optional.expires_at = Some(arkret_canonical::normalize_timestamp_canonical(
-        chrono::Utc::now() + chrono::Duration::days(3),
-    ));
-    signed_optional.strand_id = Some(arkret_wire::StrandId::new(
-        "ak:strand:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7",
-    )?);
-    signed_optional.mls_group_id = Some(
-        arkret_wire::MlsGroupId::new("_eWozxgdBxDHaOyjY_q0ZstYlzkfbmcnpTqLf9g2aDQ")
-            .map_err(anyhow::Error::msg)?,
-    );
-    signed_optional.keypackages[0].last_resort = Some(false);
-    let signature = arkret_signatures::keypackages::sign_keypackages_upload_request(
-        &signed_optional,
-        upload.endpoint_signature.kid.as_str(),
-        &key.to_bytes(),
-    )?;
-    let full = serde_json::to_value(signed_optional.into_signed(signature))?;
-    for field in ["expires_at", "strand_id", "mls_group_id"] {
-        let mut candidate = full.clone();
-        candidate.as_object_mut().unwrap().remove(field);
-        negatives.push((format!("unsigned_optional_{field}"), candidate));
-    }
-    let mut candidate = full.clone();
-    candidate["keypackages"][0]
+    // Authenticated uploads still require exact endpoint proof coverage and
+    // valid individual MLS signatures. Batch order is not an authority input.
+    let full = original.clone();
+    let mut missing = original.clone();
+    missing
         .as_object_mut()
         .unwrap()
-        .remove("last_resort");
-    negatives.push(("unsigned_entry_last_resort".to_owned(), candidate));
-    let mut reversed = original.clone();
-    reversed["keypackages"].as_array_mut().unwrap().reverse();
-    negatives.push(("reordered_entries".to_owned(), reversed));
+        .remove("endpoint_auth_bundles");
+    negatives.push(("missing_authority".to_owned(), missing));
+    let mut duplicate = original.clone();
+    duplicate["keypackages"][1] = original["keypackages"][0].clone();
+    negatives.push(("duplicate_package".to_owned(), duplicate));
     let mut truncated = original.clone();
-    truncated["keypackages"].as_array_mut().unwrap().pop();
-    negatives.push(("truncated_entries".to_owned(), truncated));
-    let mut wrong_station = upload.unsigned();
+    truncated["keypackages"] = json!([]);
+    negatives.push(("empty_batch".to_owned(), truncated));
+    let mut bad = original.clone();
+    let mut raw = arkret_canonical::base64url_decode(upload.keypackages[1].keypackage.as_str())?;
+    *raw.last_mut().unwrap() ^= 1;
+    bad["keypackages"][1]["keypackage_ref"] = json!(arkret_canonical::sha256_digest(&raw));
+    bad["keypackages"][1]["keypackage"] = json!(arkret_canonical::base64url_encode(raw));
+    negatives.push(("invalid_mls_signature".to_owned(), bad));
+    let mut wrong_station = upload.clone();
     wrong_station.actor_id = ActorId::account(AccountId::new(
         upload.actor_id.signing_principal_id().clone(),
         arkret_wire::DidCoreId::new("ak:did_core:web:another-station.example")?,
     ));
-    let signature = arkret_signatures::keypackages::sign_keypackages_upload_request(
-        &wrong_station,
-        upload.endpoint_signature.kid.as_str(),
-        &key.to_bytes(),
-    )?;
     negatives.push((
-        "signed_wrong_station".to_owned(),
-        serde_json::to_value(wrong_station.into_signed(signature))?,
+        "wrong_station".to_owned(),
+        serde_json::to_value(wrong_station)?,
     ));
     for (name, candidate) in negatives {
         let response = client
             .post(
                 state,
                 "/_arkret/self/keys/keypackages/upload",
-                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1,
+                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1,
                 &candidate,
             )
             .await;
@@ -845,7 +828,7 @@ async fn mls_lifecycle_body() {
         .unwrap();
     let before = upload_durable_cut(database.url()).await.unwrap();
     for cause in ["suite", "capabilities", "digest"] {
-        let mut unsigned = upload.unsigned();
+        let mut unsigned = upload.clone();
         let entry = &mut unsigned.keypackages[1];
         match cause {
             "suite" => entry.cipher_suites = vec![RESERVED_SUITE.to_owned()],
@@ -855,19 +838,12 @@ async fn mls_lifecycle_body() {
             }
             _ => entry.keypackage_ref = format!("sha256:{}", "a".repeat(64)),
         }
-        // Re-sign the complete batch so rejection occurs after signature verification.
-        let input = arkret_models_crypto::keypackages_upload_signing_input(&unsigned).unwrap();
-        let signature = arkret_signatures::keypackages::keypackage_signature_from_bytes(
-            bob.method.as_str(),
-            &bob.key.sign(&input).to_bytes(),
-        )
-        .unwrap();
         let rejected = bob
             .post(
                 &state,
                 "/_arkret/self/keys/keypackages/upload",
-                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1,
-                &unsigned.into_signed(signature),
+                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1,
+                &unsigned,
             )
             .await;
         let error = String::from_utf8_lossy(&rejected.bytes);
@@ -886,7 +862,7 @@ async fn mls_lifecycle_body() {
         .post(
             &state,
             "/_arkret/self/keys/keypackages/upload",
-            arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1,
+            arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1,
             &upload,
         )
         .await;
@@ -931,7 +907,6 @@ async fn mls_lifecycle_body() {
                 authorization_event_ref: alice.authorize_event_id.clone(),
             },
             "governance_binding": genesis_binding,
-            "created_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
         }),
         Some(MlsStateInstallation {
             recovery_source: None,
@@ -997,7 +972,7 @@ async fn mls_lifecycle_body() {
             .post(
                 &state,
                 "/_arkret/self/keys/keypackages/upload",
-                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1,
+                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1,
                 &upload,
             )
             .await;
@@ -1323,7 +1298,6 @@ async fn mls_lifecycle_body() {
             effective_scope: arkret_wire::ScopeRef::Realm {
                 realm_id: realm_id.clone(),
             },
-            mls_group_id: group_id.clone(),
             mls_epoch,
             welcome_ref: welcome.welcome_id.clone(),
             welcome_digest,

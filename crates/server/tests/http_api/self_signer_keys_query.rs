@@ -1,11 +1,11 @@
 //! `ak.self.signer_keys.read.resolve.v1` rejection matrix over the real HTTP
-//! surface (`POST /_arkret/self/signer-keys/query`).
+//! surface (`POST /_arkret/self/signer-keys/resolve`).
 //!
 //! The contract is `signer-key-operations.schema.json#/$defs/query_request_body`
 //! plus its `operations-error-mapping.json` entry:
 //!
-//! * a recipient Account that is not the authenticated session's own Account at this Station
-//!   answers one indistinguishable `404 not_found`;
+//! * a supplied recipient is rejected as an unknown member. The authenticated session alone
+//!   determines the recipient;
 //! * schema and count violations (closed selector union, missing or extra members, duplicates, `0`
 //!   or `> 64` selectors, a duplicate stream on a historical coordinate) answer `422
 //!   schema_violation`;
@@ -31,7 +31,7 @@ use arkret_wire::{
 
 use super::common::*;
 
-const PATH: &str = "http://server/_arkret/self/signer-keys/query";
+const PATH: &str = "http://server/_arkret/self/signer-keys/resolve";
 const REQUEST_ID: &str = "ak:request:019b0000-0000-7000-8000-000000000301";
 const DEVICE_ID: &str = "ak:device:01904100-0000-7000-8000-a11ce0000001";
 const CALLER: &str = "did:web:alice.example";
@@ -122,6 +122,7 @@ fn request(
     queries: Vec<SignerKeyQuerySelector>,
 ) -> Value {
     serde_json::to_value(SignerKeysQueryRequestBody {
+        known_endpoint_bundle_ids: Vec::new(),
         request_id: RequestId::new(REQUEST_ID).unwrap(),
         stream_ref: arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
@@ -176,10 +177,10 @@ async fn assert_all_unavailable(app: &salvo::Service, token: &str, body: &Value,
         .collect();
     assert_eq!(
         keys.len(),
-        4,
+        3,
         "{case}: closed outcome members only: {outcome}"
     );
-    for member in ["request_id", "realm_id", "recipient_account_id"] {
+    for member in ["request_id", "stream_ref"] {
         assert_eq!(outcome[member], body[member], "{case}: echoed {member}");
     }
     let queries = body["queries"].as_array().unwrap();
@@ -189,17 +190,17 @@ async fn assert_all_unavailable(app: &salvo::Service, token: &str, body: &Value,
         queries.len(),
         "{case}: one result per selector"
     );
-    for (query, result) in queries.iter().zip(results) {
+    for result in results {
         assert_eq!(
             result,
-            &serde_json::json!({ "selector": query, "status": "unavailable" }),
-            "{case}: unavailable result must carry only the exact selector"
+            &serde_json::json!({ "status": "unavailable" }),
+            "{case}: unavailable result must carry only its status"
         );
     }
 }
 
 #[tokio::test]
-async fn signer_keys_query_rejects_foreign_recipients_with_one_not_found_shape() {
+async fn signer_keys_query_rejects_explicit_recipients() {
     boxed_scenario(recipient_body).await;
 }
 
@@ -238,13 +239,14 @@ async fn recipient_body() {
             other_principal_other_station,
         ),
     ] {
-        let body = request(recipient, &realm_id, queries.clone());
+        let mut body = accepted.clone();
+        body["recipient_account_id"] = serde_json::json!(recipient);
         let mut problem = assert_problem(
             &app,
             &token,
             &body,
-            StatusCode::NOT_FOUND,
-            "not_found",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "schema_violation",
             case,
         )
         .await;
@@ -533,12 +535,7 @@ async fn budget_body() {
 
     // Request envelope members are closed and all required.
     let accepted = request(own.clone(), &realm_id, branches.to_vec());
-    for member in [
-        "request_id",
-        "stream_ref",
-        "recipient_account_id",
-        "queries",
-    ] {
+    for member in ["request_id", "stream_ref", "queries"] {
         let mut body = accepted.clone();
         body.as_object_mut()
             .unwrap()
@@ -709,12 +706,13 @@ async fn human_frozen_body() {
         StatusCode::OK,
         "real accepted Human query must use ordinary HTTP resolution"
     );
-    assert_eq!(
-        response["resolutions"][0],
-        serde_json::to_value(durable).unwrap()
-    );
+    assert_eq!(response["resolutions"][0], {
+        let mut result = serde_json::to_value(durable).unwrap();
+        result.as_object_mut().unwrap().remove("selector");
+        result
+    });
     assert_eq!(
         response["resolutions"][1],
-        serde_json::json!({"status":"unavailable","selector":foreign})
+        serde_json::json!({"status":"unavailable"})
     );
 }

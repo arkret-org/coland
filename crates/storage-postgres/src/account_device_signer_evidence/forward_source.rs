@@ -142,6 +142,7 @@ impl PreparedForwardDeviceSource {
         let payload = &self.payload;
         let fact = &self.fact;
         let core = ForwardDeviceProjectionAttestationCore {
+            endpoint_auth_bundle_id: Some(fact.endpoint_auth_bundle_id.clone()),
             account_id: self.account.clone(),
             device_id: self.device.clone(),
             device_signing_key_did: arkret_wire::DidKey::new(

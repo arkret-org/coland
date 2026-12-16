@@ -180,11 +180,11 @@ async fn bootstrap_delegation_partial_votes_host_identity_wrong_root_and_bad_hea
                 .unwrap()[0];
             let vote = &mut submission.approval_signatures.as_mut().unwrap()[0];
             vote.input.nonce = old.input.nonce.clone();
-            vote.proof.jws = Ed25519DetachedJwsSigner::from_seed(
+            vote.proof.signature = Ed25519DetachedJwsSigner::from_seed(
                 [33; 32],
                 vote.proof.verification_method.as_str(),
             )
-            .sign_detached_jws(
+            .sign_raw_base64url(
                 &arkret_signatures::approval_signature::approval_signature_signing_bytes(vote)
                     .unwrap(),
             );

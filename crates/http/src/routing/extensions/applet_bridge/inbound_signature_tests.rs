@@ -1,7 +1,7 @@
 use serde_json::json;
 
 #[tokio::test]
-async fn bot_preview_requires_service_signature_and_old_ghost_route_is_retired() {
+async fn authority_material_requires_service_signature_and_provision_previews_are_retired() {
     use salvo::test::ResponseExt as _;
 
     // No state is injected: authentication must reject before any storage access.
@@ -9,7 +9,7 @@ async fn bot_preview_requires_service_signature_and_old_ghost_route_is_retired()
     let applet = "ak:applet:01904100-0000-7000-8000-000000000001";
     for bearer in [false, true] {
         let request = salvo::test::TestClient::post(format!(
-            "http://server/self/applets/{applet}/bots/provision/prepare"
+            "http://server/edge/applets/{applet}/authority-material/resolve"
         ))
         .json(&json!({}));
         let request = if bearer {
@@ -26,16 +26,22 @@ async fn bot_preview_requires_service_signature_and_old_ghost_route_is_retired()
         let body = response.take_string().await.unwrap();
         assert!(body.contains("http_signature_required"), "{body}");
     }
-    let retired = salvo::test::TestClient::post(format!(
-        "http://server/self/applets/{applet}/ghosts/provision/preview"
-    ))
-    .json(&json!({}))
-    .send(&service)
-    .await;
-    assert_eq!(
-        retired.status_code,
-        Some(salvo::http::StatusCode::NOT_FOUND)
-    );
+    for retired_path in [
+        "ghosts/provision/preview",
+        "bots/provision/prepare",
+        "authority/material",
+    ] {
+        let retired = salvo::test::TestClient::post(format!(
+            "http://server/self/applets/{applet}/{retired_path}"
+        ))
+        .json(&json!({}))
+        .send(&service)
+        .await;
+        assert_eq!(
+            retired.status_code,
+            Some(salvo::http::StatusCode::NOT_FOUND)
+        );
+    }
 }
 
 use super::signature::{
@@ -111,7 +117,7 @@ fn delivery_authentication_record_digest_binds_closed_verified_material() {
     assert_ne!(base, key_rotated.1);
 
     let record = json!({
-        "operation_id": "ak.edge.applet.command.transaction.v1",
+        "operation_id": "ak.edge.applet.transaction.command.submit.v1",
         "direction": "applet_to_arkret_inbound",
         "source_id": "ak:did_core:web:app",
         "destination_id": "ak:did_core:web:edge",

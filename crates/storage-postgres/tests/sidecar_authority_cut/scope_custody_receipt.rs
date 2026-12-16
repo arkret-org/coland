@@ -155,19 +155,13 @@ fn completion(
     let scope = ErasureScope {
         storage_boundary: pending.storage_boundary,
         realm_id: None,
-        target_refs: vec![pending.principal_id.to_string()],
+        target_refs: None,
         retention_policy_id: None,
         service_scope: Some("account_status.erasure_execution".into()),
     };
     let trigger = ErasureTrigger::AccountStatusRecord {
         account_status_record_id: pending.triggering_status_record_id.clone(),
     };
-    let stub = serde_json::from_value(serde_json::json!({
-        "stub_schema":"ak.schema.erasure_verification_stub.v1",
-        "receipt_id":receipt_id,"trigger":trigger,"subject":subject,"scope":scope,
-        "completed_at":arkret_canonical::format_timestamp_canonical(at),
-    }))
-    .map_err(PersistenceError::database)?;
     let mut receipt = ErasureReceipt {
         receipt_id,
         trigger,
@@ -182,11 +176,7 @@ fn completion(
             ErasedClass::DeviceSecrets,
             ErasedClass::ProjectionRows,
         ],
-        retained_stub_digest: arkret_wire::Hash::new(
-            arkret_canonical::canonical_sha256(&stub).unwrap(),
-        )
-        .unwrap(),
-        retained_stub: None,
+        verification_linkage: None,
         legal_hold_ref: None,
         completed_at: at,
         issued_at: Some(at),
@@ -208,23 +198,13 @@ fn completion(
         .unwrap();
     receipt.proofs.push(ErasureReceiptProof {
         verification_method: method,
-        payload_digest: receipt.canonical_payload_digest().unwrap(),
+
         signature: format!(
             "{protected}..{}",
             arkret_canonical::base64url_encode(signature.to_bytes())
         ),
-        extra: std::collections::BTreeMap::from([
-            ("scheme".into(), serde_json::json!("ed25519-detached-jws")),
-            (
-                "signature_input".into(),
-                serde_json::json!("rfc7515-detached-jws"),
-            ),
-        ]),
     });
-    let package = ErasureReceiptPackage {
-        receipt,
-        retained_stub: stub,
-    };
+    let package = ErasureReceiptPackage { receipt };
     package
         .validate_bindings()
         .map_err(PersistenceError::database)?;

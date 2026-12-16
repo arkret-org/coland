@@ -219,7 +219,7 @@ pub(crate) async fn read_in_connection(
     let caller_leaf = sql_query(
         "SELECT leaf_index::bigint AS leaf_index FROM mls_endpoint_current_bindings \
          WHERE scope_key = $1 AND current_event_ref = $2 AND actor_id = $3 \
-           AND binding->'endpoint' = $4 AND binding->>'authorization_event_ref' = $5 \
+           AND binding->'endpoint' = $4 AND binding->>'authorization_event_id' = $5 \
          LIMIT 1",
     )
     .bind::<Text, _>(&key)
@@ -317,7 +317,7 @@ pub(crate) async fn read_in_connection(
                        AND old.current_event_ref=caller.current_event_ref AND old.actor_id=caller.actor_id
                        AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.excluded_endpoints) x
                           WHERE x->'actor_id'=old.actor_id AND x->'endpoint'=old.binding->'endpoint'
-                            AND x->>'authorization_event_ref'=old.binding->>'authorization_event_ref')
+                            AND x->>'authorization_event_id'=old.binding->>'authorization_event_id')
                      WHERE r.scope_key=$1 AND r.step='external' AND r.authorization_event_ref=$2
                        AND caller.current_event_ref=$3 AND caller.leaf_index=$4",
                 )

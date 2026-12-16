@@ -40,6 +40,15 @@ pub(super) fn event(request: &PeerAuthoritySubmitRequestBody) -> PersistenceResu
         _ => Err(invalid("source requested for a non-forward branch")),
     }
 }
+pub(super) fn resolutions(
+    request: &PeerAuthoritySubmitRequestBody,
+) -> PersistenceResult<&[arkret_models_identity::AuthenticatedServiceResolution]> {
+    match request {
+        PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => Ok(&v.service_resolutions),
+        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => Ok(&v.service_resolutions),
+        _ => Err(invalid("non-forward resolution table")),
+    }
+}
 pub(super) fn device(
     request: &PeerAuthoritySubmitRequestBody,
 ) -> PersistenceResult<&arkret_models_identity::ForwardAccountDeviceSignerEvidence> {

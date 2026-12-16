@@ -574,8 +574,7 @@ pub(crate) async fn verify_forwarded_controller_target(
         )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
         if mode.interaction_mode == AgentInteractionMode::Public {
-            if mode.controller_account_id != *author
-                || mode.agent_account_id == *author
+            if mode.agent_account_id == *author
                 || mode.agent_account_id.station_id != author.station_id
                 || event.actor_id.as_account_id() != Some(author)
                 || event.executed_by.is_some()

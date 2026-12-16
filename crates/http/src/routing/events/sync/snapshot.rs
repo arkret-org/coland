@@ -347,14 +347,13 @@ async fn build_global_sync_snapshot(
             deliveries: to_device,
             acknowledgement_token: to_device_ack_token,
             lost: to_device_lost,
-            limited: to_device_limited.then_some(true),
+            has_more: to_device_limited,
             next_cursor: to_device_next_cursor,
         }),
         device_lists: Some(global.device_lists),
         account_data: Some(global.account_data),
 
         notifications: Some(global.notifications),
-        partial: None,
         priority: None,
         reconnect_after_ms: None,
     };

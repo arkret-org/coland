@@ -534,7 +534,7 @@ async fn finite_service_successor_authenticates_the_actual_service_source_not_th
         let submission=live_change(&fixture,&genesis);
         let request=PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
             arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody::new(
-                submission,None,None,None).unwrap());
+                submission,None,None,None,Vec::new()).unwrap());
         let source=arkret_wire::project_did_to_core_id(&arkret_wire::Did::new(&fixture.producer.did).unwrap()).unwrap();
         assert_ne!(source,state.service_core_id());
         let before=sql_fault_matrix::snapshot(&pool).await;
@@ -587,7 +587,8 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
             &organization_change::votes(&fixture,created_at+Duration::seconds(1)));
         let mut request=PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
             arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody {
-                branch:arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            endpoint_auth_bundles:Vec::new(),
+            service_resolutions:Vec::new(),branch:arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission:submission,mls_group_state_material:None,content_backup_sources:None,
                 producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
             });

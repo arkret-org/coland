@@ -37,14 +37,13 @@ fn realm_review_vote(
             ),
         },
         proof: ApprovalSignatureProof {
-            kind: ApprovalSignatureProofKind::DetachedJws,
             verification_method: method.clone(),
-            jws: String::new(),
+            signature: String::new(),
         },
     };
-    vote.proof.jws =
+    vote.proof.signature =
         arkret_signatures::Ed25519DetachedJwsSigner::from_seed([70; 32], method.as_str())
-            .sign_detached_jws(
+            .sign_raw_base64url(
                 &arkret_signatures::approval_signature::approval_signature_signing_bytes(&vote)
                     .unwrap(),
             );
@@ -59,11 +58,11 @@ async fn realm_review_open_and_approve(
     operation: arkret_wire::ManagementOperation,
     action: arkret_wire::CapabilityActionId,
 ) -> (
-    arkret_models_integration::ManagementReviewRequestBody,
+    coland_storage::management_review::ManagementReviewRequestBody,
     arkret_wire::ApprovalSignature,
 ) {
-    use arkret_models_integration::{ManagementReviewRequestBody, ManagementReviewTarget};
-    use arkret_wire::{ApprovalContext, ServiceOperationId};
+    use arkret_wire::ApprovalContext;
+    use coland_storage::management_review::{ManagementReviewRequestBody, ManagementReviewTarget};
     let request = ManagementReviewRequestBody {
         configuration_ref: None,
         request_id: format!("realm-native-review-{}", uuid::Uuid::now_v7()),
@@ -308,8 +307,8 @@ async fn realm_review_voter_permission(fixture: &Fixture) -> arkret_wire::GrantI
     let account = ActorId::account(fixture.pcr.history.account.clone());
     let event = fixture.admin_event(EventKind::CapabilityGrant, ScopeRef::Realm { realm_id: fixture.realm.clone() }, json!({"grant": {
         "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_id":account,"subject":account,
-        "actions":["ak.realm.admin","ak.message.create"],"resources":[{"kind":"realm","realm_id":fixture.realm,"match_scope":"realm_wide"}],"constraints":[],
-        "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_ref":fixture.authority_event_ref,"authority_generation":"0"}],
+        "actions":["ak.realm.admin","ak.message.create"],"resources":[{"kind":"realm","realm_id":fixture.realm}],"constraints":[],
+        "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
         "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
     }}));
     let id = arkret_wire::GrantId::from_event_id(&event.event_id);
@@ -518,7 +517,7 @@ fn realm_review_assert_required(status: StatusCode, problem: &Value) {
 
 async fn realm_review_assert_consumed(
     fixture: &Fixture,
-    request: &arkret_models_integration::ManagementReviewRequestBody,
+    request: &coland_storage::management_review::ManagementReviewRequestBody,
     event: &Event,
 ) {
     let material = fixture
@@ -531,7 +530,7 @@ async fn realm_review_assert_consumed(
     assert_eq!(json!(material.request.target), json!(request.target));
     assert_eq!(
         material.outcome.status,
-        arkret_models_integration::ManagementReviewStatus::Consumed
+        coland_storage::management_review::ManagementReviewStatus::Consumed
     );
     let accepted = fixture
         .state
@@ -1685,8 +1684,8 @@ async fn realm_review_message_grants(
     let (status, result) = fixture
         .service_post(
             &context.package,
-            "/_arkret/edge/applet/transactions",
-            arkret_wire::ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1,
+            "/_arkret/edge/applets/transactions",
+            arkret_wire::ServiceOperationId::EDGE_APPLET_TRANSACTION_COMMAND_SUBMIT_V1,
             &json!(request),
             "current-reviewed-message-terminal-child",
         )
@@ -1742,7 +1741,7 @@ async fn realm_review_message_case(pool: PgPool) {
     );
     let admin = ActorId::account(fixture.pcr.history.account.clone());
     let mut strand=fixture.admin_event(EventKind::StrandCreate,candidate.creation_scope.clone(),json!({"object":{
-        "schema":"ak.schema.strand.v1","realm_id":fixture.realm,"tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+        "schema":"ak.schema.strand.v1","realm_id":fixture.realm,"tracks":{"discussion":{"primary":true,"profile":"discussion"}},
         "metadata":{"title":"Independent current grant approvals"},"state":"active","created_by":admin,"created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
     }}));
     strand.payload.get_mut("object").unwrap()["created_at"] = json!(

@@ -938,6 +938,48 @@ diesel::table! {
 }
 
 diesel::table! {
+    endpoint_authority_history (principal_id, station_id, revision) {
+        principal_id -> Text,
+        station_id -> Text,
+        revision -> Int8,
+        accepted_at -> Timestamptz,
+        source_event_id -> Text,
+        state -> Jsonb,
+        state_digest -> Text,
+    }
+}
+
+diesel::table! {
+    endpoint_authority_bundles (bundle_id) {
+        bundle_id -> Text,
+        original -> Jsonb,
+        source_event_id -> Text,
+    }
+}
+
+diesel::table! {
+    endpoint_reconfirmations (account_key, generation, subject_digest) {
+        account_key -> Text,
+        generation -> Int8,
+        subject_digest -> Text,
+        candidate -> Jsonb,
+        candidate_digest -> Text,
+        candidate_pop_signature -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    endpoint_remote_bundles (revision) {
+        revision -> Int8,
+        bundle_id -> Text,
+        account_key -> Text,
+        authorization_ref -> Text,
+        original -> Jsonb,
+        observed_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     push_registration_handoff_intents (source_station_id, registration_id) {
         source_station_id -> Text,
         local_account_id -> Jsonb,
@@ -955,6 +997,16 @@ diesel::table! {
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
         pending_active_request -> Nullable<Bytea>,
+    }
+}
+
+diesel::table! {
+    push_registration_outcomes (source_station_id, registration_id) {
+        source_station_id -> Text,
+        registration_id -> Text,
+        client_input_digest -> Text,
+        push_target_id -> Text,
+        expires_at -> Nullable<Timestamptz>,
     }
 }
 
@@ -1375,7 +1427,12 @@ diesel::allow_tables_to_appear_in_same_query!(
     projection_events,
     push_devices,
     push_hard_logout_journal,
+    endpoint_authority_history,
+    endpoint_authority_bundles,
+    endpoint_reconfirmations,
+    endpoint_remote_bundles,
     push_registration_handoff_intents,
+    push_registration_outcomes,
     push_superseded_installations,
     realm_meta,
     realm_organizations,

@@ -43,12 +43,12 @@ pub(super) async fn replaced_authorization(
        SELECT * FROM auth WHERE id=$3 AND kind='ak.agent.key.authorize'
        UNION
        SELECT a.* FROM chain p CROSS JOIN LATERAL jsonb_array_elements(p.body->'supersedes') prev
-          JOIN auth a ON a.id=prev->>'authorized_event_ref' AND a.body->>'key_id'=prev->>'key_id'
+          JOIN auth a ON a.id=prev->>'authorized_event_id' AND a.body->>'key_id'=prev->>'key_id'
          WHERE a.stream_ref=p.stream_ref AND a.stream_position<p.stream_position AND a.kind=p.kind
     )
     SELECT to_jsonb(CASE WHEN old.kind='ak.device.authorize' THEN
        new.body->>'authorization_binding_kind'='pcr_recovery'
-       AND (old.body->>'authorized_generation_ref')::numeric < (new.body->>'authorized_generation_ref')::numeric
+       AND (old.body->>'authorized_device_generation')::numeric < (new.body->>'authorized_device_generation')::numeric
        ELSE EXISTS(SELECT 1 FROM chain WHERE id=old.id) END) AS payload
     FROM auth old JOIN auth new ON new.stream_ref=old.stream_ref AND new.kind=old.kind
     WHERE old.id=$2 AND new.id=$3")
@@ -205,7 +205,7 @@ pub(crate) async fn pending_leaves(
        SELECT excluded_endpoints FROM content_recovery_scope_obligations WHERE scope_key=$1
        UNION ALL SELECT excluded_endpoints FROM content_recovery_group_commits WHERE scope_key=$1 AND step='external'
     ) SELECT DISTINCT to_jsonb(b.leaf_index) AS payload FROM obligations o CROSS JOIN LATERAL jsonb_array_elements(o.excluded_endpoints) old
-    JOIN mls_endpoint_current_bindings b ON b.actor_id=old->'actor_id' AND b.binding->>'authorization_event_ref'=old->>'authorization_event_ref'
+    JOIN mls_endpoint_current_bindings b ON b.actor_id=old->'actor_id' AND b.binding->>'authorization_event_id'=old->>'authorization_event_id'
     WHERE b.scope_key=$1 AND b.current_event_ref=$2")
     .bind::<Text,_>(key).bind::<Text,_>(head.as_str()).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut wanted = rows
@@ -438,7 +438,7 @@ pub(crate) async fn record_isolation(
         sql_query(
         "UPDATE content_recovery_group_commits x SET isolation_commit_id=c.commit_id
          FROM mls_group_current_states g
-         JOIN canonical_events e ON e.envelope->>'event_id'=g.value->>'current_mls_commit_event_ref'
+         JOIN canonical_events e ON e.envelope->>'event_id'=g.value->>'current_mls_commit_event_id'
              AND e.kind='ak.mls.commit' AND e.state='committed'
          JOIN stream_commits c ON c.event_pk=e.pk AND c.stream_ref=g.value->'effective_scope'
          WHERE g.scope_key=$1 AND x.scope_key=g.scope_key AND x.step='external' AND x.isolation_commit_id IS NULL AND x.authorization_event_ref=$2
@@ -447,7 +447,7 @@ pub(crate) async fn record_isolation(
                JOIN mls_endpoint_current_bindings b ON b.scope_key=$1 AND
                    (b.leaf_signature_key=old_endpoint->>'signature_key_base64url' OR
                     (b.actor_id=old_endpoint->'actor_id' AND
-                     (b.binding IS NULL OR b.binding->>'authorization_event_ref'=old_endpoint->>'authorization_event_ref')))
+                     (b.binding IS NULL OR b.binding->>'authorization_event_id'=old_endpoint->>'authorization_event_id')))
            )",
     )
     .bind::<Text,_>(key)
@@ -463,14 +463,20 @@ pub(crate) async fn require_unfenced_claim(
     proof: &arkret_wire::KeyPackageClaimAttestation,
 ) -> PersistenceResult<()> {
     use serde_json::json;
-    let row = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM content_recovery_cleanup_intents i
+    let row = sql_query(
+        "SELECT to_jsonb(EXISTS(SELECT 1 FROM content_recovery_cleanup_intents i
         JOIN content_recovery_scope_obligations o ON o.intent_id=i.id
         WHERE i.custodian='governor' AND i.actor_id=$1 AND i.effective_scope=$2
-        AND i.superseded_endpoints @> $3)) AS payload")
-        .bind::<Jsonb,_>(json!(proof.actor_id))
-        .bind::<Jsonb,_>(json!(proof.intended_scope))
-        .bind::<Jsonb,_>(json!([{"endpoint":proof.endpoint,"authorization_event_ref":proof.authorization_event_ref}]))
-        .get_result::<JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
+        AND i.superseded_endpoints @> $3)) AS payload",
+    )
+    .bind::<Jsonb, _>(json!(proof.actor_id))
+    .bind::<Jsonb, _>(json!(proof.intended_scope))
+    .bind::<Jsonb, _>(
+        json!([{"endpoint":proof.endpoint,"authorization_event_id":proof.authorization_event_ref}]),
+    )
+    .get_result::<JsonPayloadRow>(conn)
+    .await
+    .map_err(PersistenceError::database)?;
     if row.payload != false {
         return Err(PersistenceError::Conflict(
             "failed_precondition: superseded endpoint authorization".into(),

@@ -128,7 +128,7 @@ async fn validate_result(
     }
     if let Some(outcome) = &result.claim_outcome {
         let receipt = &outcome.claim_receipt;
-        if receipt.request != request.unsigned_request()
+        if outcome.validate_for_request(request).is_err()
             || receipt.request_digest.as_str() != digest
             || receipt.source_id != request.service_binding.source_id
             || receipt.destination_id != request.service_binding.destination_id
@@ -202,7 +202,12 @@ async fn validate_result(
                     .intended_scope
                     .require_realm_id()
                     .map_err(coland_storage::PersistenceError::wire_validation)?
-            || durable.mls_group_id != request.mls_group_id
+            || durable
+                .effective_scope
+                .canonical_mls_group_id()
+                .ok()
+                .as_ref()
+                != Some(&request.mls_group_id)
             || durable.durable_at > consume.consumed_at
             || consume.consumed_at < outcome.claim_receipt.claimed_at
             || (claim.last_resort == Some(true)

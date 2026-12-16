@@ -113,13 +113,13 @@ pub(crate) async fn lock_install(
     active: bool,
 ) -> PersistenceResult<Value> {
     let scope = coland_storage::applet_effective_scope_key(&install.effective_scope)?;
-    let row=sql_query("SELECT record FROM applet_installations WHERE applet_id=$1 AND effective_scope_key=$2 AND record#>>'{install_response,registration_event_ref}'=$3 FOR UPDATE")
+    let row=sql_query("SELECT record FROM applet_installations WHERE applet_id=$1 AND effective_scope_key=$2 AND record#>>'{install_response,registration_event_id}'=$3 FOR UPDATE")
         .bind::<Text,_>(install.applet_id.as_str()).bind::<Text,_>(scope).bind::<Text,_>(install.registration_event_ref.as_str())
         .get_result::<RecordRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(||denied("widget exact installation is absent"))?;
     if row
         .record
-        .pointer("/install_response/registration_event_ref")
+        .pointer("/install_response/registration_event_id")
         .and_then(Value::as_str)
         != Some(install.registration_event_ref.as_str())
         || row
@@ -166,7 +166,7 @@ pub(crate) async fn issue(
     }
     // Only an accepted authoring unit can supply the original approval and
     // package declaration. A caller's installation JSON is never an issuer.
-    let row=sql_query("SELECT request_body AS record FROM applet_authoring_units WHERE operation_id='ak.self.applet.command.install' AND response_body->>'registration_event_ref'=$1 ORDER BY accepted_at LIMIT 1")
+    let row=sql_query("SELECT request_body AS record FROM applet_authoring_units WHERE operation_id='ak.self.applet.command.install' AND response_body->>'registration_event_id'=$1 ORDER BY accepted_at LIMIT 1")
         .bind::<Text,_>(record.install.registration_event_ref.as_str()).get_result::<RecordRow>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?.ok_or_else(||denied("accepted widget approval is absent"))?;
     let request: AppletInstallRequestBody =

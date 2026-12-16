@@ -99,7 +99,7 @@ async fn require_private_originals(
             &key,
         )
         .map_err(bad_signature)?;
-    let issuer = &original.receipt.commitment.reservation.issuer_station_id;
+    let issuer = &original.receipt.reservation.issuer_station_id;
     if issuer != &cert.issuer_id || cert.certified_at != cert.proof.created_at {
         return Err(invalid(
             "terminal certificate signer or time differs from the receipt",
@@ -207,7 +207,10 @@ pub(super) async fn peer(
             Box::new(station_history(state, service_id).await?),
         ),
         (ActorId::Account { .. }, Some(device)) => {
-            MembershipCompensationExecutorSource::ForwardedDevice(Box::new(device))
+            MembershipCompensationExecutorSource::ForwardedDevice(
+                Box::new(device),
+                request.service_resolutions,
+            )
         }
         _ => return Err(invalid("invalid compensation executor source")),
     };
@@ -260,8 +263,16 @@ pub(super) async fn submit_self(
         .await;
     }
     let mut request = PeerAuthorityForwardCompensationRequestBody {
+        endpoint_auth_bundles: Vec::new(),
         branch: AuthorityForwardBranch::AuthorityForward,
         atomic_submission: unit,
+        service_resolutions: vec![
+            crate::routing::system::service_resolution::current_authenticated_service_resolution(
+                state,
+            )
+            .await
+            .map_err(|e| invalid(e.message))?,
+        ],
         producer_device_evidence: None,
     };
     let digest = authority_forward_body_digest(&request).map_err(invalid)?;
@@ -270,6 +281,7 @@ pub(super) async fn submit_self(
         &request.atomic_submission.event_submission.event,
         &governor.service_id,
         &digest,
+        &request.service_resolutions,
     )
     .await?;
     request.validate().map_err(invalid)?;

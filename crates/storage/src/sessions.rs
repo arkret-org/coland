@@ -72,12 +72,12 @@ mod tests {
                     "not_before":"2026-11-14T00:00:00.000Z","expires_at":"2026-11-14T01:00:00.000Z","session_id":"local-metadata-test",
                     "session_public_key": key.as_str(), "cnf_jkt": key.thumbprint_sha256().unwrap(),
                     "credential_class":"standard", "holder_binding":{"kind":"agent_runtime","agent_id":"ak:did_core:web:agent.example",
-                        "agent_key_authorization_ref":"ak:event:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","verification_method":"did:web:agent.example#key-1"},
+                        "agent_key_authorization_event_id":"ak:event:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","verification_method":"did:web:agent.example#key-1"},
                     "scope_details":{"controller_principal_id":"ak:did_core:web:alice.example",
-                        "agent_key_authorization_ref":"ak:event:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                        "agent_key_authorization_event_id":"ak:event:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                         "realm_ids":[],"strand_ids":[],"resources":{"realm_ids":[],"strand_ids":[]},
                         "constraints":{"allowed_tracks":[],"allowed_data_labels":[],"allowed_endpoints":[]},
-                        "capability_grant_refs":[],"policy_refs":[]}
+                        "capability_grant_ids":[],"policy_refs":[]}
                 })).unwrap(),
                 freshness_state: FreshnessState::Fresh,
             }),

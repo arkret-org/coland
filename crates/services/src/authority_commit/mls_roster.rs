@@ -311,7 +311,12 @@ impl AuthorityCommitApplication {
         {
             return Ok(false);
         }
-        let Some(spans) = partition_pages(&expected, manifest, &digest, Some(&plan))? else {
+        let bundles = full
+            .iter()
+            .flat_map(|page| page.roster.endpoint_auth_bundles.clone())
+            .collect::<Vec<_>>();
+        let Some(spans) = partition_pages(&bundles, &expected, manifest, &digest, Some(&plan))?
+        else {
             return Ok(false);
         };
         if spans.len() != selected.len() {
@@ -321,7 +326,8 @@ impl AuthorityCommitApplication {
             let Some(selection) = page.roster.installation.as_ref() else {
                 return Ok(false);
             };
-            if selection.sources != plan.sources[start..end]
+            if page.roster.endpoint_auth_bundles != page_bundles(&expected[start..end], &bundles)
+                || selection.sources != plan.sources[start..end]
                 || arkret_canonical::canonical_json_bytes(&page.roster.records)
                     .map_err(|e| internal(e.to_string()))?
                     != arkret_canonical::canonical_json_bytes(&expected[start..end].to_vec())
@@ -420,7 +426,54 @@ fn signed_manifest(
     Ok(())
 }
 
+fn page_bundles(
+    records: &[MlsRosterRecord],
+    entries: &[arkret_wire::EndpointAuthBundleEntry],
+) -> Vec<arkret_wire::EndpointAuthBundleEntry> {
+    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    let mut chosen = std::collections::BTreeMap::new();
+    for entry in entries {
+        let id = &entry.endpoint_auth_bundle_id;
+        let selected = records.iter().any(|record| match record {
+            MlsRosterRecord::Genesis {
+                leaf_signature_key_base64url,
+                ..
+            } => {
+                entry
+                    .bundle
+                    .capability_certificates
+                    .last()
+                    .map(|c| c.endpoint_subject.signing_key())
+                    .or_else(|| {
+                        entry
+                            .bundle
+                            .generation_entries
+                            .last()
+                            .map(|g| &g.certificate.anchor_signing_key)
+                    })
+                    == Some(leaf_signature_key_base64url)
+            }
+            MlsRosterRecord::Add {
+                claim_attestation, ..
+            } => claim_attestation.endpoint_auth_bundle_id.as_ref() == Some(id),
+            MlsRosterRecord::Recovery {
+                producer_signer_fact,
+                ..
+            } => match producer_signer_fact {
+                Fact::AgentRuntime(f) => &f.endpoint_auth_bundle_id == id,
+                Fact::AccountDevice(f) => &f.endpoint_auth_bundle_id == id,
+                _ => false,
+            },
+        });
+        if selected {
+            chosen.insert(id, entry.clone());
+        }
+    }
+    chosen.into_values().collect()
+}
+
 fn roster_page(
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
     records: &[MlsRosterRecord],
     manifest: &MlsRosterAuthorityManifest,
     request_digest: &Hash,
@@ -444,6 +497,7 @@ fn roster_page(
         None
     };
     Ok(MlsRosterAuthorityReadResponseBody {
+        endpoint_auth_bundles: page_bundles(&records[start..end], bundles),
         installation: selection.map(|view| MlsRosterInstallation {
             manifest: view.manifest.clone(),
             sources: view.sources[start..end].to_vec(),
@@ -460,6 +514,7 @@ fn roster_page(
 /// Find the longest complete prefix fitting the signed, canonical response.
 /// `None` means even one complete record cannot fit the wire bound.
 fn partition_pages(
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
     records: &[MlsRosterRecord],
     manifest: &MlsRosterAuthorityManifest,
     request_digest: &Hash,
@@ -470,6 +525,7 @@ fn partition_pages(
     while start < records.len() {
         let fits = |end: usize| -> ServiceResult<bool> {
             let page = roster_page(
+                bundles,
                 records,
                 manifest,
                 request_digest,
@@ -581,7 +637,6 @@ fn sign_selected(
         governance_station_id: issuer.clone(),
 
         effective_scope: request.effective_scope.clone(),
-        mls_group_id: request.mls_group_id.clone(),
         genesis_event_ref: request.genesis_event_ref.clone(),
         group_info_ref: facts.group_info_ref,
         ratchet_tree_ref: facts.ratchet_tree_ref,
@@ -598,7 +653,7 @@ fn sign_selected(
         signature: KeyOperationSignature {
             kid: NonEmptyString::new(verification_method.as_str().to_owned())
                 .map_err(|error| internal(error.to_string()))?,
-            signature_algorithm: Some(NonEmptyString::new("Ed25519").expect("non-empty")),
+            signature_algorithm: None,
             signature: Base64UrlString::new("AA").expect("canonical placeholder"),
         },
     };
@@ -627,7 +682,14 @@ fn sign_selected(
             return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
         }
         manifest = saved;
-        let Some(pages) = partition_pages(&facts.records, &manifest, &request_digest, None)? else {
+        let Some(pages) = partition_pages(
+            &facts.endpoint_auth_bundles,
+            &facts.records,
+            &manifest,
+            &request_digest,
+            None,
+        )?
+        else {
             return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
         };
         if pages.len() as u64 != manifest.page_count {
@@ -637,7 +699,13 @@ fn sign_selected(
     } else {
         loop {
             signed_manifest(&mut manifest, request, verification_method, signing_key)?;
-            let Some(pages) = partition_pages(&facts.records, &manifest, &request_digest, None)?
+            let Some(pages) = partition_pages(
+                &facts.endpoint_auth_bundles,
+                &facts.records,
+                &manifest,
+                &request_digest,
+                None,
+            )?
             else {
                 return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
             };
@@ -677,7 +745,13 @@ fn sign_selected(
             sources: projection.sources,
         };
         let spans = loop {
-            let Some(spans) = partition_pages(&records, &manifest, &request_digest, Some(&view))?
+            let Some(spans) = partition_pages(
+                &facts.endpoint_auth_bundles,
+                &records,
+                &manifest,
+                &request_digest,
+                Some(&view),
+            )?
             else {
                 return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
             };
@@ -735,6 +809,7 @@ fn sign_selected(
         return Ok(MlsRosterAuthorityApplicationRead::CursorInvalid);
     }
     let page = roster_page(
+        &facts.endpoint_auth_bundles,
         &records,
         &manifest,
         &request_digest,
@@ -850,6 +925,7 @@ mod tests {
         let mut wire = vec![0, 1];
         wire.extend(arkret_canonical::base64url_decode(&package.keypackage).unwrap());
         let mut attestation = arkret_wire::KeyPackageClaimAttestation {
+            endpoint_auth_bundle_id: None,
             issuer_station_id: station.clone(),
             source_station_id: station.clone(),
             claim_request_id: Base64UrlString::new("0123456789012345678901").unwrap(),
@@ -886,11 +962,13 @@ mod tests {
         .unwrap();
 
         MlsRosterAuthorityFacts {
+            endpoint_auth_bundles: Vec::new(),
             group_info_ref: BlobRef::new(format!("ak:blob:sha256:{}", "3".repeat(64))).unwrap(),
             ratchet_tree_ref: BlobRef::new(format!("ak:blob:sha256:{}", "4".repeat(64))).unwrap(),
             authority_head_commit_event_ref: commit.clone(),
             records: vec![
                 MlsRosterRecord::Genesis {
+                    committed_at: at,
                     genesis_event_ref: genesis,
                     actor_id: actor.clone(),
                     leaf_signature_key_base64url: Base64UrlString::new(
@@ -903,6 +981,7 @@ mod tests {
                     authorization_event_ref: event(15),
                 },
                 MlsRosterRecord::Add {
+                    committed_at: at,
                     commit_event_ref: commit,
                     consumed_proposal_ordinal: 0,
                     sender_actor_id: actor,
@@ -976,7 +1055,6 @@ mod tests {
         let mut request = MlsRosterAuthorityReadRequestBody {
             installation_nonce: None,
             full_manifest_digest: None,
-            mls_group_id: scope.canonical_mls_group_id().unwrap(),
             effective_scope: scope,
             genesis_event_ref: genesis.clone(),
             target_commit_event_ref: target.clone(),
@@ -985,11 +1063,13 @@ mod tests {
             cursor: None,
         };
         let facts = MlsRosterAuthorityFacts {
+            endpoint_auth_bundles: Vec::new(),
             group_info_ref: BlobRef::new(format!("ak:blob:sha256:{}", "1".repeat(64))).unwrap(),
             ratchet_tree_ref: BlobRef::new(format!("ak:blob:sha256:{}", "2".repeat(64))).unwrap(),
             authority_head_commit_event_ref: target.clone(),
             records: (0..257)
                 .map(|_| MlsRosterRecord::Genesis {
+                    committed_at: "2026-09-29T00:00:00Z".parse().unwrap(),
                     genesis_event_ref: genesis.clone(),
                     actor_id: actor.clone(),
                     leaf_signature_key_base64url: Base64UrlString::new("AQ".to_owned()).unwrap(),
@@ -1067,7 +1147,6 @@ mod tests {
             installation_nonce: Some(arkret_canonical::base64url_encode([37; 32])),
             full_manifest_digest: None,
             effective_scope: claim.intended_scope.clone(),
-            mls_group_id: claim.mls_group_id.clone(),
             genesis_event_ref: event(11),
             target_commit_event_ref: event(12),
             target_epoch: 1,
@@ -1167,7 +1246,6 @@ mod tests {
             installation_nonce: None,
             full_manifest_digest: None,
             effective_scope: attestation.intended_scope.clone(),
-            mls_group_id: attestation.mls_group_id.clone(),
             genesis_event_ref: genesis_event_ref.clone(),
             target_commit_event_ref: commit_event_ref.clone(),
             target_epoch: *epoch,

@@ -62,6 +62,11 @@ impl Ed25519PayloadSigner {
 }
 
 impl arkret_wire::PayloadSigner for Ed25519PayloadSigner {
+    fn sign_raw(&self, bytes: &[u8]) -> arkret_wire::Result<[u8; 64]> {
+        use ed25519_dalek::Signer as _;
+        Ok(self.signing_key.sign(bytes).to_bytes())
+    }
+
     fn signer_did(&self) -> &Did {
         &self.signer_did
     }
@@ -536,6 +541,7 @@ pub fn fold_device_verification_checkpoint(
     let source = match authorization_binding_kind {
         Some("registration_anchor") => Some(DeviceSummaryVerificationSource::Genesis),
         Some("accepted_device") => Some(DeviceSummaryVerificationSource::PairingCode),
+        Some("reconfirmation") => Some(DeviceSummaryVerificationSource::Reconfirmation),
         Some("pcr_recovery") => Some(DeviceSummaryVerificationSource::Recovery),
         _ => None,
     };
@@ -1031,7 +1037,7 @@ impl RecoverySessionService {
 
 pub use coland_storage::{
     BackupSeriesEraseProgressRecord as BackupSeriesEraseProgressState, RecoveryUnitCommitWrite,
-    RevokeCommandTerminalWrite, RevokeProposalCommitWrite, RotationLocalCommitWrite,
+    RevokeCommandTerminalWrite, RevokeProposalCommitWrite, RotationContinuationWrite,
     RotationPointerSwitchWrite, RotationUploadCommitWrite, SecurityTransactionRecord,
     SecurityTransactionStepAttemptRecord as SecurityTransactionStepAttemptState,
     SecurityTransactionStepOutcomeRecord as SecurityTransactionStepOutcomeState,
@@ -1165,9 +1171,9 @@ pub trait SecurityTransactionPort: Send + Sync {
         &self,
         write: RotationPointerSwitchWrite,
     ) -> ServiceResult<SecurityTransactionRecord>;
-    async fn commit_rotation_local_commit(
+    async fn commit_rotation_continuation(
         &self,
-        write: RotationLocalCommitWrite,
+        write: RotationContinuationWrite,
     ) -> ServiceResult<SecurityTransactionRecord>;
     async fn step_outcome(
         &self,
@@ -1360,11 +1366,11 @@ impl SecurityTransactionService {
             .await
     }
 
-    pub async fn commit_rotation_local_commit(
+    pub async fn commit_rotation_continuation(
         &self,
-        write: RotationLocalCommitWrite,
+        write: RotationContinuationWrite,
     ) -> ServiceResult<SecurityTransactionRecord> {
-        self.transactions.commit_rotation_local_commit(write).await
+        self.transactions.commit_rotation_continuation(write).await
     }
 
     pub async fn create(
@@ -3174,6 +3180,10 @@ mod tests {
                 DeviceSummaryVerificationSource::PairingCode,
             ),
             ("pcr_recovery", DeviceSummaryVerificationSource::Recovery),
+            (
+                "reconfirmation",
+                DeviceSummaryVerificationSource::Reconfirmation,
+            ),
         ] {
             assert_eq!(
                 fold_device_verification_checkpoint("verified", true, Some(binding_kind), false,),
@@ -3194,7 +3204,12 @@ mod tests {
 
     #[test]
     fn verification_checkpoint_generation_fence_makes_it_stale_and_keeps_provenance() {
-        for binding_kind in ["registration_anchor", "accepted_device", "pcr_recovery"] {
+        for binding_kind in [
+            "registration_anchor",
+            "accepted_device",
+            "pcr_recovery",
+            "reconfirmation",
+        ] {
             let (_, expected_source) =
                 fold_device_verification_checkpoint("verified", true, Some(binding_kind), false);
             assert_eq!(

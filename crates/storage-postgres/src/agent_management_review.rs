@@ -2,11 +2,11 @@
 use arkret_models_collaboration::governance::operation_wire::{
     AgentPolicyOperation, AgentPolicyTarget, ManagementReviewRequirement, Policy,
 };
-use arkret_models_integration::management_review::*;
 use arkret_wire::{
     AccountId, ActorId, Event, EventKind, ManagementOperation, PolicyEffect, ScopeRef,
 };
 use chrono::{DateTime, Utc};
+use coland_storage::management_review::*;
 use coland_storage::{ApprovalHistoricalMethod, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
@@ -166,7 +166,7 @@ fn target(
         }
         (ManagementOperation::Publish, EventKind::AgentInteractionSet) => {
             let payload: arkret_models_collaboration::agent_interaction::AgentInteractionSetPayload = serde_json::from_value(json!(&event.payload)).map_err(invalid)?;
-            if payload.controller_account_id != controller
+            if event.actor_id.as_account_id() != Some(&controller)
                 || payload.interaction_mode
                     != arkret_models_collaboration::agent_interaction::AgentInteractionMode::Public
             {
@@ -1922,7 +1922,7 @@ mod tests {
             ScopeRef::Realm { realm_id: realm },
             account("controller").principal_id,
             account("controller").station_id,
-            json!({"member_id":ActorId::account(account("agent")),"membership":"join"}),
+            json!({"member_actor_id":ActorId::account(account("agent")),"membership":"join"}),
             "2026-10-12T00:00:00.000Z".parse().unwrap(),
         )
         .unwrap()

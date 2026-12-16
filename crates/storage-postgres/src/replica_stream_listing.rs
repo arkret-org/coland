@@ -60,7 +60,7 @@ pub(crate) async fn in_connection(
             PersistenceError::SchemaViolation("replica stream position is negative".into())
         })?;
         rows.push(RealmStreamView {
-            stream_ref: stream,
+            stream_kind: arkret_wire::RealmStreamKind::Realm,
             head_commit_ref: head.commit_id.parse().map_err(PersistenceError::database)?,
             next_position: position.checked_add(1).ok_or_else(|| {
                 PersistenceError::SchemaViolation("replica stream position overflows".into())
@@ -70,7 +70,7 @@ pub(crate) async fn in_connection(
     }
     if !rows
         .iter()
-        .any(|row| matches!(row.stream_ref, StreamRef::Realm { .. }))
+        .any(|row| row.stream_kind == arkret_wire::RealmStreamKind::Realm)
     {
         return Ok(AccountRealmStreamList::Unproved(
             "the anchored Realm stream head is not held",
@@ -79,7 +79,7 @@ pub(crate) async fn in_connection(
     let mut keyed = rows
         .into_iter()
         .map(|row| {
-            let key = arkret_canonical::canonical_json_bytes(&row.stream_ref)
+            let key = arkret_canonical::canonical_json_bytes(&row.stream_ref(realm))
                 .map_err(PersistenceError::database)?;
             Ok((key, row))
         })

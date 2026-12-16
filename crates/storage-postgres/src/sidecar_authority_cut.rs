@@ -123,13 +123,13 @@ pub(crate) async fn enrollment(
     account: &AccountId,
 ) -> PersistenceResult<Option<FactRow>> {
     sql_query("SELECT e.envelope->>'event_id' AS event_id,c.commit_id,c.stream_position,c.stream_ref,
-        CASE WHEN e.kind='ak.member.state' THEN e.envelope->'payload' ELSE jsonb_build_object('membership','join','member_id',e.envelope->'actor_id') END AS value FROM member_state_current_states m
+        CASE WHEN e.kind='ak.member.state' THEN e.envelope->'payload' ELSE jsonb_build_object('membership','join','member_actor_id',e.envelope->'actor_id') END AS value FROM member_state_current_states m
         JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id
             AND c.stream_position=m.current_stream_position AND c.stream_ref->>'kind'='realm'
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
         JOIN sidecar_current_states s ON s.sidecar_id=$2 AND s.source_realm_id=m.realm_id
         WHERE m.realm_id=$1 AND m.membership='join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id) AND (
-            (e.kind='ak.member.state' AND e.envelope->'payload'->>'membership'='join' AND e.envelope->'payload'->'member_id'=$3)
+            (e.kind='ak.member.state' AND e.envelope->'payload'->>'membership'='join' AND e.envelope->'payload'->'member_actor_id'=$3)
             OR (e.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND e.envelope->'actor_id'=$3))")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(sidecar.as_str())
         .bind::<Jsonb,_>(serde_json::json!(ActorId::account(account.clone())))
@@ -344,7 +344,7 @@ async fn in_connection_for_state(
         };
         let binding = &member.value["agent_controller_binding"];
         if binding["controller_account_id"] != serde_json::json!(controller)
-            || binding["controller_membership_generation_ref"]
+            || binding["controller_membership_generation_event_id"]
                 != serde_json::json!(controller_join_event_ref)
         {
             continue;
@@ -755,7 +755,7 @@ pub(crate) async fn locked_cut_with_time(
         JOIN member_state_current_states m ON m.realm_id=$2 AND m.membership='join'
             JOIN stream_commits c ON c.realm_id=m.realm_id AND c.commit_id=m.current_commit_id
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.member.state'
-            AND e.envelope->'payload'->'member_id'->'account_id'=jsonb_build_object('principal_id',p.agent_id,'station_id',$3::text)
+            AND e.envelope->'payload'->'member_actor_id'->'account_id'=jsonb_build_object('principal_id',p.agent_id,'station_id',$3::text)
         WHERE p.realm_id=$1 ORDER BY a.realm_id FOR SHARE OF a")
         .bind::<Text, _>(&pcr.realm_id)
         .bind::<Text, _>(realm.as_str())

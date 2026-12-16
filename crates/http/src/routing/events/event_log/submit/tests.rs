@@ -1,22 +1,22 @@
 use super::*;
 
 #[test]
-fn identity_creation_proof_allows_bounded_cross_service_clock_skew() {
-    let now = chrono::Utc::now();
-    let accepted_issued_at =
-        now + chrono::Duration::seconds(IDENTITY_CREATION_CONTROL_PROOF_MAX_FUTURE_SKEW_SECONDS);
-    let rejected_issued_at = accepted_issued_at + chrono::Duration::milliseconds(1);
-
-    assert!(identity_creation_control_proof_window_valid(
-        accepted_issued_at,
-        accepted_issued_at + chrono::Duration::minutes(5),
-        now,
-    ));
-    assert!(!identity_creation_control_proof_window_valid(
-        rejected_issued_at,
-        rejected_issued_at + chrono::Duration::minutes(5),
-        now,
-    ));
+fn identity_creation_control_proof_rejects_retired_challenge_members() {
+    let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new(
+        arkret_wire::Did::new("did:web:station.example").unwrap(),
+    );
+    let original = serde_json::to_value(&fixture.unit.submission).unwrap();
+    for name in ["issued_at", "expires_at", "challenge", "challenge_id"] {
+        let mut altered = original.clone();
+        altered["identity_creation_control_proof"][name] =
+            serde_json::json!("2026-12-01T00:00:00.000Z");
+        assert!(
+            serde_json::from_value::<
+                arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput,
+            >(altered)
+            .is_err()
+        );
+    }
 }
 
 mod event_collision_reason_tests {
@@ -114,7 +114,7 @@ mod applet_formal_admission_tests {
             audience: "ak:did_core:web:ps.example".to_owned(),
             session_public_key: None,
             session_grant: None,
-            expires_at: now + Duration::minutes(5),
+            expires_at: now + chrono::Duration::minutes(5),
             created_at: now,
             revoked_at: None,
         }
@@ -320,7 +320,7 @@ mod received_at_stamp_tests {
 
     #[test]
     fn received_at_stamp_only_mutates_membership_projection_payloads() {
-        let received_at = DateTime::parse_from_rfc3339("2026-07-07T05:20:58.398662Z")
+        let received_at = chrono::DateTime::parse_from_rfc3339("2026-07-07T05:20:58.398662Z")
             .unwrap()
             .with_timezone(&Utc);
         let mut device_authorize = operation_for_kind("ak.device.authorize", 1);

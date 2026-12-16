@@ -501,7 +501,7 @@ pub struct AppConfig {
     /// Unacknowledged MLS Welcomes per endpoint, independent of ordinary messages.
     /// Env: COLAND_MLS_WELCOME_QUEUE_CAPACITY (default 10_000).
     pub mls_welcome_queue_capacity: usize,
-    /// Concurrent `ak.edge.applet.command.transaction.v1` deliveries this
+    /// Concurrent `ak.edge.applet.transaction.command.submit.v1` deliveries this
     /// Station processes before shedding load with `queue_full`.
     /// Env: `COLAND_APPLET_TRANSACTION_INFLIGHT_CAPACITY` (default 64).
     pub applet_transaction_inflight_capacity: usize,
@@ -749,7 +749,7 @@ impl ObjectStorageConfig {
 }
 
 /// ICE/STUN/TURN configuration advertised by
-/// `POST /_arkret/self/rtc/ice-config`. Externalized from hardcoded
+/// `POST /_arkret/self/rtc/ice-configurations/resolve`. Externalized from hardcoded
 /// defaults so operators can point clients at their own STUN/TURN
 /// infrastructure and tune credential lifetimes per deployment.
 #[derive(Clone, Debug, PartialEq, Eq)]

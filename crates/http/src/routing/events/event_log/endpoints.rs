@@ -11,7 +11,7 @@ pub(in crate::routing::events) fn router() -> Router {
         )
         .push(
             Router::with_path("committed-events/subscribe")
-                .get(super::super::sync::events_subscribe),
+                .post(super::super::sync::events_subscribe),
         )
         .push(Router::with_path("events").post(crate::routing::authority_commit::submit_self))
         .push(Router::with_path("committed-events/{event_id}").get(get_committed_event))
@@ -242,10 +242,16 @@ async fn principal_control_or_scoped_event(
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.self.events.read.delivery_status", tags("events"))
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.committed_event.delivery_status.resource.get",
+        tags("events")
+    )
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.events.read.delivery_status.v1"))]
+#[tracing::instrument(
+    skip_all,
+    fields(op = "ak.self.committed_event.delivery_status.resource.get.v1")
+)]
 async fn event_delivery_status(
     aa: AuthArgs,
     event_id: PathParam<String>,
@@ -258,7 +264,7 @@ async fn event_delivery_status(
     let session = aa.authenticated_session(state, req).await?;
     super::super::require_agent_session_scope(
         &session,
-        arkret_wire::ServiceOperationId::SELF_EVENTS_READ_DELIVERY_STATUS_V1,
+        arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_DELIVERY_STATUS_RESOURCE_GET_V1,
     )?;
     let event_id =
         EventId::new(event_id.into_inner()).map_err(|_| AppError::not_found("event not found"))?;
@@ -308,7 +314,7 @@ async fn event_delivery_status(
         }
     }
     let targets = targets.into_values().collect::<Vec<_>>();
-    let outcome = EventDeliveryStatusResponseBody { event_id, targets };
+    let outcome = EventDeliveryStatusResponseBody { targets };
     outcome
         .validate()
         .map_err(|error| AppError::internal(format!("invalid Event delivery status: {error}")))?;

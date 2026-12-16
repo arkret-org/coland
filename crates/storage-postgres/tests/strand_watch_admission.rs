@@ -2,11 +2,9 @@
 #[path = "support/ordinary_realm.rs"]
 #[allow(dead_code)]
 mod ordinary_realm;
-use arkret_models_collaboration::strand_watch_operations::{
-    StrandWatchCurrentRequestBody, StrandWatchCurrentResponseBody,
-};
 use coland_storage::{
     AuthorityCommitStore, EventCommitRequest, EventCommitUnitOfWork, SelfExactCurrentRead,
+    WatchCellKey, WatchCellRead,
 };
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};
@@ -51,10 +49,10 @@ async fn a_valid_owner_cannot_write_another_full_actors_watch_preferences() {
         .commit_event(request)
         .await
         .unwrap_err();
-    assert_eq!(
-        error.conflict_code(),
-        Some(coland_storage::ConflictCode::WatchMustBeSelf)
-    );
+    assert!(matches!(
+        error,
+        coland_storage::PersistenceError::SchemaViolation(_)
+    ));
     assert_eq!(footprint(&pool).await, before);
 }
 async fn write(
@@ -66,7 +64,7 @@ async fn write(
     expected: Option<Value>,
     offset: i64,
 ) -> EventCommitRequest {
-    let mut payload = json!({"strand_id":discussion.strand_id,"watcher_actor_id":discussion.head.authority_commit.event.actor_id,"level":level});
+    let mut payload = json!({"strand_id":discussion.strand_id,"level":level});
     if let Some(public) = public {
         payload["level_public"] = json!(public);
     }
@@ -87,8 +85,8 @@ async fn write(
     );
     Box::pin(ordinary_realm::source_request(pool, request)).await
 }
-fn read_request(discussion: &ordinary_realm::Discussion) -> StrandWatchCurrentRequestBody {
-    StrandWatchCurrentRequestBody {
+fn read_request(discussion: &ordinary_realm::Discussion) -> WatchCellKey {
+    WatchCellKey {
         realm_id: discussion.realm_id(),
         strand_id: discussion.strand_id.clone(),
         watcher_actor_id: discussion.head.authority_commit.event.actor_id.clone(),
@@ -97,7 +95,7 @@ fn read_request(discussion: &ordinary_realm::Discussion) -> StrandWatchCurrentRe
 async fn read(
     pool: &PgPool,
     discussion: &ordinary_realm::Discussion,
-) -> SelfExactCurrentRead<StrandWatchCurrentResponseBody> {
+) -> SelfExactCurrentRead<WatchCellRead> {
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let account = discussion
         .head
@@ -131,7 +129,7 @@ async fn complete_watch_reads_with_ten_thousand_accepted_history_events_meet_lat
         creator.signing_principal_id(),
         json!({"object":{
             "schema":"ak.schema.strand.v1", "realm_id":discussion.realm_id(),
-            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Never watched"}, "state":"active", "created_by":creator,
             "created_at":arkret_canonical::format_timestamp_canonical(at)}}),
         at,
@@ -147,7 +145,7 @@ async fn complete_watch_reads_with_ten_thousand_accepted_history_events_meet_lat
     let account = creator.as_account_id().unwrap();
     let requests = [
         read_request(&discussion),
-        StrandWatchCurrentRequestBody {
+        WatchCellKey {
             strand_id: empty_id,
             ..read_request(&discussion)
         },
@@ -176,17 +174,12 @@ async fn complete_watch_reads_with_ten_thousand_accepted_history_events_meet_lat
                 assert!(match (index, outcome) {
                     (
                         0,
-                        SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::Current {
+                        SelfExactCurrentRead::Answer(WatchCellRead::Current {
                             current_state: result,
                             ..
                         }),
                     ) => result.revision.commit_id == watch.authority_commit.commit.commit_id,
-                    (
-                        1,
-                        SelfExactCurrentRead::Answer(
-                            StrandWatchCurrentResponseBody::NeverWritten { .. },
-                        ),
-                    ) => true,
+                    (1, SelfExactCurrentRead::Answer(WatchCellRead::NeverWritten { .. })) => true,
                     _ => false,
                 });
             }
@@ -223,13 +216,13 @@ async fn realm_watch_current_remains_provable_after_private_sidecar_history() {
     .await;
     assert!(matches!(
         read(&pool, &discussion).await,
-        SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::NeverWritten { .. })
+        SelfExactCurrentRead::Answer(WatchCellRead::NeverWritten { .. })
     ));
     let watch = ordinary_realm::next_request(
         previous,
         arkret_wire::EventKind::StrandWatchSet,
         previous.event.actor_id.signing_principal_id(),
-        json!({"strand_id":discussion.strand_id,"watcher_actor_id":previous.event.actor_id,"level":"all"}),
+        json!({"strand_id":discussion.strand_id,"level":"all"}),
         discussion.committed_at() + chrono::Duration::seconds(30),
     );
     let watch = Box::pin(ordinary_realm::source_request(&pool, watch)).await;
@@ -239,7 +232,7 @@ async fn realm_watch_current_remains_provable_after_private_sidecar_history() {
         .unwrap();
     assert!(matches!(
         read(&pool, &discussion).await,
-        SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::Current { .. })
+        SelfExactCurrentRead::Answer(WatchCellRead::Current { .. })
     ));
 }
 
@@ -251,7 +244,7 @@ async fn current_read_distinguishes_never_written_cleared_and_complete_cas() {
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     assert!(matches!(
         read(&pool, &discussion).await,
-        SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::NeverWritten { .. })
+        SelfExactCurrentRead::Answer(WatchCellRead::NeverWritten { .. })
     ));
     let first = write(
         &pool,
@@ -304,7 +297,7 @@ async fn current_read_distinguishes_never_written_cleared_and_complete_cas() {
     )
     .await;
     uow.commit_event(clear.clone()).await.unwrap();
-    let SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::Current {
+    let SelfExactCurrentRead::Answer(WatchCellRead::Current {
         current_state: result,
         ..
     }) = read(&pool, &discussion).await
@@ -345,7 +338,7 @@ async fn current_read_distinguishes_never_written_cleared_and_complete_cas() {
     )
     .await;
     uow.commit_event(restore.clone()).await.unwrap();
-    let SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::Current {
+    let SelfExactCurrentRead::Answer(WatchCellRead::Current {
         current_state: result,
         ..
     }) = read(&pool, &discussion).await
@@ -468,7 +461,7 @@ async fn watch_projection_fault_rolls_back_event_commit_and_outbox() {
     uow.commit_event(request).await.unwrap();
     assert!(matches!(
         read(&pool, &discussion).await,
-        SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::Current { .. })
+        SelfExactCurrentRead::Answer(WatchCellRead::Current { .. })
     ));
 }
 
@@ -487,7 +480,7 @@ async fn original_author_does_not_replace_the_full_watcher_selector_when_current
             realm_id: discussion.realm_id(),
         },
         author,
-        json!({"strand_id":discussion.strand_id,"watcher_actor_id":discussion.head.authority_commit.event.actor_id,"level":"all"}),
+        json!({"strand_id":discussion.strand_id,"level":"all"}),
         discussion.committed_at() + chrono::Duration::seconds(30),
     );
     let store = PgAuthorityCommitStore { pool: pool.clone() };
@@ -539,14 +532,14 @@ async fn remote_watch_delivery_uses_the_verified_peer_cut_without_local_reducer_
         arkret_canonical::DigestSuite::Sha256,
         [54; 32],
     ));
-    let request = StrandWatchCurrentRequestBody {
+    let request = WatchCellKey {
         realm_id: realm.clone(),
         strand_id: strand.clone(),
         watcher_actor_id: arkret_wire::ActorId::account(account.clone()),
     };
     // This contract test injects an already authenticated read witness at the
     // production storage port; it does not claim real S2S authentication.
-    let outcome = StrandWatchCurrentResponseBody::NeverWritten {
+    let outcome = WatchCellRead::NeverWritten {
         realm_id: realm.clone(), governance_generation: 4,
         stream_head: arkret_wire::CommitStreamHead {
             stream_ref: arkret_wire::StreamRef::Realm { realm_id: realm.clone() },

@@ -122,13 +122,15 @@ impl Fixture {
         })).unwrap();
         let preview_body = serde_json::to_value(AppletInstallPrepareRequestBody {
             applet_package: package.clone(),
-            authoring_request_basis: basis.clone(),
+            install_intent: basis
+                .install_intent()
+                .expect("valid signed installation basis"),
         })
         .unwrap();
         let (status, preview) = self
             .admin_post(
-                "/_arkret/self/applets/install/prepare",
-                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_COMMAND_PREPARE_V1,
+                "/_arkret/self/applets/install/preview",
+                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_READ_PREVIEW_V1,
                 &preview_body,
                 None,
             )
@@ -276,7 +278,7 @@ pub(super) async fn run_widget_inventory() {
         let mut event = fixture.admin_event(EventKind::StrandCreate,
             ScopeRef::Realm { realm_id: fixture.realm.clone() },
             json!({"object":{"schema":"ak.schema.strand.v1","realm_id":fixture.realm,
-                "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+                "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
                 "metadata":{"title":"Widget accepted write"},"state":"active",
                 "created_by":ActorId::account(fixture.pcr.history.account.clone()),"created_at":arkret_canonical::format_timestamp_canonical(at)}}));
         // admin_event supplies its own wall-clock timestamp. The original
@@ -464,7 +466,7 @@ impl Fixture {
             let (status, preview) = self
                 .admin_post(
                     &path,
-                    arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_COMMAND_PREVIEW_V1,
+                    arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_READ_PREVIEW_V1,
                     &preview_body,
                     None,
                 )
@@ -507,7 +509,7 @@ impl Fixture {
                 mls_group_state_material: None,
                 mls_join_admission_receipt: None,
                 membership_compensation_delegation: None,
-            event:self.admin_event(EventKind::MemberState,ScopeRef::Realm {realm_id:self.realm.clone()},json!({"member_id":intent.member_id,"membership":intent.membership,"reason":intent.reason_code})), approval_signatures:None, agent_runtime_key_claim:None,
+            event:self.admin_event(EventKind::MemberState,ScopeRef::Realm {realm_id:self.realm.clone()},json!({"member_actor_id":intent.member_id,"membership":intent.membership,"reason":intent.reason_code})), approval_signatures:None, agent_runtime_key_claim:None,
         }).collect();
             let body = serde_json::to_value(AppletRevokeRequestBody {
                 service_id: install.package.service_id.clone(),

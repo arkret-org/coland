@@ -615,7 +615,7 @@ pub(crate) async fn recheck_pointer_basis(
                 .await
                 .optional()
                 .map_err(PersistenceError::database)?
-                .and_then(|row| row.value["current_device_generation_ref"].as_u64());
+                .and_then(|row| row.value["current_device_generation"].as_u64());
         if generation != Some(source.device_generation_ref) {
             return Err(refused(
                 ConflictCode::BackupRevisionStale,
@@ -675,7 +675,7 @@ pub(crate) async fn issue_unlock_in_connection(
     {
         return Err(rejected("duplicate_conflict: unlock issuance request changed").into());
     }
-    let frontier=sql_query("SELECT jsonb_build_object('series_id',payload->'series_id','ciphertext_digest',payload->'ciphertext_digest') AS payload FROM key_backups WHERE id=$1 FOR SHARE")
+    let frontier=sql_query("SELECT jsonb_build_object('series_id',payload->'series_id','ciphertext_digest',metadata->'ciphertext_digest') AS payload FROM key_backups WHERE id=$1 FOR SHARE")
                 .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(&backup_id))
                 .get_result::<JsonPayloadRow>(&mut *conn).await.optional()?
                 .ok_or_else(||rejected("failed_precondition: unlock backup is unavailable"))?.payload;
@@ -706,8 +706,10 @@ pub(crate) async fn issue_unlock_in_connection(
         .await
         .map_err(PersistenceError::database)?
         .payload;
-    if backup["series_id"] != challenge["series_id"]
-        || backup["ciphertext_digest"] != challenge["ciphertext_digest"]
+    let envelope: arkret_models_crypto::KeyBackup =
+        serde_json::from_value(backup.clone()).map_err(PersistenceError::database)?;
+    if challenge["series_id"] != envelope.series_id.as_str()
+        || challenge["ciphertext_digest"] != envelope.ciphertext_digest.as_str()
     {
         return Err(rejected("backup_frontier_stale").into());
     }

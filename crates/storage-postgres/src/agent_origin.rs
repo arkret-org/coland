@@ -98,7 +98,7 @@ pub(crate) async fn check_origin_cut(
     // Every immutable Event/Commit in the asserted state must be the original
     // accepted bytes in this Origin database; no today's projection can fill it.
     for commit in &state.commits {
-        let row = sql_query("SELECT commit_json AS value FROM stream_commits WHERE commit_id=$1 AND realm_id=$2 AND commit_json->>'event_ref'=$3 FOR SHARE")
+        let row = sql_query("SELECT commit_json AS value FROM stream_commits WHERE commit_id=$1 AND realm_id=$2 AND commit_json->>'event_id'=$3 FOR SHARE")
             .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(realm)
             .bind::<Text,_>(commit.event_ref.as_str()).get_result::<JsonRow>(&mut *conn).await.optional()
             .map_err(PersistenceError::database)?.ok_or_else(|| missing("Origin accepted Commit unavailable"))?;
@@ -802,8 +802,7 @@ pub(crate) async fn assemble_state_in_connection(
             verification_method: parsed.verification_method.clone(),
             public_key: AgentRuntimePublicKey {
                 kty: parsed.public_key.kty.clone(),
-                kid: arkret_wire::NonEmptyString::new(parsed.verification_method.to_string())
-                    .map_err(invalid)?,
+                verification_method: parsed.verification_method.clone(),
                 algorithm: parsed.public_key.algorithm.clone(),
                 key: parsed.public_key.key.clone(),
             },

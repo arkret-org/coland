@@ -104,6 +104,7 @@ zeroize = { workspace = true, features = ["derive"] }
 chacha20poly1305.workspace = true
 
 [dev-dependencies]
+arkret-wire = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 arkret-bridge-runtime = { version = "0.3.0", path = "../../../bridges/crates/runtime", default-features = false, features = ["edge", "managed-authoring", "web"] }
 garth = { version = "0.3.0", path = "../../../garth", default-features = false }

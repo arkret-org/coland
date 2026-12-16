@@ -24,7 +24,7 @@ fn membership_join_writes_both_structured_cache_and_transition_cell() {
 
     let payload = serde_json::json!({
         "realm_id": realm_id,
-        "member_id": account_actor("ak:did_core:web:alice"),
+        "member_actor_id": account_actor("ak:did_core:web:alice"),
         "membership": "join"
     });
     let mut operation = make_operation(arkret_wire::EventKind::MemberState, realm_id, payload);
@@ -62,7 +62,7 @@ fn validated_bootstrap_creator_join_bypasses_only_the_ordinary_join_gate() {
     let actor = "ak:did_core:web:reducer-test.example";
     let payload = serde_json::json!({
         "realm_id": realm_id,
-        "member_id": account_actor(actor),
+        "member_actor_id": account_actor(actor),
         "membership": "join"
     });
     let mut operation = make_operation(arkret_wire::EventKind::MemberState, realm_id, payload);
@@ -114,7 +114,7 @@ fn validated_direct_conversation_peer_join_has_a_distinct_narrow_bootstrap_path(
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let peer = "ak:did_core:web:peer.example";
     let payload = serde_json::json!({
-        "member_id": account_actor(peer),
+        "member_actor_id": account_actor(peer),
         "membership": "join",
         "reason": "direct_conversation_bootstrap"
     });
@@ -160,7 +160,7 @@ fn bare_member_state_cannot_transition_ban_to_join() {
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
 
     let ban_payload = serde_json::json!({
-        "member_id": account_actor("ak:did_core:web:bob"),
+        "member_actor_id": account_actor("ak:did_core:web:bob"),
         "membership": "ban"
     });
     state.apply_projected(
@@ -181,7 +181,7 @@ fn bare_member_state_cannot_transition_ban_to_join() {
 
     // A bare member-state write cannot jump directly from `ban` to `join`.
     let invite_payload = serde_json::json!({
-        "member_id": account_actor("ak:did_core:web:bob"),
+        "member_actor_id": account_actor("ak:did_core:web:bob"),
         "membership": "join"
     });
     let effect = state.apply_projected(
@@ -219,7 +219,7 @@ fn member_state_is_scoped_to_the_target_realm() {
         .insert(REALM_A.to_owned(), "public".to_owned());
     let payload = serde_json::json!({
         "realm_id": REALM_A,
-        "member_id": account_actor(ACTOR),
+        "member_actor_id": account_actor(ACTOR),
         "membership": "join",
     });
     let mut operation = make_operation(arkret_wire::EventKind::MemberState, REALM_A, payload);
@@ -590,7 +590,7 @@ fn valid_erasure_receipt_payload() -> Value {
         "schema": "ak.schema.erasure_receipt.v1",
         "issuer_id": "ak:did_core:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x",
         "subject": {
-            "kind": "space",
+            "kind": "realm",
             "subject_ref": "ak:space:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb"
         },
         "scope": {
@@ -599,11 +599,11 @@ fn valid_erasure_receipt_payload() -> Value {
         },
         "outcome": "completed",
         "erased_classes": ["projection_rows"],
-        "retained_stub_digest": "sha256:aa67f34cd4e055246b8a73abe15734c39945b5c0e2e5693c00cada4e13d93e59",
+
         "completed_at": "2026-08-02T00:10:00.000Z",
         "proofs": [{
             "verification_method": "did:webvh:z6mkfixtureprincipalexample:principal.example#key-1",
-            "payload_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+
             "signature": "receipt-signature-base64url-placeholder"
         }]
     })
@@ -859,7 +859,7 @@ fn public_entry_skips_c_axis_but_still_enforces_cooldown() {
         realm_id,
         serde_json::json!({
             "realm_id": realm_id,
-            "member_id": account_actor(member),
+            "member_actor_id": account_actor(member),
             "sender": member,
             "membership": "join",
         }),
@@ -907,7 +907,7 @@ fn parent_membership_is_deferred_to_the_durable_admission_cut() {
         realm_id,
         serde_json::json!({
             "realm_id": realm_id,
-            "member_id": account_actor(member),
+            "member_actor_id": account_actor(member),
             "sender": member,
             "membership": "join"
         }),
@@ -936,7 +936,7 @@ fn closed_entry_rejects_self_join_but_allows_authorized_writer_path() {
         realm_id,
         serde_json::json!({
             "realm_id": realm_id,
-            "member_id": account_actor(member),
+            "member_actor_id": account_actor(member),
             "sender": member,
             "membership": "join",
         }),
@@ -950,7 +950,7 @@ fn closed_entry_rejects_self_join_but_allows_authorized_writer_path() {
         realm_id,
         serde_json::json!({
             "realm_id": realm_id,
-            "member_id": account_actor(member),
+            "member_actor_id": account_actor(member),
             "sender": "ak:did_core:web:admin.example",
             "membership": "join"
         }),
@@ -998,7 +998,7 @@ fn bare_member_state_cannot_leave_a_live_invite_state() {
         },
     );
     let payload = serde_json::json!({
-        "member_id": account_actor(member),
+        "member_actor_id": account_actor(member),
         "membership": "ban"
     });
     let admin = "ak:did_core:web:admin.example";
@@ -1017,7 +1017,7 @@ fn knock_state_visible_in_members_in_state_query() {
     let hlc = ServerHlc::new("test");
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let payload = serde_json::json!({
-        "member_id": account_actor("ak:did_core:web:carol"),
+        "member_actor_id": account_actor("ak:did_core:web:carol"),
         "membership": "knock"
     });
     state.apply_projected(

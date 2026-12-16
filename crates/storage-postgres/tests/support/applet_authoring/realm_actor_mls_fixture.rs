@@ -96,12 +96,16 @@ async fn read_service_grants(
     subject: &ActorId,
     tamper_subject: Option<&ActorId>,
 ) -> (StatusCode, Value) {
-    let path = "/_arkret/self/authz/effective-grants";
-    let operation = ServiceOperationId::SELF_AUTHZ_GRANTS_READ_EFFECTIVE_V1;
-    let mut url = url::Url::parse(&format!("http://server{path}")).unwrap();
-    url.query_pairs_mut()
-        .append_pair("realm_id", fixture.realm.as_str())
-        .append_pair("subject_actor_id", &subject.to_string());
+    let path = "/_arkret/self/authz/effective-grants/resolve";
+    let url = url::Url::parse(&format!("http://server{path}")).unwrap();
+    let make_body = |actor: &ActorId| {
+        arkret_canonical::canonical_json_bytes(
+            &serde_json::json!({"realm_id":fixture.realm,"subject_actor_id":actor}),
+        )
+        .unwrap()
+    };
+    let bytes = make_body(subject);
+    let digest = super::content_digest_header(&bytes);
     let scheme = fixture
         .state
         .config()
@@ -112,36 +116,36 @@ async fn read_service_grants(
     let mut signed_url = url.clone();
     signed_url.set_scheme(scheme).unwrap();
     let parts = SignedRequestParts {
-        method: "GET".into(),
+        method: "POST".into(),
         target_uri: signed_url.to_string(),
         authority: "server".into(),
         path: path.into(),
         headers: vec![
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("content-digest".to_owned(), digest.clone()),
             ("source-service-id".into(), package.service_id.to_string()),
             (
                 "destination-service-id".into(),
                 fixture.state.service_id().to_owned(),
             ),
         ],
-        body_digest: None,
+        body_digest: Some(digest.clone()),
     };
     let signature = sign_http_message_for_scenario(
         &parts,
         HttpSignatureScenario::ServiceToServiceV1,
-        &[],
+        &["content-digest"],
         "sig1",
         package.webhook_signature_policy.key_ref.as_str(),
         chrono::Utc::now().timestamp(),
         &applet_service_signing_key(&package.webhook_signature_policy.key_ref),
     )
     .unwrap();
-    if let Some(other) = tamper_subject {
-        url.set_query(None);
-        url.query_pairs_mut()
-            .append_pair("realm_id", fixture.realm.as_str())
-            .append_pair("subject_actor_id", &other.to_string());
-    }
-    let request = TestClient::get(url.as_str())
+    let sent = tamper_subject.map_or(bytes, make_body);
+    let request = TestClient::post(url.as_str())
+        .body(sent)
+        .add_header("Content-Type", "application/json", true)
+        .add_header("Content-Digest", digest, true)
         .add_header("Source-Service-ID", package.service_id.as_str(), true)
         .add_header("Destination-Service-ID", fixture.state.service_id(), true)
         .add_header("Signature-Input", signature.signature_input_header, true)
@@ -327,8 +331,8 @@ async fn business_terminal_child(
     let (status, value) = fixture
         .service_post(
             package,
-            "/_arkret/edge/applet/transactions",
-            ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1,
+            "/_arkret/edge/applets/transactions",
+            ServiceOperationId::EDGE_APPLET_TRANSACTION_COMMAND_SUBMIT_V1,
             &json!(AppletEventTransactionRequestBody {
                 applet_id: package.applet_id.clone(),
                 source_id: package.service_id.clone(),
@@ -375,7 +379,7 @@ async fn service_cannot_proxy_terminal_child_membership(
                 realm_id: fixture.realm.clone(),
             },
             actor.clone(),
-            json!({"member_id":actor,"membership":membership}),
+            json!({"member_actor_id":actor,"membership":membership}),
             at,
         )
         .unwrap();
@@ -627,10 +631,8 @@ fn claim_request_with_lifetime(
         realm_id: authority.realm_id.clone(),
     };
     let mut request = KeyPackagesClaimRequestBody {
-        leaf_allocation_digest: None,
         leaf_allocation: None,
         mls_join_admission_receipt: None,
-        join_admission_receipt_digest: None,
         target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),
@@ -868,9 +870,9 @@ async fn genesis(
             "creator_leaf_authority":{
                 "leaf_signature_key_base64url":arkret_canonical::base64url_encode(key.verifying_key().as_bytes()),
                 "endpoint":{"kind":"device","device_id":device},
-                "authorization_event_ref":authority.authorization_ref.event_id
+                "authorization_event_id":authority.authorization_ref.event_id
             },"governance_binding":binding,
-            "created_at":arkret_canonical::format_timestamp_canonical(at)
+
         }),
         Some(child),
         &signer,
@@ -1387,6 +1389,7 @@ pub(super) async fn verify_runtime_message(
         committed_event_ref.stream_position += 1;
     }
     let request = arkret::SignerKeysQueryRequestBody {
+        known_endpoint_bundle_ids: Vec::new(),
         request_id: format!("ak:request:{}", uuid::Uuid::now_v7())
             .parse()
             .unwrap(),
@@ -1401,7 +1404,7 @@ pub(super) async fn verify_runtime_message(
         account_request(
             fixture,
             reqwest::Method::POST,
-            "/_arkret/self/signer-keys/query",
+            "/_arkret/self/signer-keys/resolve",
             ServiceOperationId::SelfSignerKeysReadResolveV1,
             Some(json!(request)),
         )
@@ -1412,7 +1415,12 @@ pub(super) async fn verify_runtime_message(
         StatusCode::OK,
         "ordinary reader verifies native author: {value}"
     );
-    let keys: arkret::SignerKeyQueryResponseBody = serde_json::from_value(value).unwrap();
+    let keys = serde_json::from_value::<
+        arkret_models_identity::signer_key_operations::SignerKeyQueryResponseWire,
+    >(value)
+    .unwrap()
+    .bind(&request)
+    .unwrap();
     keys.validate_for_request(&request).unwrap();
     assert!(matches!(
         keys.resolutions[0],
@@ -1558,6 +1566,8 @@ async fn claim_remote_with_lifetime(
         recipient.pcr.history.founding_device_id.clone(),
         arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(recipient_key),
     )
+    .unwrap()
+    .with_endpoint_auth_bundle(recipient.pcr.history.founding_endpoint())
     .unwrap();
     let record = recipient_identity.key_package_record().unwrap();
     let upload = recipient_identity
@@ -1569,7 +1579,7 @@ async fn claim_remote_with_lifetime(
     let (status, value) = recipient
         .admin_post(
             "/_arkret/self/keys/keypackages/upload",
-            ServiceOperationId::SelfKeysKeypackagesUploadCreateV1.as_str(),
+            ServiceOperationId::SelfKeysKeypackagesCommandUploadV1.as_str(),
             &json!(upload),
             None,
         )
@@ -2052,7 +2062,6 @@ async fn receive_and_consume(
         },
         recipient_id: recipient.state.service_core_id(),
         effective_scope: queued.effective_scope.clone(),
-        mls_group_id: queued.effective_scope.canonical_mls_group_id().unwrap(),
         mls_epoch: restored.epoch(),
         welcome_ref: queued.welcome_id.clone(),
         welcome_digest: queued.durable_receipt_digest().unwrap(),
@@ -2161,7 +2170,6 @@ async fn install_received_roster(
         installation_nonce: None,
         full_manifest_digest: None,
         effective_scope: accepted.event.scope_ref.clone(),
-        mls_group_id: accepted.event.scope_ref.canonical_mls_group_id().unwrap(),
         target_commit_event_ref: accepted.event.event_id.clone(),
         target_epoch: group.epoch(),
         caller_actor_id: ActorId::account(recipient.pcr.history.account.clone()),
@@ -2175,7 +2183,7 @@ async fn install_received_roster(
                 recipient,
                 reqwest::Method::POST,
                 arkret_wire::peer_operation_paths::PATH_SELF_MLS_ROSTER_AUTHORITY,
-                ServiceOperationId::SelfMlsReadRosterAuthorityV1,
+                ServiceOperationId::SelfMlsRosterAuthorityReadResolveV1,
                 Some(json!(next)),
             )
         })
@@ -2197,7 +2205,7 @@ async fn install_received_roster(
             recipient,
             reqwest::Method::POST,
             arkret_wire::peer_operation_paths::PATH_SELF_MLS_GROUP_STATE_MATERIAL,
-            ServiceOperationId::SelfMlsReadGroupStateMaterialV1,
+            ServiceOperationId::SelfMlsGroupStateMaterialReadResolveV1,
             Some(json!(material_request)),
         )
     })
@@ -2210,7 +2218,7 @@ async fn install_received_roster(
     let material = serde_json::from_value(material).unwrap();
     arkret::install_verified_mls_self_roster_bindings(group, &pages, &request, &material).unwrap();
     super::native_read_evidence::capture(
-        ServiceOperationId::SelfMlsReadRosterAuthorityV1,
+        ServiceOperationId::SelfMlsRosterAuthorityReadResolveV1,
         "POST",
         arkret_wire::peer_operation_paths::PATH_SELF_MLS_ROSTER_AUTHORITY,
         Some(json!(request)),
@@ -2218,7 +2226,7 @@ async fn install_received_roster(
         json!({"target":accepted,"pages":pages}),
     );
     super::native_read_evidence::capture(
-        ServiceOperationId::SelfMlsReadGroupStateMaterialV1,
+        ServiceOperationId::SelfMlsGroupStateMaterialReadResolveV1,
         "POST",
         arkret_wire::peer_operation_paths::PATH_SELF_MLS_GROUP_STATE_MATERIAL,
         Some(json!(material_request)),
@@ -2266,6 +2274,8 @@ async fn human_admits_runtime_in_authority(
         history.founding_device_id.clone(),
         arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(key.clone()),
     )
+    .unwrap()
+    .with_endpoint_auth_bundle(history.founding_endpoint())
     .unwrap();
     let binding = MlsGovernanceBindingPayload::new(scope.clone(), None, 0, 0, 0).unwrap();
     let mut group = identity
@@ -2279,8 +2289,8 @@ async fn human_admits_runtime_in_authority(
     let raw = arkret_wire::test_support::raw_event_for_actor_at(EventKind::MlsGenesis.as_str(), scope.clone(), actor.clone(), json!({
         "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519", "group_info_ref":info,"ratchet_tree_ref":tree,
         "creator_leaf_authority":{"leaf_signature_key_base64url":arkret_canonical::base64url_encode(key.verifying_key().as_bytes()),
-            "endpoint":{"kind":"device","device_id":history.founding_device_id},"authorization_event_ref":authorization},
-        "governance_binding":binding,"created_at":arkret_canonical::format_timestamp_canonical(at)
+            "endpoint":{"kind":"device","device_id":history.founding_device_id},"authorization_event_id":authorization},
+        "governance_binding":binding,
     }),at).unwrap();
     let genesis = fixture.sign_admin(raw);
     let (status, value) = boxed_step(|| {
@@ -2332,10 +2342,8 @@ async fn human_adds_runtime_to_group_in_authority(
         .clone();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut claim = KeyPackagesClaimRequestBody {
-        leaf_allocation_digest: None,
         leaf_allocation: None,
         mls_join_admission_receipt: None,
-        join_admission_receipt_digest: None,
         target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),

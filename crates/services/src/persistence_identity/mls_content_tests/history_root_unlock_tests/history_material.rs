@@ -24,7 +24,6 @@ pub(super) async fn exercise(
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let request = MlsGroupStateMaterialRequestBody {
         effective_scope: genesis.event.scope_ref.clone(),
-        mls_group_id: payload.mls_group_id().unwrap(),
         epoch: 0,
         group_state_event_id: genesis.event.event_id.clone(),
         caller_actor_id: Some(ActorId::account(reader.account_id.clone())),
@@ -185,7 +184,6 @@ async fn ordinary_material_reads_keep_member_peer_actor_and_epoch_gates() {
         serde_json::from_value(serde_json::to_value(&original.payload).unwrap()).unwrap();
     let mut request = MlsGroupStateMaterialRequestBody {
         effective_scope: original.scope_ref.clone(),
-        mls_group_id: payload.mls_group_id().unwrap(),
         epoch: 0,
         group_state_event_id: original.event_id.clone(),
         caller_actor_id: Some(original.actor_id.clone()),

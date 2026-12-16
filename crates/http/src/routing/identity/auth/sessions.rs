@@ -337,7 +337,7 @@ async fn enforce_recovery_session_grant_operation(
         arkret_wire::ServiceOperationId::SELF_RECOVERY_POLICY_RESOURCE_GET_V1
             | arkret_wire::ServiceOperationId::SELF_RECOVERY_SESSION_COMMAND_CREATE_V1
             | arkret_wire::ServiceOperationId::SELF_RECOVERY_SESSION_RESOURCE_GET_V1
-            | arkret_wire::ServiceOperationId::SELF_RECOVERY_SESSION_COMMAND_SUBMIT_PROOF_V1
+            | arkret_wire::ServiceOperationId::SELF_RECOVERY_SESSION_PROOF_COMMAND_SUBMIT_V1
     );
     if pre_proof {
         return Ok(());
@@ -424,7 +424,7 @@ fn recovery_operation_for_request(method: &str, path: &str) -> Option<&'static s
         ("GET", "/_arkret/self/keys/backups") => {
             Some(ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1)
         }
-        ("POST", "/_arkret/self/keys/query") => Some(ServiceOperationId::SELF_KEYS_READ_LOOKUP_V1),
+        ("POST", "/_arkret/self/keys/lookup") => Some(ServiceOperationId::SELF_KEYS_READ_LOOKUP_V1),
         ("POST", "/_arkret/self/security-transactions") => {
             Some(ServiceOperationId::SELF_SECURITY_TRANSACTION_COMMAND_CREATE_V1)
         }
@@ -442,7 +442,7 @@ fn recovery_operation_for_request(method: &str, path: &str) -> Option<&'static s
                 path,
             ) =>
         {
-            Some(ServiceOperationId::SELF_RECOVERY_SESSION_COMMAND_SUBMIT_PROOF_V1)
+            Some(ServiceOperationId::SELF_RECOVERY_SESSION_PROOF_COMMAND_SUBMIT_V1)
         }
         _ if method == "POST"
             && path_template_matches("/_arkret/self/keys/backups/{backup_id}/unlock", path) =>
@@ -468,9 +468,10 @@ fn recovery_operation_for_request(method: &str, path: &str) -> Option<&'static s
 /// KeyPackage claim, read, upload and consume handlers.
 fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
     use arkret_wire::ServiceOperationId;
-    // Resolve the most specific registered binding first: the subscribe path
-    // also fits the Event resource template. This closed addition changes no
-    // holder/current authority or exact grant-scope requirement.
+    // The retired GET on /subscribe must never become a resource GET.
+    if method == "GET" && path == "/_arkret/self/committed-events/subscribe" {
+        return None;
+    }
     if let Some(
         operation @ (ServiceOperationId::SelfAccountStreamSubscribeV1
         | ServiceOperationId::SelfCommittedEventResourceGetV1
@@ -485,6 +486,9 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
         return Some(operation.as_str());
     }
     match (method, path) {
+        ("POST", "/_arkret/self/contacts/prestate/resolve") => {
+            Some(ServiceOperationId::SelfContactPrestateReadResolveV1.as_str())
+        }
         ("GET", "/_arkret/self/contacts") => Some(ServiceOperationId::SELF_CONTACT_READ_LIST_V1),
         ("POST", "/_arkret/self/contacts/respond") => {
             Some(ServiceOperationId::SELF_CONTACT_COMMAND_RESPOND_V1)
@@ -492,7 +496,7 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
         ("POST", "/_arkret/self/direct-conversations/resolve") => {
             Some(ServiceOperationId::SELF_DIRECT_CONVERSATION_READ_RESOLVE_V1)
         }
-        ("POST", "/_arkret/self/signer-keys/query") => {
+        ("POST", "/_arkret/self/signer-keys/resolve") => {
             Some(ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1)
         }
 
@@ -504,35 +508,34 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
         }
         ("POST", "/_arkret/self/events") => Some(ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1),
 
-        ("POST", "/_arkret/self/strands/watch/current") => {
-            Some(ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1)
-        }
-        ("POST", "/_arkret/self/signal") => Some(ServiceOperationId::SELF_SIGNAL_COMMAND_SEND_V1),
+        ("POST", "/_arkret/self/signals") => Some(ServiceOperationId::SELF_SIGNAL_COMMAND_SEND_V1),
         ("GET", "/_arkret/self/device-messages") => {
             Some(ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1)
         }
         ("POST", "/_arkret/self/device-messages/ack") => {
             Some(ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_ACK_V1)
         }
-        ("GET", path) if path_template_matches("/_arkret/self/realm-state-snapshot/head", path) => {
-            Some(ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_MANIFEST_HEAD_V1)
+        ("POST", path)
+            if path_template_matches("/_arkret/self/realm-state-snapshots/head/resolve", path) =>
+        {
+            Some(ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_HEAD_READ_RESOLVE_V1)
         }
         ("GET", path) if path_template_matches("/_arkret/self/realms/{realm_id}/streams", path) => {
-            Some(ServiceOperationId::SELF_REALM_READ_STREAMS_V1)
+            Some(ServiceOperationId::SELF_REALM_STREAM_READ_LIST_V1)
         }
         ("GET", path)
-            if path_template_matches("/_arkret/self/realm-state-snapshot/{snapshot_id}", path) =>
+            if path_template_matches("/_arkret/self/realm-state-snapshots/{snapshot_id}", path) =>
         {
-            Some(ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_BY_REF_V1)
+            Some(ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_RESOURCE_GET_V1)
         }
-        ("POST", "/_arkret/self/mls/group-state-material/query") => {
-            Some(ServiceOperationId::SELF_MLS_READ_GROUP_STATE_MATERIAL_V1)
+        ("POST", "/_arkret/self/mls/group-state-material/resolve") => {
+            Some(ServiceOperationId::SELF_MLS_GROUP_STATE_MATERIAL_READ_RESOLVE_V1)
         }
-        ("POST", "/_arkret/self/mls/roster-authority/query") => {
-            Some(ServiceOperationId::SELF_MLS_READ_ROSTER_AUTHORITY_V1)
+        ("POST", "/_arkret/self/mls/roster-authority/resolve") => {
+            Some(ServiceOperationId::SELF_MLS_ROSTER_AUTHORITY_READ_RESOLVE_V1)
         }
-        ("POST", "/_arkret/self/mls/removal-targets/query") => {
-            Some(ServiceOperationId::SELF_MLS_READ_REMOVAL_TARGETS_V1)
+        ("POST", "/_arkret/self/mls/removal-targets/resolve") => {
+            Some(ServiceOperationId::SELF_MLS_REMOVAL_TARGET_READ_RESOLVE_V1)
         }
         ("POST", "/_arkret/self/device-messages") => {
             Some(ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_SEND_V1)
@@ -541,13 +544,13 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
             Some(ServiceOperationId::SELF_ACTOR_PRIVATE_EVENTS_COMMAND_SUBMIT_V1)
         }
         ("POST", "/_arkret/self/keys/keypackages/upload") => {
-            Some(ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1)
+            Some(ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1)
         }
         ("POST", "/_arkret/self/keys/keypackages/claim") => {
             Some(ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CLAIM_V1)
         }
-        ("POST", "/_arkret/self/keys/keypackages/claims/query") => {
-            Some(ServiceOperationId::SELF_KEYS_KEYPACKAGES_READ_CLAIM_V1)
+        ("POST", "/_arkret/self/keys/keypackage-claims/resolve") => {
+            Some(ServiceOperationId::SELF_KEYS_KEYPACKAGE_CLAIM_READ_RESOLVE_V1)
         }
         ("POST", "/_arkret/self/keys/keypackages/consume") => {
             Some(ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CONSUME_V1)
@@ -1073,7 +1076,7 @@ mod tests {
         for (method, path, operation) in [
             (
                 "POST",
-                "/_arkret/self/signer-keys/query",
+                "/_arkret/self/signer-keys/resolve",
                 ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
             ),
             (
@@ -1082,24 +1085,24 @@ mod tests {
                 ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1,
             ),
             (
-                "GET",
-                "/_arkret/self/realm-state-snapshot/head",
-                ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_MANIFEST_HEAD_V1,
+                "POST",
+                "/_arkret/self/realm-state-snapshots/head/resolve",
+                ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_HEAD_READ_RESOLVE_V1,
             ),
             (
-                "GET",
-                "/_arkret/self/realm-state-snapshot/head/",
-                ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_MANIFEST_HEAD_V1,
+                "POST",
+                "/_arkret/self/realm-state-snapshots/head/resolve/",
+                ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_HEAD_READ_RESOLVE_V1,
             ),
             (
                 "GET",
                 "/_arkret/self/realms/ak:realm:example/streams",
-                ServiceOperationId::SELF_REALM_READ_STREAMS_V1,
+                ServiceOperationId::SELF_REALM_STREAM_READ_LIST_V1,
             ),
             (
                 "GET",
                 "/_arkret/self/realm-state-snapshot/ak:realm_snapshot:example",
-                ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_BY_REF_V1,
+                ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_RESOURCE_GET_V1,
             ),
             (
                 "POST",
@@ -1108,18 +1111,18 @@ mod tests {
             ),
             (
                 "POST",
-                "/_arkret/self/mls/group-state-material/query",
-                ServiceOperationId::SELF_MLS_READ_GROUP_STATE_MATERIAL_V1,
+                "/_arkret/self/mls/group-state-material/resolve",
+                ServiceOperationId::SELF_MLS_GROUP_STATE_MATERIAL_READ_RESOLVE_V1,
             ),
             (
                 "POST",
-                "/_arkret/self/mls/roster-authority/query",
-                ServiceOperationId::SELF_MLS_READ_ROSTER_AUTHORITY_V1,
+                "/_arkret/self/mls/roster-authority/resolve",
+                ServiceOperationId::SELF_MLS_ROSTER_AUTHORITY_READ_RESOLVE_V1,
             ),
             (
                 "POST",
-                "/_arkret/self/mls/removal-targets/query",
-                ServiceOperationId::SELF_MLS_READ_REMOVAL_TARGETS_V1,
+                "/_arkret/self/mls/removal-targets/resolve",
+                ServiceOperationId::SELF_MLS_REMOVAL_TARGET_READ_RESOLVE_V1,
             ),
             (
                 "POST",
@@ -1128,7 +1131,7 @@ mod tests {
             ),
             (
                 "POST",
-                "/_arkret/self/signal",
+                "/_arkret/self/signals",
                 ServiceOperationId::SELF_SIGNAL_COMMAND_SEND_V1,
             ),
             (
@@ -1154,7 +1157,7 @@ mod tests {
             (
                 "POST",
                 "/_arkret/self/keys/keypackages/upload",
-                ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1,
+                ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1,
             ),
             (
                 "POST",
@@ -1163,8 +1166,8 @@ mod tests {
             ),
             (
                 "POST",
-                "/_arkret/self/keys/keypackages/claims/query",
-                ServiceOperationId::SELF_KEYS_KEYPACKAGES_READ_CLAIM_V1,
+                "/_arkret/self/keys/keypackage-claims/resolve",
+                ServiceOperationId::SELF_KEYS_KEYPACKAGE_CLAIM_READ_RESOLVE_V1,
             ),
             (
                 "POST",
@@ -1178,7 +1181,7 @@ mod tests {
             ("PUT", "/_arkret/self/device-messages"),
             ("GET", "/_arkret/self/device-messages/ack"),
             ("GET", "/_arkret/self/account/stream"),
-            ("POST", "/_arkret/self/account/subscribe"),
+            ("GET", "/_arkret/self/account/subscribe"),
             ("DELETE", "/_arkret/self/keys/backups/ak:backup:example"),
             ("POST", "/_arkret/self/realms/ak:realm:example/streams"),
             ("GET", "/_arkret/self/realms/ak:realm:example/streams/extra"),
@@ -1186,12 +1189,15 @@ mod tests {
                 "POST",
                 "/_arkret/self/realm-state-snapshot/ak:realm_snapshot:example",
             ),
-            ("GET", "/_arkret/self/realm-state-snapshot/head/extra"),
+            (
+                "GET",
+                "/_arkret/self/realm-state-snapshots/head/resolve/extra",
+            ),
             ("GET", "/_arkret/self/current-state/exact"),
             ("POST", "/_arkret/self/current-state"),
             ("POST", "/_arkret/self/current-state/exact/extra"),
-            ("GET", "/_arkret/self/signer-keys/query"),
-            ("POST", "/_arkret/self/signer-keys/query/other"),
+            ("GET", "/_arkret/self/signer-keys/resolve"),
+            ("POST", "/_arkret/self/signer-keys/resolve/other"),
         ] {
             assert!(agent_recipient_operation(method, path).is_none());
         }
@@ -1203,7 +1209,7 @@ mod tests {
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [71; 32]);
         vec![
             (
-                "GET",
+                "POST",
                 "/_arkret/self/account/subscribe".into(),
                 Operation::SELF_ACCOUNT_STREAM_SUBSCRIBE_V1,
             ),
@@ -1213,18 +1219,18 @@ mod tests {
                 Operation::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
             ),
             (
-                "GET",
+                "POST",
                 "/_arkret/self/committed-events/subscribe".into(),
                 Operation::SELF_COMMITTED_EVENT_STREAM_SUBSCRIBE_V1,
             ),
             (
                 "GET",
-                "/_arkret/self/blob/get".into(),
+                "/_arkret/self/blobs/{blob_ref}".into(),
                 Operation::SELF_BLOB_RESOURCE_GET_V1,
             ),
             (
                 "HEAD",
-                "/_arkret/self/blob/get".into(),
+                "/_arkret/self/blobs/{blob_ref}".into(),
                 Operation::SELF_BLOB_RESOURCE_HEAD_V1,
             ),
         ]
@@ -1282,12 +1288,12 @@ mod tests {
     #[test]
     fn owned_content_operation_refuses_method_and_unregistered_path_neighbors() {
         for (method, path) in [
-            ("POST", "/_arkret/self/committed-events/subscribe"),
+            ("GET", "/_arkret/self/committed-events/subscribe"),
             ("HEAD", "/_arkret/self/committed-events/subscribe"),
-            ("QUERY", "/_arkret/self/blob/get"),
-            ("POST", "/_arkret/self/blob/get"),
-            ("GET", "/_arkret/self/blob/get/extra"),
-            ("GET", "/_arkret/self/blob/get/"),
+            ("QUERY", "/_arkret/self/blobs/{blob_ref}"),
+            ("POST", "/_arkret/self/blobs/{blob_ref}"),
+            ("GET", "/_arkret/self/blobs/{blob_ref}/extra"),
+            ("GET", "/_arkret/self/blobs/{blob_ref}/"),
             ("GET", "/_arkret/self/committed-events/subscribe/extra"),
             ("GET", "/_arkret/self/committed-events/"),
             ("GET", "/_coland/self/committed-events/subscribe"),
@@ -1319,10 +1325,10 @@ mod tests {
             "/_coland/admin/metrics",
             "/_arkret/admin/registry",
             "/_arkret/self/account",
-            "/_arkret/self/authz/effective-grants",
+            "/_arkret/self/authz/effective-grants/resolve",
             "/_arkret/self/device-messages",
             "/_arkret/self/keys/backups",
-            "/_arkret/self/keys/query",
+            "/_arkret/self/keys/lookup",
             "/_arkret/self/realms/r1/strands",
             "/_arkret/self/mls/content-recoveries/authorization",
         ] {
@@ -1357,7 +1363,7 @@ mod tests {
             ("POST", "/_arkret/self/streams/scan"),
             ("POST", "/_arkret/self/keys/backups/ak:key_backup:1/unlock"),
             ("GET", "/_arkret/self/keys/backups"),
-            ("POST", "/_arkret/self/keys/query"),
+            ("POST", "/_arkret/self/keys/lookup"),
             ("POST", "/_arkret/self/security-transactions"),
             (
                 "GET",
@@ -1377,7 +1383,7 @@ mod tests {
         );
 
         for (method, path) in [
-            ("GET", "/_arkret/root/identity/log"),
+            ("GET", "/_arkret/root/identity/logs"),
             (
                 "POST",
                 "/_arkret/self/security-transactions/ak:security_transaction:1/continue",
@@ -1388,7 +1394,7 @@ mod tests {
             ("QUERY", "/_arkret/self/events"),
             ("QUERY", "/_arkret/self/events/frontier"),
             ("GET", "/_arkret/self/events"),
-            ("GET", "/_arkret/self/keys/query"),
+            ("GET", "/_arkret/self/keys/lookup"),
             ("GET", "/_arkret/self/mls/content-recoveries/authorization"),
             ("POST", "/_arkret/root/identity/recovery-policy"),
             ("GET", "/_arkret/self/recovery-sessions"),

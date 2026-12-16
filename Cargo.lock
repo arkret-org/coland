@@ -1607,6 +1607,7 @@ dependencies = [
  "arkret-schema-conformance",
  "arkret-signatures",
  "arkret-state",
+ "arkret-test-kit",
  "arkret-wire",
  "async-trait",
  "bytes",
@@ -1730,6 +1731,7 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots 1.0.10",
+ "zeroize",
 ]
 
 [[package]]

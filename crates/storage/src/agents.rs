@@ -266,8 +266,8 @@ pub struct AgentPairingReceipt {
 /// qualification; every operation rechecks the observed Accounts at its cut.
 #[derive(Clone)]
 pub struct ManagementReviewMaterial {
-    pub request: arkret_models_integration::management_review::ManagementReviewRequestBody,
-    pub outcome: arkret_models_integration::management_review::ManagementReviewResponseBody,
+    pub request: crate::management_review::ManagementReviewRequestBody,
+    pub outcome: crate::management_review::ManagementReviewResponseBody,
     pub accounts: Vec<arkret_wire::AccountId>,
 }
 
@@ -324,12 +324,11 @@ pub trait AgentStore: Send + Sync {
     async fn management_review_request(
         &self,
         caller: &arkret_wire::ActorId,
-        request: &arkret_models_integration::management_review::ManagementReviewRequestBody,
+        request: &crate::management_review::ManagementReviewRequestBody,
         producer: Option<&crate::SelfProducerCommitGuard>,
         current: &ManagementReviewCurrent,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<arkret_models_integration::management_review::ManagementReviewResponseBody>
-    {
+    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody> {
         let _ = (caller, request, producer, at, current);
         Err(crate::PersistenceError::Conflict(
             "unsupported_feature: management review persistence is unavailable".into(),
@@ -338,11 +337,10 @@ pub trait AgentStore: Send + Sync {
     async fn management_review_status(
         &self,
         caller: &arkret_wire::ActorId,
-        request: &arkret_models_integration::management_review::ManagementReviewLookupRequestBody,
+        request: &crate::management_review::ManagementReviewLookupRequestBody,
         current: &ManagementReviewCurrent,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<arkret_models_integration::management_review::ManagementReviewResponseBody>
-    {
+    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody> {
         let _ = (caller, request, at, current);
         Err(crate::PersistenceError::NotFound(
             "management review not found".into(),
@@ -351,12 +349,11 @@ pub trait AgentStore: Send + Sync {
     async fn management_review_decide(
         &self,
         caller: &arkret_wire::ActorId,
-        request: &arkret_models_integration::management_review::ManagementReviewDecisionRequestBody,
+        request: &crate::management_review::ManagementReviewDecisionRequestBody,
         methods: &[crate::ApprovalHistoricalMethod],
         current: &ManagementReviewCurrent,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<arkret_models_integration::management_review::ManagementReviewResponseBody>
-    {
+    ) -> PersistenceResult<crate::management_review::ManagementReviewResponseBody> {
         let _ = (caller, request, methods, at, current);
         Err(crate::PersistenceError::NotFound(
             "management review not found".into(),

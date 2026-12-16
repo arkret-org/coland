@@ -179,11 +179,14 @@ fn signed_device_authorize_payload(
     let account_id =
         arkret_wire::AccountId::new(principal_id.clone(), crate::test_event::station_id());
     let mut payload = DeviceAuthorizePayload {
+        account_generation_cert: None,
+        endpoint_capability_cert: None,
+        pairing_proof_context: None,
         device_id: arkret_identifiers::DeviceId::new(
             "ak:device:019eefcb-5882-7861-bc30-3033fa32dcf6",
         )
         .unwrap(),
-        device_public_key_did: arkret_wire::NonEmptyString::new(device_public_key).unwrap(),
+        device_public_key_did: arkret_wire::DidKey::new(device_public_key).unwrap(),
         hpke_key: arkret_wire::NonEmptyString::new(
             "z6LSgy7T8CEsMDMzk1e4EBFVX8CDXWWzvkFZWSXhsC97zjcM",
         )
@@ -547,7 +550,7 @@ async fn agent_member_target_uses_sender_for_agent_write_detection() {
         arkret_wire::EventKind::MemberState,
         json!({
             "sender": arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
-            "member_id": arkret_wire::ActorId::account(fixture.agent.clone()),
+            "member_actor_id": arkret_wire::ActorId::account(fixture.agent.clone()),
             "membership": "join",
             "realm_id": "ak:realm:AeMbHcOGMt3VgaQzdMnK0nUaMYOGvt35z9V139HW8NEU"
         }),

@@ -125,7 +125,7 @@ async fn inconsistent_actual_head_refuses_until_the_original_accepted_row_is_res
             .unwrap()
             .value;
     assert_eq!(
-        diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{event_ref}','null'::jsonb) WHERE commit_id=$1")
+        diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{event_id}','null'::jsonb) WHERE commit_id=$1")
             .bind::<Text, _>(head.commit_id.as_str())
             .execute(&mut conn)
             .await

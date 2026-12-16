@@ -22,6 +22,7 @@ async fn source(
     let event = &prepared.request.authority_commit.event;
     let (info, tree) = prepared.group.public_group_state_bytes().unwrap();
     let mut request = PeerAuthorityForwardEventRequestBody {
+        endpoint_auth_bundles: Vec::new(),
         branch: AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(event.clone()),
         mls_group_state_material: Some(MlsGroupStateMaterial {
@@ -30,6 +31,7 @@ async fn source(
         }),
         content_backup_sources: None,
         producer_device_evidence: None,
+        service_resolutions: Vec::new(),
         producer_agent_evidence: None,
 
         successor_device_evidence: None,
@@ -47,6 +49,7 @@ async fn source(
     )
     .unwrap();
     let archive = PgAccountDeviceSignerEvidenceArchive::new(pool.clone());
+    request.service_resolutions.push(resolution);
     let core = archive
         .prepare_non_managed_forward_current(
             event,
@@ -62,7 +65,7 @@ async fn source(
                 core, method, &key,
             )
             .unwrap(),
-        service_resolution: resolution,
+        service_resolution_index: 0,
     });
     request.validate().unwrap();
     request
@@ -155,7 +158,12 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
             .event_authorization
             .forward_body_digest =
             arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"changed-body")).unwrap();
-        assert!(archive.retain_forward_current(event, &bad).await.is_err());
+        assert!(
+            archive
+                .retain_forward_current(event, &bad, &request.service_resolutions)
+                .await
+                .is_err()
+        );
         assert_eq!(
             queued(&pool, event).await,
             None,
@@ -193,7 +201,9 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
                 ))
                 .await
         } else {
-            archive.retain_forward_current(event, evidence).await
+            archive
+                .retain_forward_current(event, evidence, &request.service_resolutions)
+                .await
         };
         writer.batch_execute("DROP TRIGGER test_forward_source_writer_abort ON account_device_signer_evidence; DROP FUNCTION test_forward_source_writer_abort();")
             .await.unwrap();
@@ -222,7 +232,7 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
                 .unwrap()
         } else {
             archive
-                .retain_forward_current(event, evidence)
+                .retain_forward_current(event, evidence, &request.service_resolutions)
                 .await
                 .unwrap()
         };
@@ -233,7 +243,7 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
         assert_eq!(retained["attempt_count"], 0);
         assert_eq!(
             archive
-                .retain_forward_current(event, evidence)
+                .retain_forward_current(event, evidence, &request.service_resolutions)
                 .await
                 .unwrap(),
             reference

@@ -84,6 +84,11 @@ pub enum ActorPrivateEventRefusal {
 /// their exact-retry ledger.
 #[async_trait]
 pub trait ActorPrivateEventStore: Send + Sync {
+    /// Check the immutable ledger without authorizing a first route write.
+    async fn replay(
+        &self,
+        submission: &ActorPrivateEventSubmission,
+    ) -> PersistenceResult<ActorPrivateEventSubmitResult>;
     async fn submit(
         &self,
         submission: &ActorPrivateEventSubmission,

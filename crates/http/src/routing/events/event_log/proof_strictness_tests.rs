@@ -461,7 +461,7 @@ fn member_state_join_schema_allows_contextual_invite_ref() {
     let valid = typed_event_envelope(
         "ak.member.state",
         json!({
-            "member_id": projected_fixture_actor("ak:did_core:web:bob.example"),
+            "member_actor_id": projected_fixture_actor("ak:did_core:web:bob.example"),
             "realm_id": "ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K",
             "membership": "join",
             "reason": "invite_accept",

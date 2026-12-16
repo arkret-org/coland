@@ -239,7 +239,7 @@ async fn retain_service_source(
             "Applet installation ID is empty".into(),
         ));
     }
-    let count=sql_query("INSERT INTO applet_grant_registration_sources (realm_id,grant_id,applet_id,service_id,registration_event_ref,install_id) SELECT r.realm_id,$2,r.applet_id,r.service_id,c.commit_json->>'event_ref',$6 FROM applet_registration_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.applet_id=$3 AND r.service_id=$4 AND r.value->>'registration_epoch'=$5")
+    let count=sql_query("INSERT INTO applet_grant_registration_sources (realm_id,grant_id,applet_id,service_id,registration_event_ref,install_id) SELECT r.realm_id,$2,r.applet_id,r.service_id,c.commit_json->>'event_id',$6 FROM applet_registration_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.applet_id=$3 AND r.service_id=$4 AND r.value->>'registration_epoch'=$5")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(grant.id.as_str()).bind::<Text,_>(applet.as_str()).bind::<Text,_>(service.as_str()).bind::<Text,_>(epoch.as_str()).bind::<diesel::sql_types::Nullable<Text>,_>(installation_id)
         .execute(conn).await.map_err(PersistenceError::database)?;
     if count != 1 {

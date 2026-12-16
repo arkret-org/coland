@@ -3,7 +3,7 @@ use arkret_models_collaboration::mimi_operations::{
     MimiSubmitMessageRequestBody, mimi_forward_body_digest,
 };
 use arkret_signatures::PublicKeyMaterial;
-use arkret_wire::{DidCoreId, EndpointId, ErrorCode};
+use arkret_wire::{DidCoreId, ErrorCode};
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::{MimiMappingCommit, SelfProducerCommitGuard};
 
@@ -23,14 +23,26 @@ pub(crate) async fn commit_mimi_event(
 ) -> ServiceResult<arkret_wire::AuthoritySubmitResponseBody> {
     let event = &request.event_submission.event;
     super::authority_port::require_guarded_unit_event(&request.event_submission)?;
+    request
+        .validate_for_stations(source, &state.service_core_id())
+        .map_err(denied)?;
     let producer = if let Some(evidence) = &request.producer_device_evidence {
         let digest = mimi_forward_body_digest(original_request)
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+        let id = evidence
+            .device_projection_attestation
+            .attestation
+            .endpoint_auth_bundle_id
+            .as_ref()
+            .ok_or_else(|| denied("missing user endpoint ID"))?;
+        let entry = required_bundle(state, request, id).await?;
         let verified = super::authority_forward::verify_forwarded_producer(
             state,
             source,
             event,
             Some(evidence),
+            &request.service_resolutions,
+            &[entry],
             &digest,
             chrono::Utc::now(),
         )?
@@ -60,6 +72,12 @@ pub(crate) async fn commit_mimi_event(
                 error,
             )
         })?;
+        let entry = required_bundle(state, request, &authority.endpoint_auth_bundle_id).await?;
+        let verified = verified
+            .bind_endpoint_authority(entry, chrono::Utc::now())
+            .map_err(|e| {
+                ServiceError::protocol(e.error_code().unwrap_or(ErrorCode::SignatureInvalid), e)
+            })?;
         AdmittedProducer::ForwardedAgent(Box::new(verified))
     } else {
         let proof = event
@@ -167,9 +185,37 @@ pub(crate) async fn commit_mimi_event(
         producer,
         SelfEventUnitEffects {
             mimi_mapping: Some(mapping),
-            content_backup_source: request.content_backup_source.clone(),
+            content_backup_source: request.content_backup_source.clone().map(|source| {
+                coland_storage::BoundContentBackupSource {
+                    source,
+                    service_resolutions: request.service_resolutions.clone(),
+                }
+            }),
             ..Default::default()
         },
     )
     .await
+}
+
+async fn required_bundle(
+    state: &AppState,
+    request: &MimiSubmitMessageRequestBody,
+    id: &arkret_wire::EndpointAuthBundleId,
+) -> ServiceResult<arkret_wire::EndpointAuthBundleEntry> {
+    match request.endpoint_auth_bundles.as_slice() {
+        [] => state
+            .persistence()
+            .endpoint_auth_bundle_by_id(id)
+            .await
+            .map_err(|_| {
+                ServiceError::protocol(
+                    ErrorCode::DependencyMissing,
+                    "MIMI user endpoint bundle is not cached",
+                )
+            }),
+        [entry] if &entry.endpoint_auth_bundle_id == id => Ok(entry.clone()),
+        _ => Err(ServiceError::SchemaViolation(
+            "MIMI endpoint dictionary differs from signed reference".into(),
+        )),
+    }
 }

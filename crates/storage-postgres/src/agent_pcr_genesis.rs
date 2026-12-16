@@ -97,6 +97,11 @@ pub(crate) fn verify_owned_agent_did_key_birth_anchor(
     }
     let assertion = birth_anchor_assertion
         .ok_or_else(|| schema("owned Agent did:key PCR genesis requires birth_anchor_assertion"))?;
+    if &assertion.requested_scope_digest != requested_scope_digest {
+        return Err(schema(
+            "Agent birth scope digest differs from the accepted provision",
+        ));
+    }
     if assertion.signature_algorithm != "Ed25519" {
         return Err(schema(
             "owned Agent birth_anchor_assertion must use Ed25519",

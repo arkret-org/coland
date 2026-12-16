@@ -24,13 +24,10 @@ fn operation_canonical_body_limit(method: &str, path: &str) -> Option<usize> {
 }
 
 fn requires_mimi_provider_signature(method: &str, path: &str) -> bool {
-    use arkret_signatures::http_signature::{
-        HttpSignatureScenario, http_signature_scenario_descriptor,
-    };
-    ServiceOperationId::from_http_request(method, path).is_some_and(|op| {
-        http_signature_scenario_descriptor(HttpSignatureScenario::MimiProviderV1)
-            .operations
-            .contains(&op.as_str())
+    ServiceOperationId::from_http_request(method, path).is_some_and(|operation| {
+        let id = operation.as_str();
+        id.starts_with("ak.peer.mimi.")
+            || operation == ServiceOperationId::OpenMimiIdentifierReadLookupV1
     })
 }
 
@@ -44,15 +41,16 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
     use arkret_signatures::http_signature::{
         HttpSignatureScenario, http_signature_scenario_descriptor,
     };
-    let mut required = http_signature_scenario_descriptor(HttpSignatureScenario::MimiProviderV1)
-        .required_headers
-        .to_vec();
+    let mut required =
+        http_signature_scenario_descriptor(HttpSignatureScenario::ServiceToServiceV1)
+            .required_headers
+            .to_vec();
     if matches!(
         ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path()),
         Some(
-            ServiceOperationId::OpenMimiCommandNotifyV1
-                | ServiceOperationId::OpenMimiCommandSubmitMessageV1
-                | ServiceOperationId::OpenMimiCommandUpdateRoomV1
+            ServiceOperationId::PeerMimiStrandCommandNotifyV1
+                | ServiceOperationId::PeerMimiMessageCommandSubmitV1
+                | ServiceOperationId::PeerMimiStrandCommandUpdateV1
         )
     ) {
         required.push("MIMI-Room-URI");
@@ -70,12 +68,12 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
             ));
         }
     }
-    let mut conditional = Vec::new();
+    let mut conditional = vec!["content-digest", "provider-id"];
     if req.headers().contains_key("mimi-room-uri") {
         conditional.push("mimi-room-uri");
     }
     if ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
-        == Some(ServiceOperationId::OpenMimiExchangeRequestKeyMaterialV1)
+        == Some(ServiceOperationId::PeerMimiKeyMaterialExchangeRequestV1)
     {
         conditional.extend([
             "idempotency-key",
@@ -84,7 +82,7 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
         ]);
     }
     let policy = arkret_signatures::http_signature::SignatureVerificationPolicy::for_scenario(
-        HttpSignatureScenario::MimiProviderV1,
+        HttpSignatureScenario::ServiceToServiceV1,
         &conditional,
     )
     .map_err(|e| crate::app_error!(HttpSignatureInvalid, e.to_string()))?;
@@ -225,10 +223,7 @@ impl Handler for CanonicalJsonBodyLimitMiddleware {
                     .any(|name| req.headers().contains_key(*name)));
             let dedicated = matches!(
                 operation,
-                Some(
-                    ServiceOperationId::SelfAppletBotCommandPrepareV1
-                        | ServiceOperationId::EdgeAppletCommandTransactionV1
-                )
+                Some(ServiceOperationId::EdgeAppletTransactionCommandSubmitV1)
             );
             let signed = signed_self || peer || mimi_provider || dedicated;
             if signed && payload.len() > class.canonical_byte_limit() {
@@ -348,15 +343,12 @@ mod tests {
             .hoop(SecureMaxSize::new(max_wire_bytes))
             .hoop(RequestWireSizeLimitMiddleware::new(max_wire_bytes))
             .hoop(CanonicalJsonBodyLimitMiddleware)
-            .push(Router::with_path("_arkret/peer/signal").post(echo_raw_body))
+            .push(Router::with_path("_arkret/peer/signals/relay").post(echo_raw_body))
             .push(Router::with_path("_arkret/open/wire-echo").post(echo_raw_body))
             .push(Router::with_path("_arkret/self/events").post(self_events_body_boundary))
+            .push(Router::with_path("_arkret/edge/applets/transactions").post(echo_raw_body))
             .push(
-                Router::with_path("_arkret/self/applets/{applet_id}/bots/provision/prepare")
-                    .post(echo_raw_body),
-            )
-            .push(
-                Router::with_path("_arkret/open/mimi/strands/{strand_id}/notify")
+                Router::with_path("_arkret/peer/mimi/strands/{strand_id}/notify")
                     .post(echo_raw_body),
             )
             .push(Router::with_path("_arkret/open/mimi/provider-directory").get(echo_raw_body));
@@ -364,9 +356,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn preview_preserves_exact_noncanonical_bytes_for_signature_verification() {
+    async fn transaction_preserves_exact_noncanonical_bytes_for_signature_verification() {
         let service = canonical_body_test_service(128);
-        let url = "http://server/_arkret/self/applets/ak:applet:01904100-0000-7000-8000-000000000001/bots/provision/prepare";
+        let url = "http://server/_arkret/edge/applets/transactions";
         for raw in [r#"{"display_name":"é"}"#, r#"{"display_name":"﻿"}"#, "{ }"] {
             let mut response = TestClient::post(url)
                 .add_header("content-type", "application/json", true)
@@ -381,11 +373,11 @@ mod tests {
     #[test]
     fn operation_registry_supplies_lower_signal_limits() {
         assert_eq!(
-            operation_canonical_body_limit("POST", "/_arkret/self/signal"),
+            operation_canonical_body_limit("POST", "/_arkret/self/signals"),
             Some(1_048_576)
         );
         assert_eq!(
-            operation_canonical_body_limit("POST", "/_arkret/peer/signal"),
+            operation_canonical_body_limit("POST", "/_arkret/peer/signals/relay"),
             Some(1_048_576)
         );
         assert_eq!(
@@ -409,7 +401,7 @@ mod tests {
     #[tokio::test]
     async fn content_encoding_refusal_leaves_the_original_request_body_unread() {
         for encoding in ["gzip", "br", "deflate", "identity"] {
-            let mut request = TestClient::post("http://server/_arkret/peer/signal")
+            let mut request = TestClient::post("http://server/_arkret/peer/signals/relay")
                 .add_header("content-type", "application/json", true)
                 .add_header("content-encoding", encoding, true)
                 .body("{}")
@@ -437,7 +429,7 @@ mod tests {
     #[tokio::test]
     async fn registered_json_cannot_suppress_encoding_refusal_with_a_false_media_type() {
         let service = canonical_body_test_service(128);
-        let response = TestClient::post("http://server/_arkret/peer/signal")
+        let response = TestClient::post("http://server/_arkret/peer/signals/relay")
             .add_header("content-type", "text/plain", true)
             .add_header("content-encoding", "identity", true)
             .body("x".repeat(129))
@@ -456,7 +448,7 @@ mod tests {
             ("{ }".to_owned(), StatusCode::UNAUTHORIZED),
             ("x".repeat(129), StatusCode::PAYLOAD_TOO_LARGE),
         ] {
-            let mut response = TestClient::post("http://server/_arkret/peer/signal")
+            let mut response = TestClient::post("http://server/_arkret/peer/signals/relay")
                 .add_header("content-type", "application/json", true)
                 .body(body)
                 .send(&service)
@@ -502,7 +494,7 @@ mod tests {
     #[tokio::test]
     async fn body_above_operation_limit_is_payload_too_large() {
         let body = format!("\"{}\"", "a".repeat(1_048_576));
-        let mut response = TestClient::post("http://server/_arkret/peer/signal")
+        let mut response = TestClient::post("http://server/_arkret/peer/signals/relay")
             .add_header("content-type", "application/json", true)
             .body(body)
             .send(&canonical_body_test_service(16 * 1024 * 1024))
@@ -514,7 +506,7 @@ mod tests {
 
     #[tokio::test]
     async fn declared_body_above_wire_limit_is_rejected_before_handler() {
-        let mut response = TestClient::post("http://server/_arkret/peer/signal")
+        let mut response = TestClient::post("http://server/_arkret/peer/signals/relay")
             .add_header("content-type", "application/json", true)
             .add_header("content-length", "129", true)
             .body("{}")

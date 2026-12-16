@@ -361,7 +361,6 @@ mod tests {
         let root = serde_json::json!({"kind":"realm_root","realm_id":realm,"authority_event_ref":event,"authority_generation":"0"});
         let wire = serde_json::json!({
             "selector":{"kind":"capability_grant","grant_id":grant},
-            "source_stream_ref":{"kind":"realm","realm_id":realm},
             "revision":{"commit_id":commit,"stream_position":2},
             "value":{"id":grant,"schema":arkret_wire::SchemaId::CAPABILITY_V1,
                 "realm_id":realm,"issuer_id":actor,"subject":actor,
@@ -377,5 +376,8 @@ mod tests {
             serde_json::to_value(actor).unwrap()
         );
         assert_eq!(serde_json::to_value(summary).unwrap(), wire);
+        let mut stale = wire;
+        stale["source_stream_ref"] = serde_json::json!({"kind":"realm","realm_id":realm});
+        assert!(serde_json::from_value::<CapabilitySummary>(stale).is_err());
     }
 }

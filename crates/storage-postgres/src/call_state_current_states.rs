@@ -71,10 +71,7 @@ pub(crate) fn validate_capture_current_pairs(
     use arkret_wire::CurrentSelector as S;
     for entry in entries {
         let arkret_wire::CurrentState::Value {
-            selector,
-            source_stream_ref,
-            value,
-            ..
+            selector, value, ..
         } = entry;
         let (counterpart, is_artifact) = match selector {
             S::CallRecordingState {
@@ -123,12 +120,9 @@ pub(crate) fn validate_capture_current_pairs(
             .iter()
             .find_map(|candidate| {
                 let arkret_wire::CurrentState::Value {
-                    selector,
-                    source_stream_ref: stream,
-                    value,
-                    ..
+                    selector, value, ..
                 } = candidate;
-                (selector == &counterpart && stream == source_stream_ref).then_some(value)
+                (selector == &counterpart).then_some(value)
             })
             .ok_or_else(|| {
                 invalid("Complete capture current omits its permission or result counterpart")

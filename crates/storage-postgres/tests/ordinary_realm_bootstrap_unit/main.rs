@@ -521,9 +521,8 @@ async fn founder_disclosure_covers_every_accepted_cut_of_disclosed_kinds() {
     assert!(material.current_state_entries.iter().any(|entry| matches!(entry,
         arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::CalendarScheduleSource { strand_id: id },
-            source_stream_ref, revision, ..
+            revision, ..
         } if id == &strand_id
-            && source_stream_ref == &strand.authority_commit.commit.stream_ref
             && revision.commit_id == strand.authority_commit.commit.commit_id
             && revision.stream_position == strand.authority_commit.commit.stream_position
     )));
@@ -771,16 +770,15 @@ async fn account_snapshot_issuance_is_same_cut_and_by_ref_rechecks_disclosure() 
         .unwrap()
         .unwrap();
     assert_eq!(second.current_state_entries.len(), 13);
-    let (source_stream, source_revision, source_value) = second
+    let (source_revision, source_value) = second
         .current_state_entries
         .iter()
         .find_map(|entry| match entry {
             arkret_wire::CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::CalendarScheduleSource { strand_id: id },
-                source_stream_ref,
                 revision,
                 value,
-            } if id == &strand_id => Some((source_stream_ref, revision, value)),
+            } if id == &strand_id => Some((revision, value)),
             _ => None,
         })
         .expect("every Strand writer preserves its same-cut Calendar source sibling");
@@ -793,7 +791,6 @@ async fn account_snapshot_issuance_is_same_cut_and_by_ref_rechecks_disclosure() 
     );
     assert!(source.source.is_none());
     assert!(source.metadata_context.is_none());
-    assert_eq!(source_stream, &strand.authority_commit.commit.stream_ref);
     assert_eq!(
         source_revision.commit_id,
         strand.authority_commit.commit.commit_id
@@ -995,15 +992,16 @@ fn event(
     )
     .unwrap();
     event.producer_proof = Some(arkret_wire::ProducerEventProof {
-        kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
         verification_method: arkret_wire::DidUrl::new("did:web:bootstrap-actor.example#key")
             .unwrap(),
-        event_digest: digest.clone(),
         created_at: arkret_canonical::normalize_timestamp_canonical(at),
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
+        signature: None,
+        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            &digest,
+        )),
     });
     event
 }
@@ -1029,8 +1027,9 @@ fn rebind_authorization_ref(
     )
     .unwrap();
     let proof = event.producer_proof.as_mut().unwrap();
-    proof.event_digest = digest.clone();
-    proof.jws = arkret_wire::test_support::structural_only_detached_jws(&digest);
+    proof.jws = Some(arkret_wire::test_support::structural_only_detached_jws(
+        &digest,
+    ));
     request.authority_commit.commit.event_ref = event.event_id.clone();
     request.authority_commit.commit.commit_id = arkret_wire::StreamCommitId::from_digest(
         arkret_canonical::sha256_bytes(format!("message:{}", event.event_id).as_bytes()),
@@ -1061,10 +1060,7 @@ fn signature(
 ) -> arkret_wire::DetachedObjectSignature {
     let did = station.as_str().replace("ak:did_core:", "did:");
     arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::StreamCommit,
-        signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: arkret_wire::DidUrl::new(format!("{did}#authority")).unwrap(),
-        signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
         created_at: at,
         signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned()).unwrap(),
     }
@@ -1840,11 +1836,9 @@ async fn strand_create_writes_registered_current_state_and_rejects_remote_unplan
     assert!(snapshot.current_state_entries.iter().any(|entry| {
         matches!(entry, arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::Strand { strand_id: found },
-            source_stream_ref,
             revision,
             value,
         } if found == &strand_id
-            && source_stream_ref == &request.authority_commit.commit.stream_ref
             && revision.commit_id == request.authority_commit.commit.commit_id
             && value.get("id") == Some(&serde_json::json!(strand_id))
             && value.get("state") == Some(&serde_json::json!("active")))
@@ -2030,11 +2024,9 @@ async fn default_strand_writes_exact_current_at_commit_and_rejects_dangling_and_
     assert!(snapshot.current_state_entries.iter().any(|entry| {
         matches!(entry, arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::RealmSetDefaultStrand,
-            source_stream_ref,
             revision,
             value,
-        } if source_stream_ref == &request.authority_commit.commit.stream_ref
-            && revision.commit_id == request.authority_commit.commit.commit_id
+        } if revision.commit_id == request.authority_commit.commit.commit_id
             && value == &serde_json::json!({"default_strand_id": strand_id}))
     }));
     assert_eq!(source_outbox_count(&pool, realm_id).await, 0);
@@ -2340,11 +2332,9 @@ async fn local_markdown_text_message_writes_exact_revision_and_rejects_missing_s
     assert!(snapshot.current_state_entries.iter().any(|entry| {
         matches!(entry, arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::MessageRevision { message_id: found },
-            source_stream_ref,
             revision,
             value,
         } if found == &message_id
-            && source_stream_ref == &request.authority_commit.commit.stream_ref
             && revision.commit_id == request.authority_commit.commit.commit_id
             && value == &serde_json::to_value(&request.authority_commit.event.payload).unwrap())
     }));
@@ -3367,18 +3357,16 @@ async fn message_tail_window_beyond_twenty_commits_names_the_issued_anchor() {
         .find_map(|entry| match entry {
             arkret_wire::CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::CalendarScheduleSource { strand_id: id },
-                source_stream_ref,
                 revision,
                 value,
-            } if id == &strand_id => Some((source_stream_ref, revision, value)),
+            } if id == &strand_id => Some((revision, value)),
             _ => None,
         })
         .expect("the tail window retains its Strand's same-cut Calendar source");
     let value: arkret_wire::CalendarScheduleSourceValue =
-        serde_json::from_value(source.2.clone()).unwrap();
-    assert_eq!(source.0, &strand.authority_commit.commit.stream_ref);
-    assert_eq!(source.1.commit_id, strand.authority_commit.commit.commit_id);
-    assert_eq!(value.strand_revision, *source.1);
+        serde_json::from_value(source.1.clone()).unwrap();
+    assert_eq!(source.0.commit_id, strand.authority_commit.commit.commit_id);
+    assert_eq!(value.strand_revision, *source.0);
     assert_eq!(
         value.effective_scope,
         strand.authority_commit.event.scope_ref
@@ -4350,7 +4338,6 @@ async fn self_current_reads_answer_only_the_provable_cut() {
     assert_eq!(effective_stream_head.stream_position, 6);
     assert_eq!(entry.revision.commit_id, head.commit_id);
     assert_eq!(entry.revision.stream_position, 6);
-    assert_eq!(entry.source_stream_ref, effective_stream_head.stream_ref);
     // Non-members and unknown Realms cannot distinguish present from absent.
     assert!(matches!(
         exact(
@@ -4741,15 +4728,15 @@ fn source_if_human(
         // Structural fixture placeholders are signed with the key material of
         // the actual accepted Human fixture. Explicit device-proof negatives
         // remain untouched; source authority still comes only from PG below.
+        let expected_structural = arkret_wire::test_support::structural_only_detached_jws(
+            &request.authority_commit.event.event_id.event_digest(),
+        );
         if request
             .authority_commit
             .event
             .producer_proof
             .as_ref()
-            .is_some_and(|proof| {
-                proof.jws
-                    == arkret_wire::test_support::structural_only_detached_jws(&proof.event_digest)
-            })
+            .is_some_and(|proof| proof.jws.as_deref() == Some(expected_structural.as_str()))
             && let Some(event) =
                 human_profile::sign_fixture_event(request.authority_commit.event.clone())
         {

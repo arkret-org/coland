@@ -1709,7 +1709,7 @@ fn reissue_registration_receipt(
     receipt.issued_at = issued_at;
     receipt.proof.created_at = issued_at;
     receipt.registration_receipt_id = receipt.expected_registration_receipt_id()?;
-    receipt.proof.payload_digest = receipt.expected_payload_digest()?;
+    receipt.proof.payload_digest = Some(receipt.expected_payload_digest()?);
     receipt.proof = arkret_signatures::service_identity::sign_registration_receipt_proof(
         &receipt,
         &SigningKey::from_bytes(signing_seed),
@@ -2292,18 +2292,21 @@ fn sign_registration_receipt(
         issued_at,
         provider_id,
         proof: PayloadProof {
-            kind: proof_kind::DETACHED_JWS.to_owned(),
             verification_method,
-            payload_digest: arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64)))?,
+            payload_digest: Some(arkret_wire::Hash::new(format!(
+                "sha256:{}",
+                "0".repeat(64)
+            ))?),
             created_at: issued_at,
             domain: None,
             audience: None,
             proof_purpose: None,
-            jws: "placeholder".to_owned(),
+            signature: None,
+            jws: Some("placeholder".to_owned()),
         },
     };
     receipt.registration_receipt_id = receipt.expected_registration_receipt_id()?;
-    receipt.proof.payload_digest = receipt.expected_payload_digest()?;
+    receipt.proof.payload_digest = Some(receipt.expected_payload_digest()?);
     receipt.proof = arkret_signatures::service_identity::sign_registration_receipt_proof(
         &receipt,
         &SigningKey::from_bytes(signing_seed),
@@ -3853,7 +3856,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut forged_bundle = valid_bundle.clone();
-        let signature = &mut forged_bundle.receipt_chains[0].proof.jws;
+        let signature = forged_bundle.receipt_chains[0].proof.jws.as_mut().unwrap();
         let replacement = if signature.ends_with('1') { '2' } else { '1' };
         signature.pop();
         signature.push(replacement);
@@ -3915,11 +3918,17 @@ mod tests {
         .expect("first provisioning with bundle");
         let key = registration_key(&config).unwrap();
         let mut forged = bundle_backend.load(&key).unwrap().unwrap();
-        let mut jws = forged.identity.registration_receipt.proof.jws.clone();
+        let mut jws = forged
+            .identity
+            .registration_receipt
+            .proof
+            .jws
+            .clone()
+            .unwrap();
         let replacement = if jws.ends_with('1') { '2' } else { '1' };
         jws.pop();
         jws.push(replacement);
-        forged.identity.registration_receipt.proof.jws = jws;
+        forged.identity.registration_receipt.proof.jws = Some(jws);
         forged.receipt_chains[0] = forged.identity.registration_receipt.clone();
         bundle_backend.store(&forged).unwrap();
 

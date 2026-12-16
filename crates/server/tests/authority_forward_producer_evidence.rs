@@ -1039,8 +1039,6 @@ async fn serve_controller_gate_stub(
             issued_at,
             expires_at: issued_at + Duration::minutes(5),
             proof: AgentDetachedJws {
-                kind: NonEmptyString::new(arkret_wire::proof_kind::DETACHED_JWS.to_owned())
-                    .unwrap(),
                 jws: NonEmptyString::new("pending".to_owned()).unwrap(),
             },
         };

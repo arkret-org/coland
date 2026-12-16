@@ -67,20 +67,15 @@ pub(crate) async fn save_row(
 ) -> PersistenceResult<()> {
     let CurrentState::Value {
         selector,
-        source_stream_ref,
         revision,
         value,
     } = entry;
     if !keeps(selector) {
         return Ok(());
     }
-    if source_stream_ref
-        .require_realm_id()
-        .map_err(coland_storage::PersistenceError::wire_validation)?
-        != realm
-    {
-        return Err(invalid("source stream is outside the Realm"));
-    }
+    let source_stream_ref = arkret_wire::StreamRef::Realm {
+        realm_id: realm.clone(),
+    };
     let position = i64::try_from(revision.stream_position)
         .map_err(|_| invalid("source position exceeds PostgreSQL BIGINT"))?;
     let changed = diesel::sql_query(
@@ -98,7 +93,7 @@ pub(crate) async fn save_row(
     )
     .bind::<Text, _>(realm.as_str())
     .bind::<Jsonb, _>(serde_json::to_value(selector).map_err(invalid)?)
-    .bind::<Jsonb, _>(serde_json::to_value(source_stream_ref).map_err(invalid)?)
+    .bind::<Jsonb, _>(serde_json::to_value(&source_stream_ref).map_err(invalid)?)
     .bind::<Text, _>(revision.commit_id.as_str())
     .bind::<BigInt, _>(position)
     .bind::<Jsonb, _>(value)
@@ -238,12 +233,10 @@ pub(crate) async fn exact_current_evidence(
         let entry: CurrentState = serde_json::from_value(row.entry_json).map_err(invalid)?;
         let CurrentState::Value {
             selector: found,
-            source_stream_ref,
             revision,
             ..
         } = &entry;
         if found != selector
-            || source_stream_ref != stream
             || revision.stream_position > head.stream_position
             || (revision.stream_position == head.stream_position
                 && revision.commit_id != head.commit_id)
@@ -467,7 +460,6 @@ mod direct_evidence_tests {
             .execute(&mut *conn).await.unwrap();
         let entry = |selector: CurrentSelector, value: serde_json::Value| CurrentState::Value {
             selector,
-            source_stream_ref: stream.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: commit.clone(),
                 stream_position: 0,
@@ -630,25 +622,9 @@ mod direct_evidence_tests {
                 .is_none()
         );
         let CurrentState::Value {
-            source_stream_ref,
-            value,
-            ..
+            revision, value, ..
         } = &mut bad;
         *value = serde_json::json!({"membership":"join"});
-        *source_stream_ref = arkret_wire::StreamRef::Realm {
-            realm_id: RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-                arkret_canonical::DigestSuite::Sha256,
-                [4; 32],
-            )),
-        };
-        // Foreign source injection is refused by the verified installation boundary.
-        assert!(save_row(&mut conn, &realm, &bad, at).await.is_err());
-        let CurrentState::Value {
-            source_stream_ref,
-            revision,
-            ..
-        } = &mut bad;
-        *source_stream_ref = stream;
         revision.stream_position = 2;
         save_row(&mut conn, &realm, &bad, at).await.unwrap();
         assert!(
@@ -713,21 +689,13 @@ pub(crate) async fn snapshot_current_evidence(
     let mut entries = Vec::new();
     for row in rows {
         let entry: CurrentState = serde_json::from_value(row.entry_json).map_err(invalid)?;
-        let CurrentState::Value {
-            source_stream_ref,
-            revision,
-            ..
-        } = &entry;
-        if source_stream_ref
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            != realm
-        {
-            return Err(invalid("current evidence belongs to another Realm"));
-        }
-        if verified.contains(source_stream_ref)
+        let CurrentState::Value { revision, .. } = &entry;
+        let realm_stream = arkret_wire::StreamRef::Realm {
+            realm_id: realm.clone(),
+        };
+        if verified.contains(&realm_stream)
             && heads.iter().any(|head| {
-                &head.stream_ref == source_stream_ref
+                head.stream_ref == realm_stream
                     && (revision.stream_position < head.stream_position
                         || (revision.stream_position == head.stream_position
                             && revision.commit_id == head.commit_id))
@@ -830,7 +798,6 @@ mod snapshot_evidence_tests {
             .execute(&mut *conn).await.unwrap();
         let row = |selector, value| CurrentState::Value {
             selector,
-            source_stream_ref: stream.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: commit.clone(),
                 stream_position: 0,

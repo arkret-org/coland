@@ -879,8 +879,11 @@ fn verify_control_proof_inner(
             log_head_digest,
             item,
         )?;
+        let detached_jws = item
+            .effective_detached_jws()
+            .map_err(|error| control_proof_error(proof.proof_kind, error.to_string()))?;
         Ed25519DetachedJwsVerifier::new()
-            .verify_detached_jws(&item.jws, &transcript, &material)
+            .verify_detached_jws(&detached_jws, &transcript, &material)
             .map_err(|error| control_proof_error(proof.proof_kind, error.to_string()))?;
     }
 
@@ -1205,27 +1208,30 @@ fn sign_outcome(
         expires_at: issued_at + RECEIPT_LIFETIME,
         issuer_id: signer.issuer_id().clone(),
         proof: PayloadProof {
-            kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
             verification_method: signer.verification_method().to_owned(),
-            payload_digest: Hash::new(format!("sha256:{}", "0".repeat(64)))
-                .expect("constant digest is valid"),
+            payload_digest: Some(
+                Hash::new(format!("sha256:{}", "0".repeat(64))).expect("constant digest is valid"),
+            ),
             created_at: issued_at,
             domain: None,
             audience: None,
             proof_purpose: None,
-            jws: "pending".to_owned(),
+            signature: None,
+            jws: Some("pending".to_owned()),
         },
     };
     receipt.registration_receipt_id = receipt
         .expected_receipt_id()
         .map_err(|error| internal(error.to_string()))?;
-    receipt.proof.payload_digest = receipt
-        .expected_payload_digest()
-        .map_err(|error| internal(error.to_string()))?;
+    receipt.proof.payload_digest = Some(
+        receipt
+            .expected_payload_digest()
+            .map_err(|error| internal(error.to_string()))?,
+    );
     let signing_bytes = receipt
         .proof_signing_bytes()
         .map_err(|error| internal(error.to_string()))?;
-    receipt.proof.jws = signer.sign_detached_jws(&signing_bytes).map_err(internal)?;
+    receipt.proof.jws = Some(signer.sign_detached_jws(&signing_bytes).map_err(internal)?);
     receipt
         .validate()
         .map_err(|error| internal(error.to_string()))?;
@@ -1547,15 +1553,15 @@ mod tests {
         let mut proofs = Vec::new();
         for signer in signers {
             let mut proof = PayloadProof {
-                kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
                 verification_method: DidUrl::new(signer.verification_method().to_owned())
                     .expect("fixture signer verification method is a DID URL"),
-                payload_digest: Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
+                payload_digest: Some(Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap()),
                 created_at,
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                jws: "pending".to_owned(),
+                signature: None,
+                jws: Some("pending".to_owned()),
             };
             let bytes = control_transcript_bytes(
                 &challenge.challenge_id,
@@ -1567,8 +1573,9 @@ mod tests {
                 &proof,
             )
             .unwrap();
-            proof.payload_digest = Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap();
-            proof.jws = signer.sign_detached_jws(&bytes);
+            proof.payload_digest =
+                Some(Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap());
+            proof.jws = Some(signer.sign_detached_jws(&bytes));
             proofs.push(proof);
         }
         OrganizationControlProof {
@@ -1860,8 +1867,9 @@ mod tests {
             &[&fixture.control_signer],
             fixture.now + Duration::minutes(2),
         );
-        invalid_resolved_proof.proofs[0].jws =
-            tamper_detached_jws(&invalid_resolved_proof.proofs[0].jws);
+        invalid_resolved_proof.proofs[0].jws = Some(tamper_detached_jws(
+            invalid_resolved_proof.proofs[0].jws.as_deref().unwrap(),
+        ));
         let invalid_resolved_result = fixture
             .service
             .ensure(
@@ -1905,8 +1913,9 @@ mod tests {
             ],
             fixture.now + Duration::minutes(2),
         );
-        invalid_quorum_proof.proofs[0].jws =
-            tamper_detached_jws(&invalid_quorum_proof.proofs[0].jws);
+        invalid_quorum_proof.proofs[0].jws = Some(tamper_detached_jws(
+            invalid_quorum_proof.proofs[0].jws.as_deref().unwrap(),
+        ));
         let invalid_quorum_result = fixture
             .service
             .ensure(
@@ -2548,7 +2557,7 @@ mod tests {
                 }
                 "resolved_digest" | "quorum_digest" => {
                     request.control_proof.proofs[0].payload_digest =
-                        Hash::new(format!("sha256:{}", "5".repeat(64))).unwrap()
+                        Some(Hash::new(format!("sha256:{}", "5".repeat(64))).unwrap())
                 }
                 _ => {}
             }
@@ -2690,7 +2699,7 @@ mod tests {
             );
             if matches!(case, "resolved_digest" | "quorum_digest") {
                 proof.proofs[0].payload_digest =
-                    Hash::new(format!("sha256:{}", "5".repeat(64))).unwrap();
+                    Some(Hash::new(format!("sha256:{}", "5".repeat(64))).unwrap());
             }
             let request = OrganizationRegistrationRefreshRequestBody {
                 organization_id: fixture.organization_id.clone(),

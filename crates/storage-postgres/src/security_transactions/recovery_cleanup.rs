@@ -169,13 +169,12 @@ pub(super) async fn confirm(
     conn: &mut AsyncPgConnection,
     inv: &ContentRecoveryInventory,
     cleanup_reference: Option<&BlobRef>,
-    cleanup_digest: Option<&Hash>,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
-    let Some((cleanup, reference, digest)) = publish(conn, inv).await? else {
+    let Some((cleanup, reference, _digest)) = publish(conn, inv).await? else {
         return Err(invalid("unsettled inventory"));
     };
-    if cleanup_reference != Some(&reference) || cleanup_digest != Some(&digest) {
+    if cleanup_reference != Some(&reference) {
         return Err(invalid("signed checkpoint identifies a different cleanup"));
     }
     for item in &cleanup.scope_cleanups {

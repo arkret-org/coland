@@ -87,9 +87,6 @@ pub(crate) async fn read_current(
         }
         Ok(arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::RealmSetDefaultStrand,
-            source_stream_ref: arkret_wire::StreamRef::Realm {
-                realm_id: realm_id.clone(),
-            },
             revision: arkret_wire::CurrentRevision {
                 commit_id: arkret_wire::StreamCommitId::new(row.current_commit_id)
                     .map_err(PersistenceError::database)?,

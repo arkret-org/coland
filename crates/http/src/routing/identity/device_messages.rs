@@ -902,10 +902,7 @@ async fn get_device_messages(
                 return Err(crate::app_error!(CursorIntegrityInvalid, message));
             }
             Err(SyncCursorError::Revoked) => {
-                return Err(crate::app_error!(
-                    CursorRevoked,
-                    "cursor authority has been revoked",
-                ));
+                return Err(crate::app_error!(CursorExpired, "cursor has expired",));
             }
         },
         None => 0,

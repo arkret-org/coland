@@ -929,9 +929,8 @@ async fn call_current_handoff_scenario() {
         .await
         .unwrap();
     let mut handoff = arkret_wire::RealmAuthorityHandoff {
-        management_private_state_digest: Some(management.digest().unwrap()),
+        private_state_digest: Some(management.digest().unwrap().to_string()),
         mls_admission_floor_at: None,
-        pcr_private_state_digest: None,
         handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([41; 32]),
         realm_id: realm.clone(),
         from_generation: 0,
@@ -944,7 +943,6 @@ async fn call_current_handoff_scenario() {
             arkret_canonical::canonical_sha256(&heads).unwrap(),
         )
         .unwrap(),
-        historical_signer_facts_digest: Some(historical_signer_facts_digest(&facts).unwrap()),
         snapshot_ref: snapshot.snapshot_id.clone(),
         old_authority_signature: ordinary_realm::signature(&account.station_id, at),
         new_authority_acceptance_signature: ordinary_realm::signature(&next, at),
@@ -975,11 +973,10 @@ async fn call_current_handoff_scenario() {
         )
         .unwrap();
     let mut missing = handoff.clone();
-    missing.historical_signer_facts_digest =
-        Some(historical_signer_facts_digest(&facts[1..]).unwrap());
+    missing.private_state_digest = Some(format!("sha256:{}", "0".repeat(64)));
     assert!(
         store
-            .install_handoff_with_private_state(&missing, &heads, &snapshot, None, &management)
+            .install_handoff_with_private_state(&missing, &heads, &snapshot, &management)
             .await
             .is_err()
     );
@@ -994,7 +991,6 @@ async fn call_current_handoff_scenario() {
                 &partial_handoff,
                 &heads,
                 &partial_snapshot,
-                None,
                 &management
             )
             .await
@@ -1005,12 +1001,12 @@ async fn call_current_handoff_scenario() {
         Some(tail.expected_authority.clone())
     );
     store
-        .install_handoff_with_private_state(&handoff, &heads, &snapshot, None, &management)
+        .install_handoff_with_private_state(&handoff, &heads, &snapshot, &management)
         .await
         .unwrap();
     eprintln!("[2133-handoff] activated complete handoff");
     store
-        .install_handoff_with_private_state(&handoff, &heads, &snapshot, None, &management)
+        .install_handoff_with_private_state(&handoff, &heads, &snapshot, &management)
         .await
         .unwrap();
     eprintln!("[2133-handoff] replayed complete handoff");
@@ -1164,7 +1160,7 @@ async fn call_current_handoff_scenario() {
         arkret_wire::Base64UrlString::new("YmFk").unwrap();
     assert!(
         store
-            .install_handoff_with_private_state(&replay, &heads, &snapshot, None, &management)
+            .install_handoff_with_private_state(&replay, &heads, &snapshot, &management)
             .await
             .is_err()
     );
@@ -1258,7 +1254,7 @@ async fn call_current_handoff_scenario() {
         Some(change.authority_commit.commit.commit_id)
     );
     store
-        .install_handoff_with_private_state(&handoff, &heads, &snapshot, None, &management)
+        .install_handoff_with_private_state(&handoff, &heads, &snapshot, &management)
         .await
         .unwrap();
     let application = coland_services::authority_commit::AuthorityCommitApplication::new(

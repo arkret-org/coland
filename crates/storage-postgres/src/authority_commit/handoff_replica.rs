@@ -35,12 +35,14 @@ pub(super) fn retain_outgoing_cut<'a>(
             .current_state_entries
             .iter()
             .filter(|row| {
-                let arkret_wire::CurrentState::Value {
-                    source_stream_ref, ..
-                } = row;
+                let arkret_wire::CurrentState::Value { selector, .. } = row;
                 !matches!(
-                    source_stream_ref,
-                    arkret_wire::StreamRef::RealmControl { .. }
+                    selector,
+                    arkret_wire::CurrentSelector::RealmAuthorityRoot
+                        | arkret_wire::CurrentSelector::RealmActorControl { .. }
+                        | arkret_wire::CurrentSelector::RealmActorManager { .. }
+                        | arkret_wire::CurrentSelector::RealmActorRecovery { .. }
+                        | arkret_wire::CurrentSelector::RealmActorDeviceGeneration { .. }
                 )
             })
             .cloned()

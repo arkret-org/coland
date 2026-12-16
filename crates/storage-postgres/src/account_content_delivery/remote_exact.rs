@@ -77,19 +77,21 @@ fn operations(
         }
         Selector::Policy(_) => {
             action = CapabilityActionId::PolicySet;
-            let source = match outcome {
+            let source = arkret_wire::StreamRef::Realm {
+                realm_id: realm.clone(),
+            };
+            if !matches!(
+                outcome,
                 Outcome::Present {
                     current_state:
                         arkret_models_collaboration::exact_current_state::ExactCurrentState::Policy(
-                            current,
+                            _
                         ),
                     ..
-                } => current.source_stream_ref.clone(),
-                Outcome::NeverWritten { .. } => arkret_wire::StreamRef::Realm {
-                    realm_id: realm.clone(),
-                },
-                _ => return Err(unavailable("Policy exact read has no matching source")),
-            };
+                } | Outcome::NeverWritten { .. }
+            ) {
+                return Err(unavailable("Policy exact read has no matching source"));
+            }
             vec![crate::policy_current_states::management_policy_scope_target(realm, &source)?]
         }
         Selector::AppletRegistration(_) => {

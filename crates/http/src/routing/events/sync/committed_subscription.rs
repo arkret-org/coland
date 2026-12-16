@@ -786,7 +786,12 @@ mod tests {
         let mut body = tail.take_body();
         let event = next(&mut body).await;
         assert_eq!(event.kind, Kind::CommittedEvent);
-        assert!(serde_json::to_value(&event).unwrap().get("stream_ref").is_none());
+        assert!(
+            serde_json::to_value(&event)
+                .unwrap()
+                .get("stream_ref")
+                .is_none()
+        );
         assert_eq!(
             event.committed_event().unwrap().commit(),
             &realm.head.commit
@@ -879,7 +884,12 @@ mod tests {
             first
         };
         assert_eq!(event.kind, Kind::CommittedEvent);
-        assert!(serde_json::to_value(&event).unwrap().get("stream_ref").is_none());
+        assert!(
+            serde_json::to_value(&event)
+                .unwrap()
+                .get("stream_ref")
+                .is_none()
+        );
         assert_eq!(
             event.committed_event().unwrap().commit(),
             &realm.head.commit

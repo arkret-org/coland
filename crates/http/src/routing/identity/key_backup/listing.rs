@@ -355,10 +355,7 @@ async fn list(
         .await
         .map_err(crate::routing::events::sync::cursor_revoke_error)?
         {
-            return Err(crate::app_error!(
-                CursorRevoked,
-                "cursor authority has been revoked"
-            ));
+            return Err(crate::app_error!(CursorExpired, "cursor has expired"));
         }
         Some(serde_json::from_value::<PagePosition>(position).map_err(invalid_cursor)?)
     } else {

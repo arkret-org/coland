@@ -89,8 +89,8 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
         effective_scope: entry.effective_scope.clone(),
         genesis_event_ref: entry.genesis_event_ref.clone(),
         nonce_base64url: arkret_canonical::base64url_encode([21; 32]),
-        delivery_challenge_base64url: arkret_canonical::base64url_encode([22; 32]),
     };
+    let delivery_challenge_base64url = arkret_canonical::base64url_encode([22; 32]);
     let method = arkret_wire::DidUrl::new(inception.did_key_id.clone()).unwrap();
     let history = arkret_identity::build_authenticated_webvh_service_resolution(
         home.clone(),
@@ -115,7 +115,7 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
             predecessor_authorization_event_refs: &r.predecessor_authorization_event_refs,
             superseded_endpoints: &r.superseded_endpoints,
             nonce_base64url: &request.nonce_base64url,
-            delivery_challenge_base64url: &request.delivery_challenge_base64url,
+            delivery_challenge_base64url: &delivery_challenge_base64url,
             verification_method: &method,
             attested_at: at,
             expires_at: expires,
@@ -137,7 +137,7 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
                     .clone(),
                 superseded_endpoints: r.superseded_endpoints.clone(),
                 nonce_base64url: request.nonce_base64url.clone(),
-                delivery_challenge_base64url: request.delivery_challenge_base64url.clone(),
+                delivery_challenge_base64url: delivery_challenge_base64url.clone(),
                 verification_method: method.clone(),
                 attested_at: at,
                 expires_at: expires,

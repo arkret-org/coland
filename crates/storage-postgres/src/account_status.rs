@@ -835,14 +835,14 @@ mod tests {
             .expect("fixture verification method");
         let attach = |unsigned: UnsignedAccountStatusRecord| {
             let proof = PayloadProof {
-                kind: "detached_jws".to_owned(),
                 verification_method: verification_method.clone(),
-                payload_digest: unsigned.payload_digest().expect("fixture payload digest"),
+                payload_digest: Some(unsigned.payload_digest().expect("fixture payload digest")),
                 created_at: unsigned.issued_at,
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                jws: "eyJhbGciOiJFZDI1NTE5In0..propagation-fixture".to_owned(),
+                signature: None,
+                jws: Some("eyJhbGciOiJFZDI1NTE5In0..propagation-fixture".to_owned()),
             };
             unsigned.attach_proof(proof).expect("valid fixture record")
         };

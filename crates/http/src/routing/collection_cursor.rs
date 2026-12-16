@@ -165,10 +165,7 @@ async fn check_revocation(
     .await
     .map_err(super::events::sync::cursor_revoke_error)?
     {
-        return Err(crate::app_error!(
-            CursorRevoked,
-            "cursor authority has been revoked"
-        ));
+        return Err(crate::app_error!(CursorExpired, "cursor has expired"));
     }
     Ok(())
 }
@@ -231,7 +228,7 @@ mod tests {
                     checks += 1;
                     assert_eq!(owner.session_id.as_deref(), Some("session"));
                     if revoked {
-                        return Err(crate::app_error!(CursorRevoked, "revoked"));
+                        return Err(crate::app_error!(CursorExpired, "revoked"));
                     }
                     Ok(())
                 },

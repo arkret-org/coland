@@ -12,7 +12,7 @@ use arkret_models_collaboration::account_status::{
     AccountStatusReceipt, AccountStatusRecord, UnsignedAccountStatusReceipt,
     UnsignedAccountStatusRecord,
 };
-use arkret_models_collaboration::authority_commit::PcrPrivateHandoffManifest;
+use arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest;
 use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_collaboration::governance::erasure::*;
 use arkret_models_collaboration::objects::account_status::AccountStatus;
@@ -43,7 +43,7 @@ struct FrozenOrg {
     fixture: OrganizationFixture,
     holder: AccountId,
     receiver: DidCoreId,
-    manifest: PcrPrivateHandoffManifest,
+    manifest: ManagementPrivateHandoffManifest,
     bytes: Vec<u8>,
 }
 
@@ -104,7 +104,7 @@ async fn frozen_org() -> FrozenOrg {
             .len(),
         1
     );
-    assert_eq!(manifest.holder_account_id, holder);
+    assert_eq!(original["holder_account_id"], serde_json::json!(holder));
     assert_eq!(
         manifest.state_digest.as_str(),
         arkret_canonical::sha256_digest(&bytes)
@@ -270,7 +270,7 @@ fn completion(
         account_status_record_id: pending.triggering_status_record_id.clone(),
     };
     let stub = serde_json::from_value(serde_json::json!({
-        "stub_schema":arkret_wire::SchemaId::ERASURE_VERIFICATION_STUB_V1,
+        "stub_schema":"ak.schema.erasure_verification_stub.v1",
         "receipt_id":receipt_id,"trigger":trigger,"subject":subject,"scope":scope,
         "completed_at":arkret_canonical::format_timestamp_canonical(at),
     }))
@@ -296,8 +296,6 @@ fn completion(
         completed_at: at,
         issued_at: Some(at),
         proofs: vec![],
-        fanout_status: None,
-        peer_receipts: vec![],
     };
     let payload = receipt.canonical_proof_input().unwrap();
     let header = arkret_canonical::canonical_json_bytes(&serde_json::json!({

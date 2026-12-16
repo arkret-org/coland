@@ -523,7 +523,7 @@ pub(super) async fn run_configuration(pool: PgPool) {
     let (status, approved) = boxed_step(|| {
         factory.fixture.admin_post(
             "/_arkret/self/management-reviews/decisions",
-            arkret_wire::ServiceOperationId::SELF_MANAGEMENT_REVIEW_COMMAND_DECIDE_V1,
+            "ak.self.management_review.command.decide.v1",
             &decision_body,
             Some(review_id.as_str()),
         )
@@ -1030,10 +1030,8 @@ async fn activate_fixture_handoff(
         change_commit_id: change.commit.commit_id.clone(),
         final_stream_heads_digest: Hash::new(arkret_canonical::canonical_sha256(&heads).unwrap())
             .unwrap(),
-        historical_signer_facts_digest: Some(historical_signer_facts_digest(&facts).unwrap()),
         snapshot_ref: snapshot.snapshot_id.clone(),
-        pcr_private_state_digest: None,
-        management_private_state_digest: Some(manifest.digest().unwrap()),
+        private_state_digest: Some(manifest.digest().unwrap().to_string()),
         mls_admission_floor_at,
         old_authority_signature: snapshot.signature.clone(),
         new_authority_acceptance_signature: snapshot.signature.clone(),
@@ -1130,14 +1128,13 @@ async fn activate_fixture_handoff(
         next.state.station_signing_key().as_ref(),
     )
     .unwrap();
+    let _ = &facts;
     let activation = AuthorityRealmAuthorityHandoffRequestBody {
         handoff,
         final_stream_heads: heads,
         snapshot,
         authority_bundle: bundle,
-        historical_signer_facts: Some(facts),
-        pcr_private_state: None,
-        management_private_state: Some(manifest.clone()),
+        private_state: Some(serde_json::to_value(&manifest).unwrap()),
     };
     activation.validate_new_handoff().unwrap();
     let mut invalid_signature = activation.clone();

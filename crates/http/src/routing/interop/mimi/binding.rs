@@ -83,7 +83,6 @@ pub(super) async fn enforce_mimi_submit_binding(
     };
     let event = &body.event_submission.event;
     let binding = mimi_room_binding_security_payload(&room_binding.binding);
-    let associated = decode_mimi_associated_data(body.associated_data.as_ref())?;
     let Some(group) = state
         .mls_groups()
         .current(&event.scope_ref)
@@ -104,9 +103,7 @@ pub(super) async fn enforce_mimi_submit_binding(
         group_id,
         body.mls_group_id.as_ref().ok_or_else(mismatch)?.as_str(),
     )?;
-    if group.value.effective_scope != event.scope_ref
-        || body.epoch.is_some_and(|e| e != group.value.epoch)
-    {
+    if group.value.effective_scope != event.scope_ref {
         return Err(mismatch());
     }
     let tracker = arkret_mls::MlsPublicGroupTracker::restore(
@@ -124,7 +121,7 @@ pub(super) async fn enforce_mimi_submit_binding(
     }
     let current =
         serde_json::to_value(&authenticated).map_err(|e| AppError::internal(e.to_string()))?;
-    if [Some(binding), associated.as_ref()]
+    if [Some(binding)]
         .into_iter()
         .flatten()
         .filter_map(governance_binding_field)

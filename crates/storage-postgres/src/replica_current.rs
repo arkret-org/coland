@@ -170,9 +170,8 @@ async fn guard_snapshot_revisions_at_cut(
     if let Some(terminal) = terminal {
         let retained = entries.iter().any(|entry| matches!(entry,
             arkret_wire::CurrentState::Value {
-                selector: S::RealmTombstone, source_stream_ref, revision, value,
-            } if source_stream_ref == &arkret_wire::StreamRef::Realm {realm_id: realm_id.clone()}
-                && revision.commit_id.as_str() == terminal.current_commit_id
+                selector: S::RealmTombstone, revision, value,
+            } if revision.commit_id.as_str() == terminal.current_commit_id
                 && position(revision.stream_position).ok() == Some(terminal.current_stream_position)
                 && value == &terminal.value
         ));
@@ -183,13 +182,26 @@ async fn guard_snapshot_revisions_at_cut(
             ));
         }
     }
+    let realm_stream = arkret_wire::StreamRef::Realm {
+        realm_id: realm_id.clone(),
+    };
     for entry in entries {
         let arkret_wire::CurrentState::Value {
             selector,
-            source_stream_ref,
             revision,
             value,
         } = entry;
+        let source_stream_ref = match selector {
+            S::Sidecar { realm_id }
+            | S::SidecarContext { realm_id, .. }
+            | S::SidecarExchangeControls { realm_id, .. } => arkret_wire::StreamRef::Realm {
+                realm_id: realm_id.clone(),
+            },
+            S::MlsGroup { scope_ref } => arkret_wire::StreamRef::from_scope(scope_ref, None)
+                .unwrap_or_else(|_| realm_stream.clone()),
+            _ => realm_stream.clone(),
+        };
+        let source_stream_ref = &source_stream_ref;
         let source = serde_json::to_value(source_stream_ref).map_err(malformed)?;
         let incoming_position = position(revision.stream_position)?;
         match selector {
@@ -226,7 +238,6 @@ async fn guard_snapshot_revisions_at_cut(
                 let current =
                     arkret_models_collaboration::events_payloads::CurrentScopeReadReceiptPolicy {
                         selector: selector.clone(),
-                        source_stream_ref: source_stream_ref.clone(),
                         revision: revision.clone(),
                         value: serde_json::from_value(value.clone()).map_err(malformed)?,
                     };
@@ -736,14 +747,17 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
     // Validate complete Reaction rows before replacing any prior state. The
     // target's visible current carrier is part of this same authenticated
     // Snapshot, while old reaction-add originals may be below its floor.
+    let realm_stream = arkret_wire::StreamRef::Realm {
+        realm_id: realm_id.clone(),
+    };
     for entry in entries {
         if let arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::MessageReactions { target_ref },
-            source_stream_ref,
             revision,
             value,
         } = entry
         {
+            let source_stream_ref = &realm_stream;
             let current: arkret_models_collaboration::events_payloads::reaction::MessageReactionsCurrentValue =
                 serde_json::from_value(value.clone()).map_err(malformed)?;
             let source_head = visible_heads
@@ -758,9 +772,8 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                 matches!(entry,
                     arkret_wire::CurrentState::Value {
                         selector: arkret_wire::CurrentSelector::MessageRevision { message_id },
-                        source_stream_ref: target_stream,
                         ..
-                    } if message_id == &target && target_stream == source_stream_ref
+                    } if message_id == &target
                 )
             }) {
                 return Err(malformed(
@@ -906,10 +919,24 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
     for entry in entries {
         let arkret_wire::CurrentState::Value {
             selector,
-            source_stream_ref,
             revision,
             value,
         } = entry;
+        let source_stream_ref = match selector {
+            arkret_wire::CurrentSelector::Sidecar { realm_id }
+            | arkret_wire::CurrentSelector::SidecarContext { realm_id, .. }
+            | arkret_wire::CurrentSelector::SidecarExchangeControls { realm_id, .. } => {
+                arkret_wire::StreamRef::Realm {
+                    realm_id: realm_id.clone(),
+                }
+            }
+            arkret_wire::CurrentSelector::MlsGroup { scope_ref } => {
+                arkret_wire::StreamRef::from_scope(scope_ref, None)
+                    .unwrap_or_else(|_| realm_stream.clone())
+            }
+            _ => realm_stream.clone(),
+        };
+        let source_stream_ref = &source_stream_ref;
         let source_head = visible_heads
             .iter()
             .find(|candidate| &candidate.stream_ref == source_stream_ref)
@@ -944,12 +971,12 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
             let current =
                 arkret_models_collaboration::events_payloads::CurrentScopeReadReceiptPolicy {
                     selector: selector.clone(),
-                    source_stream_ref: source_stream_ref.clone(),
                     revision: revision.clone(),
                     value: serde_json::from_value(value.clone()).map_err(malformed)?,
                 };
             crate::scope_read_receipt_policy_current_states::upsert_verified_current_in_connection(
                 conn,
+                source_stream_ref,
                 &current,
                 installed_at,
             )
@@ -1404,17 +1431,17 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
     for entry in entries {
         let arkret_wire::CurrentState::Value {
             selector,
-            source_stream_ref,
             revision,
             value,
         } = entry;
+        let source_stream_ref = &realm_stream;
         if let arkret_wire::CurrentSelector::CalendarScheduleSource { strand_id } = selector {
             let paired = entries.iter().find_map(|entry| {
-                let arkret_wire::CurrentState::Value { selector, source_stream_ref: stream, revision: basis, value } = entry;
+                let arkret_wire::CurrentState::Value { selector, revision: basis, value } = entry;
                 matches!(selector, arkret_wire::CurrentSelector::Strand { strand_id: id } if id == strand_id)
-                    .then_some((stream, basis, value))
+                    .then_some((basis, value))
             }).ok_or_else(|| malformed("Calendar source has no paired Strand"))?;
-            if paired.0 != source_stream_ref || paired.1 != revision {
+            if paired.0 != revision {
                 return Err(malformed("Calendar and Strand cuts differ"));
             }
             let source: arkret_wire::CalendarScheduleSourceValue =
@@ -1423,7 +1450,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                 .validate_for_current(realm_id, source_stream_ref, revision)
                 .map_err(malformed)?;
             let strand: arkret_models_collaboration::objects::strand::Strand =
-                serde_json::from_value(paired.2.clone()).map_err(malformed)?;
+                serde_json::from_value(paired.1.clone()).map_err(malformed)?;
             match (&strand.encrypted_metadata, &source.metadata_context) {
                 (Some(envelope), Some(context))
                     if envelope.payload_digest().map_err(malformed)? == context.payload_digest => {}
@@ -1509,7 +1536,6 @@ pub(crate) async fn advance_in_connection(
                 selector: arkret_wire::CurrentSelector::MimiRoomBinding {
                     mimi_room_uri: body.mimi_room_uri.clone(),
                 },
-                source_stream_ref: commit.stream_ref.clone(),
                 revision: arkret_wire::CurrentRevision {
                     commit_id: commit.commit_id.clone(),
                     stream_position: commit.stream_position,
@@ -1542,7 +1568,6 @@ pub(crate) async fn advance_in_connection(
                 &event_realm_id,
                 &arkret_wire::CurrentState::Value {
                     selector: arkret_wire::CurrentSelector::DirectConversationBinding { pair_key },
-                    source_stream_ref: commit.stream_ref.clone(),
                     revision: arkret_wire::CurrentRevision {
                         commit_id: commit.commit_id.clone(),
                         stream_position: commit.stream_position,
@@ -1611,7 +1636,6 @@ pub(crate) async fn advance_in_connection(
             if changed == 1 {
                 let entry = arkret_wire::CurrentState::Value {
                     selector: arkret_wire::CurrentSelector::RealmMediaService,
-                    source_stream_ref: commit.stream_ref.clone(),
                     revision: arkret_wire::CurrentRevision {
                         commit_id: commit.commit_id.clone(),
                         stream_position: commit.stream_position,
@@ -1650,7 +1674,6 @@ pub(crate) async fn advance_in_connection(
             .await?;
             let entry = arkret_wire::CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::CallState { call_id },
-                source_stream_ref: commit.stream_ref.clone(),
                 revision: arkret_wire::CurrentRevision {
                     commit_id: commit.commit_id.clone(),
                     stream_position: commit.stream_position,
@@ -1698,7 +1721,6 @@ pub(crate) async fn advance_in_connection(
             }
             let entry = arkret_wire::CurrentState::Value {
                 selector,
-                source_stream_ref: commit.stream_ref.clone(),
                 revision: arkret_wire::CurrentRevision {
                     commit_id: commit.commit_id.clone(),
                     stream_position: commit.stream_position,
@@ -1749,7 +1771,6 @@ pub(crate) async fn advance_in_connection(
                     selector: arkret_wire::CurrentSelector::PolicyAction {
                         subject: arkret_wire::PolicyActionSelector::RealmAction { action_id },
                     },
-                    source_stream_ref: commit.stream_ref.clone(),
                     revision: arkret_wire::CurrentRevision {
                         commit_id: commit.commit_id.clone(),
                         stream_position: commit.stream_position,
@@ -2115,7 +2136,6 @@ pub(crate) async fn advance_in_connection(
             serde_json::from_value(projected.value).map_err(malformed)?;
         let entry = arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::MemberState { actor_id: member },
-            source_stream_ref: commit.stream_ref.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: commit.commit_id.clone(),
                 stream_position: commit.stream_position,
@@ -2182,7 +2202,6 @@ mod tests {
             selector: CurrentSelector::Strand {
                 strand_id: strand_id.clone(),
             },
-            source_stream_ref: source.clone(),
             revision: CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: 7,
@@ -2197,7 +2216,6 @@ mod tests {
                 )
                 .unwrap(),
             },
-            source_stream_ref: source.clone(),
             revision: CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: 7,
@@ -2263,7 +2281,6 @@ mod tests {
                 )
                 .unwrap(),
             },
-            source_stream_ref: commit.stream_ref.clone(),
             revision: CurrentRevision {
                 commit_id: commit.commit_id,
                 stream_position: 8,
@@ -2353,7 +2370,6 @@ mod tests {
             selector: arkret_wire::CurrentSelector::Policy {
                 policy_id: id.clone(),
             },
-            source_stream_ref: head.stream_ref.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: 7,
@@ -2410,17 +2426,6 @@ mod tests {
         revision.stream_position = 6;
         revision.commit_id = arkret_wire::StreamCommitId::from_digest([6; 32]);
         invalid.push(stale);
-        let mut foreign = entry.clone();
-        let arkret_wire::CurrentState::Value {
-            source_stream_ref, ..
-        } = &mut foreign;
-        *source_stream_ref = arkret_wire::StreamRef::Realm {
-            realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-                arkret_canonical::DigestSuite::Sha256,
-                [0x62; 32],
-            )),
-        };
-        invalid.push(foreign);
         let next_head = arkret_wire::CommitStreamHead {
             stream_position: 8,
             commit_id: arkret_wire::StreamCommitId::from_digest([8; 32]),
@@ -2480,14 +2485,10 @@ mod tests {
             ),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
                     "did:web:policy-station.example#authority",
                 )
                 .unwrap(),
-                signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "aa".repeat(32)))
-                    .unwrap(),
                 created_at: at,
                 signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
             },
@@ -2512,7 +2513,6 @@ mod tests {
                 selector: arkret_wire::CurrentSelector::Policy {
                     policy_id: id.clone(),
                 },
-                source_stream_ref: commit.stream_ref.clone(),
                 revision: arkret_wire::CurrentRevision {
                     commit_id: commit.commit_id.clone(),
                     stream_position: 8,
@@ -2608,7 +2608,6 @@ mod tests {
             selector: arkret_wire::CurrentSelector::DirectConversationBinding {
                 pair_key: payload.pair_key.clone(),
             },
-            source_stream_ref: source.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: 7,
@@ -2645,14 +2644,10 @@ mod tests {
             authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(id(1)),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
                     "did:web:binding-station.example#authority",
                 )
                 .unwrap(),
-                signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
-                    .unwrap(),
                 created_at: at,
                 signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
             },
@@ -2674,20 +2669,18 @@ mod tests {
             selector: arkret_wire::CurrentSelector::DirectConversationBinding {
                 pair_key: payload.pair_key.clone(),
             },
-            source_stream_ref: source.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: 7,
             },
             value: serde_json::to_value(&current).unwrap(),
         };
-        for mutation in 0..5 {
+        for mutation in 0..4 {
             let mut bad = complete.clone();
             let arkret_wire::CurrentState::Value {
                 revision,
                 value,
                 selector,
-                source_stream_ref,
             } = &mut bad;
             match mutation {
                 0 => revision.stream_position = 6,
@@ -2696,15 +2689,10 @@ mod tests {
                     revision.stream_position = 9;
                     *value = serde_json::to_value(&initial).unwrap();
                 }
-                3 => {
+                _ => {
                     *selector = arkret_wire::CurrentSelector::DirectConversationBinding {
                         pair_key: arkret_wire::Hash::new(format!("sha256:{}", "4".repeat(64)))
                             .unwrap(),
-                    }
-                }
-                _ => {
-                    *source_stream_ref = arkret_wire::StreamRef::Realm {
-                        realm_id: arkret_wire::RealmId::from_event_id(&id(9)),
                     }
                 }
             }
@@ -2766,7 +2754,6 @@ mod tests {
             .bind::<Text,_>(commit.as_str()).bind::<Jsonb,_>(&value).execute(&mut *conn).await.unwrap();
         let entry = CurrentState::Value {
             selector: CurrentSelector::Pin { pin_scope: home },
-            source_stream_ref: source,
             revision: CurrentRevision {
                 commit_id: commit,
                 stream_position: 7,
@@ -2786,28 +2773,16 @@ mod tests {
         guard_snapshot_revisions(&mut conn, &realm, &[removed])
             .await
             .unwrap();
-        for mutation in 0..4 {
+        for mutation in 0..3 {
             let mut changed = entry.clone();
             let CurrentState::Value {
-                source_stream_ref,
-                revision,
-                value,
-                ..
+                revision, value, ..
             } = &mut changed;
             match mutation {
                 0 => {
                     value["entries"] = serde_json::json!([]);
                 }
-                1 => {
-                    revision.stream_position = 8;
-                    *source_stream_ref = StreamRef::Realm {
-                        realm_id: RealmId::from_event_id(&EventId::from_digest(
-                            arkret_canonical::DigestSuite::Sha256,
-                            [0x43; 32],
-                        )),
-                    };
-                }
-                2 => revision.stream_position = 6,
+                1 => revision.stream_position = 6,
                 _ => revision.commit_id = StreamCommitId::from_digest([0x44; 32]),
             }
             assert!(matches!(
@@ -3039,7 +3014,6 @@ mod tests {
             "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"});
         let entry = arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::RealmTombstone,
-            source_stream_ref: stream,
             revision: arkret_wire::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: 9,
@@ -3108,7 +3082,6 @@ mod tests {
             selector: arkret_wire::CurrentSelector::CallState {
                 call_id: call.clone(),
             },
-            source_stream_ref: stream.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: 7,
@@ -3209,7 +3182,6 @@ mod tests {
         let parent = json!({"parent_space_id":null});
         let entry = |selector, value| arkret_wire::CurrentState::Value {
             selector,
-            source_stream_ref: stream.clone(),
             revision: revision.clone(),
             value,
         };
@@ -3293,15 +3265,16 @@ mod tests {
         )
         .unwrap();
         event.producer_proof = Some(arkret_wire::ProducerEventProof {
-            kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
             verification_method: arkret_wire::DidUrl::new("did:web:replica-author.example#key")
                 .unwrap(),
-            event_digest: digest.clone(),
             created_at: arkret_canonical::normalize_timestamp_canonical(at),
             domain: None,
             audience: None,
             proof_purpose: None,
-            jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
+            signature: None,
+            jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+                &digest,
+            )),
         });
         let next_id = arkret_wire::SpaceId::from_event_id(&event.event_id);
         let next_commit = arkret_wire::StreamCommit {
@@ -3318,14 +3291,10 @@ mod tests {
             ),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
                     "did:web:replica-station.example#authority",
                 )
                 .unwrap(),
-                signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
-                    .unwrap(),
                 created_at: at,
                 signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned()).unwrap(),
             },
@@ -3379,7 +3348,6 @@ mod tests {
             selector: arkret_wire::CurrentSelector::Strand {
                 strand_id: strand_id.clone(),
             },
-            source_stream_ref: stream.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: 7,
@@ -3407,15 +3375,16 @@ mod tests {
             // This fold is tested after the replica verifier boundary. The
             // SDK structural proof fixture is not accepted as a live signer.
             event.producer_proof = Some(arkret_wire::ProducerEventProof {
-                kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
                 verification_method: arkret_wire::DidUrl::new("did:web:replica-author.example#key")
                     .unwrap(),
-                event_digest: digest.clone(),
                 created_at: at,
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
+                signature: None,
+                jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+                    &digest,
+                )),
             });
             let commit = arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
@@ -3433,14 +3402,10 @@ mod tests {
                 ),
                 committed_at: at,
                 signature: arkret_wire::DetachedObjectSignature {
-                    context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                    signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret_wire::DidUrl::new(
                         "did:web:replica-station.example#authority",
                     )
                     .unwrap(),
-                    signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
-                        .unwrap(),
                     created_at: at,
                     signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
                 },
@@ -3503,7 +3468,6 @@ mod tests {
                 selector: arkret_wire::CurrentSelector::Strand {
                     strand_id: strand_id.clone(),
                 },
-                source_stream_ref: stream.clone(),
                 revision: arkret_wire::CurrentRevision {
                     commit_id: head.commit_id.clone(),
                     stream_position: 7,
@@ -3575,15 +3539,16 @@ mod tests {
             // This fold is tested after the replica verifier boundary. The
             // SDK structural proof fixture is not accepted as a live signer.
             event.producer_proof = Some(arkret_wire::ProducerEventProof {
-                kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
                 verification_method: arkret_wire::DidUrl::new("did:web:replica-author.example#key")
                     .unwrap(),
-                event_digest: digest.clone(),
                 created_at: at,
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
+                signature: None,
+                jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+                    &digest,
+                )),
             });
             let commit = arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
@@ -3601,14 +3566,10 @@ mod tests {
                 ),
                 committed_at: at,
                 signature: arkret_wire::DetachedObjectSignature {
-                    context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                    signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret_wire::DidUrl::new(
                         "did:web:replica-station.example#authority",
                     )
                     .unwrap(),
-                    signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
-                        .unwrap(),
                     created_at: at,
                     signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
                 },
@@ -3683,7 +3644,6 @@ mod tests {
             selector: arkret_wire::CurrentSelector::Strand {
                 strand_id: strand_id.clone(),
             },
-            source_stream_ref: stream.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: 7,
@@ -3755,15 +3715,16 @@ mod tests {
             )
             .unwrap();
             event.producer_proof = Some(arkret_wire::ProducerEventProof {
-                kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
                 verification_method: arkret_wire::DidUrl::new("did:web:replica-author.example#key")
                     .unwrap(),
-                event_digest: digest.clone(),
                 created_at: event_at,
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
+                signature: None,
+                jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+                    &digest,
+                )),
             });
             let commit_at = event_at + chrono::Duration::milliseconds(500);
             let commit = arkret_wire::StreamCommit {
@@ -3782,14 +3743,10 @@ mod tests {
                 ),
                 committed_at: commit_at,
                 signature: arkret_wire::DetachedObjectSignature {
-                    context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                    signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret_wire::DidUrl::new(
                         "did:web:replica-station.example#authority",
                     )
                     .unwrap(),
-                    signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
-                        .unwrap(),
                     created_at: commit_at,
                     signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
                 },
@@ -3887,7 +3844,6 @@ mod tests {
                     board_space_id: board_a.clone(),
                     strand_id: strand.clone(),
                 },
-                source_stream_ref: stream.clone(),
                 revision: revision.clone(),
                 value: serde_json::to_value(&placed).unwrap(),
             },
@@ -3896,7 +3852,6 @@ mod tests {
                     board_space_id: board_b.clone(),
                     strand_id: strand.clone(),
                 },
-                source_stream_ref: stream.clone(),
                 revision: revision.clone(),
                 value: Value::Null,
             },
@@ -4039,14 +3994,10 @@ mod tests {
                 ),
                 committed_at: at,
                 signature: arkret_wire::DetachedObjectSignature {
-                    context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                    signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret_wire::DidUrl::new(
                         "did:web:replica-station.example#authority",
                     )
                     .unwrap(),
-                    signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
-                        .unwrap(),
                     created_at: at,
                     signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
                 },
@@ -4123,7 +4074,6 @@ mod tests {
             &head,
             &[arkret_wire::CurrentState::Value {
                 selector: selector.clone(),
-                source_stream_ref: stream.clone(),
                 revision: arkret_wire::CurrentRevision {
                     commit_id: head.commit_id.clone(),
                     stream_position: 7,
@@ -4158,14 +4108,10 @@ mod tests {
             ),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
                     "did:web:rsvp-host.example#authority",
                 )
                 .unwrap(),
-                signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
-                    .unwrap(),
                 created_at: at,
                 signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
             },
@@ -4239,7 +4185,6 @@ mod tests {
         let policy = json!({"disclosure":"required","visibility":"private"});
         let entry = arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::ScopeReadReceiptPolicy,
-            source_stream_ref: stream.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id,
                 stream_position: 7,
@@ -4326,18 +4271,14 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let mut foreign = entry.clone();
-        let arkret_wire::CurrentState::Value {
-            source_stream_ref, ..
-        } = &mut foreign;
-        *source_stream_ref = arkret_wire::StreamRef::Realm {
-            realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-                arkret_canonical::DigestSuite::Sha256,
-                [0x79; 32],
-            )),
-        };
+        let foreign = entry.clone();
         let foreign_head = arkret_wire::CommitStreamHead {
-            stream_ref: source_stream_ref.clone(),
+            stream_ref: arkret_wire::StreamRef::Realm {
+                realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+                    arkret_canonical::DigestSuite::Sha256,
+                    [0x79; 32],
+                )),
+            },
             ..head.clone()
         };
         diesel::sql_query("BEGIN").execute(&mut conn).await.unwrap();
@@ -4365,22 +4306,25 @@ mod tests {
         )
         .unwrap();
         let mut proof = arkret_wire::ProducerEventProof {
-            kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
             verification_method: arkret_wire::DidUrl::new(
                 "did:web:receipt-replica-author.example#ak:device:01904100-0000-7000-8000-000000000086",
             ).unwrap(),
-            event_digest: event.event_id.event_digest(),
             created_at: at,
             domain: None,
             audience: None,
             proof_purpose: None,
-            jws: String::new(),
+            signature: None,
+            jws: Some(String::new()),
         };
-        proof.jws = arkret_signatures::jws::sign_jws_ed25519(
-            &proof.canonical_binding_bytes(&event.actor_id).unwrap(),
-            &ed25519_dalek::SigningKey::from_bytes(&[0x79; 32]),
-        )
-        .unwrap();
+        proof.jws = Some(
+            arkret_signatures::jws::sign_jws_ed25519(
+                &proof
+                    .canonical_binding_bytes(&event.event_id.event_digest(), &event.actor_id)
+                    .unwrap(),
+                &ed25519_dalek::SigningKey::from_bytes(&[0x79; 32]),
+            )
+            .unwrap(),
+        );
         event.producer_proof = Some(proof);
         let commit = arkret_wire::StreamCommit {
             producer_signer_fact_digest: None,
@@ -4396,14 +4340,10 @@ mod tests {
             ),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
                     "did:web:receipt-replica-station.example#authority",
                 )
                 .unwrap(),
-                signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
-                    .unwrap(),
                 created_at: at,
                 signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
             },

@@ -238,7 +238,6 @@ fn replay(
     };
     let CurrentState::Value {
         selector,
-        source_stream_ref,
         revision,
         value,
     } = &input.current;
@@ -246,7 +245,6 @@ fn replay(
         != &(arkret_wire::CurrentSelector::MlsGroup {
             scope_ref: scope.clone(),
         })
-        || source_stream_ref != &input.head.stream_ref
         || revision.stream_position > input.head.stream_position
         || (revision.stream_position == input.head.stream_position
             && revision.commit_id != input.head.commit_id)
@@ -486,14 +484,8 @@ mod tests {
             authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(id(99)),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new("did:web:governor.example#authority")
                     .unwrap(),
-                signed_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(
-                    b"accepted fixture",
-                ))
-                .unwrap(),
                 created_at: at,
                 signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
             },
@@ -696,7 +688,6 @@ mod tests {
                 head: head.clone(),
                 current: CurrentState::Value {
                     selector: arkret_wire::CurrentSelector::MlsGroup { scope_ref: scope },
-                    source_stream_ref: head.stream_ref.clone(),
                     revision: CurrentRevision {
                         commit_id: head.commit_id.clone(),
                         stream_position: head.stream_position,
@@ -764,10 +755,7 @@ mod tests {
                 }
                 _ => {
                     let CurrentState::Value {
-                        value,
-                        source_stream_ref,
-                        revision,
-                        ..
+                        value, revision, ..
                     } = &mut bad.current;
                     match mutation {
                         4 => {
@@ -777,11 +765,7 @@ mod tests {
                             ))
                         }
                         5 => value["epoch"] = serde_json::json!(2),
-                        6 => {
-                            *source_stream_ref = StreamRef::Realm {
-                                realm_id: RealmId::from_event_id(&id(96)),
-                            }
-                        }
+                        6 => revision.commit_id = StreamCommitId::from_digest([0x96; 32]),
                         _ => revision.stream_position += 1,
                     };
                     (bad.history[0].0.clone(), bad.history[0].1.clone())
@@ -890,10 +874,10 @@ mod tests {
             .bind::<Text,_>(input.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&input.head.stream_ref).unwrap()).bind::<Text,_>(input.head.commit_id.as_str()).bind::<BigInt,_>(input.head.stream_position as i64).execute(&mut conn).await.unwrap();
         let CurrentState::Value {
             selector,
-            source_stream_ref,
             revision,
             value,
         } = &input.current;
+        let source_stream_ref = &input.head.stream_ref;
         diesel::sql_query("INSERT INTO replica_authorization_rows(realm_id,selector,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6,now())")
             .bind::<Text,_>(input.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(selector).unwrap()).bind::<Jsonb,_>(serde_json::to_value(source_stream_ref).unwrap()).bind::<Text,_>(revision.commit_id.as_str()).bind::<BigInt,_>(revision.stream_position as i64).bind::<Jsonb,_>(value).execute(&mut conn).await.unwrap();
         for actor in &input.participants {

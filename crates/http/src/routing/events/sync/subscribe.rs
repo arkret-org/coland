@@ -202,9 +202,9 @@ pub(super) async fn account_response(
             }
             Err(SyncCursorError::Revoked) => {
                 coland_http::error::render_error_code(
-                    coland_http::error::ErrorCode::CursorRevoked,
+                    coland_http::error::ErrorCode::CursorExpired,
                     res,
-                    "cursor authority has been revoked",
+                    "cursor has expired",
                 );
                 return;
             }
@@ -1081,9 +1081,9 @@ pub(crate) fn render_account_cursor_error(
             )
         }
         SyncCursorError::Revoked => coland_http::error::render_error_code(
-            coland_http::error::ErrorCode::CursorRevoked,
+            coland_http::error::ErrorCode::CursorExpired,
             res,
-            &format!("{context} cursor authority has been revoked"),
+            &format!("{context} cursor has expired"),
         ),
     }
 }

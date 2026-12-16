@@ -152,14 +152,13 @@ pub(super) fn compare(
     allow_disclosure: bool,
 ) -> PersistenceResult<()> {
     let CurrentState::Value {
-        source_stream_ref,
-        revision,
-        value,
-        ..
+        revision, value, ..
     } = row;
     let incoming: PinCurrentValue = serde_json::from_value(value.clone()).map_err(malformed)?;
+    let source_stream_ref: arkret_wire::StreamRef =
+        serde_json::from_value(previous.source_stream_ref.clone()).map_err(malformed)?;
     incoming
-        .validate_at(source_stream_ref, revision)
+        .validate_at(&source_stream_ref, revision)
         .map_err(malformed)?;
     let conflict = || {
         PersistenceError::Conflict(
@@ -167,9 +166,7 @@ pub(super) fn compare(
                 .into(),
         )
     };
-    if previous.source_stream_ref != serde_json::to_value(source_stream_ref).map_err(malformed)?
-        || previous.current_stream_position > position(revision.stream_position)?
-    {
+    if previous.current_stream_position > position(revision.stream_position)? {
         return Err(conflict());
     }
     if previous.current_stream_position == position(revision.stream_position)? {
@@ -182,7 +179,7 @@ pub(super) fn compare(
             }
             let old: PinCurrentValue =
                 serde_json::from_value(previous.value.clone()).map_err(malformed)?;
-            old.validate_at(source_stream_ref, revision)
+            old.validate_at(&source_stream_ref, revision)
                 .map_err(malformed)?;
             incoming
                 .validate_disclosure_change(&old)
@@ -213,14 +210,13 @@ pub(crate) async fn guard_observed_rows(
         return crate::replica_authorization::guard_current_rows(conn, realm, entries).await;
     };
     let mut strict = Vec::new();
+    let realm_stream = arkret_wire::StreamRef::Realm {
+        realm_id: realm.clone(),
+    };
     for row in entries {
-        let CurrentState::Value {
-            selector,
-            source_stream_ref,
-            ..
-        } = row;
+        let CurrentState::Value { selector, .. } = row;
         if !matches!(selector, CurrentSelector::Pin { .. })
-            || !cut.advances_for(&previous, source_stream_ref)
+            || !cut.advances_for(&previous, &realm_stream)
         {
             strict.push(row.clone());
             continue;
@@ -305,7 +301,6 @@ mod tests {
                 selector: CurrentSelector::Pin {
                     pin_scope: scope.clone(),
                 },
-                source_stream_ref: stream.clone(),
                 revision: revision.clone(),
                 value: visible.clone(),
             };

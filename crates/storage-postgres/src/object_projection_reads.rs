@@ -606,16 +606,15 @@ pub(crate) async fn delivery_for_actor(
         spaces.validate().map_err(PersistenceError::database)?;
         strands.validate().map_err(PersistenceError::database)?;
         let entries = list_dependencies(&spaces, &strands, &material.current_state_entries)?;
+        let realm_stream = arkret_wire::StreamRef::Realm {
+            realm_id: realm_id.clone(),
+        };
         for row in &entries {
-            let arkret_wire::CurrentState::Value {
-                source_stream_ref,
-                revision,
-                ..
-            } = row;
+            let arkret_wire::CurrentState::Value { revision, .. } = row;
             let head = material
                 .visible_stream_heads
                 .iter()
-                .find(|head| &head.stream_ref == source_stream_ref)
+                .find(|head| head.stream_ref == realm_stream)
                 .ok_or_else(|| corrupt("projection current has no accepted head"))?;
             if revision.stream_position > head.stream_position
                 || (revision.stream_position == head.stream_position
@@ -624,15 +623,11 @@ pub(crate) async fn delivery_for_actor(
                 return Err(corrupt("projection current revision is outside its held head").into());
             }
         }
-        let streams = entries
-            .iter()
-            .map(|row| {
-                let arkret_wire::CurrentState::Value {
-                    source_stream_ref, ..
-                } = row;
-                source_stream_ref.clone()
-            })
-            .collect::<BTreeSet<_>>();
+        let streams = if entries.is_empty() {
+            BTreeSet::new()
+        } else {
+            BTreeSet::from([realm_stream])
+        };
         let stream_heads = material
             .visible_stream_heads
             .into_iter()
@@ -796,17 +791,9 @@ fn list_dependencies(
     let mut proved_relations = BTreeSet::new();
     for row in rows {
         let Row::Value {
-            selector,
-            value,
-            source_stream_ref,
-            ..
+            selector, value, ..
         } = row;
-        if source_stream_ref
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            != &spaces.realm_id
-            || spaces.realm_id != strands.realm_id
-        {
+        if spaces.realm_id != strands.realm_id {
             return Err(corrupt(
                 "projection current source belongs to another Realm",
             ));
@@ -987,9 +974,6 @@ mod tests {
         let make = |selector, value| CurrentState::Value {
             selector,
             value,
-            source_stream_ref: StreamRef::Realm {
-                realm_id: realm.clone(),
-            },
             revision: CurrentRevision {
                 commit_id: StreamCommitId::from_digest([13; 32]),
                 stream_position: 3,
@@ -1231,7 +1215,6 @@ mod tests {
             selector: CurrentSelector::Strand {
                 strand_id: id.clone(),
             },
-            source_stream_ref: head.stream_ref.clone(),
             revision: revision.clone(),
             value: value.clone(),
         };

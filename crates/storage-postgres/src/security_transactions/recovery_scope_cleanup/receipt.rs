@@ -106,7 +106,7 @@ pub(super) async fn accept(
     let hash = arkret_canonical::canonical_sha256(attestation).map_err(unavailable)?;
     sql_query("SELECT record_content_recovery_cleanup_observation($1,$2,$3,$4,$5)")
         .bind::<BigInt, _>(intent)
-        .bind::<Text, _>(&request.delivery_challenge_base64url)
+        .bind::<Text, _>(&request.nonce_base64url)
         .bind::<Text, _>(hash)
         .bind::<Text, _>(outcome)
         .bind::<Nullable<Binary>, _>(bytes)
@@ -116,7 +116,7 @@ pub(super) async fn accept(
     sql_query("INSERT INTO content_recovery_cleanup_receipts(intent_id,challenge,accepted_at,self_request,peer_response,
         authority_bundle,original_resolution,delivery_resolution,authority_methods) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
         ON CONFLICT(intent_id,challenge) DO NOTHING")
-        .bind::<BigInt,_>(intent).bind::<Text,_>(&request.delivery_challenge_base64url).bind::<Timestamptz,_>(at)
+        .bind::<BigInt,_>(intent).bind::<Text,_>(&request.nonce_base64url).bind::<Timestamptz,_>(at)
         .bind::<Jsonb,_>(json!(request)).bind::<Nullable<Binary>,_>(delivery.response.map(arkret_canonical::canonical_json_bytes).transpose().map_err(unavailable)?)
         .bind::<Jsonb,_>(bundle).bind::<Nullable<Jsonb>,_>(delivery.original_resolution.map(|r|json!(r)))
         .bind::<Nullable<Jsonb>,_>(delivery.delivery_resolution.map(|r|json!(r))).bind::<Jsonb,_>(methods).execute(&mut *conn).await.map_err(PersistenceError::database)?;

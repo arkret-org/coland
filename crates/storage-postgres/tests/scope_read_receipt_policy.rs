@@ -62,16 +62,14 @@ async fn each_realm_replaces_one_policy_and_rejects_invalid_writes_atomically() 
             .filter_map(|row| match row {
                 CurrentState::Value {
                     selector: CurrentSelector::ScopeReadReceiptPolicy,
-                    source_stream_ref,
                     revision,
                     value,
-                } => Some((source_stream_ref, revision, value)),
+                } => Some((revision, value)),
                 _ => None,
             })
             .collect();
         assert_eq!(policies.len(), 1);
-        let (stream, revision, value) = policies[0];
-        assert_eq!(stream, &head.commit.stream_ref);
+        let (revision, value) = policies[0];
         assert_eq!(revision.commit_id, head.commit.commit_id);
         assert_eq!(*value, json!({"disclosure":disclosure}));
     }

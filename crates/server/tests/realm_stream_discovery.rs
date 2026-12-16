@@ -149,16 +149,8 @@ fn verify_snapshot(
     );
     assert_eq!(snapshot.governance_generation, 0);
     for row in &snapshot.current_state_entries {
-        let arkret_wire::CurrentState::Value {
-            source_stream_ref,
-            revision,
-            ..
-        } = row;
-        let head = snapshot
-            .visible_stream_heads
-            .iter()
-            .find(|head| &head.stream_ref == source_stream_ref)
-            .unwrap();
+        let arkret_wire::CurrentState::Value { revision, .. } = row;
+        let head = &snapshot.visible_stream_heads[0];
         assert!(revision.stream_position <= head.stream_position);
         if revision.stream_position == head.stream_position {
             assert_eq!(revision.commit_id, head.commit_id);

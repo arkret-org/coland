@@ -810,15 +810,17 @@ fn complete_carrier(
         "identity_creation_lease_id":accepted_binding.identity_creation_lease_id, "lease_fence":accepted_binding.lease_fence,
         "operation_status":"accepted", "registration_anchor_digest":anchor_digest,
         "issued_at":arkret_canonical::format_timestamp_canonical(at),
-        "proof":{"kind":"detached_jws","verification_method":f.method,
+        "proof":{"verification_method":f.method,
           "payload_digest":anchor_digest,"created_at":arkret_canonical::format_timestamp_canonical(at),"jws":"pending"}
     })).unwrap();
-    receipt.proof.payload_digest = receipt.canonical_payload_digest().unwrap();
-    receipt.proof.jws = arkret_signatures::sign_ed25519_detached_jws(
-        &f.issuer,
-        &receipt.canonical_proof_binding_bytes().unwrap(),
-    )
-    .unwrap();
+    receipt.proof.payload_digest = Some(receipt.canonical_payload_digest().unwrap());
+    receipt.proof.jws = Some(
+        arkret_signatures::sign_ed25519_detached_jws(
+            &f.issuer,
+            &receipt.canonical_proof_binding_bytes().unwrap(),
+        )
+        .unwrap(),
+    );
     receipt.validate_shape().unwrap();
     // The gate commits to the complete signed receipt, never a state digest
     // substituted for the receipt digest.
@@ -855,7 +857,6 @@ fn complete_carrier(
         issued_at: at,
         expires_at: at + Duration::seconds(120),
         proof: AgentDetachedJws {
-            kind: arkret_wire::NonEmptyString::new("detached_jws").unwrap(),
             jws: arkret_wire::NonEmptyString::new("pending").unwrap(),
         },
     };

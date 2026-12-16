@@ -406,14 +406,13 @@ pub(crate) async fn commit_creation(
     crate::realm_actor_content_backup::initialize_namespace(conn, &candidate.actor_id).await?;
     for CurrentState::Value {
         selector,
-        source_stream_ref,
         revision,
         value,
     } in rows
     {
         sql_query("INSERT INTO realm_actor_current_states(realm_id,actor_id,selector,source_stream_ref,current_commit_id,current_stream_position,value) VALUES($1,$2,$3,$4,$5,$6,$7)")
             .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
-            .bind::<Jsonb,_>(json!(selector)).bind::<Jsonb,_>(json!(source_stream_ref))
+            .bind::<Jsonb,_>(json!(selector)).bind::<Jsonb,_>(json!(&commit.stream_ref))
             .bind::<Text,_>(revision.commit_id.as_str()).bind::<BigInt,_>(i64::try_from(revision.stream_position).map_err(denied)?)
             .bind::<Jsonb,_>(value).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     }

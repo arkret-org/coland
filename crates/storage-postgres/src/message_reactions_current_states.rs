@@ -452,11 +452,11 @@ pub(crate) async fn commit_reaction_current_state_in_connection(
     .await
     .map_err(PersistenceError::database)?;
     if !authorize {
+        let _ = stream;
         let entry = arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::MessageReactions {
                 target_ref: message_id.to_string(),
             },
-            source_stream_ref: stream,
             revision: arkret_wire::CurrentRevision {
                 commit_id: commit.commit_id.clone(),
                 stream_position: commit.stream_position,

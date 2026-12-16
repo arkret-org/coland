@@ -394,11 +394,10 @@ fn non_governance_receiver_verifies_original_human_fact_and_legacy_is_unavailabl
             assert_nothing_written(&receiver, event).await;
         }
         let mut digest_mismatch = replica.clone();
-        digest_mismatch
-            .producer_proof
-            .as_mut()
-            .unwrap()
-            .event_digest = invite.event_id.event_digest();
+        digest_mismatch.producer_proof.as_mut().unwrap().jws =
+            Some(arkret_wire::test_support::structural_only_detached_jws(
+                &invite.event_id.event_digest(),
+            ));
         let mut bad_fragment = replica.clone();
         bad_fragment
             .producer_proof

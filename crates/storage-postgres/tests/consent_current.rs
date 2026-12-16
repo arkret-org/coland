@@ -897,22 +897,22 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
     tables["canonical_events"] = serde_json::json!([{"envelope":f.unit.transactions[0].event}]);
     let archive = serde_json::json!({"format":"postgres-native-v1","holder_account_id":account,"realm_id":tail.require_realm_id().expect("Realm commit").clone(),"tables":tables});
     let bytes = arkret_canonical::canonical_json_bytes(&archive).unwrap();
-    let manifest = arkret_models_collaboration::authority_commit::PcrPrivateHandoffManifest {
-        realm_id: tail
-            .require_realm_id()
-            .expect("Realm commit")
-            .clone()
-            .clone(),
-        holder_account_id: account.clone(),
-        governance_generation: 0,
-        effective_stream_head: arkret_wire::CommitStreamHead {
-            stream_ref: tail.stream_ref.clone(),
-            stream_position: tail.stream_position,
-            commit_id: tail.commit_id.clone(),
-        },
-        nonce: arkret_canonical::base64url_encode([9u8; 32]),
-        state_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap(),
-    };
+    let manifest =
+        arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
+            realm_id: tail.require_realm_id().expect("Realm commit").clone(),
+            governance_generation: 0,
+            final_stream_heads_digest: arkret_wire::Hash::new(
+                arkret_canonical::canonical_sha256(&[arkret_wire::CommitStreamHead {
+                    stream_ref: tail.stream_ref.clone(),
+                    stream_position: tail.stream_position,
+                    commit_id: tail.commit_id.clone(),
+                }])
+                .unwrap(),
+            )
+            .unwrap(),
+            nonce: arkret_canonical::base64url_encode([9u8; 32]),
+            state_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap(),
+        };
     let error = store
         .import_pcr_private_state(&manifest, &bytes)
         .await
@@ -961,9 +961,8 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         };
     let new_key = SigningKey::from_bytes(&[0xb2; 32]);
     let mut handoff = arkret_wire::RealmAuthorityHandoff {
-        management_private_state_digest: Some(management.digest().unwrap()),
+        private_state_digest: Some(management.digest().unwrap().to_string()),
         mls_admission_floor_at: None,
-        pcr_private_state_digest: Some(manifest.digest().unwrap()),
         handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([0x43; 32]),
         realm_id: tail
             .require_realm_id()
@@ -980,7 +979,6 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
             arkret_canonical::canonical_sha256(&heads).unwrap(),
         )
         .unwrap(),
-        historical_signer_facts_digest: None,
         snapshot_ref: snapshot.snapshot_id.clone(),
         old_authority_signature: tail.signature.clone(),
         new_authority_acceptance_signature: tail.signature.clone(),
@@ -1012,13 +1010,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         .unwrap();
     handoff.validate_shape().unwrap();
     let refused = store
-        .install_handoff_with_private_state(
-            &handoff,
-            &heads,
-            &snapshot,
-            Some(&manifest),
-            &management,
-        )
+        .install_handoff_with_private_state(&handoff, &heads, &snapshot, &management)
         .await
         .unwrap_err();
     assert!(refused.to_string().contains("Human PCR"), "{refused}");

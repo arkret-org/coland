@@ -817,7 +817,9 @@ async fn case_sidecar_cut_requires_exact_controller_and_survives_source_project_
         !matches!(
             row,
             arkret_wire::CurrentState::Value {
-                source_stream_ref: arkret_wire::StreamRef::Realm { realm_id },
+                selector: arkret_wire::CurrentSelector::Sidecar { realm_id }
+                    | arkret_wire::CurrentSelector::SidecarContext { realm_id, .. }
+                    | arkret_wire::CurrentSelector::SidecarExchangeControls { realm_id, .. },
                 ..
             } if realm_id == &sidecar
         )
@@ -2375,10 +2377,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             }).collect(),
         });
         let placeholder = arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::MlsWelcomeDelivery,
-            signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: principal.history.device_verification_method.clone(),
-            signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
             created_at: now,
             signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
         };
@@ -3228,7 +3227,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
             .iter()
             .any(|floor| floor.stream_ref == stream && floor.oldest_position == 0)
     );
-    assert!(snapshot.current_state_entries.iter().any(|row| matches!(row, arkret_wire::CurrentState::Value {selector:arkret_wire::CurrentSelector::Sidecar {realm_id,..},source_stream_ref,revision,..} if realm_id == &sidecar && source_stream_ref == &stream && revision.stream_position == 0)));
+    assert!(snapshot.current_state_entries.iter().any(|row| matches!(row, arkret_wire::CurrentState::Value {selector:arkret_wire::CurrentSelector::Sidecar {realm_id,..},revision,..} if realm_id == &sidecar && revision.stream_position == 0)));
     assert!(
         !foreign_snapshot
             .visible_stream_heads
@@ -5558,9 +5557,14 @@ async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(status.2, baseline.2, "renewal cannot rewrite the accepted tree");
-    assert_eq!(status.0.desired_agents, baseline.0.desired_agents,
-        "renewal keeps the same project admission");
+    assert_eq!(
+        status.2, baseline.2,
+        "renewal cannot rewrite the accepted tree"
+    );
+    assert_eq!(
+        status.0.desired_agents, baseline.0.desired_agents,
+        "renewal keeps the same project admission"
+    );
     assert!(
         status.3,
         "the controller can retain a historical Agent leaf"
@@ -12991,10 +12995,7 @@ async fn owned_consumer_queue_later_welcome(
         }],
     });
     let placeholder = arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::MlsWelcomeDelivery,
-        signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: principal.history.device_verification_method.clone(),
-        signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
         created_at: now,
         signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
     };

@@ -860,12 +860,14 @@ fn signed_accountability_grant(
     }
     let mut grant: arkret_models_collaboration::governance::accountability::AccountabilityGrantPayload =
         serde_json::from_value(value).unwrap();
-    grant.proof.payload_digest = grant.payload_digest().unwrap();
-    grant.proof.jws = arkret_signatures::sign_ed25519_detached_jws(
-        &SigningKey::from_bytes(&proof_seed),
-        &grant.canonical_proof_binding_bytes().unwrap(),
-    )
-    .unwrap();
+    grant.proof.payload_digest = Some(grant.payload_digest().unwrap());
+    grant.proof.jws = Some(
+        arkret_signatures::sign_ed25519_detached_jws(
+            &SigningKey::from_bytes(&proof_seed),
+            &grant.canonical_proof_binding_bytes().unwrap(),
+        )
+        .unwrap(),
+    );
     let account = &issuer.history.account;
     coland_test_support::device_authorization_history::sign_event(
         arkret_wire::test_support::raw_event(

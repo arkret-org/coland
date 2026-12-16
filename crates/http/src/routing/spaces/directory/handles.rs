@@ -195,21 +195,23 @@ fn handle_claim_proof(
         _ => return Err(AppError::internal("invalid HandleClaim proof purpose")),
     };
     let mut proof = PayloadProof {
-        kind: proof_kind::DETACHED_JWS.to_owned(),
         verification_method,
-        payload_digest,
+        payload_digest: Some(payload_digest),
         created_at,
         domain: Some(domain.to_owned()),
         audience: audience.map(|value| Audience::Single(value.to_owned())),
         proof_purpose: Some(proof_purpose),
-        jws: String::new(),
+        signature: None,
+        jws: None,
     };
     let signing_bytes = handle_claim_proof_signing_bytes(&proof)
         .map_err(|error| AppError::internal(format!("handle claim transcript: {error}")))?;
-    proof.jws = arkret_signatures::jws::sign_jws_ed25519(
-        &signing_bytes,
-        state.station_signing_key().as_ref(),
-    )
-    .map_err(|error| AppError::internal(format!("handle claim sign: {error}")))?;
+    proof.jws = Some(
+        arkret_signatures::jws::sign_jws_ed25519(
+            &signing_bytes,
+            state.station_signing_key().as_ref(),
+        )
+        .map_err(|error| AppError::internal(format!("handle claim sign: {error}")))?,
+    );
     Ok(proof)
 }

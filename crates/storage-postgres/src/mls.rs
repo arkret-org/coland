@@ -128,31 +128,66 @@ impl PgMlsKeyPackageStore {
         })?;
         crate::content_recovery_fence::require_unfenced(conn, &record.owner_actor_id).await?;
         if let Some((guard, expires_at, body)) = native {
-            crate::mls_keypackage_publication::require_native_publication(conn, record, guard, expires_at, body).await?;
+            crate::mls_keypackage_publication::require_native_publication(
+                conn, record, guard, expires_at, body,
+            )
+            .await?;
         } else if record.effective_scope.is_some() {
-            return Err(PersistenceError::Conflict("capability_denied: scoped Device publication requires its native guard".into()).into());
+            return Err(PersistenceError::Conflict(
+                "capability_denied: scoped Device publication requires its native guard".into(),
+            )
+            .into());
         }
         // An exact existing id cannot publish new material. Do not relabel it
         // with a successor authorization merely because a retry arrived later.
         if sql_query("SELECT to_jsonb(id) AS payload FROM mls_key_packages WHERE id=$1")
-            .bind::<Text,_>(&record.id).get_result::<super::JsonPayloadRow>(&mut *conn).await.optional()?.is_some() {
+            .bind::<Text, _>(&record.id)
+            .get_result::<super::JsonPayloadRow>(&mut *conn)
+            .await
+            .optional()?
+            .is_some()
+        {
             return Ok(false);
         }
         if native.is_none() {
-            let account = record.owner_actor_id.as_account_id().ok_or_else(|| PersistenceError::Conflict("Realm KeyPackage requires its native authority guard".into()))?;
+            let account = record.owner_actor_id.as_account_id().ok_or_else(|| {
+                PersistenceError::Conflict(
+                    "Realm KeyPackage requires its native authority guard".into(),
+                )
+            })?;
             #[derive(QueryableByName)]
-            struct Owner { #[diesel(sql_type=Text)] principal_id: String, #[diesel(sql_type=Text)] station_id: String }
+            struct Owner {
+                #[diesel(sql_type=Text)]
+                principal_id: String,
+                #[diesel(sql_type=Text)]
+                station_id: String,
+            }
             let owner=sql_query("SELECT principal_id,station_id FROM accounts WHERE principal_id=$1 AND station_id=$2 FOR SHARE")
                 .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
                 .get_result::<Owner>(&mut *conn).await.optional()?.ok_or_else(||PersistenceError::Conflict("KeyPackage Account owner is unavailable".into()))?;
             if let Some(original_authorize) = &record.device_authorize_event_id {
-                let device = record.device_id.as_deref().ok_or_else(||PersistenceError::SchemaViolation("Account Device KeyPackage omits device".into()))?;
-                let binding = crate::device_revocations::local_device_binding_in_transaction(conn,&record.actor_id,device).await?
-                    .ok_or_else(||PersistenceError::Conflict("device_unauthorized".into()))?;
-                if binding.authorization_ref.event_id.as_str() != original_authorize || owner.principal_id != binding.principal_id.as_str() || owner.station_id != binding.station_id.as_str() {
-                    return Err(PersistenceError::Conflict("KeyPackage Account differs from its original device authorization".into()).into());
+                let device = record.device_id.as_deref().ok_or_else(|| {
+                    PersistenceError::SchemaViolation(
+                        "Account Device KeyPackage omits device".into(),
+                    )
+                })?;
+                let binding = crate::device_revocations::local_device_binding_in_transaction(
+                    conn,
+                    &record.actor_id,
+                    device,
+                )
+                .await?
+                .ok_or_else(|| PersistenceError::Conflict("device_unauthorized".into()))?;
+                if binding.authorization_ref.event_id.as_str() != original_authorize
+                    || owner.principal_id != binding.principal_id.as_str()
+                    || owner.station_id != binding.station_id.as_str()
+                {
+                    return Err(PersistenceError::Conflict(
+                        "KeyPackage Account differs from its original device authorization".into(),
+                    )
+                    .into());
                 }
-                crate::ensure_gate_allowed_in_transaction(conn,&binding).await?;
+                crate::ensure_gate_allowed_in_transaction(conn, &binding).await?;
             }
         }
         let inserted = sql_query(

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use arkret_models_collaboration::authority_commit::PcrPrivateHandoffManifest;
+use arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest;
 use arkret_wire::{AccountId, ActorId, Hash, RealmId};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
@@ -253,51 +253,26 @@ pub(crate) async fn validate_export_ready(
     Ok(())
 }
 
-pub(crate) async fn verify_import(
-    conn: &mut AsyncPgConnection,
-    manifest: &PcrPrivateHandoffManifest,
-) -> PersistenceResult<()> {
-    manifest.validate().map_err(invalid)?;
-    let cut =
-        crate::pcr_private_authority::lock_frozen_holder(conn, &manifest.holder_account_id).await?;
-    if cut.realm_id != manifest.realm_id
-        || cut.generation != manifest.governance_generation
-        || cut.head != manifest.effective_stream_head
-    {
-        return Err(invalid(
-            "manifest differs from the actual frozen holder inception cut",
-        ));
-    }
-    verify_frozen_organization_sources(conn, &manifest.realm_id).await?;
-    let state = native_state(conn, &manifest.holder_account_id, &manifest.realm_id).await?;
-    if Hash::new(arkret_canonical::canonical_sha256(&state).map_err(invalid)?).map_err(invalid)?
-        != manifest.state_digest
-    {
-        return Err(invalid(
-            "durable scoped private state differs from frozen manifest",
-        ));
-    }
-    Ok(())
-}
-
 impl PgAuthorityCommitStore {
     /// Read the actual frozen private state under its outgoing authority lock.
     /// The returned bytes contain private keys and must use a private transport.
     pub async fn export_pcr_private_state(
         &self,
         holder: &AccountId,
-    ) -> PersistenceResult<(PcrPrivateHandoffManifest, Vec<u8>)> {
+    ) -> PersistenceResult<(ManagementPrivateHandoffManifest, Vec<u8>)> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             let cut = crate::pcr_private_authority::lock_frozen_holder(conn, holder).await?;
             verify_frozen_organization_sources(conn, &cut.realm_id).await?;
             let state = native_state(conn, holder, &cut.realm_id).await?;
             let bytes = arkret_canonical::canonical_json_bytes(&state).map_err(invalid)?;
-            let manifest = PcrPrivateHandoffManifest {
+            let final_stream_heads_digest =
+                Hash::new(arkret_canonical::canonical_sha256(&[cut.head]).map_err(invalid)?)
+                    .map_err(invalid)?;
+            let manifest = ManagementPrivateHandoffManifest {
                 realm_id: cut.realm_id,
-                holder_account_id: holder.clone(),
                 governance_generation: cut.generation,
-                effective_stream_head: cut.head,
+                final_stream_heads_digest,
                 nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
                 state_digest: Hash::new(arkret_canonical::sha256_digest(&bytes))
                     .map_err(invalid)?,
@@ -312,7 +287,7 @@ impl PgAuthorityCommitStore {
     /// unrelated holders, authentication sessions, or local surrogate identities.
     pub async fn import_pcr_private_state(
         &self,
-        manifest: &PcrPrivateHandoffManifest,
+        manifest: &ManagementPrivateHandoffManifest,
         bytes: &[u8],
     ) -> PersistenceResult<()> {
         manifest.validate().map_err(invalid)?;
@@ -321,8 +296,6 @@ impl PgAuthorityCommitStore {
             || Hash::new(arkret_canonical::sha256_digest(bytes)).map_err(invalid)?
                 != manifest.state_digest
             || archive["format"] != "postgres-native-v1"
-            || archive["holder_account_id"]
-                != serde_json::to_value(&manifest.holder_account_id).map_err(invalid)?
             || archive["realm_id"] != json!(manifest.realm_id)
             || archive.as_object().is_none_or(|o| o.len() != 4)
         {
@@ -360,9 +333,11 @@ impl PgAuthorityCommitStore {
             .map_err(crate::pcr_private_authority::refused)?
             .require_transferable()
             .map_err(crate::pcr_private_authority::refused)?;
+        let holder: AccountId =
+            serde_json::from_value(archive["holder_account_id"].clone()).map_err(invalid)?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_,PgTransactionError,_>(async |conn| {
-            let holder = &manifest.holder_account_id;
+            let holder = &holder;
             crate::pcr_private_authority::lock_optional_account_private_tuple(conn, holder).await?;
             let existing = sql_query("SELECT pk FROM accounts WHERE principal_id=$1 AND station_id=$2")
                 .bind::<Text, _>(holder.principal_id.as_str())
@@ -397,7 +372,7 @@ impl PgAuthorityCommitStore {
                     if let Some(identity)=identity {
                         let pk=match *table {
                             "accounts"=>sql_query("SELECT pk FROM accounts WHERE principal_id=$1 AND station_id=$2")
-                                .bind::<Text,_>(manifest.holder_account_id.principal_id.as_str()).bind::<Text,_>(manifest.holder_account_id.station_id.as_str()).get_result::<Pk>(&mut *conn).await?,
+                                .bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str()).get_result::<Pk>(&mut *conn).await?,
                             "canonical_realms"=>sql_query("SELECT pk FROM canonical_realms WHERE wire_id=$1").bind::<Text,_>(&identity).get_result::<Pk>(&mut *conn).await?,
                             "canonical_events"=>sql_query("SELECT pk FROM canonical_events WHERE envelope->>'event_id'=$1").bind::<Text,_>(&identity).get_result::<Pk>(&mut *conn).await?,
                             _=>unreachable!(),
@@ -409,8 +384,14 @@ impl PgAuthorityCommitStore {
             sql_query("UPDATE account_global_clock SET revision=GREATEST(revision,COALESCE((SELECT max(revision) FROM account_global_versions),0)) WHERE singleton")
                 .execute(&mut *conn).await?;
             sql_query("INSERT INTO account_global_channel_clocks(actor_key,channel,position) SELECT actor_key,channel,max(channel_position) FROM account_global_versions WHERE actor_key=$1 GROUP BY actor_key,channel ON CONFLICT(actor_key,channel) DO UPDATE SET position=GREATEST(account_global_channel_clocks.position,EXCLUDED.position)")
-                .bind::<Text,_>(ActorId::account(manifest.holder_account_id.clone()).to_string()).execute(&mut *conn).await?;
-            verify_import(conn,manifest).await?;
+                .bind::<Text,_>(ActorId::account(holder.clone()).to_string()).execute(&mut *conn).await?;
+            let state = native_state(conn, holder, &manifest.realm_id).await?;
+            if Hash::new(arkret_canonical::canonical_sha256(&state).map_err(invalid)?)
+                .map_err(invalid)?
+                != manifest.state_digest
+            {
+                return Err(invalid("durable scoped private state differs from frozen manifest").into());
+            }
             Ok(())
         }).await.map_err(PgTransactionError::into_persistence)
     }

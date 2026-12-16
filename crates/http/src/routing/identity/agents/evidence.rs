@@ -220,7 +220,6 @@ pub(crate) fn current_agent_evidence_delivery(
         .signer_evidence_ref()
         .map_err(|error| AppError::internal(error.to_string()))?;
     let delivery = KeyStateCurrentSignerEvidence {
-        signer_resolution_evidence_ref: reference.clone(),
         authenticated_signer_evidence: root.clone(),
     };
     delivery

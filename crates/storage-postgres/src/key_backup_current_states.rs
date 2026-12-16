@@ -739,11 +739,7 @@ mod tests {
             authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(event_id),
             committed_at: now,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new("did:web:station.example#authority")
-                    .unwrap(),
-                signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "aa".repeat(32)))
                     .unwrap(),
                 created_at: now,
                 signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),

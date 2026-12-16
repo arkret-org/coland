@@ -79,7 +79,7 @@ async fn realm_review_open_and_approve(
         .service_post(
             package,
             "/_arkret/self/management-reviews/requests",
-            ServiceOperationId::SELF_MANAGEMENT_REVIEW_COMMAND_REQUEST_V1,
+            "ak.self.management_review.command.request.v1",
             &json!(request),
             &format!("review-request-{}", uuid::Uuid::now_v7()),
         )
@@ -119,7 +119,7 @@ async fn realm_review_open_and_approve(
     );
     let (status, approved) = fixture.admin_post(
         "/_arkret/self/management-reviews/decisions",
-        ServiceOperationId::SELF_MANAGEMENT_REVIEW_COMMAND_DECIDE_V1,
+        "ak.self.management_review.command.decide.v1",
         &json!({"request_id":request.request_id,"expected_status":"pending","decision":"approve","approval_signatures":[vote.clone()]}),
         Some(request.request_id.as_str()),
     ).await;

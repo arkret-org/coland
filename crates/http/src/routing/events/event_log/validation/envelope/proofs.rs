@@ -568,9 +568,15 @@ pub(super) fn event_proof_binding_bytes(
                 format!("event proof is not an SDK ProducerEventProof: {error}"),
             )
         })?;
-    ensure_supported_jws_alg(&proof.jws)?;
-    if proof.event_digest.as_str() != event_digest
-        || proof.verification_method != verification_method
+    let detached_jws = proof.effective_detached_jws().map_err(|error| {
+        event_validation_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "schema_violation",
+            format!("event proof missing signature/jws: {error}"),
+        )
+    })?;
+    ensure_supported_jws_alg(&detached_jws)?;
+    if proof.verification_method != verification_method
         || arkret_canonical::format_timestamp_canonical(proof.created_at) != created_at
     {
         return Err(event_validation_error(
@@ -579,13 +585,22 @@ pub(super) fn event_proof_binding_bytes(
             "event proof binding fields are inconsistent",
         ));
     }
-    let bytes = proof.canonical_binding_bytes(actor_id).map_err(|error| {
+    let digest = arkret_wire::Hash::new(event_digest.to_owned()).map_err(|error| {
         event_validation_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "schema_violation",
-            format!("proof binding canonicalization failed: {error}"),
+            format!("event digest is invalid: {error}"),
         )
     })?;
+    let bytes = proof
+        .canonical_binding_bytes(&digest, actor_id)
+        .map_err(|error| {
+            event_validation_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "schema_violation",
+                format!("proof binding canonicalization failed: {error}"),
+            )
+        })?;
     Ok((proof, actor_id.clone(), bytes))
 }
 

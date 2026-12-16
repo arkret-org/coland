@@ -1156,8 +1156,8 @@ async fn accepted_forward_witness_recovery_scenario() {
                     panic!("real suffix is Full");
                 };
                 assert_eq!(last.commit, suffix.authority_commit.commit);
-                last.commit.signature.signed_digest =
-                    arkret_wire::Hash::new(format!("sha256:{}", "d".repeat(64))).unwrap();
+                last.commit.signature.signature =
+                    Base64UrlString::new(arkret_canonical::base64url_encode([0xdd; 64])).unwrap();
             }
             _ => {
                 let arkret_wire::CommittedEventView::Full(target) = bad
@@ -1174,8 +1174,9 @@ async fn accepted_forward_witness_recovery_scenario() {
                             arkret_wire::StreamCommitId::from_digest([252; 32])
                     }
                     5 => {
-                        target.commit.signature.signed_digest =
-                            arkret_wire::Hash::new(format!("sha256:{}", "f".repeat(64))).unwrap()
+                        target.commit.signature.signature =
+                            Base64UrlString::new(arkret_canonical::base64url_encode([0xff; 64]))
+                                .unwrap()
                     }
                     6 => target.commit.previous_commit_ref = None,
                     7 => {
@@ -1183,7 +1184,15 @@ async fn accepted_forward_witness_recovery_scenario() {
                             arkret_wire::Hash::new(format!("sha256:{}", "e".repeat(64))).unwrap(),
                         )
                     }
-                    8 => target.event.producer_proof.as_mut().unwrap().jws.push('A'),
+                    8 => target
+                        .event
+                        .producer_proof
+                        .as_mut()
+                        .unwrap()
+                        .jws
+                        .as_mut()
+                        .unwrap()
+                        .push('A'),
                     9 => {
                         target.commit.stream_ref = arkret_wire::StreamRef::Realm {
                             realm_id: arkret_wire::RealmId::from_event_id(
@@ -1203,12 +1212,15 @@ async fn accepted_forward_witness_recovery_scenario() {
                     }
                     14 => {
                         let proof = target.event.producer_proof.as_mut().unwrap();
-                        let (prefix, signature) = proof.jws.rsplit_once('.').unwrap();
+                        let jws = proof.jws.as_deref().unwrap();
+                        let (prefix, signature) = jws.rsplit_once('.').unwrap();
                         let mut signature = arkret_canonical::base64url_decode(signature).unwrap();
                         assert_eq!(signature.len(), 64);
                         signature[0] ^= 1;
-                        proof.jws =
-                            format!("{prefix}.{}", arkret_canonical::base64url_encode(signature));
+                        proof.jws = Some(format!(
+                            "{prefix}.{}",
+                            arkret_canonical::base64url_encode(signature)
+                        ));
                     }
                     _ => unreachable!(),
                 }

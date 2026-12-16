@@ -1116,15 +1116,12 @@ async fn mls_lifecycle_body() {
         keypackage_claim_ref: add.welcome.keypackage_claim_ref.clone(),
         ciphertext_base64url: add.welcome.ciphertext_base64url.clone(),
         producer_proof: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::MlsWelcomeDelivery,
-            signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: commit_event
                 .producer_proof
                 .as_ref()
                 .unwrap()
                 .verification_method
                 .clone(),
-            signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "5".repeat(64))).unwrap(),
             created_at: commit_request.authority_commit.commit.committed_at,
             signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned()).unwrap(),
         },
@@ -1383,8 +1380,7 @@ async fn mls_lifecycle_body() {
         "signature": exact.signature,
     });
     assert!(
-        serde_json::from_value::<arkret_models_crypto::RecipientMlsDurableReceipt>(legacy)
-            .is_err()
+        serde_json::from_value::<arkret_models_crypto::RecipientMlsDurableReceipt>(legacy).is_err()
     );
     let mut substituted = exact.clone();
     substituted.claim_id = arkret_wire::KeypackageClaimId::new(format!(

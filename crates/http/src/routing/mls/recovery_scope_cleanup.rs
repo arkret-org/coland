@@ -204,6 +204,8 @@ impl OriginSigner {
         };
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
         let expires = (at + chrono::Duration::seconds(300)).min(self.authority_expires_at);
+        let delivery_challenge_base64url =
+            arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
         let unsigned = Unsigned {
             replacement: &reservation.replacement,
             inventory_digest: &request.inventory_digest,
@@ -212,7 +214,7 @@ impl OriginSigner {
             predecessor_authorization_event_refs: &reservation.predecessor_authorization_event_refs,
             superseded_endpoints: &reservation.superseded_endpoints,
             nonce_base64url: &request.nonce_base64url,
-            delivery_challenge_base64url: &request.delivery_challenge_base64url,
+            delivery_challenge_base64url: &delivery_challenge_base64url,
             verification_method: &self.method,
             attested_at: at,
             expires_at: expires,
@@ -235,7 +237,7 @@ impl OriginSigner {
                     .clone(),
                 superseded_endpoints: reservation.superseded_endpoints.clone(),
                 nonce_base64url: request.nonce_base64url.clone(),
-                delivery_challenge_base64url: request.delivery_challenge_base64url.clone(),
+                delivery_challenge_base64url,
                 verification_method: self.method.clone(),
                 attested_at: at,
                 expires_at: expires,

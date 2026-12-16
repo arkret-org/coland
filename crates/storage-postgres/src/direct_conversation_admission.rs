@@ -1266,7 +1266,6 @@ pub(crate) async fn guard_binding_snapshot_in_connection(
 ) -> PersistenceResult<()> {
     let arkret_wire::CurrentState::Value {
         selector,
-        source_stream_ref,
         revision,
         value,
     } = entry;
@@ -1280,13 +1279,7 @@ pub(crate) async fn guard_binding_snapshot_in_connection(
     incoming
         .validate()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
-    if *source_stream_ref
-        != (arkret_wire::StreamRef::Realm {
-            realm_id: realm_id.clone(),
-        })
-        || incoming.binding.realm_id != *realm_id
-        || incoming.binding.pair_key != *pair_key
-    {
+    if incoming.binding.realm_id != *realm_id || incoming.binding.pair_key != *pair_key {
         return Err(PersistenceError::SchemaViolation(
             "binding Realm, pair or stream differs".into(),
         ));

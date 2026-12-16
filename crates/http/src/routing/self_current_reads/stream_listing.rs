@@ -72,10 +72,7 @@ async fn check_revocation(
     .await
     .map_err(crate::routing::events::sync::cursor_revoke_error)?
     {
-        return Err(crate::app_error!(
-            CursorRevoked,
-            "cursor authority has been revoked"
-        ));
+        return Err(crate::app_error!(CursorExpired, "cursor has expired"));
     }
     Ok(())
 }

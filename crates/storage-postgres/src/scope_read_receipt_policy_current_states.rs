@@ -56,19 +56,20 @@ pub(crate) async fn commit_read_receipt_policy_current_state_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let current = CurrentScopeReadReceiptPolicy {
         selector: CurrentSelector::ScopeReadReceiptPolicy,
-        source_stream_ref: commit.stream_ref.clone(),
         revision: CurrentRevision {
             commit_id: commit.commit_id.clone(),
             stream_position: commit.stream_position,
         },
         value,
     };
-    upsert_verified_current_in_connection(conn, &current, commit.committed_at).await
+    upsert_verified_current_in_connection(conn, &commit.stream_ref, &current, commit.committed_at)
+        .await
 }
 
 /// Snapshot callers must authenticate the cut and visibility before this write.
 pub(crate) async fn upsert_verified_current_in_connection(
     conn: &mut AsyncPgConnection,
+    source_stream_ref: &arkret_wire::StreamRef,
     current: &CurrentScopeReadReceiptPolicy,
     updated_at: DateTime<Utc>,
 ) -> PersistenceResult<()> {
@@ -77,12 +78,10 @@ pub(crate) async fn upsert_verified_current_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     arkret_canonical::canonical_json_bytes(current)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let realm = current
-        .source_stream_ref
+    let realm = source_stream_ref
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    let source =
-        serde_json::to_value(&current.source_stream_ref).map_err(PersistenceError::database)?;
+    let source = serde_json::to_value(source_stream_ref).map_err(PersistenceError::database)?;
     let value = serde_json::to_value(&current.value).map_err(PersistenceError::database)?;
     let position =
         i64::try_from(current.revision.stream_position).map_err(PersistenceError::database)?;
@@ -129,12 +128,11 @@ mod tests {
         }
         let current = CurrentScopeReadReceiptPolicy {
             selector: CurrentSelector::ScopeReadReceiptPolicy,
-            source_stream_ref: stream.clone(),
             revision: revision.clone(),
             value: serde_json::from_value(value.clone())
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?,
         };
-        upsert_verified_current_in_connection(conn, &current, at).await
+        upsert_verified_current_in_connection(conn, stream, &current, at).await
     }
 
     #[tokio::test]

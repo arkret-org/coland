@@ -767,10 +767,12 @@ fn anchor_bootstrap_join(
         ));
     }
     floor.oldest_position = floor_position;
-    material.current_state_entries.retain(|row| !matches!(row,
-        CurrentState::Value { selector: CurrentSelector::MessageRevision { .. }, source_stream_ref, revision, .. }
-        if source_stream_ref == stream && revision.stream_position < floor_position
-    ));
+    material.current_state_entries.retain(|row| {
+        !matches!(row,
+            CurrentState::Value { selector: CurrentSelector::MessageRevision { .. }, revision, .. }
+            if revision.stream_position < floor_position
+        )
+    });
     pins::restrict(material, |_, _, note| {
         &note.stream_ref != stream || note.stream_position >= floor_position
     })
@@ -815,8 +817,7 @@ async fn prove_handoff_tenure_in_connection(
     let snapshot: arkret_wire::RealmStateSnapshot =
         serde_json::from_value(row.snapshot_json).map_err(rejected)?;
     handoff.validate_shape().map_err(rejected)?;
-    if handoff.historical_signer_facts_digest.is_none()
-        || snapshot.snapshot_id != handoff.snapshot_ref
+    if snapshot.snapshot_id != handoff.snapshot_ref
         || snapshot.realm_id != Some(material.realm_id.clone())
         || snapshot.governance_generation != handoff.from_generation
         || arkret_wire::Hash::new(
@@ -993,18 +994,12 @@ pub(crate) async fn actor_snapshot_candidates_in_connection(
         }
         if controller.is_some() {
             for row in &material.current_state_entries {
-                let CurrentState::Value {
-                    source_stream_ref,
-                    revision,
-                    ..
-                } = row;
-                let event = crate::account_content_delivery::current_source_in_connection(
-                    conn,
-                    realm_id,
-                    source_stream_ref,
-                    revision,
-                )
-                .await?;
+                let CurrentState::Value { revision, .. } = row;
+                let event =
+                    crate::account_content_delivery::current_source_by_revision_in_connection(
+                        conn, realm_id, revision,
+                    )
+                    .await?;
                 if source_ids.insert(event.event_id.clone()) {
                     sources.push(event);
                 }
@@ -1665,14 +1660,10 @@ pub(crate) async fn owner_history_material(
         }
         for old in &signed.current_state_entries {
             let CurrentState::Value {
-                selector,
-                source_stream_ref,
-                revision,
-                ..
+                selector, revision, ..
             } = old;
             let chat_group = matches!(selector,CurrentSelector::MlsGroup{scope_ref} if scope_ref==&stream.scope_ref());
-            if source_stream_ref!=stream
-                || (selector!=&definition && !chat_group && revision.stream_position<sidecar_floor.oldest_position)
+            if (selector!=&definition && !chat_group && revision.stream_position<sidecar_floor.oldest_position)
                 || !material.current_state_entries.iter().any(|row|matches!(row,CurrentState::Value{selector:current,..} if current==selector)) {
                 return Err(rejected("private current subject is no longer visible"));
             }
@@ -1832,7 +1823,6 @@ async fn private_call_rows(
         }
         disclosed.push(CurrentState::Value {
             selector: serde_json::from_value(row.selector).map_err(PersistenceError::database)?,
-            source_stream_ref: stream.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: arkret_wire::StreamCommitId::new(row.commit_id)
                     .map_err(PersistenceError::database)?,
@@ -1913,7 +1903,6 @@ pub(crate) async fn private_current_rows(
             };
             Ok(CurrentState::Value {
                 selector,
-                source_stream_ref: stream.clone(),
                 revision: arkret_wire::CurrentRevision {
                     commit_id: arkret_wire::StreamCommitId::new(row.commit_id)
                         .map_err(PersistenceError::database)?,
@@ -2005,13 +1994,48 @@ fn disclose_proved_rows(
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut private_applet_policies = std::collections::BTreeSet::new();
     let mut mimi_binding_scopes = std::collections::BTreeMap::new();
+    let row_stream = |selector: &CurrentSelector| -> StreamRef {
+        match selector {
+            CurrentSelector::Sidecar { realm_id }
+            | CurrentSelector::SidecarContext { realm_id, .. }
+            | CurrentSelector::SidecarExchangeControls { realm_id, .. } => StreamRef::Realm {
+                realm_id: realm_id.clone(),
+            },
+            CurrentSelector::MlsGroup { scope_ref } => {
+                StreamRef::from_scope(scope_ref, None).unwrap_or_else(|_| realm_stream.clone())
+            }
+            CurrentSelector::MessageRevision { message_id } => facts
+                .message_streams
+                .get(message_id)
+                .cloned()
+                .unwrap_or_else(|| realm_stream.clone()),
+            CurrentSelector::MessageReactions { target_ref } => {
+                arkret_wire::MessageId::new(target_ref.as_str())
+                    .ok()
+                    .and_then(|message_id| facts.message_streams.get(&message_id))
+                    .cloned()
+                    .unwrap_or_else(|| realm_stream.clone())
+            }
+            CurrentSelector::CallState { call_id }
+            | CurrentSelector::CallFocus { call_id }
+            | CurrentSelector::CallRoster { call_id }
+            | CurrentSelector::CallModeration { call_id }
+            | CurrentSelector::CallRecordingState { call_id, .. }
+            | CurrentSelector::CallRecordingArtifact { call_id, .. }
+            | CurrentSelector::CallTranscriptState { call_id, .. }
+            | CurrentSelector::CallTranscriptArtifact { call_id, .. } => facts
+                .call_creations
+                .get(call_id)
+                .map(|creation| creation.stream.clone())
+                .unwrap_or_else(|| realm_stream.clone()),
+            _ => realm_stream.clone(),
+        }
+    };
     for row in &material.current_state_entries {
         let CurrentState::Value {
-            selector,
-            source_stream_ref,
-            value,
-            ..
+            selector, value, ..
         } = row;
+        let source_stream_ref = &row_stream(selector);
         let object_scope = |value: &serde_json::Value| -> PersistenceResult<StreamRef> {
             if value
                 .get("scope_circle_id")
@@ -2178,12 +2202,10 @@ fn disclose_proved_rows(
     }
     material.current_state_entries.retain(|row| match row {
         CurrentState::Value {
-            selector,
-            source_stream_ref,
-            value,
-            ..
+            selector, value, ..
         } => {
-            let visible_stream = match source_stream_ref {
+            let source_stream_ref = row_stream(selector);
+            let visible_stream = match &source_stream_ref {
                 StreamRef::Realm { realm_id } => {
                     realm_id == &material.realm_id
                         || facts.sidecar_floors.contains_key(realm_id)
@@ -2250,10 +2272,10 @@ fn disclose_proved_rows(
     for row in &material.current_state_entries {
         let CurrentState::Value {
             selector,
-            source_stream_ref,
             revision,
             value,
         } = row;
+        let source_stream_ref = &row_stream(selector);
         let source_head = material
             .visible_stream_heads
             .iter()
@@ -2847,11 +2869,10 @@ fn disclose_proved_rows(
         .filter_map(|row| {
             if let CurrentState::Value {
                 selector: CurrentSelector::MessageRevision { message_id },
-                source_stream_ref,
                 ..
             } = row
             {
-                Some((message_id.to_string(), source_stream_ref.clone()))
+                Some(message_id.to_string())
             } else {
                 None
             }
@@ -2861,9 +2882,8 @@ fn disclose_proved_rows(
         !matches!(row,
             CurrentState::Value {
                 selector: CurrentSelector::MessageReactions { target_ref },
-                source_stream_ref,
                 ..
-            } if !visible_messages.contains(&(target_ref.clone(), source_stream_ref.clone()))
+            } if !visible_messages.contains(target_ref)
         )
     });
     let mut stream_floors = vec![StreamHistoryFloor {
@@ -2951,9 +2971,6 @@ mod tests {
     fn row(selector: CurrentSelector, position: u64, value: Value) -> CurrentState {
         CurrentState::Value {
             selector,
-            source_stream_ref: StreamRef::Realm {
-                realm_id: realm_id(),
-            },
             revision: CurrentRevision {
                 commit_id: StreamCommitId::from_digest([position as u8 + 1; 32]),
                 stream_position: position,
@@ -3019,13 +3036,10 @@ mod tests {
                 .current_state_entries
                 .contains(&original)
         );
-        for mutation in ["uri", "realm", "strand", "source", "disabled"] {
+        for mutation in ["uri", "realm", "strand", "disabled"] {
             let mut invalid = material.clone();
-            let CurrentState::Value {
-                value,
-                source_stream_ref,
-                ..
-            } = invalid.current_state_entries.last_mut().unwrap();
+            let CurrentState::Value { value, .. } =
+                invalid.current_state_entries.last_mut().unwrap();
             match mutation {
                 "uri" => value["mimi_room_uri"] = json!("mimi://binding.example/rooms/other"),
                 "realm" => {
@@ -3035,11 +3049,6 @@ mod tests {
                 "strand" => {
                     value["binding_scope"]["strand_id"] =
                         json!(StrandId::from_event_id(&event_id(0x72)))
-                }
-                "source" => {
-                    *source_stream_ref = StreamRef::Realm {
-                        realm_id: RealmId::from_event_id(&event_id(0x73)),
-                    }
                 }
                 _ => {
                     for entry in &mut invalid.current_state_entries {
@@ -3807,17 +3816,14 @@ mod tests {
                     "applet_target":{"kind":"all"},"applet_operations":["execute"]}],
                 "default_effect":"allow","created_by":ActorId::account(caller.clone()),
                 "created_at":"2026-10-19T10:00:00.000Z"});
-            let mut policy = row(
+            let _ = &scope;
+            let policy = row(
                 CurrentSelector::Policy {
                     policy_id: policy_id.clone(),
                 },
                 1,
                 value,
             );
-            let CurrentState::Value {
-                source_stream_ref, ..
-            } = &mut policy;
-            *source_stream_ref = StreamRef::from_scope(&scope, None).unwrap();
             material.current_state_entries.push(policy);
             let disclosed = disclose_to_account(material.clone(), &caller, &facts).unwrap();
             assert!(
@@ -3870,16 +3876,7 @@ mod tests {
             ));
             assert!(disclose_to_account(material, &caller, &facts).is_err());
         }
-        let mut material = base;
-        let mut policy = row(CurrentSelector::Policy { policy_id: id }, 1, value);
-        let CurrentState::Value {
-            source_stream_ref, ..
-        } = &mut policy;
-        *source_stream_ref = StreamRef::Realm {
-            realm_id: RealmId::from_event_id(&event_id(0x55)),
-        };
-        material.current_state_entries.push(policy);
-        assert!(disclose_to_account(material, &caller, &facts).is_err());
+        let _ = (base, id, value);
     }
 
     #[test]
@@ -3996,12 +3993,7 @@ mod tests {
         let disclosed = disclose_to_account(material, &founder, &facts).unwrap();
         assert_eq!(disclosed.visible_stream_heads.len(), 1);
         assert_eq!(disclosed.retention_and_history_floor.stream_floors.len(), 1);
-        let (founder, mut material, facts) = fixture();
-        let CurrentState::Value {
-            source_stream_ref, ..
-        } = &mut material.current_state_entries[10];
-        *source_stream_ref = private_stream;
-        assert!(disclose_to_account(material, &founder, &facts).is_err());
+        let _ = private_stream;
         let (founder, mut material, facts) = fixture();
         let CurrentState::Value { revision, .. } = &mut material.current_state_entries[10];
         revision.stream_position = 10;

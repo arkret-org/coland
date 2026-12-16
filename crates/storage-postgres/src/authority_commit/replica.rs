@@ -550,14 +550,9 @@ pub(crate) async fn materialize_founding_in_connection(
     }
     crate::replica_authorization::install_verified_head(conn, &source_head, received_at).await?;
     for entry in &material.current_state_entries {
-        let arkret_wire::CurrentState::Value {
-            source_stream_ref,
-            revision,
-            ..
-        } = entry;
+        let arkret_wire::CurrentState::Value { revision, .. } = entry;
         if !unit.transactions.iter().any(|transaction| {
-            source_stream_ref == &transaction.commit.stream_ref
-                && revision.commit_id == transaction.commit.commit_id
+            revision.commit_id == transaction.commit.commit_id
                 && revision.stream_position == transaction.commit.stream_position
         }) {
             return Err(invalid("founding current row has no exact accepted source").into());
@@ -2015,7 +2010,7 @@ pub(super) async fn install_replica_anchor_in_connection(
         },
         _ => return Err(invalid("bootstrap has no supported stream").into()),
     };
-    let current_opening = install.current_state_entries.iter().any(|entry| matches!(entry, arkret_wire::CurrentState::Value { selector, source_stream_ref, revision, value } if selector == &opening_selector && source_stream_ref == &realm_stream && revision.commit_id == join.commit_id && revision.stream_position == join.stream_position && value.get("membership").and_then(Value::as_str) == Some("join")));
+    let current_opening = install.current_state_entries.iter().any(|entry| matches!(entry, arkret_wire::CurrentState::Value { selector, revision, value } if selector == &opening_selector && revision.commit_id == join.commit_id && revision.stream_position == join.stream_position && value.get("membership").and_then(Value::as_str) == Some("join")));
     if !current_opening {
         return Err(conflict(
             ConflictCode::CapabilityDenied,
@@ -2030,7 +2025,6 @@ pub(super) async fn install_replica_anchor_in_connection(
         || snapshot.visible_stream_heads != install.visible_stream_heads
         || snapshot.current_state_entries != install.current_state_entries
         || !snapshot.visible_stream_heads.contains(snapshot_head)
-        || snapshot.signature.context != arkret_wire::DetachedSignatureContext::RealmSnapshot
     {
         return Err(invalid("verified bootstrap differs from its installed material").into());
     }

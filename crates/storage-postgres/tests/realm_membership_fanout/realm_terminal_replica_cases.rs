@@ -249,7 +249,7 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
         event_id: terminal.event.event_id.clone(),
     };
     let stub = VerificationStub {
-        stub_schema: arkret_wire::SchemaId::ERASURE_VERIFICATION_STUB_V1.to_owned(),
+        stub_schema: "ak.schema.erasure_verification_stub.v1".to_owned(),
         receipt_id: receipt_id.clone(),
         trigger: trigger.clone(),
         subject: VerificationStubSubject {
@@ -295,8 +295,6 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
         completed_at: at,
         issued_at: None,
         proofs: Vec::new(),
-        fanout_status: None,
-        peer_receipts: Vec::new(),
     };
     let bytes = receipt.canonical_proof_input().unwrap();
     let key = ed25519_dalek::SigningKey::from_bytes(&[83; 32]);

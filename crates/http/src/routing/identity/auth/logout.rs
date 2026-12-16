@@ -16,10 +16,10 @@ use super::*;
 /// Termination is two-sided and ordered:
 ///  - **Auth-side (first):** call the Account Authority process S2S `auth-sessions/logout`
 ///    sub-operation so the grant rotation chain + browser session are terminated (§4.1 step 2).
-///  - **Principal-side (after Auth-side success):** invalidate cached grant
-///    state and retire exact pre-logout registrations. Unacknowledged messages
-///    remain durable. This does not revoke device authorization or mark the
-///    inventory record revoked; a later login restores a session for the same authorized device.
+///  - **Principal-side (after Auth-side success):** invalidate cached grant state and retire exact
+///    pre-logout registrations. Unacknowledged messages remain durable. This does not revoke device
+///    authorization or mark the inventory record revoked; a later login restores a session for the
+///    same authorized device.
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(operation_id = "ak.gate.account.command.logout", tags("identity"))

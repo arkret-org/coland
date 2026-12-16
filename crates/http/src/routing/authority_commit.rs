@@ -313,11 +313,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                     None,
                 );
             }
-            Some(
-                code @ (coland_storage::ConflictCode::AuthorityScopeMismatch
-                | coland_storage::ConflictCode::AuthorityScopeCustomUnsupported
-                | coland_storage::ConflictCode::PatchAtomicConflict),
-            ) => {
+            Some(code @ coland_storage::ConflictCode::PatchAtomicConflict) => {
                 return crate::error::render_error_with_reason_code(
                     res,
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -2371,18 +2367,6 @@ mod tests {
                 StatusCode::CONFLICT,
                 "failed_precondition",
                 Some(arkret_wire::ReasonCode::WATCH_MUST_BE_SELF),
-            ),
-            (
-                ConflictCode::AuthorityScopeMismatch,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "schema_violation",
-                Some(arkret_wire::ReasonCode::AUTHORITY_SCOPE_MISMATCH),
-            ),
-            (
-                ConflictCode::AuthorityScopeCustomUnsupported,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "schema_violation",
-                Some(arkret_wire::ReasonCode::AUTHORITY_SCOPE_CUSTOM_UNSUPPORTED),
             ),
             (
                 ConflictCode::PatchAtomicConflict,

@@ -209,23 +209,27 @@ async fn sign_registration_receipt(
         issued_at,
         provider_id,
         proof: PayloadProof {
-            kind: proof_kind::DETACHED_JWS.to_owned(),
             verification_method,
-            payload_digest: arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64)))
-                .map_err(|error| AppError::internal(error.to_string()))?,
+            payload_digest: Some(
+                arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64)))
+                    .map_err(|error| AppError::internal(error.to_string()))?,
+            ),
             created_at: issued_at,
             domain: None,
             audience: None,
             proof_purpose: None,
-            jws: "placeholder".to_owned(),
+            signature: None,
+            jws: Some("placeholder".to_owned()),
         },
     };
     receipt.registration_receipt_id = receipt
         .expected_registration_receipt_id()
         .map_err(|error| AppError::internal(error.to_string()))?;
-    receipt.proof.payload_digest = receipt
-        .expected_payload_digest()
-        .map_err(|error| AppError::internal(error.to_string()))?;
+    receipt.proof.payload_digest = Some(
+        receipt
+            .expected_payload_digest()
+            .map_err(|error| AppError::internal(error.to_string()))?,
+    );
     receipt.proof = arkret_signatures::service_identity::sign_registration_receipt_proof(
         &receipt,
         state.station_signing_key().as_ref(),

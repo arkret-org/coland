@@ -38,11 +38,6 @@ pub(super) async fn restrict_material(
     material
         .visible_stream_heads
         .retain(|head| head.stream_ref == expected);
-    material.current_state_entries.retain(|row| match row {
-        CurrentState::Value {
-            source_stream_ref, ..
-        } => source_stream_ref == &expected,
-    });
     material
         .retention_and_history_floor
         .stream_floors
@@ -178,11 +173,6 @@ async fn prepare_material(
         || material.visible_stream_heads[0].stream_ref != expected
         || material.retention_and_history_floor.stream_floors.len() != 1
         || material.retention_and_history_floor.stream_floors[0].stream_ref != expected
-        || material.current_state_entries.iter().any(|row| match row {
-            CurrentState::Value {
-                source_stream_ref, ..
-            } => source_stream_ref != &expected,
-        })
     {
         return Err(refused(
             "native snapshot contains another or unproved stream",
@@ -238,7 +228,6 @@ async fn prepare_material(
             let CurrentState::Value {
                 revision,
                 value,
-                source_stream_ref,
                 selector,
             } = row;
             let view = sources
@@ -252,7 +241,7 @@ async fn prepare_material(
                     "native snapshot covering source has no original Event",
                 ));
             };
-            if source.commit.stream_ref != *source_stream_ref
+            if source.commit.stream_ref != expected
                 || source.commit.stream_position != revision.stream_position
                 || scope != endpoint.effective_scope
             {

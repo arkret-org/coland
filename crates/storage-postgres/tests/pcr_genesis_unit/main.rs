@@ -1342,7 +1342,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         "a producer other than the authorizing device is a registered precondition failure"
     );
     let mut bad_proof = write.clone();
-    bad_proof.commit.event.producer_proof.as_mut().unwrap().jws = "invalid".to_owned();
+    bad_proof.commit.event.producer_proof.as_mut().unwrap().jws = Some("invalid".to_owned());
     let bad_proof = transactions
         .commit_revoke_proposal(bad_proof)
         .await
@@ -2092,7 +2092,7 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
     ));
     // A tampered producer proof is rejected even when the record is valid.
     let mut tampered = author.event(valid.clone(), 31);
-    tampered.producer_proof.as_mut().unwrap().jws = "invalid".to_owned();
+    tampered.producer_proof.as_mut().unwrap().jws = Some("invalid".to_owned());
     let tampered_commit = station_successor(&head, &tampered, &station_did, 1);
     rejected.push((
         "tampered producer proof",
@@ -4094,7 +4094,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
                         seed: [u8; 32],
                         committed_at: chrono::DateTime<chrono::Utc>| {
         let artifact = arkret_models_crypto::SecurityRotationLocalCommit {
-            schema: arkret_wire::SchemaId::SECURITY_ROTATION_LOCAL_COMMIT_V1.to_owned(),
+            schema: "ak.schema.security_rotation_local_commit.v1".to_owned(),
             transaction_id: transaction_id.clone(),
             transaction_request_digest: erased.rotation().unwrap().request_digest.clone(),
             prepared_plan_digest: erased.rotation().unwrap().prepared_plan_digest.clone(),
@@ -4671,14 +4671,10 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
         })
         .expect("recovery policy is materialized as registered policy current");
     let arkret_wire::CurrentState::Value {
-        revision,
-        source_stream_ref,
-        value,
-        ..
+        revision, value, ..
     } = current;
     assert_eq!(revision.commit_id, commit_v2.commit_id);
     assert_eq!(revision.stream_position, commit_v2.stream_position);
-    assert_eq!(source_stream_ref, &commit_v2.stream_ref);
     assert_eq!(value, &active.raw_payload);
     // The PCR conflict-index marker followed both Commits: device status is
     // still readable at the new head.
@@ -4779,7 +4775,6 @@ fn accountability_grant_event(
         "not_before": arkret_canonical::format_timestamp_canonical(not_before),
         "grant_status": status,
         "proof": {
-            "kind": "detached_jws",
             "verification_method": method,
             "payload_digest": format!("sha256:{}", "0".repeat(64)),
             "created_at": arkret_canonical::format_timestamp_canonical(not_before),
@@ -4791,12 +4786,14 @@ fn accountability_grant_event(
             serde_json::json!(arkret_canonical::format_timestamp_canonical(expires_at));
     }
     let mut grant: AccountabilityGrantPayload = serde_json::from_value(value).unwrap();
-    grant.proof.payload_digest = grant.payload_digest().unwrap();
-    grant.proof.jws = arkret_signatures::sign_ed25519_detached_jws(
-        &SigningKey::from_bytes(&proof_seed),
-        &grant.canonical_proof_binding_bytes().unwrap(),
-    )
-    .unwrap();
+    grant.proof.payload_digest = Some(grant.payload_digest().unwrap());
+    grant.proof.jws = Some(
+        arkret_signatures::sign_ed25519_detached_jws(
+            &SigningKey::from_bytes(&proof_seed),
+            &grant.canonical_proof_binding_bytes().unwrap(),
+        )
+        .unwrap(),
+    );
     device_history_fixture::sign_event(
         arkret_wire::test_support::raw_event(
             EventKind::IdentityAccountabilityGrant.as_str(),

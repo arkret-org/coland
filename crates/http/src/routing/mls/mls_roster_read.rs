@@ -573,12 +573,10 @@ fn governor_cursor_problem(status: u16, body: &[u8]) -> AppError {
     }
     match (status, ErrorCode::from_wire(problem.code())) {
         (400, Some(code @ ErrorCode::CursorIntegrityInvalid))
-        | (410, Some(code @ (ErrorCode::CursorExpired | ErrorCode::CursorRevoked))) => {
-            AppError::from_rejection(
-                code,
-                "governance Station refused the MLS roster continuation",
-            )
-        }
+        | (410, Some(code @ ErrorCode::CursorExpired)) => AppError::from_rejection(
+            code,
+            "governance Station refused the MLS roster continuation",
+        ),
         (400, Some(ErrorCode::ParamInvalid))
             if problem
                 .extensions

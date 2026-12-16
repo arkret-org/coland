@@ -102,15 +102,16 @@ fn committed_replication_payload() -> String {
     // Delivery is the unit under test, not producer verification, so the
     // Event carries the structural-only detached JWS bound to its bytes.
     event.producer_proof = Some(arkret_wire::ProducerEventProof {
-        kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
         verification_method: arkret_wire::DidUrl::new("did:web:author.outbox.internal#device")
             .unwrap(),
-        event_digest: event_digest.clone(),
         created_at,
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: arkret_wire::test_support::structural_only_detached_jws(&event_digest),
+        signature: None,
+        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            &event_digest,
+        )),
     });
     let source_commit = arkret_wire::StreamCommit {
         producer_signer_fact_digest: None,
@@ -130,13 +131,10 @@ fn committed_replication_payload() -> String {
         authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(genesis),
         committed_at: created_at,
         signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::StreamCommit,
-            signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: arkret_wire::DidUrl::new(
                 "did:web:sender.outbox.internal#authority",
             )
             .unwrap(),
-            signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
             created_at,
             signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned()).unwrap(),
         },

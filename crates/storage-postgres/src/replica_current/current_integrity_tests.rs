@@ -26,9 +26,6 @@ async fn footprint(conn: &mut AsyncPgConnection, realm: &arkret_wire::RealmId) -
 fn entry(realm: &arkret_wire::RealmId, selector: CurrentSelector, value: Value) -> CurrentState {
     CurrentState::Value {
         selector,
-        source_stream_ref: StreamRef::Realm {
-            realm_id: realm.clone(),
-        },
         revision: CurrentRevision {
             commit_id: arkret_wire::StreamCommitId::from_digest([31; 32]),
             stream_position: 0,
@@ -58,13 +55,11 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
             serde_json::json!("since_join"),
         ),
     ];
-    let CurrentState::Value {
-        source_stream_ref,
-        revision,
-        ..
-    } = &rows[0];
+    let CurrentState::Value { revision, .. } = &rows[0];
     let head = CommitStreamHead {
-        stream_ref: source_stream_ref.clone(),
+        stream_ref: StreamRef::Realm {
+            realm_id: realm.clone(),
+        },
         commit_id: revision.commit_id.clone(),
         stream_position: revision.stream_position,
     };
@@ -72,7 +67,7 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
         .await
         .unwrap();
     let before = footprint(&mut conn, &realm).await;
-    for source_conflict in [false, true] {
+    {
         let mut candidates = rows.clone();
         // An earlier valid successor must also be rolled back with a bad sibling.
         let CurrentState::Value {
@@ -86,21 +81,8 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
             stream_position: 1,
             ..head.clone()
         };
-        let CurrentState::Value {
-            source_stream_ref,
-            value,
-            ..
-        } = &mut candidates[1];
-        if source_conflict {
-            *source_stream_ref = StreamRef::Realm {
-                realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-                    arkret_canonical::DigestSuite::Sha256,
-                    [33; 32],
-                )),
-            };
-        } else {
-            *value = serde_json::json!("all_history_for_current_members");
-        }
+        let CurrentState::Value { value, .. } = &mut candidates[1];
+        *value = serde_json::json!("all_history_for_current_members");
         diesel::sql_query("BEGIN")
             .execute(&mut *conn)
             .await
@@ -179,21 +161,6 @@ async fn concurrent_same_revision_values_have_one_winner_and_exact_replay() {
     assert_eq!(footprint(&mut first, &realm).await, before);
     assert!(
         crate::replica_authorization::save_row(&mut first, &realm, loser, at)
-            .await
-            .is_err()
-    );
-    let mut source_conflict = winner.clone();
-    let CurrentState::Value {
-        source_stream_ref, ..
-    } = &mut source_conflict;
-    *source_stream_ref = StreamRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-            arkret_canonical::DigestSuite::Sha256,
-            [35; 32],
-        )),
-    };
-    assert!(
-        crate::replica_authorization::save_row(&mut first, &realm, &source_conflict, at)
             .await
             .is_err()
     );

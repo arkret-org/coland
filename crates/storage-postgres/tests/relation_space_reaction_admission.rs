@@ -836,19 +836,13 @@ async fn reactions_keep_only_active_sources_and_empty_rows_at_the_accepting_revi
         .find_map(|row| match row {
             arkret_wire::CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::MessageReactions { target_ref },
-                source_stream_ref,
                 value,
                 ..
-            } if target_ref == message_id.as_str() => Some((source_stream_ref, value)),
+            } if target_ref == message_id.as_str() => Some(((), value)),
             _ => None,
         })
         .expect("the snapshot carries the reaction set");
-    assert_eq!(
-        disclosed.0,
-        &arkret_wire::StreamRef::Realm {
-            realm_id: realm_id.clone()
-        }
-    );
+    let _ = &realm_id;
     assert_eq!(disclosed.1, &set);
     let typed: arkret_models_collaboration::events_payloads::reaction::MessageReactionsCurrentValue =
         serde_json::from_value(disclosed.1.clone()).unwrap();

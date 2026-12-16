@@ -140,9 +140,8 @@ async fn cut_in_connection(
         return Ok(None);
     };
     if verified_head != head || !entries.iter().any(|entry| {
-        let CurrentState::Value { selector, source_stream_ref, value, .. } = entry;
+        let CurrentState::Value { selector, value, .. } = entry;
         matches!(selector, CurrentSelector::DirectConversationBinding { pair_key: found } if found == pair_key)
-            && source_stream_ref == &stream
             && serde_json::to_value(&binding).is_ok_and(|expected| expected == *value)
     }) {
         return Ok(None);
@@ -154,7 +153,7 @@ async fn cut_in_connection(
     {
         return Ok(None);
     }
-    let Some(current) = entries.iter().find(|entry| matches!(entry, CurrentState::Value { selector: CurrentSelector::MlsGroup { scope_ref }, source_stream_ref, .. } if scope_ref == &arkret_wire::ScopeRef::Realm { realm_id: realm.clone() } && source_stream_ref == &stream)).cloned() else { return Ok(None) };
+    let Some(current) = entries.iter().find(|entry| matches!(entry, CurrentState::Value { selector: CurrentSelector::MlsGroup { scope_ref }, .. } if scope_ref == &arkret_wire::ScopeRef::Realm { realm_id: realm.clone() })).cloned() else { return Ok(None) };
     Ok(Some(Cut {
         service_id,
         generation: u64::try_from(authority.generation).map_err(invalid)?,

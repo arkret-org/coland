@@ -18,14 +18,17 @@ fn scope_for_stream(stream: &StreamRef) -> PersistenceResult<ScopeRef> {
     }
 }
 
-fn coordinates(entry: &Entry) -> PersistenceResult<(&StreamRef, &CurrentRevision)> {
+fn coordinates<'a>(
+    entry: &'a Entry,
+    request_stream: &'a StreamRef,
+) -> PersistenceResult<(&'a StreamRef, &'a CurrentRevision)> {
     Ok(match entry {
-        Entry::Relation(row) => (&row.source_stream_ref, &row.revision),
-        Entry::ModerationState(row) => (&row.source_stream_ref, &row.revision),
-        Entry::AgentInteraction(row) => (&row.source_stream_ref, &row.revision),
-        Entry::Policy(row) => (&row.source_stream_ref, &row.revision),
-        Entry::AppletRegistration(row) => (&row.source_stream_ref, &row.revision),
-        Entry::CalendarScheduleSource(row) => (&row.source_stream_ref, &row.revision),
+        Entry::Relation(row) => (request_stream, &row.revision),
+        Entry::ModerationState(row) => (request_stream, &row.revision),
+        Entry::AgentInteraction(row) => (request_stream, &row.revision),
+        Entry::Policy(row) => (request_stream, &row.revision),
+        Entry::AppletRegistration(row) => (request_stream, &row.revision),
+        Entry::CalendarScheduleSource(row) => (request_stream, &row.revision),
         // This selector's only registered exception belongs to the original
         // owned Agent issuer, not an Applet Device or the owning Service.
         Entry::Sidecar(_) | Entry::MemberJoinOrigin(_) => {
@@ -102,7 +105,7 @@ pub(super) async fn prepare(
         Outcome::Present {
             current_state: entry,
             ..
-        } => coordinates(entry)?.0,
+        } => coordinates(entry, &request.stream_ref)?.0,
         Outcome::NeverWritten {
             effective_stream_head,
             ..
@@ -124,7 +127,7 @@ pub(super) async fn prepare(
             current_state: entry,
             ..
         } => {
-            let (stream, revision) = coordinates(entry)?;
+            let (stream, revision) = coordinates(entry, &request.stream_ref)?;
             let source = crate::boxed_future(|| {
                 crate::account_content_delivery::current_source_in_connection(
                     conn,

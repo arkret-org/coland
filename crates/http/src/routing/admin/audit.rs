@@ -42,8 +42,6 @@ struct AuditErasureReceiptItem {
     outcome: ErasureAttemptOutcome,
     storage_boundary: Option<ErasureStorageBoundary>,
     scope_realm_id: Option<String>,
-    fanout_status: ErasureFanoutStatus,
-    peer_receipts: Vec<arkret_models_collaboration::governance::erasure::ErasurePeerReceipt>,
     recorded_at: String,
     payload: Value,
 }
@@ -93,14 +91,6 @@ async fn audit_erasure_receipts(
         .filter(|record| record.kind == arkret_wire::EventKind::AuditErasureReceipt.as_str())
         .map(|record| audit_erasure_receipt_item(&record))
         .collect::<Result<Vec<_>, _>>()?;
-    for receipt in &mut receipts {
-        if receipt.issuer_id.as_ref() == Some(&state.service_core_id())
-            && let Some(id) = &receipt.receipt_id
-        {
-            (receipt.fanout_status, receipt.peer_receipts) =
-                crate::routing::federation::erasure_receipts::fanout_progress(state, id).await?;
-        }
-    }
     json_ok(AuditErasureReceiptsOutcome { receipts })
 }
 }
@@ -120,7 +110,6 @@ fn audit_erasure_receipt_item(
         AppError::internal(format!("accepted erasure receipt is invalid: {error}"))
     })?;
     Ok(AuditErasureReceiptItem {
-        peer_receipts: receipt.peer_receipts.clone(),
         receipt_id: Some(receipt.receipt_id),
         issuer_id: Some(receipt.issuer_id),
         subject_kind: Some(receipt.subject.kind),
@@ -128,9 +117,6 @@ fn audit_erasure_receipt_item(
         outcome: receipt.outcome,
         storage_boundary: Some(receipt.scope.storage_boundary),
         scope_realm_id: receipt.scope.realm_id.map(|realm_id| realm_id.to_string()),
-        fanout_status: receipt
-            .fanout_status
-            .unwrap_or(ErasureFanoutStatus::Pending),
         recorded_at: arkret_canonical::format_timestamp_canonical(record.received_at),
         payload,
     })
@@ -360,8 +346,6 @@ mod tests {
                 signature: "receipt-signature-base64url-placeholder".to_owned(),
                 extra: BTreeMap::new(),
             }],
-            fanout_status: None,
-            peer_receipts: Vec::new(),
         };
         let payload = serde_json::to_value(receipt).unwrap();
         let record = coland_services::events::AcceptedEvent {
@@ -388,7 +372,6 @@ mod tests {
             item.storage_boundary,
             Some(ErasureStorageBoundary::ProjectionStore)
         );
-        assert_eq!(item.fanout_status, ErasureFanoutStatus::Pending);
         assert_eq!(item.payload, record.envelope["payload"]);
     }
 }

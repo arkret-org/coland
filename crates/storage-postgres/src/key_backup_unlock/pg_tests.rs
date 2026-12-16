@@ -203,11 +203,8 @@ impl Fixture {
             ),
             committed_at: now,
             signature: wire::DetachedObjectSignature {
-                context: wire::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: wire::DidUrl::new("did:web:station.example#authority")
                     .unwrap(),
-                signed_digest: wire::Hash::new(REQUEST).unwrap(),
                 created_at: now,
                 signature: wire::Base64UrlString::new(signature.clone()).unwrap(),
             },

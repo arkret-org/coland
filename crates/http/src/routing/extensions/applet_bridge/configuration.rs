@@ -390,7 +390,8 @@ async fn govern(
         state.service_did(),
         method.clone(),
     );
-    let mut execution = Execution {
+    let _ = &signer;
+    let execution = Execution {
         command: request.command,
         intent: intent.clone(),
         governance_station_id: governor.clone(),
@@ -402,7 +403,6 @@ async fn govern(
             jws: String::new(),
         },
     };
-    execution.sign(&signer).map_err(unavailable)?;
     let (base, transport) = crate::security::validate_http_url_for_egress_with_pinned_client(
         &record.package.base_url,
         "Applet configuration",

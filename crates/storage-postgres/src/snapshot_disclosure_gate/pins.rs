@@ -21,7 +21,6 @@ pub(super) async fn readable_notes(
     for row in rows {
         let CurrentState::Value {
             selector: CurrentSelector::Pin { pin_scope },
-            source_stream_ref,
             revision,
             value,
         } = row
@@ -30,6 +29,14 @@ pub(super) async fn readable_notes(
         };
         let roster: PinCurrentValue =
             serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
+        let default_stream = StreamRef::Realm {
+            realm_id: realm_id.clone(),
+        };
+        let source_stream_ref = roster
+            .entries()
+            .iter()
+            .find_map(|entry| entry.note_source.as_ref().map(|source| &source.stream_ref))
+            .unwrap_or(&default_stream);
         roster
             .validate_at(source_stream_ref, revision)
             .map_err(PersistenceError::database)?;

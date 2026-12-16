@@ -497,7 +497,6 @@ fn capability_summary(
             kind: CapabilityGrantExactCurrentSelectorKind::CapabilityGrant,
             grant_id: record.grant_id.clone(),
         },
-        source_stream_ref: record.source.stream_ref.clone(),
         revision: record.revision.clone(),
         value: record.value.clone(),
     }
@@ -580,11 +579,13 @@ pub(super) async fn admin_list_capabilities(
         .await
         .map_err(|error| AppError::internal(format!("capability grant read failed: {error}")))?
         .iter()
+        .filter(|record| {
+            realm_filter
+                .as_ref()
+                .is_none_or(|realm| record.source.stream_ref.realm_id() == Some(realm))
+        })
         .map(capability_summary)
         .collect();
-    if let Some(realm) = &realm_filter {
-        rows.retain(|summary| summary.source_stream_ref.realm_id()==Some(realm));
-    }
     if let Some(subject) = &subject_filter {
         rows.retain(|summary| capability_subject_matches(summary, subject));
     }

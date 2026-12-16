@@ -69,24 +69,15 @@ fn validate_handoff_admission(
 ) -> ServiceResult<()> {
     // Keep absent/invalid mandatory new-admission material a schema failure.
     request.handoff.validate_shape().map_err(refused)?;
-    let entries = request
-        .historical_signer_facts
-        .as_deref()
-        .ok_or_else(|| refused("new authority handoff requires the complete signer inventory"))?;
-    if request.handoff.historical_signer_facts_digest.as_ref()
-        != Some(
-            &arkret_models_collaboration::authority_commit::historical_signer_facts_digest(entries)
-                .map_err(refused)?,
+    let management: arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest =
+        serde_json::from_value(
+            request
+                .private_state
+                .clone()
+                .ok_or_else(|| refused("new authority handoff requires private_state manifest"))?,
         )
-    {
-        return Err(refused(
-            "new authority handoff signer inventory digest differs",
-        ));
-    }
-    request
-        .management_private_state
-        .as_ref()
-        .ok_or_else(|| refused("new authority handoff requires the management private manifest"))?
+        .map_err(refused)?;
+    management
         .validate_handoff(&request.handoff)
         .map_err(refused)?;
     let genesis = &request.authority_bundle.genesis_event;
@@ -184,9 +175,6 @@ pub(crate) async fn install(
         .authority_commits()
         .handoff_originals(&request.handoff.realm_id, request.handoff.from_generation)
         .await?;
-    request
-        .validate_imported_signer_facts(&originals)
-        .map_err(refused)?;
     for full in &originals {
         crate::routing::realm_join::insert_historical_method_key(
             state,
@@ -204,10 +192,6 @@ pub(crate) async fn install(
             verify_uninventoried_producer(state, full, &originals).await?;
         }
     }
-    arkret_identity::account_device_signer_evidence::verify_handoff_account_device_signer_inventory(
-        &request, &originals, &authority, &keys,
-    )
-    .map_err(signature_refused)?;
     request
         .authority_bundle
         .validate_for_request(
@@ -688,7 +672,7 @@ mod tests {
                 .await
                 .expect("original PCR producer proof");
             let mut tampered = full.clone();
-            tampered.event.producer_proof.as_mut().unwrap().jws = "invalid".into();
+            tampered.event.producer_proof.as_mut().unwrap().jws = Some("invalid".into());
             let error = verify_uninventoried_producer(&state, &tampered, &originals)
                 .await
                 .unwrap_err();

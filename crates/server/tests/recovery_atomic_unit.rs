@@ -958,8 +958,11 @@ async fn fixture_with_damage(
     };
     if let Some(event) = damaged {
         let proof = event.producer_proof.as_mut().unwrap();
-        let (header, _) = proof.jws.split_once("..").unwrap();
-        proof.jws = format!("{header}..{}", arkret_canonical::base64url_encode([0; 64]));
+        let (header, _) = proof.jws.as_deref().unwrap().split_once("..").unwrap();
+        proof.jws = Some(format!(
+            "{header}..{}",
+            arkret_canonical::base64url_encode([0; 64])
+        ));
     }
     let recovery_unit = RecoveryUnit {
         predecessor_ref: predecessor.commit_id.clone(),

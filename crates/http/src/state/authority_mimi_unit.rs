@@ -66,84 +66,79 @@ pub(crate) async fn commit_mimi_event(
             .producer_proof
             .as_ref()
             .ok_or_else(|| denied("MIMI producer proof missing"))?;
-        let (key, guard) = match (
-            &request.sender_endpoint,
-            event.actual_signer().as_account_id(),
-        ) {
-            (EndpointId::Device { .. }, Some(account)) => {
-                super::authority_producer_validation::account_device_producer_key(
-                    state,
-                    account,
-                    &proof.verification_method,
-                )
-                .await?
-            }
-            (
-                EndpointId::AgentRuntime {
-                    verification_method,
-                },
-                Some(account),
-            ) => {
-                let (key,auth)=crate::routing::identity::current_signer_evidence::current_agent_producer_binding(state,event).await.map_err(denied)?;
-                (
-                    PublicKeyMaterial::Ed25519Raw {
-                        bytes: key.to_vec(),
-                    },
-                    SelfProducerCommitGuard::Agent {
-                        pcr_realm_id: auth
-                            .stream_ref
-                            .require_realm_id()
-                            .map_err(|e| {
-                                coland_services::ServiceError::SchemaViolation(e.to_string())
-                            })?
-                            .clone(),
-                        agent_id: account.principal_id.clone(),
-                        authorization_ref: auth,
-                        verification_method: verification_method.clone(),
-                    },
-                )
-            }
-            (EndpointId::Device { device_id }, None) => {
-                let authority = state
-                    .persistence()
-                    .applet_managed_event_producer(event, chrono::Utc::now())
-                    .await?
-                    .ok_or_else(|| denied("MIMI Realm Device has no current authority"))?;
-                if &authority.actor_id != event.actual_signer()
-                    || &authority.device_id != device_id
-                    || authority.governance_service_id != *source
-                {
-                    return Err(denied(
-                        "MIMI Realm Device identity differs from current authority",
-                    ));
-                }
-                let record = crate::routing::extensions::applet_bridge::record::applet_record(
-                    state,
-                    authority.applet_id.as_str(),
-                    authority.source_service_id.as_str(),
-                    &event.scope_ref,
-                )
-                .await
-                .map_err(|_| denied("MIMI Applet installation unavailable"))?
-                .ok_or_else(|| denied("MIMI Applet installation missing"))?;
-                let epoch=crate::routing::extensions::applet_bridge::registration_epoch_evidence_from_event(&record.registration_event).map_err(|_|denied("invalid Applet registration epoch"))?;
-                let service_did_document =
-                    crate::jws_verify::resolve_did_document(state, &epoch.did)
-                        .map_err(|_| denied("Applet Service DID unavailable"))?;
-                (
-                    PublicKeyMaterial::Ed25519Raw {
-                        bytes: authority.public_key.to_vec(),
-                    },
-                    SelfProducerCommitGuard::AppletManagedDevice(Box::new(
-                        coland_storage::AppletManagedDeviceScopeGuard {
-                            authority,
-                            effective_scope: event.scope_ref.clone(),
-                            service_did_document,
+        let (key, guard) = if let Some(account) = event.actual_signer().as_account_id() {
+            match super::authority_producer_validation::account_device_producer_key(
+                state,
+                account,
+                &proof.verification_method,
+            )
+            .await
+            {
+                Ok(found) => found,
+                Err(_) => {
+                    let (key, auth) = crate::routing::identity::current_signer_evidence::current_agent_producer_binding(state, event)
+                        .await
+                        .map_err(denied)?;
+                    (
+                        PublicKeyMaterial::Ed25519Raw {
+                            bytes: key.to_vec(),
                         },
-                    )),
-                )
+                        SelfProducerCommitGuard::Agent {
+                            pcr_realm_id: auth
+                                .stream_ref
+                                .require_realm_id()
+                                .map_err(|e| {
+                                    coland_services::ServiceError::SchemaViolation(e.to_string())
+                                })?
+                                .clone(),
+                            agent_id: account.principal_id.clone(),
+                            authorization_ref: auth,
+                            verification_method: proof.verification_method.clone(),
+                        },
+                    )
+                }
             }
-            _ => return Err(denied("invalid MIMI signer class")),
+        } else {
+            let authority = state
+                .persistence()
+                .applet_managed_event_producer(event, chrono::Utc::now())
+                .await?
+                .ok_or_else(|| denied("MIMI Realm Device has no current authority"))?;
+            if &authority.actor_id != event.actual_signer()
+                || authority.governance_service_id != *source
+            {
+                return Err(denied(
+                    "MIMI Realm Device identity differs from current authority",
+                ));
+            }
+            let record = crate::routing::extensions::applet_bridge::record::applet_record(
+                state,
+                authority.applet_id.as_str(),
+                authority.source_service_id.as_str(),
+                &event.scope_ref,
+            )
+            .await
+            .map_err(|_| denied("MIMI Applet installation unavailable"))?
+            .ok_or_else(|| denied("MIMI Applet installation missing"))?;
+            let epoch =
+                crate::routing::extensions::applet_bridge::registration_epoch_evidence_from_event(
+                    &record.registration_event,
+                )
+                .map_err(|_| denied("invalid Applet registration epoch"))?;
+            let service_did_document = crate::jws_verify::resolve_did_document(state, &epoch.did)
+                .map_err(|_| denied("Applet Service DID unavailable"))?;
+            (
+                PublicKeyMaterial::Ed25519Raw {
+                    bytes: authority.public_key.to_vec(),
+                },
+                SelfProducerCommitGuard::AppletManagedDevice(Box::new(
+                    coland_storage::AppletManagedDeviceScopeGuard {
+                        authority,
+                        effective_scope: event.scope_ref.clone(),
+                        service_did_document,
+                    },
+                )),
+            )
         };
         let suite = event
             .require_realm_id()

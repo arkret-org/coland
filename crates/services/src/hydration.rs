@@ -978,7 +978,7 @@ pub async fn hydrate_canonical_realm_memberships(
             continue;
         }
         if operation.event_kind == arkret_wire::EventKind::RealmInviteLinkAccept {
-            let accepted = operation
+            let _accepted = operation
                 .typed_payload::<arkret_wire::event_spec::RealmInviteLinkAccept>()
                 .map_err(|error| {
                     coland_storage::PersistenceError::Internal(format!(
@@ -986,9 +986,9 @@ pub async fn hydrate_canonical_realm_memberships(
                         record.event_id
                     ))
                 })?;
-            if operation.context.sender.as_account_id() != Some(&accepted.subject_account_id) {
+            if operation.context.sender.as_account_id().is_none() {
                 return Err(coland_storage::PersistenceError::Internal(format!(
-                    "accepted Realm invite link {} has a mismatched account",
+                    "accepted Realm invite link {} has a non-account sender",
                     record.event_id
                 )));
             }
@@ -1667,17 +1667,15 @@ pub fn hydrate_realm_member_state_event(
         let Ok(event) = serde_json::from_value::<Event>(record.envelope.clone()) else {
             return;
         };
-        let Ok(accepted) = event.typed_payload::<arkret_wire::event_spec::RealmInviteLinkAccept>()
+        let Ok(_accepted) = event.typed_payload::<arkret_wire::event_spec::RealmInviteLinkAccept>()
         else {
             return;
         };
-        if event.actor_id.as_account_id() != Some(&accepted.subject_account_id) {
+        let Some(account) = event.actor_id.as_account_id() else {
             return;
-        }
+        };
         if let Some(entry) = event.realm_id().and_then(|id| realms.get_mut(&id)) {
-            entry
-                .members
-                .insert(accepted.subject_account_id.principal_id);
+            entry.members.insert(account.principal_id.clone());
         }
         return;
     }

@@ -144,20 +144,23 @@ pub fn sign_event(mut event: Event, method: DidUrl, seed: [u8; 32]) -> Event {
         .refresh_content_bound_identity_with_digest_suite(DigestSuite::Sha256)
         .unwrap();
     let mut proof = ProducerEventProof {
-        kind: proof_kind::DETACHED_JWS.into(),
         verification_method: method,
-        event_digest: event.event_id.event_digest(),
         created_at: event.created_at,
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: String::new(),
+        signature: None,
+        jws: None,
     };
-    proof.jws = arkret_signatures::jws::sign_jws_ed25519(
-        &proof.canonical_binding_bytes(&event.actor_id).unwrap(),
-        &SigningKey::from_bytes(&seed),
-    )
-    .unwrap();
+    proof.jws = Some(
+        arkret_signatures::jws::sign_jws_ed25519(
+            &proof
+                .canonical_binding_bytes(&event.event_id.event_digest(), &event.actor_id)
+                .unwrap(),
+            &SigningKey::from_bytes(&seed),
+        )
+        .unwrap(),
+    );
     event.producer_proof = Some(proof);
     event
 }
@@ -380,10 +383,7 @@ impl DeviceHistoryFixture {
                 authority_ref: authority_ref.clone(),
                 committed_at,
                 signature: DetachedObjectSignature {
-                    context: DetachedSignatureContext::StreamCommit,
-                    signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
                     verification_method: self.authority_method(),
-                    signed_digest: hash("unsigned"),
                     created_at: committed_at,
                     signature: Base64UrlString::new("AA".to_owned()).unwrap(),
                 },

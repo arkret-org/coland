@@ -882,8 +882,6 @@ pub(crate) async fn fresh_producer_agent_evidence(
         issued_at,
         expires_at: issued_at + chrono::Duration::seconds(300),
         proof: AgentDetachedJws {
-            kind: arkret_wire::NonEmptyString::new(arkret_wire::proof_kind::DETACHED_JWS)
-                .map_err(temporarily_unavailable)?,
             jws: arkret_wire::NonEmptyString::new("pending").map_err(temporarily_unavailable)?,
         },
     };

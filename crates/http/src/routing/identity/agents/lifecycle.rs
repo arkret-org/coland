@@ -977,8 +977,10 @@ pub(super) async fn get_agent(
         };
         if agent_session.metadata.account_id != agent_account_id
             || session_agent_id.as_str() != agent_id
-            || view.key_state.authorized_event_ref.as_ref() != Some(agent_key_authorization_ref)
-            || view.key_state.authorized_verification_method.as_ref() != Some(verification_method)
+            || !view.key_state.active_authorizations.iter().any(|auth| {
+                &auth.authorized_event_ref == agent_key_authorization_ref
+                    && &auth.verification_method == verification_method
+            })
         {
             return Err(AppError::capability_denied(
                 "Agent session does not match current key authorization",

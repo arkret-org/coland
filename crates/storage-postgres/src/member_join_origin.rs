@@ -209,7 +209,6 @@ pub(crate) async fn exact(
     };
     let current_state = ExactCurrentState::MemberJoinOrigin(CurrentMemberJoinOrigin {
         selector: selector.clone(),
-        source_stream_ref: head.stream_ref.clone(),
         revision,
         value,
     });

@@ -2572,7 +2572,6 @@ mod realm_native_fixture {
                 stream_ref: commit.stream_ref.clone(),
                 stream_position: commit.stream_position,
             },
-            nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
         };
         let body = serde_json::to_value(&request).unwrap();
         let (status, response) = control_post(
@@ -2831,7 +2830,6 @@ mod realm_native_fixture {
                 stream_ref: creation_commit.stream_ref.clone(),
                 stream_position: creation_commit.stream_position,
             },
-            nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
         };
         if key_seed == 79 {
             boxed_step(|| {
@@ -2841,8 +2839,6 @@ mod realm_native_fixture {
             })
             .await;
         }
-        let mut metadata = metadata;
-        metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
         let (status, response) = control_post(
             fixture,
             &metadata,
@@ -3386,7 +3382,6 @@ mod realm_native_fixture {
                 stream_ref: current.stream_ref.clone(),
                 stream_position: current.stream_position,
             },
-            nonce: String::new(),
         };
         for keep_old in [false, true] {
             let payload = control_successor(candidate, current, published, keep_old).await;
@@ -3445,7 +3440,6 @@ mod realm_native_fixture {
             let request = SelfAuthoritySubmitRequestBody::Event(
                 arkret_wire::EventAdmissionSubmission::new(event.clone()),
             );
-            metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
             let (status, response) = control_post_with_seed(
                 fixture,
                 &metadata,
@@ -3487,7 +3481,6 @@ mod realm_native_fixture {
                 .await
                 .unwrap()
                 .unwrap();
-            metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
             let (status, _) = control_post_with_seed(
                 fixture,
                 &metadata,
@@ -3509,7 +3502,6 @@ mod realm_native_fixture {
                 stream_ref: accepted.commit.stream_ref.clone(),
                 stream_position: accepted.commit.stream_position,
             };
-            metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
             let (status, response) = control_post_with_seed(
                 fixture,
                 &metadata,
@@ -3554,7 +3546,6 @@ mod realm_native_fixture {
                 stream_ref: creation.stream_ref.clone(),
                 stream_position: creation.stream_position,
             },
-            nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
         };
         let request = RealmActorMaterialRequestBody::RequestStatus {
             actor_id: candidate.actor_id.clone(),
@@ -3683,7 +3674,6 @@ mod realm_native_fixture {
                     stream_ref: creation.stream_ref.clone(),
                     stream_position: creation.stream_position,
                 },
-                nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
             };
             let request_body = json!(request);
             let (status, response) = boxed_step(|| {
@@ -4357,7 +4347,6 @@ mod realm_native_fixture {
                 stream_ref: creation.stream_ref.clone(),
                 stream_position: creation.stream_position,
             },
-            nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
         };
         let pending_request = SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(pending_resume),
@@ -4380,10 +4369,6 @@ mod realm_native_fixture {
         let payload = RealmActorControlResetPayload {
             target_actor_id: candidate.actor_id.clone(),
             recovery_begin_ref: begin_ref.clone(),
-            expected_recovery_commit_id: begin_revision.commit_id.clone(),
-            expected_manager_commit_id: plan.expected_control_commit_id.clone(),
-            expected_control_commit_id: plan.expected_control_commit_id.clone(),
-            expected_device_generation_commit_id: begin_revision.commit_id,
             published_method_history_evidence: published.clone(),
         };
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
@@ -4511,7 +4496,6 @@ mod realm_native_fixture {
         let metadata = RealmActorControlHttpMetadata {
             actor_id: candidate.actor_id.clone(),
             control_ref,
-            nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
         };
         let resume = owner_status_event(
             fixture,
@@ -4587,8 +4571,6 @@ mod realm_native_fixture {
         let devices_request = SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(authored.into_event()),
         );
-        let mut metadata = metadata;
-        metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
         let (status, response) = control_post_with_seed(
             fixture,
             &metadata,
@@ -4713,7 +4695,6 @@ mod realm_native_fixture {
         let metadata = || RealmActorControlHttpMetadata {
             actor_id: actor.clone(),
             control_ref: control_ref.clone(),
-            nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
         };
         let pause = owner_status_event(
             fixture,
@@ -6166,14 +6147,16 @@ mod realm_native_fixture {
                 value: Value,
             }
             let mut governor = fixture.pool.get().await.unwrap();
-            let current = diesel::sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','capability_grant','grant_id',grant_id),'source_stream_ref',current_stream_ref,'revision',jsonb_build_object('commit_id',current_commit_id,'stream_position',current_stream_position),'value',value) AS value FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=$2")
+            let current = diesel::sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','capability_grant','grant_id',grant_id),'revision',jsonb_build_object('commit_id',current_commit_id,'stream_position',current_stream_position),'value',value) AS value FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=$2")
                 .bind::<Text,_>(fixture.realm.as_str()).bind::<Text,_>(grant_id.as_str()).get_result::<Current>(&mut *governor).await.unwrap();
             let arkret_wire::CurrentState::Value {
                 selector,
-                source_stream_ref,
                 revision,
                 value,
             } = serde_json::from_value(current.value).unwrap();
+            let source_stream_ref = arkret_wire::StreamRef::Realm {
+                realm_id: fixture.realm.clone(),
+            };
             assert_eq!(value["status"], "revoked");
             // Inject the actual accepted governor row at the verified replica
             // storage boundary; this assertion tests final delivery, not transport.

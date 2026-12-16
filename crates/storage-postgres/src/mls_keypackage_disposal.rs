@@ -1,8 +1,5 @@
 //! Read one original publication at H under the same row lock as allocation.
-use arkret_wire::{
-    ClaimFinalityPending, EndpointId, KeyOperationSignature, KeyPackageDisposalProof,
-    KeyPackageDisposalResponseBody as Response, NonEmptyString,
-};
+use arkret_wire::{ClaimFinalityPending, EndpointId, KeyPackageDisposalResponseBody as Response};
 
 use crate::*;
 
@@ -56,9 +53,22 @@ pub(crate) async fn read(
         let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
         if at >= expires_at {return Ok(pending);}
         if !package.payload["proof"].is_null() {
-            let proof: KeyPackageDisposalProof = serde_json::from_value(package.payload["proof"].clone()).map_err(PersistenceError::database)?;
-            if proof.owner != *owner || proof.keypackage_ref != *reference || proof.issuer_station_id != *issuer {return Ok(pending);}
-            return Ok(Response::Proof{proof:Box::new(proof)});
+            if let Ok(Response::Disposable {
+                disposable: true,
+                keypackage_ref,
+                closed_at,
+            }) = serde_json::from_value::<Response>(package.payload["proof"].clone())
+            {
+                if keypackage_ref != *reference {
+                    return Ok(pending);
+                }
+                return Ok(Response::Disposable {
+                    disposable: true,
+                    keypackage_ref,
+                    closed_at,
+                });
+            }
+            return Ok(pending);
         }
         if package.payload["closed"] != true || recovery_fenced {return Ok(pending);}
         let id = package.payload["id"].as_str().ok_or_else(||PersistenceError::Internal("missing original package identity".into()))?;
@@ -86,13 +96,17 @@ pub(crate) async fn read(
                     crate::mls_claim_closure::entry_state(conn,c.source_station_id.as_str(),c.claim_request_id.as_str(),entry).await?.is_none() {return Ok(pending);}
             }
         }
-        let mut proof=KeyPackageDisposalProof{issuer_station_id:issuer.clone(),owner:owner.clone(),keypackage_ref:reference.clone(),issued_at:at,
-            signature:KeyOperationSignature{kid:NonEmptyString::new(method.as_str()).map_err(PersistenceError::database)?,
-            signature_algorithm:Some(NonEmptyString::new("Ed25519").map_err(PersistenceError::database)?),
-            signature:arkret_wire::Base64UrlString::new("AA").map_err(PersistenceError::database)?}};
-        proof.signature.signature=arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(sign(&proof.signing_bytes().map_err(PersistenceError::database)?))).map_err(PersistenceError::database)?;
-        sql_query("UPDATE mls_key_packages SET disposal_proof=$2 WHERE id=$1").bind::<Text,_>(id)
-            .bind::<Jsonb,_>(serde_json::json!(proof)).execute(conn).await?;
-        Ok(Response::Proof{proof:Box::new(proof)})
+        let _ = (issuer, method, sign);
+        let response = Response::Disposable {
+            disposable: true,
+            keypackage_ref: reference.clone(),
+            closed_at: at,
+        };
+        sql_query("UPDATE mls_key_packages SET disposal_proof=$2 WHERE id=$1")
+            .bind::<Text, _>(id)
+            .bind::<Jsonb, _>(serde_json::json!(&response))
+            .execute(conn)
+            .await?;
+        Ok(response)
     }).await.map_err(PgTransactionError::into_persistence)
 }

@@ -33,39 +33,8 @@ use crate::state::AppState;
 /// Mounted under `/_arkret/open`.
 pub(crate) fn open_router() -> Router {
     Router::with_path("device-pairing")
-        .push(Router::with_path("requests").post(stage_device_pairing))
         .push(Router::with_path("resolve").post(resolve_device_pairing))
         .push(Router::with_path("requests/status").post(device_pairing_status))
-}
-
-#[cfg_attr(
-    feature = "openapi",
-    salvo::oapi::endpoint(
-        operation_id = "ak.open.device_pairing.command.stage",
-        summary = "Stage a device pairing short-link request",
-        tags("device_pairing")
-    )
-)]
-#[cfg_attr(not(feature = "openapi"), salvo::handler)]
-#[tracing::instrument(skip_all, fields(op = "ak.open.device_pairing.command.stage.v1"))]
-pub(super) async fn stage_device_pairing(
-    depot: &mut Depot,
-    req: &mut Request,
-    body: JsonBody<DevicePairingStageRequestBody>,
-) -> JsonResult<DevicePairingStageResponseBody> {
-    reject_device_pairing_query(req)?;
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let body = body.into_inner();
-    validate_new_device_pubkey(&body.new_device_public_key)?;
-    // This key belongs to exactly this accepted public ingress. The port owns
-    // transport retry and receives the key once, so every retry is forced to
-    // reuse it while the next public invocation receives a fresh value.
-    let idempotency_key = new_internal_stage_idempotency_key();
-    let outcome = state
-        .account_authority_device_pairing()
-        .stage(state, &body, &idempotency_key)
-        .await?;
-    json_ok(outcome)
 }
 
 #[cfg_attr(

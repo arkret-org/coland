@@ -68,18 +68,9 @@ pub(crate) async fn read_agent_current_state(
         .optional()
         .map_err(PersistenceError::database)?;
     row.map(|row| {
+        let _ = row.source_stream_ref;
         Ok(arkret_wire::CurrentState::Value {
             selector: selector.clone(),
-            source_stream_ref: serde_json::from_value(row.source_stream_ref.ok_or_else(|| {
-                PersistenceError::Internal(
-                    "stored Agent current result has no covering StreamCommit".to_owned(),
-                )
-            })?)
-            .map_err(|error| {
-                invalid(format!(
-                    "stored Agent source stream ref is invalid: {error}"
-                ))
-            })?,
             revision: arkret_wire::CurrentRevision {
                 commit_id: arkret_wire::StreamCommitId::new(row.current_commit_id)
                     .map_err(|error| invalid(error.to_string()))?,

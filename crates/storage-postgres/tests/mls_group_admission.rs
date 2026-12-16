@@ -86,15 +86,12 @@ fn welcome(
         keypackage_claim_ref: arkret_wire::KeypackageClaimId::new(claim_id.to_owned()).unwrap(),
         ciphertext_base64url: arkret_wire::Base64UrlString::new("V2VsY29tZQ".to_owned()).unwrap(),
         producer_proof: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::MlsWelcomeDelivery,
-            signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: event
                 .producer_proof
                 .as_ref()
                 .unwrap()
                 .verification_method
                 .clone(),
-            signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "5".repeat(64))).unwrap(),
             created_at: commit.authority_commit.commit.committed_at,
             signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned()).unwrap(),
         },

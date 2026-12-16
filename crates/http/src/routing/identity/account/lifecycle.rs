@@ -633,8 +633,6 @@ fn build_erasure_receipt_package(
         completed_at,
         issued_at: Some(completed_at),
         proofs: Vec::new(),
-        fanout_status: None,
-        peer_receipts: Vec::new(),
     };
     let payload_digest = receipt
         .canonical_payload_digest()
@@ -683,7 +681,7 @@ fn erasure_retained_stub(
     completed_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<arkret_models_collaboration::events_payloads::event_wire::VerificationStub, AppError> {
     serde_json::from_value(json!({
-        "stub_schema": arkret_wire::SchemaId::ERASURE_VERIFICATION_STUB_V1,
+        "stub_schema": "ak.schema.erasure_verification_stub.v1",
         "receipt_id": receipt_id,
         "trigger": {
             "kind": "account_status_record",

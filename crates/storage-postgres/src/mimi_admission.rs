@@ -236,14 +236,14 @@ pub(crate) async fn admit_mapping(
         .sign_payload(&bytes)
         .map_err(PersistenceError::database)?;
     let proof = arkret_wire::PayloadProof {
-        kind: "detached_jws".into(),
         verification_method: signature.verification_method,
-        payload_digest: signature.payload_digest,
+        payload_digest: Some(signature.payload_digest),
         created_at: signature.created_at,
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: signature.jws,
+        signature: None,
+        jws: Some(signature.jws),
     };
     arkret_signatures::verify_ed25519_detached_jws_payload_proof(
         &proof,

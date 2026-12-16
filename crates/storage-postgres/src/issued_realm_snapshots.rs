@@ -604,12 +604,8 @@ fn indexed_cut_rows(
     entries
         .iter()
         .map(|row| {
-            let arkret_wire::CurrentState::Value {
-                selector,
-                source_stream_ref,
-                ..
-            } = row;
-            arkret_canonical::canonical_json_string(&(selector, source_stream_ref))
+            let arkret_wire::CurrentState::Value { selector, .. } = row;
+            arkret_canonical::canonical_json_string(selector)
                 .map(|key| (key, row))
                 .map_err(PersistenceError::database)
         })
@@ -627,6 +623,7 @@ fn is_pin_row(row: &arkret_wire::CurrentState) -> bool {
 }
 
 fn same_pin_on_new_cut(
+    realm_id: &arkret_wire::RealmId,
     signed: &arkret_wire::CurrentState,
     previous: &arkret_wire::CurrentState,
     signed_cut: &crate::replica_current::pin_disclosure::DisclosureCut,
@@ -636,21 +633,21 @@ fn same_pin_on_new_cut(
     use arkret_wire::CurrentState::Value;
     let Value {
         selector,
-        source_stream_ref,
         revision,
         value,
     } = signed;
     let Value {
         selector: old_selector,
         revision: old_revision,
-        source_stream_ref: old_source,
         value: old_value,
     } = previous;
+    let realm_stream = arkret_wire::StreamRef::Realm {
+        realm_id: realm_id.clone(),
+    };
     if !matches!(selector, arkret_wire::CurrentSelector::Pin { .. })
         || selector != old_selector
-        || source_stream_ref != old_source
         || revision != old_revision
-        || !signed_cut.advances_for(prior_cut, source_stream_ref)
+        || !signed_cut.advances_for(prior_cut, &realm_stream)
     {
         return Ok(false);
     }
@@ -659,10 +656,10 @@ fn same_pin_on_new_cut(
     let retained: PinCurrentValue =
         serde_json::from_value(old_value.clone()).map_err(|e| undisclosable(&e.to_string()))?;
     incoming
-        .validate_at(source_stream_ref, revision)
+        .validate_at(&realm_stream, revision)
         .map_err(|e| undisclosable(&e.to_string()))?;
     retained
-        .validate_at(old_source, old_revision)
+        .validate_at(&realm_stream, old_revision)
         .map_err(|e| undisclosable(&e.to_string()))?;
     incoming
         .validate_disclosure_change(&retained)
@@ -751,7 +748,17 @@ async fn guard_account_pin_originals(
             if revision != old || value == previous {
                 continue;
             }
-            if !same_pin_on_new_cut(candidate, row, &cut, &previous_cut)? {
+            if !same_pin_on_new_cut(
+                snapshot.realm_id.as_ref().ok_or_else(|| {
+                    coland_storage::PersistenceError::SchemaViolation(
+                        "Realm snapshot required".into(),
+                    )
+                })?,
+                candidate,
+                row,
+                &cut,
+                &previous_cut,
+            )? {
                 return Err(undisclosable(
                     "two Pin disclosures for this Account disagree at the same or an older cut",
                 ));
@@ -796,13 +803,8 @@ pub(crate) fn require_observed_cut(
                 _ => None,
             };
             selected.current_state_entries.retain(|row| {
-                let Value {
-                    selector,
-                    source_stream_ref,
-                    ..
-                } = row;
-                (source_stream_ref == &basis.stream_ref
-                    && !matches!(selector, arkret_wire::CurrentSelector::Sidecar { .. }))
+                let Value { selector, .. } = row;
+                !matches!(selector, arkret_wire::CurrentSelector::Sidecar { .. })
                     || (parent.is_some()
                         && (selector == &member || Some(selector) == parent.as_ref()))
             });
@@ -868,16 +870,31 @@ pub(crate) fn require_observed_cut(
     let signed_rows = indexed_cut_rows(&snapshot.current_state_entries)?;
     let current_rows = indexed_cut_rows(&current.current_state_entries)?;
     let known_rows = indexed_cut_rows(&minimum.current_state_entries)?;
+    let realm_stream = arkret_wire::StreamRef::Realm {
+        realm_id: minimum.realm_id.clone(),
+    };
     for (key, row) in &current_rows {
         let Value {
-            source_stream_ref,
-            revision,
-            ..
+            selector, revision, ..
         } = *row;
+        let row_stream = match selector {
+            arkret_wire::CurrentSelector::Sidecar { realm_id }
+            | arkret_wire::CurrentSelector::SidecarContext { realm_id, .. }
+            | arkret_wire::CurrentSelector::SidecarExchangeControls { realm_id, .. } => {
+                arkret_wire::StreamRef::Realm {
+                    realm_id: realm_id.clone(),
+                }
+            }
+            arkret_wire::CurrentSelector::MlsGroup { scope_ref } => {
+                arkret_wire::StreamRef::from_scope(scope_ref, None)
+                    .unwrap_or_else(|_| realm_stream.clone())
+            }
+            _ => realm_stream.clone(),
+        };
         let Some(head) = snapshot
             .visible_stream_heads
             .iter()
-            .find(|head| &head.stream_ref == source_stream_ref)
+            .find(|head| head.stream_ref == row_stream)
         else {
             return Err(undisclosable("a current row has no signed stream head"));
         };
@@ -885,7 +902,13 @@ pub(crate) fn require_observed_cut(
             if let Some(signed) = signed_rows.get(key).copied()
                 && (signed == *row
                     || (full_recovery
-                        && same_pin_on_new_cut(signed, row, &signed_cut, &current_cut)?))
+                        && same_pin_on_new_cut(
+                            &minimum.realm_id,
+                            signed,
+                            row,
+                            &signed_cut,
+                            &current_cut,
+                        )?))
             {
                 continue;
             }
@@ -921,6 +944,7 @@ pub(crate) fn require_observed_cut(
                         || (value != known_value
                             && !(full_recovery
                                 && same_pin_on_new_cut(
+                                    &minimum.realm_id,
                                     row,
                                     previous,
                                     &signed_cut,
@@ -1071,8 +1095,6 @@ pub(crate) async fn install_verified_account_snapshot(
                 .map_err(PersistenceError::database)?
                 .as_str()
                 != tenure.service_id
-                || snapshot.signature.context
-                    != arkret_wire::DetachedSignatureContext::RealmSnapshot
             {
                 return Err(
                     undisclosable("the Snapshot signer is not the governing Station").into(),
@@ -1428,7 +1450,6 @@ pub(crate) async fn recheck_actor_disclosure_in_connection(
         .map_err(PersistenceError::database)?
         .as_str()
         != snapshot_service
-        || snapshot.signature.context != arkret_wire::DetachedSignatureContext::RealmSnapshot
     {
         return Err(undisclosable(
             "the archived snapshot signer is not the governing Station",
@@ -1470,16 +1491,23 @@ pub(crate) async fn recheck_actor_disclosure_in_connection(
         // An old publication flag cannot outlive the watcher's current opt-in.
         // The watcher still reads its own historical state after changing it.
         if let arkret_wire::CurrentState::Value {
-            selector: selector @ arkret_wire::CurrentSelector::StrandWatch { watcher_actor_id, .. },
-            source_stream_ref,
+            selector:
+                selector @ arkret_wire::CurrentSelector::StrandWatch {
+                    watcher_actor_id, ..
+                },
             ..
         } = row
             && watcher_actor_id != &actor.clone()
-            && !current_material.current_state_entries.iter().any(|current| matches!(
-                current,
-                arkret_wire::CurrentState::Value { selector: actual, source_stream_ref: source, .. }
-                    if actual == selector && source == source_stream_ref
-            ))
+            && !current_material
+                .current_state_entries
+                .iter()
+                .any(|current| {
+                    matches!(
+                        current,
+                        arkret_wire::CurrentState::Value { selector: actual, .. }
+                            if actual == selector
+                    )
+                })
         {
             return Err(undisclosable("a signed row is no longer disclosed"));
         }
@@ -1747,17 +1775,12 @@ pub(crate) async fn disclosed_basis_from_snapshot(
     };
     let mut dependencies = Vec::with_capacity(selectors.len());
     for selector in selectors {
-        let Some(CurrentState::Value {
-            source_stream_ref,
-            revision,
-            ..
-        }) = snapshot.current_state_entries.iter().find(|row| {
+        let Some(CurrentState::Value { revision, .. }) = snapshot.current_state_entries.iter().find(|row| {
             matches!(row, CurrentState::Value { selector: actual, .. } if actual == &selector)
         }) else {
             return Ok(None);
         };
-        if source_stream_ref != &realm_stream
-            || revision.stream_position < readable.oldest_position
+        if revision.stream_position < readable.oldest_position
             || revision.stream_position > head.stream_position
             || (revision.stream_position == head.stream_position
                 && revision.commit_id != head.commit_id)
@@ -1801,7 +1824,7 @@ pub(crate) async fn disclosed_basis_from_snapshot(
             event: serde_json::from_value(envelope).map_err(PersistenceError::database)?,
         };
         if full.commit.realm_id() != snapshot.realm_id.as_ref()
-            || full.commit.stream_ref != *source_stream_ref
+            || full.commit.stream_ref != realm_stream
             || full.commit.commit_id != revision.commit_id
             || full.commit.stream_position != revision.stream_position
         {
@@ -1999,22 +2022,17 @@ async fn stream_history_original(
         .current_state_entries
         .iter()
         .filter(|row| {
-            let CurrentState::Value {
-                selector,
-                source_stream_ref,
-                ..
-            } = row;
-            (source_stream_ref == stream && !matches!(selector, CurrentSelector::Sidecar { .. }))
+            let CurrentState::Value { selector, .. } = row;
+            !matches!(selector, CurrentSelector::Sidecar { .. })
                 || (parent.is_some() && (selector == &member || Some(selector) == parent.as_ref()))
         })
         .cloned()
         .collect();
     let mut sources = std::collections::BTreeSet::from([stream.clone()]);
-    for row in &entries {
-        let CurrentState::Value {
-            source_stream_ref, ..
-        } = row;
-        sources.insert(source_stream_ref.clone());
+    if let Some(realm_id) = snapshot.realm_id.as_ref() {
+        sources.insert(arkret_wire::StreamRef::Realm {
+            realm_id: realm_id.clone(),
+        });
     }
     let material = coland_storage::RealmStateSnapshotMaterial {
         realm_id: snapshot
@@ -2838,7 +2856,6 @@ mod tests {
                     id: snapshot.realm_id.clone().unwrap(),
                 },
             },
-            source_stream_ref: source.stream_ref.clone(),
             revision: CurrentRevision {
                 commit_id: source.commit_id.clone(),
                 stream_position: source.stream_position,
@@ -2899,7 +2916,6 @@ mod tests {
                             id: base.realm_id.clone().unwrap(),
                         },
                     },
-                    source_stream_ref: head.stream_ref.clone(),
                     revision: CurrentRevision {
                         commit_id: head.commit_id.clone(),
                         stream_position: head.stream_position,
@@ -3022,7 +3038,6 @@ mod tests {
                 visible_stream_heads: base.visible_stream_heads.clone(),
                 current_state_entries: vec![arkret_wire::CurrentState::Value {
                     selector: arkret_wire::CurrentSelector::RealmProfile,
-                    source_stream_ref: base.visible_stream_heads[0].stream_ref.clone(),
                     revision: arkret_wire::CurrentRevision {
                         commit_id: base.visible_stream_heads[0].commit_id.clone(),
                         stream_position: 0,

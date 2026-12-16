@@ -164,19 +164,20 @@ impl HistoricalControlStation {
             issued_at: now,
             provider_id: arkret_wire::project_did_to_core_id(&provider_did).unwrap(),
             proof: arkret_wire::PayloadProof {
-                kind: "detached_jws".to_owned(),
                 verification_method: DidUrl::new(format!("{provider_did}#service-key")).unwrap(),
-                payload_digest: arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64)))
-                    .unwrap(),
+                payload_digest: Some(
+                    arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
+                ),
                 created_at: now,
                 domain: None,
                 audience: None,
                 proof_purpose: None,
-                jws: "eyJhbGciOiJFZDI1NTE5In0..c2ln".to_owned(),
+                signature: None,
+                jws: Some("eyJhbGciOiJFZDI1NTE5In0..c2ln".to_owned()),
             },
         };
         receipt.registration_receipt_id = receipt.expected_registration_receipt_id().unwrap();
-        receipt.proof.payload_digest = receipt.expected_payload_digest().unwrap();
+        receipt.proof.payload_digest = Some(receipt.expected_payload_digest().unwrap());
         receipt.proof = arkret_signatures::service_identity::sign_registration_receipt_proof(
             &receipt,
             &SigningKey::from_bytes(&[86; 32]),

@@ -29,7 +29,6 @@ pub(crate) mod system;
 // SOL-ORG-06: realm organization-relationship read surface
 pub(crate) mod call_admission;
 pub(crate) mod consent_private;
-mod management_review;
 pub(crate) mod media_service_binding;
 pub(crate) mod message_authoring;
 pub(crate) mod realm_join;

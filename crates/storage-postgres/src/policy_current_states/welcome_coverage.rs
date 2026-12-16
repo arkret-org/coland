@@ -143,7 +143,6 @@ async fn covers_policy_history(
         || snapshot.realm_id != Some(realm.clone())
         || snapshot.snapshot_id.as_str() != selected.snapshot_id
         || crate::issued_realm_snapshots::derived_snapshot_id(&snapshot)? != snapshot.snapshot_id
-        || snapshot.signature.context != arkret_wire::DetachedSignatureContext::RealmSnapshot
         || !snapshot.visible_stream_heads.iter().any(|h| {
             &h.stream_ref == source
                 && h.stream_position == snapshot_pos
@@ -163,13 +162,10 @@ async fn covers_policy_history(
         },
     )]);
     for CurrentState::Value {
-        selector,
-        source_stream_ref,
-        revision,
-        ..
+        selector, revision, ..
     } in &snapshot.current_state_entries
     {
-        if source_stream_ref != source {
+        if !matches!(source, StreamRef::Realm { .. }) {
             continue;
         }
         let evidence = signed

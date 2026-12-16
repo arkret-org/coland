@@ -1249,7 +1249,7 @@ async fn final_invitation_token_cut(
         let request = CallInvitationAdmissionRequestBody {
             invitation: context.invitation.clone(),
             envelope: context.envelope.clone(),
-            admission_phase: CallInvitationAdmissionPhase::MediaToken,
+            admission_phase: CallInvitationAdmissionPhase::ProductDelivery,
             audience_actor_id: arkret_wire::ActorId::service(state.service_core_id()),
             subject_actor_id: body.actor_id.clone(),
             subject_endpoint: body.endpoint.clone(),

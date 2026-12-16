@@ -221,7 +221,7 @@ pub(super) fn events_query_cursor_error(error: SyncCursorError) -> coland_http::
             crate::app_error!(CursorIntegrityInvalid, message,)
         }
         SyncCursorError::Revoked => {
-            crate::app_error!(CursorRevoked, "cursor authority has been revoked",)
+            crate::app_error!(CursorExpired, "cursor has expired",)
         }
     }
 }

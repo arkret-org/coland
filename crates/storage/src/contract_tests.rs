@@ -928,23 +928,25 @@ fn registration_outcome(
         expires_at: issued_at + Duration::days(30),
         issuer_id: issuer.clone(),
         proof: PayloadProof {
-            kind: "detached_jws".to_owned(),
             verification_method: arkret_wire::DidUrl::new(format!("{issuer_did}#registry-key-1"))
                 .expect("registry verification method is a DID URL"),
-            payload_digest: test_hash("placeholder-payload"),
+            payload_digest: Some(test_hash("placeholder-payload")),
             created_at: issued_at,
             domain: None,
             audience: None,
             proof_purpose: None,
-            jws: "eyJhbGciOiJFZDI1NTE5In0..contract-fixture".to_owned(),
+            signature: None,
+            jws: Some("eyJhbGciOiJFZDI1NTE5In0..contract-fixture".to_owned()),
         },
     };
     receipt.registration_receipt_id = receipt
         .expected_receipt_id()
         .expect("derive registration receipt id");
-    receipt.proof.payload_digest = receipt
-        .expected_payload_digest()
-        .expect("derive registration receipt digest");
+    receipt.proof.payload_digest = Some(
+        receipt
+            .expected_payload_digest()
+            .expect("derive registration receipt digest"),
+    );
     let outcome = OrganizationRegistrationResponseBody {
         registration_receipt: receipt,
         created,
@@ -1175,12 +1177,8 @@ fn contract_authority_signature(
     created_at: chrono::DateTime<Utc>,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::StreamCommit,
-        signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: DidUrl::new("did:web:station.example#authority")
             .expect("contract authority verification method"),
-        signed_digest: Hash::new(format!("sha256:{}", "3".repeat(64)))
-            .expect("contract authority signed digest"),
         created_at,
         signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned())
             .expect("contract authority signature bytes"),
@@ -1308,7 +1306,6 @@ fn canonical_wire_event_record(
     // carries the structural-only detached JWS bound to these exact bytes.
     let event_digest = Hash::new(canonical_digest.clone()).expect("contract event digest hash");
     event.producer_proof = Some(arkret_wire::ProducerEventProof {
-        kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
         verification_method: DidUrl::new(format!(
             "did:{}#contract-device",
             actor_id
@@ -1317,12 +1314,14 @@ fn canonical_wire_event_record(
                 .expect("contract actor core id carries the projected prefix")
         ))
         .expect("contract producer verification method"),
-        event_digest: event_digest.clone(),
         created_at: arkret_canonical::normalize_timestamp_canonical(now),
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: arkret_wire::test_support::structural_only_detached_jws(&event_digest),
+        signature: None,
+        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            &event_digest,
+        )),
     });
     let envelope = serde_json::to_value(&event).expect("contract wire event encodes");
     let decoded: arkret_wire::Event =
@@ -3629,14 +3628,14 @@ fn account_status_fixture_proof(
     created_at: chrono::DateTime<Utc>,
 ) -> PayloadProof {
     PayloadProof {
-        kind: "detached_jws".to_owned(),
         verification_method: verification_method.clone(),
-        payload_digest,
+        payload_digest: Some(payload_digest),
         created_at,
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: "eyJhbGciOiJFZDI1NTE5In0..account-status-contract-fixture".to_owned(),
+        signature: None,
+        jws: Some("eyJhbGciOiJFZDI1NTE5In0..account-status-contract-fixture".to_owned()),
     }
 }
 

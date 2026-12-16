@@ -615,13 +615,12 @@ fn bind_pairing_request_to_controller_device(
         crate::test_actor_id_str(&web_did(controller_principal_id)),
     ));
     body.authorize_event.event.producer_proof = Some(arkret_wire::ProducerEventProof {
-        kind: proof.kind,
         verification_method: proof.verification_method,
-        event_digest: proof.payload_digest,
         created_at: proof.created_at,
         domain: proof.domain,
         audience: proof.audience,
         proof_purpose: proof.proof_purpose,
+        signature: None,
         jws: proof.jws,
     });
 }
@@ -1592,12 +1591,12 @@ pub(super) fn imported_scope_custody_fixture(
     fixture.raw.push(binding.log_entry);
     fixture.validate_at("2026-07-06T00:00:01Z").unwrap();
     let key = ed25519_dalek::SigningKey::from_bytes(&rand::random());
-    disclosure.proofs[0].payload_digest = disclosure.payload_digest().unwrap();
+    disclosure.proofs[0].payload_digest = Some(disclosure.payload_digest().unwrap());
     let transcript = disclosure
         .canonical_proof_binding_bytes(&disclosure.proofs[0])
         .unwrap();
     disclosure.proofs[0].jws =
-        arkret_signatures::proof::sign_ed25519_detached_jws(&key, &transcript).unwrap();
+        Some(arkret_signatures::proof::sign_ed25519_detached_jws(&key, &transcript).unwrap());
     arkret_signatures::proof::verify_ed25519_detached_jws_payload_proof(
         &disclosure.proofs[0],
         &transcript,
@@ -1715,10 +1714,8 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
             chrono::Utc::now(),
         )
         .unwrap();
-    let evidence_ref = evidence.signer_evidence_ref().unwrap();
     let compact_evidence =
         arkret_models_collaboration::agent_operations::KeyStateCurrentSignerEvidence {
-            signer_resolution_evidence_ref: evidence_ref.clone(),
             authenticated_signer_evidence: evidence,
         };
 
@@ -1737,9 +1734,10 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
             .get("signer_resolution_evidence_ref")
             .is_none()
     );
-    assert_eq!(
-        runtime_self_json["current_signer_evidence"]["signer_resolution_evidence_ref"],
-        serde_json::to_value(&evidence_ref).unwrap()
+    assert!(
+        runtime_self_json["current_signer_evidence"]
+            .get("authenticated_signer_evidence")
+            .is_some()
     );
     assert!(runtime_self_json.get("key_state").is_none());
     assert!(runtime_self_json.get("grants").is_none());
@@ -1775,13 +1773,10 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
         committed_at: chrono::Utc::now(),
         producer_signer_fact_digest: Some(sample_hash(9)),
         signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::StreamCommit,
-            signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: arkret_wire::DidUrl::new(
                 "did:web:station.example#station-signing".to_owned(),
             )
             .unwrap(),
-            signed_digest: sample_hash(8),
             created_at: chrono::Utc::now(),
             signature: arkret_wire::Base64UrlString::new("A".repeat(86)).unwrap(),
         },
@@ -1815,9 +1810,10 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
     let issuer_json = serde_json::to_value(&issuer_body).unwrap();
     assert_eq!(issuer_json["projection_kind"], "issuer");
     assert!(issuer_json.get("signer_resolution_evidence_ref").is_none());
-    assert_eq!(
-        issuer_json["current_signer_evidence"]["signer_resolution_evidence_ref"],
-        serde_json::to_value(&evidence_ref).unwrap()
+    assert!(
+        issuer_json["current_signer_evidence"]
+            .get("authenticated_signer_evidence")
+            .is_some()
     );
     assert!(issuer_json.get("key_state").is_none());
 }

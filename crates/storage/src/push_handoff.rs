@@ -704,18 +704,18 @@ mod tests {
             destination_gateway_id: destination.clone(),
             stored_at,
             proof: PayloadProof {
-                kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
                 verification_method: DidUrl::new("did:web:gateway.example#push-receipt-key")
                     .unwrap(),
-                payload_digest: Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
+                payload_digest: Some(Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap()),
                 created_at: stored_at,
                 domain: None,
                 audience: Some(Audience::Single(source.as_str().to_owned())),
                 proof_purpose: None,
-                jws: "fixture..signature".to_owned(),
+                signature: None,
+                jws: Some("fixture..signature".to_owned()),
             },
         };
-        receipt.proof.payload_digest = receipt.expected_payload_digest().unwrap();
+        receipt.proof.payload_digest = Some(receipt.expected_payload_digest().unwrap());
         receipt
     }
 

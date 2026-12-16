@@ -133,9 +133,8 @@ impl CommitStreamProjection {
 mod tests {
     use arkret_canonical::DigestSuite;
     use arkret_wire::{
-        Base64UrlString, DetachedObjectSignature, DetachedSignatureAlgorithm,
-        DetachedSignatureContext, DidCoreId, DidUrl, EventKind, RealmId, ScopeRef, StreamCommit,
-        StreamCommitAuthorityRef, StreamCommitId, test_support,
+        Base64UrlString, DetachedObjectSignature, DidCoreId, DidUrl, EventKind, RealmId, ScopeRef,
+        StreamCommit, StreamCommitAuthorityRef, StreamCommitId, test_support,
     };
     use chrono::{TimeZone, Utc};
     use serde_json::json;
@@ -148,11 +147,7 @@ mod tests {
 
     fn signature() -> DetachedObjectSignature {
         DetachedObjectSignature {
-            context: DetachedSignatureContext::StreamCommit,
-            signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
             verification_method: DidUrl::new("did:web:station.example#key-1").unwrap(),
-            signed_digest: arkret_identifiers::Hash::new(format!("sha256:{}", "11".repeat(32)))
-                .unwrap(),
             created_at: Utc.timestamp_opt(1_800_000_000, 0).unwrap(),
             signature: Base64UrlString::new("AQ").unwrap(),
         }

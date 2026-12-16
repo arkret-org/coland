@@ -1195,7 +1195,6 @@ pub(super) async fn admission_pause_target(fixture: &Fixture, candidate: &RealmA
     let metadata = RealmActorControlHttpMetadata {
         actor_id: actor.clone(),
         control_ref,
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     let request =
         arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(

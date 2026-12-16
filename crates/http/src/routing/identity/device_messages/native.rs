@@ -19,7 +19,7 @@ fn unavailable(error: coland_services::ServiceError) -> AppError {
         coland_services::ServiceError::Conflict(detail)
             if detail.starts_with("cursor_revoked:") =>
         {
-            crate::app_error!(CursorRevoked, "native queue cursor authority was revoked")
+            crate::app_error!(CursorExpired, "native queue cursor expired")
         }
         coland_services::ServiceError::Conflict(detail)
             if detail.starts_with("cursor_integrity_invalid:") =>

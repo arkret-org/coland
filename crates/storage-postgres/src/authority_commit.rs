@@ -205,16 +205,9 @@ fn decode_mimi_room_binding_current(
         mimi_room_uri: arkret_wire::MimiRoomUri::new(row.mimi_room_uri)
             .map_err(|error| PersistenceError::Internal(error.to_string()))?,
     };
+    let _ = row.source_stream_ref;
     let current = arkret_models_collaboration::events_payloads::mimi::CurrentMimiRoomBinding {
         selector,
-        source_stream_ref: decode_json(
-            row.source_stream_ref.ok_or_else(|| {
-                PersistenceError::SchemaViolation(
-                    "MIMI current binding has no exact covering StreamCommit".to_owned(),
-                )
-            })?,
-            "MIMI current source stream",
-        )?,
         revision: arkret_wire::CurrentRevision {
             commit_id: decode_text(row.current_commit_id, "MIMI current StreamCommit id")?,
             stream_position: to_u64(row.current_stream_position, "MIMI current stream position")?,
@@ -1393,20 +1386,9 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
                         "current stream position",
                     )?,
                 };
-            let source_stream_ref = match row.source_stream_ref {
-                Some(source) => decode_json(source, "current source stream ref")?,
-                None => replica_evidence.iter().find_map(|entry| {
-                    let arkret_wire::CurrentState::Value {
-                        selector: proved_selector, source_stream_ref, revision: proved_revision, value,
-                    } = entry;
-                    (proved_selector == &selector && proved_revision == &revision && value == &row.value)
-                        .then(|| source_stream_ref.clone())
-                }).ok_or_else(|| PersistenceError::SchemaViolation(
-                    "snapshot current result has neither its covering Commit nor exact verified replica evidence".to_owned(),
-                ))?,
-            };
             Ok(arkret_wire::CurrentState::Value {
-                selector, source_stream_ref, revision,
+                selector,
+                revision,
                 value: row.value,
             })
         })
@@ -7469,10 +7451,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         handoff: &arkret_wire::RealmAuthorityHandoff,
         heads: &[arkret_wire::CommitStreamHead],
         snapshot: &arkret_wire::RealmStateSnapshot,
-        manifest: Option<&arkret_models_collaboration::authority_commit::PcrPrivateHandoffManifest>,
         management: &arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest,
     ) -> PersistenceResult<()> {
-        self.install_handoff_inner(handoff, heads, snapshot, manifest, management)
+        self.install_handoff_inner(handoff, heads, snapshot, management)
             .await
     }
 
@@ -7677,26 +7658,10 @@ impl PgAuthorityCommitStore {
         handoff: &arkret_wire::RealmAuthorityHandoff,
         final_stream_heads: &[arkret_wire::CommitStreamHead],
         snapshot: &arkret_wire::RealmStateSnapshot,
-        manifest: Option<&arkret_models_collaboration::authority_commit::PcrPrivateHandoffManifest>,
         management: &arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest,
     ) -> PersistenceResult<()> {
         snapshot.require_full_recovery().map_err(invalid)?;
         management.validate_handoff(handoff).map_err(invalid)?;
-        match (manifest, handoff.pcr_private_state_digest.as_ref()) {
-            (Some(manifest), Some(digest))
-                if manifest.realm_id == handoff.realm_id
-                    && manifest.governance_generation == handoff.from_generation
-                    && manifest.digest().map_err(invalid)?.as_str() == digest.as_str()
-                    && final_stream_heads
-                        .iter()
-                        .any(|head| head == &manifest.effective_stream_head) => {}
-            (None, None) => {}
-            _ => {
-                return Err(invalid(
-                    "private state manifest must exactly bind the signed handoff",
-                ));
-            }
-        }
         handoff.validate_shape().map_err(invalid)?;
         verify_snapshot_content_id(snapshot)?;
         if final_stream_heads.is_empty()
@@ -7721,7 +7686,6 @@ impl PgAuthorityCommitStore {
             || snapshot.realm_id != Some(handoff.realm_id.clone())
             || snapshot.governance_generation != handoff.from_generation
             || snapshot.visible_stream_heads != final_stream_heads
-            || snapshot.signature.context != arkret_wire::DetachedSignatureContext::RealmSnapshot
             || signature_service_id(&snapshot.signature)? != handoff.from_service_id
         {
             return Err(invalid("handoff snapshot or stream-head binding mismatch"));
@@ -7731,10 +7695,6 @@ impl PgAuthorityCommitStore {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             crate::pcr_private_authority::require_transferable(conn, &handoff.realm_id).await?;
-            let pcr=crate::pcr_private_authority::native_inception(conn,&handoff.realm_id).await?;
-            if pcr!=manifest.is_some() {
-                return Err(invalid("private manifest applicability differs from durable inception").into());
-            }
             let current = locked_authority(conn, &handoff.realm_id)
                 .await?
                 .ok_or_else(|| PersistenceError::NotFound("Realm authority not initialized".into()))?;
@@ -7755,14 +7715,6 @@ impl PgAuthorityCommitStore {
                     return Err(invalid("management handoff replay differs from its original manifest").into());
                 }
                 handoff_originals_in_connection(conn, &handoff.realm_id).await?;
-
-                if let Some(manifest) = manifest {
-                    let row=sql_query("SELECT manifest FROM pcr_private_handoff_imports WHERE handoff_id=$1")
-                        .bind::<Text,_>(handoff.handoff_id.as_str()).get_result::<PcrManifestRow>(&mut *conn).await?;
-                    if row.manifest != serde_json::to_value(manifest).map_err(invalid)? {
-                        return Err(invalid("private handoff replay differs from the accepted manifest").into());
-                    }
-                }
                 return Ok(());
             }
             if current.generation != handoff.from_generation
@@ -7771,9 +7723,6 @@ impl PgAuthorityCommitStore {
                 return Err(PersistenceError::Conflict("failed_precondition: stale Realm authority handoff".into()).into());
             }
 
-            if let Some(manifest) = manifest {
-                crate::pcr_private_archive::verify_import(conn, manifest).await?;
-            }
             crate::realm_management_archive::verify_import(conn, management).await?;
             crate::mls_claim_finality::install_handoff_clock(conn, handoff).await?;
 
@@ -7838,9 +7787,13 @@ impl PgAuthorityCommitStore {
                 }
             }
             for row in &snapshot.current_state_entries {
-                let arkret_wire::CurrentState::Value { selector, source_stream_ref, .. } = row;
-                if let arkret_wire::CurrentSelector::StrandWatch { strand_id, watcher_actor_id } = selector {
-                    watch_cells.insert((source_stream_ref.clone(), strand_id.clone(), watcher_actor_id.clone()));
+                let arkret_wire::CurrentState::Value { selector, .. } = row;
+                if let arkret_wire::CurrentSelector::StrandWatch { strand_id, watcher_actor_id } = selector
+                    && let Some(head) = final_stream_heads.iter().find(|head| {
+                        matches!(head.stream_ref, arkret_wire::StreamRef::Realm { ref realm_id } if realm_id == &handoff.realm_id)
+                    })
+                {
+                    watch_cells.insert((head.stream_ref.clone(), strand_id.clone(), watcher_actor_id.clone()));
                 }
             }
             for (stream, strand, actor) in watch_cells {
@@ -7851,10 +7804,7 @@ impl PgAuthorityCommitStore {
                 ).await?;
             }
             let inventory = handoff_inventory_in_connection(conn, &originals).await?;
-            let digest = arkret_models_collaboration::authority_commit::historical_signer_facts_digest(&inventory).map_err(invalid)?;
-            if handoff.historical_signer_facts_digest.as_ref() != Some(&digest) {
-                return Err(invalid("handoff requires the complete imported signer fact inventory").into());
-            }
+            arkret_models_collaboration::authority_commit::validate_historical_signer_fact_inventory(&inventory, &originals).map_err(invalid)?;
             let material = handoff_current::frozen_material(conn, handoff, &originals).await?
                 .ok_or_else(|| invalid("handoff typed current is not imported"))?;
             if !coland_storage::signed_snapshot_matches_material(snapshot, &material) {
@@ -7887,11 +7837,6 @@ impl PgAuthorityCommitStore {
             .bind::<Jsonb, _>(&handoff_json)
             .execute(&mut *conn)
             .await?;
-            if let Some(manifest) = manifest {
-                sql_query("INSERT INTO pcr_private_handoff_imports(handoff_id,realm_id,manifest) VALUES($1,$2,$3)")
-                    .bind::<Text,_>(handoff.handoff_id.as_str()).bind::<Text,_>(handoff.realm_id.as_str())
-                    .bind::<Jsonb,_>(serde_json::to_value(manifest).map_err(invalid)?).execute(&mut *conn).await?;
-            }
             handoff_replica::retain_outgoing_cut(conn, handoff, snapshot).await?;
             sql_query("INSERT INTO management_private_handoff_imports(handoff_id,realm_id,manifest) VALUES($1,$2,$3)")
                 .bind::<Text,_>(handoff.handoff_id.as_str()).bind::<Text,_>(handoff.realm_id.as_str())

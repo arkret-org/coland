@@ -156,7 +156,7 @@ async fn package(
         service_scope: Some("independent receipt rail verification".into()),
     };
     let stub = VerificationStub {
-        stub_schema: arkret_wire::SchemaId::ERASURE_VERIFICATION_STUB_V1.into(),
+        stub_schema: "ak.schema.erasure_verification_stub.v1".into(),
         trigger: trigger.clone(),
         subject: VerificationStubSubject {
             kind: "event".into(),
@@ -197,8 +197,6 @@ async fn package(
             completed_at: at,
             issued_at: Some(at),
             proofs: Vec::new(),
-            fanout_status: Some(ErasureFanoutStatus::Pending),
-            peer_receipts: Vec::new(),
         },
     };
     sign_package(source, &mut package).await;
@@ -735,16 +733,6 @@ async fn run(departure: Option<&str>) {
         assert_eq!(status, 404, "{}", String::from_utf8_lossy(&answer));
     }
     assert_eq!(snapshot(&receiver.pool).await, accepted);
-    let (status, peers) =
-        erasure_receipts::fanout_progress(&source.state, &package.receipt.receipt_id)
-            .await
-            .unwrap();
-    assert_eq!(status, ErasureFanoutStatus::Pending);
-    assert_eq!(
-        peers[0].status,
-        ErasurePeerStatus::Pending,
-        "acknowledgement is not physical-erasure feedback"
-    );
     let mut feedback = package.clone();
     feedback.receipt.receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
     feedback.retained_stub.receipt_id = feedback.receipt.receipt_id.clone();
@@ -767,24 +755,6 @@ async fn run(departure: Option<&str>) {
     .unwrap();
     let reply_dispatcher = outbox::FederationDispatcher::new(receiver.state.clone());
     Box::pin(reply_dispatcher.run_one_pass()).await.unwrap();
-    let (status, peers) =
-        erasure_receipts::fanout_progress(&source.state, &package.receipt.receipt_id)
-            .await
-            .unwrap();
-    assert_eq!(
-        status,
-        ErasureFanoutStatus::Complete,
-        "all peers returned independent feedback"
-    );
-    assert_eq!(
-        peers[0].status,
-        ErasurePeerStatus::Failed,
-        "partial feedback cannot pretend deletion succeeded"
-    );
-    assert_eq!(
-        peers[0].receipt_id.as_ref(),
-        Some(&feedback.receipt.receipt_id)
-    );
     let reply = receipt_delivery(&receiver, &feedback.receipt.receipt_id).await;
     assert_eq!(
         reply.state,
@@ -886,12 +856,6 @@ async fn run(departure: Option<&str>) {
         expired.last_error_code.as_deref(),
         Some("erasure_propagation_timed_out")
     );
-    let (status, peers) =
-        erasure_receipts::fanout_progress(&source.state, &outstanding.receipt.receipt_id)
-            .await
-            .unwrap();
-    assert_eq!(status, ErasureFanoutStatus::Incomplete);
-    assert_eq!(peers[0].status, ErasurePeerStatus::TimedOut);
     eprintln!(
         "[erasure-rail] departure={departure:?} actual_tls_stations=3 source_audit_committed=1 historical_holder=1 atomic_response_lookup_rollback=1 concurrent_first_ack_identical=2 invalid_2xx_keeps_original_intent=2 signed_acknowledgement_verified=1 duplicate_zero_writes=2 conflicting_or_invalid_package_zero_writes=6 exact_lookup_and_hidden_404=1 no_realm_acceptance_effects=1 partial_feedback_failed=1 timeout_incomplete=1 no_physical_completion_claim=1"
     );

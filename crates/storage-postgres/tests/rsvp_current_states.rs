@@ -229,12 +229,10 @@ async fn rsvp_current_accepts_encrypted_entry_and_rejects_without_partial_commit
                 occurrence: None,
                 responder_actor_id,
             },
-            source_stream_ref,
             revision,
             value,
         } if event_ref == &discussion.strand_id
             && responder_actor_id == &responder
-            && source_stream_ref == &second.authority_commit.commit.stream_ref
             && revision.commit_id == second.authority_commit.commit.commit_id
             && value == &encrypted_entry(basis, "rsvpBravo")
     )));

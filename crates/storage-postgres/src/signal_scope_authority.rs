@@ -254,8 +254,6 @@ async fn history(
                     || snapshot.snapshot_id != handoff.snapshot_ref
                     || snapshot.realm_id != Some(handoff.realm_id.clone())
                     || snapshot.governance_generation != generation
-                    || snapshot.signature.context
-                        != arkret_wire::DetachedSignatureContext::RealmSnapshot
                     || !snapshot
                         .visible_stream_heads
                         .windows(2)
@@ -329,7 +327,6 @@ impl Cut {
                     .map_err(coland_storage::PersistenceError::wire_validation)?
                     .clone(),
             )
-            || snapshot.signature.context != arkret_wire::DetachedSignatureContext::RealmSnapshot
             || !snapshot.visible_stream_heads.contains(head)
         {
             return Err(unavailable("snapshot does not bind this source head"));
@@ -338,13 +335,9 @@ impl Cut {
         for entry in &snapshot.current_state_entries {
             let CurrentState::Value {
                 selector,
-                source_stream_ref,
                 revision,
                 value,
             } = entry;
-            if source_stream_ref != stream {
-                continue;
-            }
             let selector_key =
                 arkret_canonical::canonical_json_string(selector).map_err(unavailable)?;
             if !selectors.insert(selector_key)
@@ -1422,7 +1415,6 @@ mod typed_replay_tests {
         };
         let row = |selector, value| arkret_wire::CurrentState::Value {
             selector,
-            source_stream_ref: stream.clone(),
             revision: arkret_wire::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: head.stream_position,
@@ -1737,7 +1729,6 @@ mod held_mls_current_tests {
                 selector: CurrentSelector::MlsGroup {
                     scope_ref: scope.clone(),
                 },
-                source_stream_ref: stream,
                 revision: CurrentRevision {
                     commit_id: head.commit_id.clone(),
                     stream_position: 0,

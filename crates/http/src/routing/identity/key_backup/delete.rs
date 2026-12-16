@@ -419,7 +419,7 @@ fn check_proof_envelope(
     proof: &PayloadProof,
     expected_digest: &arkret_identifiers::Hash,
 ) -> Result<(), AppError> {
-    if proof.payload_digest != *expected_digest {
+    if proof.payload_digest.as_ref() != Some(expected_digest) {
         return Err(AppError::capability_denied(
             "key backup delete proof does not cover the canonical delete-intent transcript",
         ));
@@ -474,7 +474,10 @@ async fn verify_recovery_unlock_delete(
         &session,
         proof.verification_method.as_str(),
     )?;
-    if !verify_detached_jws(&key, canonical, &proof.jws) {
+    let detached_jws = proof.effective_detached_jws().map_err(|_| {
+        AppError::capability_denied("recovery-unlock key-backup deletion proof is invalid")
+    })?;
+    if !verify_detached_jws(&key, canonical, &detached_jws) {
         return Err(AppError::capability_denied(
             "recovery-unlock key-backup deletion proof is invalid",
         ));
@@ -558,7 +561,11 @@ async fn verify_trusted_service_delete(
     .map_err(|error| {
         AppError::capability_denied(format!("trusted delete service key invalid: {error}"))
     })?;
-    if !verify_detached_jws(&key, canonical, &body.proof.jws) {
+    let detached_jws = body
+        .proof
+        .effective_detached_jws()
+        .map_err(|_| AppError::capability_denied("trusted delete service signature is invalid"))?;
+    if !verify_detached_jws(&key, canonical, &detached_jws) {
         return Err(AppError::capability_denied(
             "trusted delete service signature is invalid",
         ));
@@ -652,7 +659,10 @@ async fn verify_device_quorum_delete(
         let key = crate::jws_verify::resolve_principal_authorized_device_key_with_account_authority_async(
             contribution.proof.verification_method.as_str(), &challenge.account_id, &contribution.device_id, state,
         ).await.map_err(|e| AppError::capability_denied(e.to_string()))?;
-        if !verify_detached_jws(&key, canonical, &contribution.proof.jws) {
+        let detached_jws = contribution.proof.effective_detached_jws().map_err(|_| {
+            AppError::capability_denied("key backup delete quorum signature is invalid")
+        })?;
+        if !verify_detached_jws(&key, canonical, &detached_jws) {
             return Err(AppError::capability_denied(
                 "key backup delete quorum signature is invalid",
             ));

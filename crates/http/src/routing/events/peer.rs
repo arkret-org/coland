@@ -2559,8 +2559,17 @@ mod account_status_refresh_http_pg_tests {
     async fn refresh_wrong_authority_signature_refuses_without_replica_mutation() {
         let mut fixture = Fixture::new().await;
         let mut first = fixture.signed_record(None);
-        let (prefix, _) = first.proof.jws.rsplit_once('.').unwrap();
-        first.proof.jws = format!("{prefix}.{}", arkret_canonical::base64url_encode([0u8; 64]));
+        let (prefix, _) = first
+            .proof
+            .jws
+            .as_deref()
+            .unwrap()
+            .rsplit_once('.')
+            .unwrap();
+        first.proof.jws = Some(format!(
+            "{prefix}.{}",
+            arkret_canonical::base64url_encode([0u8; 64])
+        ));
         first.validate_shape().unwrap();
         let server = fixture.server(vec![(1, fixture.answer(vec![first], false), None)]);
         assert!(

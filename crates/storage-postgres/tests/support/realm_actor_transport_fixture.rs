@@ -619,8 +619,7 @@ async fn realm_device_noncanonical_expiry_is_rejected(
     let request = SelfAuthoritySubmitRequestBody::Event(
         arkret_wire::EventAdmissionSubmission::new(event.clone()),
     );
-    let mut metadata = metadata.clone();
-    metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
+    let metadata = metadata.clone();
     let before = boxed_step(|| native_business_footprint(fixture)).await;
     let (status, problem) = control_post(
         fixture,
@@ -1013,7 +1012,6 @@ async fn realm_profile_post(
             stream_ref: creation_commit.stream_ref.clone(),
             stream_position: creation_commit.stream_position,
         },
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     control_post(
         fixture,

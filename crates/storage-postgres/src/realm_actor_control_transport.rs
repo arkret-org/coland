@@ -2,11 +2,10 @@
 use arkret_models_integration::RealmActorControlHttpMetadata;
 use arkret_wire::DidCoreId;
 use coland_storage::{AppletControlCarrier, PersistenceError, PersistenceResult};
-use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
+use diesel::sql_types::{BigInt, Text};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncPgConnection;
 use horme::RunQueryDsl;
-use serde_json::json;
 
 fn denied(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("unauthenticated: {detail}"))
@@ -86,19 +85,6 @@ pub(crate) async fn consume_nonce(
     let actual = carrier(conn, metadata, &expected.governance_service_id, now).await?;
     if &actual != expected {
         return Err(denied("control identity changed while verifying transport"));
-    }
-    sql_query("DELETE FROM realm_actor_control_nonces WHERE actor_id=$1 AND retain_until<=$2")
-        .bind::<Jsonb, _>(json!(metadata.actor_id))
-        .bind::<Timestamptz, _>(now)
-        .execute(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?;
-    let written = sql_query("INSERT INTO realm_actor_control_nonces(actor_id,nonce,consumed_at,retain_until) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-        .bind::<Jsonb,_>(json!(metadata.actor_id)).bind::<Text,_>(&metadata.nonce)
-        .bind::<Timestamptz,_>(now).bind::<Timestamptz,_>(retain_until)
-        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-    if written != 1 {
-        return Err(denied("control nonce already consumed"));
     }
     Ok(())
 }

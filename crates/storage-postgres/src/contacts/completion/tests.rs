@@ -75,14 +75,15 @@ fn request_event(holder: &ContactPeer, peer: &ContactPeer, realm_id: &RealmId) -
     .unwrap();
     let digest = event.event_id.event_digest();
     event.producer_proof = Some(arkret_wire::ProducerEventProof {
-        kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
         verification_method: DidUrl::new("did:web:contact-holder.example#key").unwrap(),
-        event_digest: digest.clone(),
         created_at: base(),
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
+        signature: None,
+        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            &digest,
+        )),
     });
     event
 }

@@ -883,13 +883,19 @@ async fn verified_account_snapshot(
     let realm_stream = StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
-    let own_join = material.current_state_entries.iter().find(|row| matches!(row,
-        CurrentState::Value {
-            selector: CurrentSelector::MemberState { actor_id }, source_stream_ref, value, ..
-        } if actor_id == &actor && source_stream_ref == &realm_stream
-            && serde_json::from_value::<arkret_wire::MemberStateValue>(value.clone())
-                .is_ok_and(|member| member.membership == arkret_wire::MembershipState::Join)
-    )).ok_or("the hosted Account has no accepted current opening join")?;
+    let own_join = material
+        .current_state_entries
+        .iter()
+        .find(|row| {
+            matches!(row,
+                CurrentState::Value {
+                    selector: CurrentSelector::MemberState { actor_id }, value, ..
+                } if actor_id == &actor
+                    && serde_json::from_value::<arkret_wire::MemberStateValue>(value.clone())
+                        .is_ok_and(|member| member.membership == arkret_wire::MembershipState::Join)
+            )
+        })
+        .ok_or("the hosted Account has no accepted current opening join")?;
     let CurrentState::Value { revision, .. } = own_join;
     let governance = commits
         .current_authority(realm_id)
@@ -1621,9 +1627,7 @@ async fn verify_snapshot(
     located: &mut LocatedRealmAuthority,
     snapshot: &arkret_wire::RealmStateSnapshot,
 ) -> Result<(), String> {
-    if snapshot.signature.context != arkret_wire::DetachedSignatureContext::RealmSnapshot
-        || snapshot.governance_generation != located.authority.current_generation()
-    {
+    if snapshot.governance_generation != located.authority.current_generation() {
         return Err("bootstrap snapshot context or generation is not current".to_owned());
     }
     let identity = arkret_canonical::unsigned_value(snapshot, &["signature", "snapshot_id"])
@@ -1676,10 +1680,15 @@ async fn verify_snapshot(
             .verify_commit(&commit, &located.keys)
             .map_err(temporary)?;
     }
+    let Some(snapshot_realm_id) = snapshot.realm_id.as_ref() else {
+        return Err("bootstrap snapshot is missing realm_id".to_owned());
+    };
+    let realm_scope = arkret_wire::ScopeRef::Realm {
+        realm_id: snapshot_realm_id.clone(),
+    };
     for row in &snapshot.current_state_entries {
         let arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::CallRoster { call_id },
-            source_stream_ref,
             value,
             ..
         } = row
@@ -1688,12 +1697,8 @@ async fn verify_snapshot(
         };
         let roster: arkret_models_collaboration::events_payloads::call::CallRosterCurrentValue =
             serde_json::from_value(value.clone()).map_err(temporary)?;
-        arkret_signatures::media::verify_call_roster_bindings(
-            &source_stream_ref.scope_ref(),
-            call_id,
-            &roster,
-        )
-        .map_err(temporary)?;
+        arkret_signatures::media::verify_call_roster_bindings(&realm_scope, call_id, &roster)
+            .map_err(temporary)?;
         for entry in &roster.entries {
             let arkret_models_collaboration::events_payloads::call::CallRosterDelta::Join {
                 participant,

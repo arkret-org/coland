@@ -24,10 +24,12 @@ impl OriginFixture {
             .registration_receipt
             .expected_registration_receipt_id()
             .unwrap();
-        stored.registration_receipt.proof.payload_digest = stored
-            .registration_receipt
-            .expected_payload_digest()
-            .unwrap();
+        stored.registration_receipt.proof.payload_digest = Some(
+            stored
+                .registration_receipt
+                .expected_payload_digest()
+                .unwrap(),
+        );
         let persistence = std::sync::Arc::new(PgPersistenceStore::new(self.pool.clone()));
         persistence.service_identity().put(stored).await.unwrap();
         persistence

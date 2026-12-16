@@ -93,11 +93,7 @@ async fn enforce_realm_snapshot_capacity_in_connection(
         retention_and_history_floor: material.retention_and_history_floor,
         created_at: arkret_canonical::normalize_timestamp_canonical(created_at),
         signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::RealmSnapshot,
-            signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: verification_method.clone(),
-            signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "00".repeat(32)))
-                .map_err(|error| PersistenceError::Internal(error.to_string()))?,
             created_at: arkret_canonical::normalize_timestamp_canonical(created_at),
             signature: arkret_wire::Base64UrlString::new("A".repeat(86))
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?,
@@ -134,7 +130,6 @@ mod snapshot_capacity_tests {
             }],
             current_state_entries: vec![arkret_wire::CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::RealmProfile,
-                source_stream_ref: stream_ref.clone(),
                 revision: arkret_wire::CurrentRevision {
                     commit_id: arkret_wire::StreamCommitId::from_digest([3; 32]),
                     stream_position: 0,
@@ -150,14 +145,10 @@ mod snapshot_capacity_tests {
             },
             created_at,
             signature: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::RealmSnapshot,
-                signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret_wire::DidUrl::new(
                     "did:web:station.example#station-signing".to_owned(),
                 )
                 .unwrap(),
-                signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "00".repeat(32)))
-                    .unwrap(),
                 created_at,
                 signature: arkret_wire::Base64UrlString::new("A".repeat(86)).unwrap(),
             },

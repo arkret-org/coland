@@ -361,7 +361,6 @@ pub(crate) async fn read(
             effective_stream_head: effective_head.clone(),
             current_state: ExactCurrentState::CapabilityGrant(CurrentCapabilityGrant {
                 selector: selector.clone(),
-                source_stream_ref: current.source.stream_ref,
                 revision: current.revision,
                 value: current.value,
             }),

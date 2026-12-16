@@ -604,17 +604,9 @@ pub(super) async fn agent_controller_view_from_record(
         control_commit_id,
     )?;
     if key_state.active_authorizations.is_empty() {
-        key_state.authorized_event_ref = None;
-        key_state.authorized_verification_method = None;
-        key_state.authorized_public_key_digest = None;
         key_state.current_signer_evidence = None;
     } else {
-        let reference = key_state.authorized_event_ref.as_ref().ok_or_else(|| {
-            crate::app_error!(
-                TemporarilyUnavailable,
-                "active Agent current source is unavailable"
-            )
-        })?;
+        let reference = &key_state.active_authorizations[0].authorized_event_ref;
         let source = state
             .authority_commits()
             .committed_event(reference)
@@ -675,21 +667,8 @@ pub(super) fn agent_key_state_from_record(
     let requested_scope = serde_json::from_value(requested_scope).map_err(|error| {
         AppError::internal(format!("persisted Agent scope is invalid: {error}"))
     })?;
-    let authorized_event_ref = runtime_bindings
-        .active_binding
-        .as_ref()
-        .map(|binding| binding.authorized_event_ref.clone());
-    let authorized_verification_method = runtime_bindings
-        .active_binding
-        .as_ref()
-        .map(|binding| binding.verification_method.clone());
-    let authorized_public_key_digest = runtime_bindings
-        .active_binding
-        .as_ref()
-        .map(|binding| binding.public_key_digest.clone());
     let current_signer_evidence = runtime_bindings.active_binding.as_ref().map(|binding| {
         arkret_models_collaboration::agent_operations::KeyStateCurrentSignerEvidence {
-            signer_resolution_evidence_ref: binding.signer_resolution_evidence_ref.clone(),
             authenticated_signer_evidence: binding.current_signer_evidence.clone(),
         }
     });
@@ -708,9 +687,6 @@ pub(super) fn agent_key_state_from_record(
                 AppError::internal(format!("persisted Agent PCR is invalid: {error}"))
             })?,
         requested_scope,
-        authorized_event_ref,
-        authorized_verification_method,
-        authorized_public_key_digest,
         active_authorizations,
         current_signer_evidence,
         current_key_authorization: None,

@@ -54,10 +54,7 @@ fn commit_signature(
     at: chrono::DateTime<chrono::Utc>,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::StreamCommit,
-        signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: method.clone(),
-        signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
         created_at: at,
         signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned()).unwrap(),
     }
@@ -787,7 +784,6 @@ fn disclose_requires_the_committed_required_members() {
     };
     let current = |selector: CurrentSelector, value: serde_json::Value| CurrentState::Value {
         selector,
-        source_stream_ref: stream.clone(),
         revision: CurrentRevision {
             commit_id: StreamCommitId::from_digest([0x44; 32]),
             stream_position: 1,

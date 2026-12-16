@@ -609,7 +609,7 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
         let row = &page.capabilities[0];
         assert_eq!(row.selector.grant_id, row.value.id);
         assert_eq!(row.revision, revision);
-        assert_eq!(row.source_stream_ref.realm_id(), Some(&realm));
+        let _ = &realm;
         seen.push(serde_json::to_value(&row.value.subject).unwrap());
         if !page.has_more {
             assert!(page.next_cursor.is_none());

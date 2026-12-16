@@ -691,6 +691,30 @@ pub(crate) async fn current_source_in_connection(
     Ok(full.event)
 }
 
+pub(crate) async fn current_source_by_revision_in_connection(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    revision: &arkret_wire::CurrentRevision,
+) -> PersistenceResult<arkret_wire::Event> {
+    let row = sql_query("SELECT commit_json->>'event_ref' AS event_id FROM stream_commits WHERE realm_id=$1 AND commit_id=$2 AND stream_position=$3")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(revision.commit_id.as_str())
+        .bind::<diesel::sql_types::BigInt,_>(i64::try_from(revision.stream_position).map_err(PersistenceError::database)?)
+        .get_result::<SourceEventRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+        .ok_or_else(|| unavailable("current has no exact accepted covering Commit"))?;
+    let id = arkret_wire::EventId::new(row.event_id).map_err(PersistenceError::database)?;
+    let full = crate::committed_disclosure::accepted_full_event_in_connection(conn, &id)
+        .await?
+        .ok_or_else(|| unavailable("current has no accepted canonical source"))?;
+    if full.commit.commit_id != revision.commit_id
+        || full.commit.stream_position != revision.stream_position
+    {
+        return Err(unavailable(
+            "current source differs from its covering Commit",
+        ));
+    }
+    Ok(full.event)
+}
+
 async fn direct_delivery_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
@@ -2103,15 +2127,15 @@ async fn revalidate_projection_inputs_in_connection(
             ));
         };
         let (stream, revision) = match entry {
-            Entry::Relation(row) => (&row.source_stream_ref, &row.revision),
-            Entry::MemberJoinOrigin(row) => (&row.source_stream_ref, &row.revision),
-            Entry::Sidecar(row) => (&row.source_stream_ref, &row.revision),
-            Entry::ModerationState(row) => (&row.source_stream_ref, &row.revision),
-            Entry::AgentInteraction(row) => (&row.source_stream_ref, &row.revision),
-            Entry::CapabilityGrant(row) => (&row.source_stream_ref, &row.revision),
-            Entry::Policy(row) => (&row.source_stream_ref, &row.revision),
-            Entry::AppletRegistration(row) => (&row.source_stream_ref, &row.revision),
-            Entry::CalendarScheduleSource(row) => (&row.source_stream_ref, &row.revision),
+            Entry::Relation(row) => (&request.stream_ref, &row.revision),
+            Entry::MemberJoinOrigin(row) => (&request.stream_ref, &row.revision),
+            Entry::Sidecar(row) => (&request.stream_ref, &row.revision),
+            Entry::ModerationState(row) => (&request.stream_ref, &row.revision),
+            Entry::AgentInteraction(row) => (&request.stream_ref, &row.revision),
+            Entry::CapabilityGrant(row) => (&request.stream_ref, &row.revision),
+            Entry::Policy(row) => (&request.stream_ref, &row.revision),
+            Entry::AppletRegistration(row) => (&request.stream_ref, &row.revision),
+            Entry::CalendarScheduleSource(row) => (&request.stream_ref, &row.revision),
         };
         if matches!(entry, Entry::Policy(_)) {
             let target = crate::policy_current_states::management_policy_scope_target(
@@ -2231,13 +2255,8 @@ async fn revalidate_projection_inputs_in_connection(
                 if strand_id == &request.strand_id)
             })
             .ok_or_else(|| unavailable("watch target Strand current is unavailable"))?;
-        let arkret_wire::CurrentState::Value {
-            source_stream_ref,
-            revision,
-            ..
-        } = row;
-        if source_stream_ref != &head.stream_ref
-            || revision.stream_position > head.stream_position
+        let arkret_wire::CurrentState::Value { revision, .. } = row;
+        if revision.stream_position > head.stream_position
             || (revision.stream_position == head.stream_position
                 && revision.commit_id != head.commit_id)
         {
@@ -2245,13 +2264,9 @@ async fn revalidate_projection_inputs_in_connection(
                 "watch target Strand is outside its confirmed prefix",
             ));
         }
-        let event = current_source_in_connection(
-            &mut *conn,
-            &request.realm_id,
-            source_stream_ref,
-            revision,
-        )
-        .await?;
+        let event =
+            current_source_in_connection(&mut *conn, &request.realm_id, &head.stream_ref, revision)
+                .await?;
         Box::pin(require_owned_content_source_in_connection(
             &mut *conn,
             &event,
@@ -2552,14 +2567,9 @@ async fn revalidate_content_inputs_in_connection(
                         .flat_map(|snapshot| &snapshot.current_state_entries),
                 )
             {
-                let arkret_wire::CurrentState::Value {
-                    source_stream_ref,
-                    revision,
-                    ..
-                } = row;
+                let arkret_wire::CurrentState::Value { revision, .. } = row;
                 object_sources.entry(realm.clone()).or_default().push((
-                    current_source_in_connection(&mut *conn, realm, source_stream_ref, revision)
-                        .await?,
+                    current_source_by_revision_in_connection(&mut *conn, realm, revision).await?,
                     CapabilityActionId::ObjectRead,
                 ));
             }

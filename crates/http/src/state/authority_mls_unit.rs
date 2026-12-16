@@ -1822,11 +1822,7 @@ mod tests {
             ciphertext_base64url: arkret_wire::Base64UrlString::new("V2VsY29tZQ".to_owned())
                 .unwrap(),
             producer_proof: arkret_wire::DetachedObjectSignature {
-                context: DetachedSignatureContext::MlsWelcomeDelivery,
-                signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: method.clone(),
-                signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64)))
-                    .unwrap(),
                 created_at: chrono::Utc::now(),
                 signature: arkret_wire::Base64UrlString::new("AA".to_owned()).unwrap(),
             },

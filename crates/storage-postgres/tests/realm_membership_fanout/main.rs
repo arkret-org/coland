@@ -78,11 +78,8 @@ fn bootstrap_snapshot(
         },
         created_at: at,
         signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::RealmSnapshot,
-            signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: arkret_wire::DidUrl::new("did:web:station.example#authority")
                 .unwrap(),
-            signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
             created_at: at,
             signature: arkret_wire::Base64UrlString::new("c2ln").unwrap(),
         },
@@ -1282,7 +1279,6 @@ fn joined_row(
         selector: arkret_wire::CurrentSelector::MemberState {
             actor_id: member.clone(),
         },
-        source_stream_ref: commit.stream_ref.clone(),
         revision: arkret_wire::CurrentRevision {
             commit_id: commit.commit_id.clone(),
             stream_position: commit.stream_position,
@@ -3172,8 +3168,8 @@ async fn member_bootstrap_retains_exact_genesis_without_replaying_history() {
         missing.genesis_original.1 = None;
         let mut wrong_signature = install.clone();
         let proof = wrong_signature.genesis_original.0.event.producer_proof.as_mut().unwrap();
-        let (prefix, _) = proof.jws.rsplit_once('.').unwrap();
-        proof.jws = format!("{prefix}.{}", arkret_canonical::base64url_encode([0_u8;64]));
+        let (prefix, _) = proof.jws.as_deref().unwrap().rsplit_once('.').unwrap();
+        proof.jws = Some(format!("{prefix}.{}", arkret_canonical::base64url_encode([0_u8;64])));
         let mut wrong_realm = install.clone();
         wrong_realm.genesis_original.0.event.scope_ref = arkret_wire::ScopeRef::realm(arkret_wire::RealmId::from_event_id(&join.authority_commit.event.event_id));
         for invalid in [missing, wrong_signature, wrong_realm] {
@@ -5244,16 +5240,12 @@ fn replicated_welcome(
             ciphertext_base64url: arkret_wire::Base64UrlString::new("V2VsY29tZQ".to_owned())
                 .unwrap(),
             producer_proof: arkret_wire::DetachedObjectSignature {
-                context: arkret_wire::DetachedSignatureContext::MlsWelcomeDelivery,
-                signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: event
                     .producer_proof
                     .as_ref()
                     .unwrap()
                     .verification_method
                     .clone(),
-                signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "5".repeat(64)))
-                    .unwrap(),
                 created_at: commit.authority_commit.commit.committed_at,
                 signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned()).unwrap(),
             },

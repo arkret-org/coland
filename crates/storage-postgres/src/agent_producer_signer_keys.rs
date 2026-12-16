@@ -1373,12 +1373,10 @@ pub(crate) async fn read_original_in_connection(
         historical_fact_diagnostic("ordinary_read", "fact_decode_failed");
         PersistenceError::database(error)
     })?;
-    outcome
-        .validate_for_stream(stream_ref)
-        .map_err(|error| {
-            historical_fact_diagnostic("ordinary_read", "fact_validation_failed");
-            PersistenceError::Internal(error.to_string())
-        })?;
+    outcome.validate_for_stream(stream_ref).map_err(|error| {
+        historical_fact_diagnostic("ordinary_read", "fact_validation_failed");
+        PersistenceError::Internal(error.to_string())
+    })?;
     let event: arkret_wire::Event =
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
     let commit: arkret_wire::StreamCommit =

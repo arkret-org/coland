@@ -85,15 +85,15 @@ pub fn signed_control_proof(
 ) -> OrganizationControlProof {
     let created_at = challenge.created_at + Duration::seconds(1);
     let mut proof = PayloadProof {
-        kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
         verification_method: arkret_wire::DidUrl::new(signer.verification_method().to_owned())
             .unwrap(),
-        payload_digest: Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
+        payload_digest: Some(Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap()),
         created_at,
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: "pending".to_owned(),
+        signature: None,
+        jws: Some("pending".to_owned()),
     };
     let transcript = serde_json::json!({
         "context": ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1,
@@ -107,8 +107,8 @@ pub fn signed_control_proof(
         "created_at": proof.created_at,
     });
     let bytes = arkret_canonical::canonical_json_bytes(&transcript).unwrap();
-    proof.payload_digest = Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap();
-    proof.jws = signer.sign_detached_jws(&bytes);
+    proof.payload_digest = Some(Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap());
+    proof.jws = Some(signer.sign_detached_jws(&bytes));
     OrganizationControlProof {
         proof_kind: OrganizationControlProofKind::ResolvedVerificationMethod,
         min_signature_count: None,

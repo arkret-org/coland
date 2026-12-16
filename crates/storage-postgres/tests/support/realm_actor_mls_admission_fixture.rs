@@ -1664,11 +1664,10 @@ fn admission_verify_snapshot(fixture: &Fixture, snapshot: &arkret_wire::RealmSta
         snapshot.retention_and_history_floor.stream_floors[0].stream_ref,
         stream
     );
-    assert!(snapshot.current_state_entries.iter().all(|row| match row {
-        arkret_wire::CurrentState::Value {
-            source_stream_ref, ..
-        } => source_stream_ref == &stream,
-    }));
+    assert!(snapshot.current_state_entries.iter().all(|row| matches!(
+        row,
+        arkret_wire::CurrentState::Value { .. }
+    )));
 }
 
 async fn admission_read_footprint(fixture: &Fixture) -> Value {

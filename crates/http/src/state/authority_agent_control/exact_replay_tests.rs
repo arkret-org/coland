@@ -533,8 +533,7 @@ async fn complete_database_digest(pool: &PgPool) -> serde_json::Value {
 #[tokio::test]
 async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effects() {
     use arkret_models_collaboration::authority_commit::{
-        ManagementPrivateHandoffManifest, PcrPrivateHandoffManifest,
-        PeerAuthorityForwardEventRequestBody,
+        ManagementPrivateHandoffManifest, PeerAuthorityForwardEventRequestBody,
     };
     use arkret_wire::{
         CommitStreamHead, DetachedSignatureContext, Hash, RealmAuthorityHandoff,
@@ -660,15 +659,18 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     tables["canonical_events"] = serde_json::json!([{"envelope":f.genesis}]);
     let archive = serde_json::json!({"format":"postgres-native-v1","holder_account_id":f.agent,"realm_id":f.genesis.require_realm_id().unwrap(),"tables":tables});
     let bytes = arkret_canonical::canonical_json_bytes(&archive).unwrap();
-    let manifest = PcrPrivateHandoffManifest {
+    let manifest = ManagementPrivateHandoffManifest {
         realm_id: f.genesis.require_realm_id().unwrap().clone(),
-        holder_account_id: f.agent.clone(),
         governance_generation: 0,
-        effective_stream_head: CommitStreamHead {
-            stream_ref: tail.stream_ref.clone(),
-            stream_position: tail.stream_position,
-            commit_id: tail.commit_id.clone(),
-        },
+        final_stream_heads_digest: Hash::new(
+            arkret_canonical::canonical_sha256(&[CommitStreamHead {
+                stream_ref: tail.stream_ref.clone(),
+                stream_position: tail.stream_position,
+                commit_id: tail.commit_id.clone(),
+            }])
+            .unwrap(),
+        )
+        .unwrap(),
         nonce: arkret_canonical::base64url_encode([9u8; 32]),
         state_digest: Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap(),
     };
@@ -707,9 +709,8 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         state_digest: Hash::new(arkret_canonical::sha256_digest(b"{}")).unwrap(),
     };
     let mut handoff = RealmAuthorityHandoff {
-        management_private_state_digest: Some(management.digest().unwrap()),
+        private_state_digest: Some(management.digest().unwrap().to_string()),
         mls_admission_floor_at: None,
-        pcr_private_state_digest: Some(manifest.digest().unwrap()),
         handoff_id: RealmAuthorityHandoffId::from_digest([0x43; 32]),
         realm_id: f.genesis.require_realm_id().unwrap().clone(),
         from_generation: 0,
@@ -719,7 +720,6 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         change_event_ref: change.event_id,
         change_commit_id: transaction.commit.commit_id,
         final_stream_heads_digest: management.final_stream_heads_digest.clone(),
-        historical_signer_facts_digest: None,
         snapshot_ref: snapshot.snapshot_id.clone(),
         old_authority_signature: tail.signature.clone(),
         new_authority_acceptance_signature: tail.signature.clone(),
@@ -751,13 +751,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         .unwrap();
     handoff.validate_shape().unwrap();
     let error = store
-        .install_handoff_with_private_state(
-            &handoff,
-            &heads,
-            &snapshot,
-            Some(&manifest),
-            &management,
-        )
+        .install_handoff_with_private_state(&handoff, &heads, &snapshot, &management)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("Agent PCR"), "{error}");

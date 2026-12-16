@@ -427,8 +427,6 @@ pub enum ConflictCode {
     AgentDeactivated,
     RealmAuthorityRootMissing,
     RealmAuthorityControllerMismatch,
-    AuthorityScopeMismatch,
-    AuthorityScopeCustomUnsupported,
     PrimaryTrackRequired,
     WatchMustBeSelf,
     PatchAtomicConflict,
@@ -436,7 +434,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 106] = [
+    pub const ALL: [Self; 104] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -538,8 +536,6 @@ impl ConflictCode {
         Self::AgentDeactivated,
         Self::RealmAuthorityRootMissing,
         Self::RealmAuthorityControllerMismatch,
-        Self::AuthorityScopeMismatch,
-        Self::AuthorityScopeCustomUnsupported,
         Self::PrimaryTrackRequired,
         Self::WatchMustBeSelf,
         Self::PatchAtomicConflict,
@@ -553,10 +549,6 @@ impl ConflictCode {
             }
             Self::RealmAuthorityControllerMismatch => {
                 arkret_wire::ReasonCode::REALM_AUTHORITY_CONTROLLER_MISMATCH
-            }
-            Self::AuthorityScopeMismatch => arkret_wire::ReasonCode::AUTHORITY_SCOPE_MISMATCH,
-            Self::AuthorityScopeCustomUnsupported => {
-                arkret_wire::ReasonCode::AUTHORITY_SCOPE_CUSTOM_UNSUPPORTED
             }
             Self::PrimaryTrackRequired => arkret_wire::ReasonCode::PRIMARY_TRACK_REQUIRED,
             Self::WatchMustBeSelf => arkret_wire::ReasonCode::WATCH_MUST_BE_SELF,

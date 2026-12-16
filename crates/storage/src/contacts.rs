@@ -186,10 +186,9 @@ impl ContactCompletionIntent {
             .map_err(|error| invalid(&error.to_string()))?;
         if self.plan.target.contact_address.recipient != peer
             || peer.contact_actor_id() == self.plan.event.actor_id
-            || proof.event_digest != self.plan.event.event_id.event_digest()
         {
             return Err(invalid(
-                "Contact completion destination or producer digest differs from its Event",
+                "Contact completion destination differs from its Event",
             ));
         }
         if let ContactCompletionAction::Response {

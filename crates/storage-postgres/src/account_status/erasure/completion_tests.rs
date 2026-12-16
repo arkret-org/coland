@@ -235,7 +235,7 @@ fn completion(
         account_status_record_id: pending.triggering_status_record_id.clone(),
     };
     let stub = serde_json::from_value(serde_json::json!({
-        "stub_schema":arkret_wire::SchemaId::ERASURE_VERIFICATION_STUB_V1,
+        "stub_schema":"ak.schema.erasure_verification_stub.v1",
         "receipt_id":receipt_id,"trigger":trigger,"subject":subject,"scope":scope,
         "completed_at":arkret_canonical::format_timestamp_canonical(at),
     }))
@@ -261,8 +261,6 @@ fn completion(
         completed_at: at,
         issued_at: Some(at),
         proofs: vec![],
-        fanout_status: None,
-        peer_receipts: vec![],
     };
     let payload = receipt.canonical_proof_input().unwrap();
     let header = arkret_canonical::canonical_json_bytes(&serde_json::json!({

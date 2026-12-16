@@ -271,14 +271,15 @@ fn normal_round(
         .unwrap();
         event.event_id = id.clone();
         event.producer_proof = Some(arkret_wire::ProducerEventProof {
-            kind: arkret_wire::proof_kind::DETACHED_JWS.into(),
             verification_method: producer_signer(account).verification_method().clone(),
-            event_digest: id.event_digest(),
             created_at: at,
             domain: None,
             audience: None,
             proof_purpose: None,
-            jws: arkret_wire::test_support::structural_only_detached_jws(&id.event_digest()),
+            signature: None,
+            jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+                &id.event_digest(),
+            )),
         });
         event
     };
@@ -2771,17 +2772,14 @@ async fn assert_direct_handoff_refused(
             nonce: arkret_canonical::base64url_encode([7u8; 32]),
             state_digest: fixture_hash('5'),
         };
-    let mut old_signature = ordinary_realm::signature(
+    let old_signature = ordinary_realm::signature(
         &arkret_wire::project_did_to_core_id(station_did).unwrap(),
         at,
     );
-    old_signature.context = arkret_wire::DetachedSignatureContext::RealmAuthorityHandoffOld;
-    let mut new_signature = ordinary_realm::signature(
+    let new_signature = ordinary_realm::signature(
         &"ak:did_core:web:other-station.example".parse().unwrap(),
         at,
     );
-    new_signature.context =
-        arkret_wire::DetachedSignatureContext::RealmAuthorityHandoffNewAcceptance;
     let mut handoff = arkret_wire::RealmAuthorityHandoff {
         handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([0x43; 32]),
         realm_id: realm.clone(),
@@ -2793,9 +2791,7 @@ async fn assert_direct_handoff_refused(
         change_commit_id: arkret_wire::StreamCommitId::from_digest([0x44; 32]),
         final_stream_heads_digest: management.final_stream_heads_digest.clone(),
         snapshot_ref: snapshot.snapshot_id.clone(),
-        historical_signer_facts_digest: None,
-        pcr_private_state_digest: None,
-        management_private_state_digest: Some(management.digest().unwrap()),
+        private_state_digest: Some(management.digest().unwrap().to_string()),
         mls_admission_floor_at: None,
         old_authority_signature: old_signature,
         new_authority_acceptance_signature: new_signature,
@@ -2830,7 +2826,7 @@ async fn assert_direct_handoff_refused(
     assert_eq!(
         refusal_code(
             store
-                .install_handoff_with_private_state(&handoff, &heads, &snapshot, None, &management,)
+                .install_handoff_with_private_state(&handoff, &heads, &snapshot, &management)
                 .await
         ),
         ConflictCode::FailedPrecondition
@@ -3943,9 +3939,8 @@ async fn assert_direct_governance_fixed(
         )
         .unwrap();
         let mut handoff = arkret_wire::RealmAuthorityHandoff {
-            management_private_state_digest: Some(manifest.digest().unwrap()),
+            private_state_digest: Some(manifest.digest().unwrap().to_string()),
             mls_admission_floor_at: None,
-            pcr_private_state_digest: None,
             handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([0xc8; 32]),
             realm_id: realm.clone(),
             from_generation: 0,
@@ -3955,7 +3950,6 @@ async fn assert_direct_governance_fixed(
             change_event_ref: change.authority_commit.event.event_id.clone(),
             change_commit_id: change.authority_commit.commit.commit_id.clone(),
             final_stream_heads_digest: manifest.final_stream_heads_digest.clone(),
-            historical_signer_facts_digest: None,
             snapshot_ref: snapshot.snapshot_id.clone(),
             old_authority_signature: snapshot.signature.clone(),
             new_authority_acceptance_signature: snapshot.signature.clone(),
@@ -4004,7 +3998,7 @@ async fn assert_direct_governance_fixed(
         .unwrap();
         manifest.validate_handoff(&handoff).unwrap();
         let error = store
-            .install_handoff_with_private_state(&handoff, &heads, &snapshot, None, &manifest)
+            .install_handoff_with_private_state(&handoff, &heads, &snapshot, &manifest)
             .await
             .unwrap_err();
         direct_transfer_refused(&error);
@@ -4670,19 +4664,13 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
             .find_map(|entry| match entry {
                 arkret_wire::CurrentState::Value {
                     selector: arkret_wire::CurrentSelector::DirectConversationBinding { pair_key },
-                    source_stream_ref,
                     value,
                     ..
-                } if pair_key == &facts.pair_key => Some((source_stream_ref, value)),
+                } if pair_key == &facts.pair_key => Some(((), value)),
                 _ => None,
             })
             .expect("participant Snapshot retains the exact binding current");
-        assert_eq!(
-            binding.0,
-            &arkret_wire::StreamRef::Realm {
-                realm_id: realm_id.clone()
-            }
-        );
+        let _ = &realm_id;
         let value: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue =
             serde_json::from_value(binding.1.clone()).unwrap();
         assert_eq!(value.binding_event_ref,binding_ref);

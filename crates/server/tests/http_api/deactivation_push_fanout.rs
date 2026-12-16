@@ -403,11 +403,13 @@ impl ReceiptGateway {
                         .clone();
                     let mut response = outcome;
                     if mode == 2 {
-                        response.receipt.proof.jws = arkret_signatures::sign_ed25519_detached_jws(
-                            &SigningKey::from_bytes(&[91; 32]),
-                            &response.receipt.proof_binding_bytes().unwrap(),
-                        )
-                        .unwrap();
+                        response.receipt.proof.jws = Some(
+                            arkret_signatures::sign_ed25519_detached_jws(
+                                &SigningKey::from_bytes(&[91; 32]),
+                                &response.receipt.proof_binding_bytes().unwrap(),
+                            )
+                            .unwrap(),
+                        );
                     }
                     (
                         "200 OK",
@@ -458,23 +460,24 @@ fn gateway_receipt(
             .unwrap(),
         stored_at: at,
         proof: arkret_wire::PayloadProof {
-            kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
             verification_method: arkret_wire::DidUrl::new(
                 "did:web:push.deactivation.internal#receipt",
             )
             .unwrap(),
-            payload_digest: request.request_digest().unwrap(),
+            payload_digest: Some(request.request_digest().unwrap()),
             created_at: at,
             domain: None,
             audience: Some(arkret_wire::Audience::Single(source.to_string())),
             proof_purpose: None,
-            jws: "eyJhbGciOiJFZDI1NTE5In0..placeholder".to_owned(),
+            signature: None,
+            jws: Some("eyJhbGciOiJFZDI1NTE5In0..placeholder".to_owned()),
         },
     };
-    receipt.proof.payload_digest = receipt.expected_payload_digest().unwrap();
-    receipt.proof.jws =
+    receipt.proof.payload_digest = Some(receipt.expected_payload_digest().unwrap());
+    receipt.proof.jws = Some(
         arkret_signatures::sign_ed25519_detached_jws(key, &receipt.proof_binding_bytes().unwrap())
-            .unwrap();
+            .unwrap(),
+    );
     arkret::verify_push_registration_installation_receipt(
         &receipt,
         request,

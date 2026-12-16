@@ -717,15 +717,11 @@ fn fixture_authority_signature(
     created_at: chrono::DateTime<chrono::Utc>,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::StreamCommit,
-        signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: arkret_wire::DidUrl::new(format!(
             "{}#authority",
             fixture_did(service_id)
         ))
         .expect("fixture authority verification method"),
-        signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
-            .expect("fixture authority signed digest"),
         created_at,
         signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned())
             .expect("fixture authority signature bytes"),
@@ -766,18 +762,19 @@ fn signed_event_request(
     let event_digest =
         arkret_wire::Hash::new(canonical_digest.clone()).expect("fixture event digest hash");
     event.producer_proof = Some(arkret_wire::ProducerEventProof {
-        kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
         verification_method: arkret_wire::DidUrl::new(format!(
             "{}#fixture-device",
             fixture_did(&actor_id)
         ))
         .expect("fixture producer verification method"),
-        event_digest: event_digest.clone(),
         created_at: arkret_canonical::normalize_timestamp_canonical(received_at),
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: arkret_wire::test_support::structural_only_detached_jws(&event_digest),
+        signature: None,
+        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            &event_digest,
+        )),
     });
     let canonical_bytes =
         arkret_canonical::canonical_json_bytes(&event.digest_payload().unwrap()).unwrap();
@@ -2273,10 +2270,9 @@ async fn postgres_applet_parent_sources_keep_exact_installation_instances() {
             arkret_models_collaboration::applet_installation_authority::AppletInstallationCurrentBinding::Inactive));
         for current in &old_material.current_states {
             let arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody::Present {
-                effective_stream_head,current_state:arkret_models_collaboration::exact_current_state::ExactCurrentState::CapabilityGrant(row),..
+                effective_stream_head,current_state:arkret_models_collaboration::exact_current_state::ExactCurrentState::CapabilityGrant(_row),..
             }=current else {panic!("old parent returns its exact Grant current");};
-            assert_eq!(row.source_stream_ref,arkret_wire::StreamRef::Realm{realm_id:first.effective_scope.require_realm_id().unwrap().clone()});
-            assert_eq!(effective_stream_head.stream_ref,row.source_stream_ref);
+            assert_eq!(effective_stream_head.stream_ref,arkret_wire::StreamRef::Realm{realm_id:first.effective_scope.require_realm_id().unwrap().clone()});
         }
         let mut wrong_scope=old_request.clone();
         wrong_scope.effective_scope=keeper.effective_scope.clone();

@@ -1921,14 +1921,10 @@ mod tests {
                 authority_ref,
                 committed_at: now,
                 signature: arkret_wire::DetachedObjectSignature {
-                    context: arkret_wire::DetachedSignatureContext::StreamCommit,
-                    signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret_wire::DidUrl::new(
                         "did:web:station.example#authority",
                     )
                     .unwrap(),
-                    signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64)))
-                        .unwrap(),
                     created_at: now,
                     signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned())
                         .unwrap(),

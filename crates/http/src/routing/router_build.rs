@@ -321,7 +321,6 @@ fn arkret_protocol_router(conformance_harness_enabled: bool) -> Router {
                 // self/strands/watch/current, self/media-service-bindings/query.
                 .push(self_current_reads::router())
                 .push(call_admission::self_router())
-                .push(management_review::router())
                 // self/authz/*. (Owner-scoped policy
                 // document CRUD lives on the product surface at
                 // `/_coland/self/policies*`, see `coland_local_router`.)
@@ -771,7 +770,6 @@ mod tests {
     fn device_pairing_routes_are_reachable_through_the_registered_bundle() {
         let state = AppState::new(crate::config::AppConfig::test_default(), Db { pool: None });
         let operations = [
-            arkret_wire::ServiceOperationId::OpenDevicePairingCommandStageV1,
             arkret_wire::ServiceOperationId::OpenDevicePairingReadResolveV1,
             arkret_wire::ServiceOperationId::OpenDevicePairingReadStatusV1,
         ];

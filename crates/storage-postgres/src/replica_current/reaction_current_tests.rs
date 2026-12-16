@@ -39,7 +39,6 @@ fn checkpoint(
         selector: arkret_wire::CurrentSelector::MessageRevision {
             message_id: serde_json::from_value(fixture["trusted_basis"]["target_ref"].clone()).unwrap(),
         },
-        source_stream_ref: head.stream_ref.clone(),
         revision: arkret_wire::CurrentRevision {
             commit_id: serde_json::from_value(fixture["trusted_basis"]["commit_id"].clone()).unwrap(),
             stream_position: 0,

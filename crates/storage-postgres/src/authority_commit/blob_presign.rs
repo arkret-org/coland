@@ -7,7 +7,7 @@ use arkret_models_collaboration::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureReceipt, ErasureStorageBoundary, ErasureSubjectKind,
 };
 use arkret_models_collaboration::governance::realm_lifecycle::RealmAssetPrivacyPolicyValue;
-use arkret_wire::{ActorId, BlobRef, CurrentState, DidCoreId, RealmId, StreamRef};
+use arkret_wire::{ActorId, BlobRef, CurrentState, DidCoreId, RealmId};
 use coland_storage::{BlobPresignDenial as Denial, BlobRecord};
 use diesel::sql_types::{Bool, Nullable};
 use diesel_async::AsyncConnection;
@@ -144,11 +144,7 @@ async fn realm_denial(
     match crate::realm_bootstrap_current_states::asset_privacy_policy_at_snapshot(conn, realm)
         .await?
     {
-        Some(CurrentState::Value {
-            source_stream_ref: StreamRef::Realm { realm_id },
-            value,
-            ..
-        }) if &realm_id == realm => {
+        Some(CurrentState::Value { value, .. }) => {
             let policy: RealmAssetPrivacyPolicyValue =
                 serde_json::from_value(value).map_err(PersistenceError::database)?;
             if policy.direct_download_allowed == Some(true) {

@@ -110,7 +110,10 @@ pub(crate) async fn retain_recovery_unit_in_connection(
                     actor: event.actual_signer().clone(),
                     device_id: payload.device_id.clone(),
                     verification_method: proof.verification_method.clone(),
-                    committed_event_ref: arkret_models_identity::HistoricalTargetRef::from_committed_ref(&reference(transaction)),
+                    committed_event_ref:
+                        arkret_models_identity::HistoricalTargetRef::from_committed_ref(&reference(
+                            transaction,
+                        )),
                 },
             },
             key: key.clone(),

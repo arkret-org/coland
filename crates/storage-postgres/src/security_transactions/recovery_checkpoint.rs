@@ -20,7 +20,6 @@ struct NativeProgress {
     state: ContentRecoveryState,
     restored_event_count: u64,
     cleanup_blob_ref: Option<arkret_wire::BlobRef>,
-    cleanup_inventory_digest: Option<arkret_wire::Hash>,
 }
 
 impl NativeProgress {
@@ -35,7 +34,6 @@ impl NativeProgress {
             state: r.state,
             restored_event_count: r.restored_event_count,
             cleanup_blob_ref: r.cleanup_blob_ref,
-            cleanup_inventory_digest: r.cleanup_inventory_digest,
         })
     }
 }
@@ -138,7 +136,6 @@ pub(crate) async fn accept(
             conn,
             &inventory,
             checkpoint.cleanup_blob_ref.as_ref(),
-            checkpoint.cleanup_inventory_digest.as_ref(),
             tx.commit.committed_at,
         )
         .await?;

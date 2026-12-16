@@ -151,7 +151,6 @@ async fn current_at_authority(
                         kind: ConsentCurrentSelectorKind::Consent,
                         peer_id: r.peer.actor_id().clone(),
                     },
-                    source_stream_ref: r.commit.stream_ref,
                     revision: arkret_wire::CurrentRevision {
                         commit_id: r.commit.commit_id,
                         stream_position: r.commit.stream_position,
@@ -454,9 +453,7 @@ pub(crate) async fn media_admission(
         return fresh_admission(state, request).await;
     }
     request.validate().map_err(invalid)?;
-    if request.admission_phase != CallInvitationAdmissionPhase::MediaToken
-        || request.audience_actor_id != ActorId::service(state.service_core_id())
-    {
+    if request.audience_actor_id != ActorId::service(state.service_core_id()) {
         return Err(AppError::capability_denied(
             "incorrect media decision audience or phase",
         ));
@@ -549,7 +546,7 @@ pub(crate) async fn fresh_admission(
         },
     )
     .await?;
-    if request.admission_phase == CallInvitationAdmissionPhase::MediaToken {
+    if request.desired_media.is_some() {
         let current = state
             .authority_commits()
             .call_current_cut(
@@ -689,7 +686,6 @@ async fn peer_admission(
         return json_ok(admission_at_authority(state, &request).await?);
     }
     if hosting != &state.service_core_id()
-        || request.admission_phase != CallInvitationAdmissionPhase::MediaToken
         || request.audience_actor_id != ActorId::service(peer.source_service_id.clone())
         || super::interop::webrtc::media_service_epoch_for_realm(
             state,
@@ -1054,7 +1050,7 @@ pub(crate) async fn delivery_for_device(
     envelope: &arkret_wire::SignalEnvelope,
     holder: &AccountId,
     device: &arkret_wire::DeviceId,
-) -> Result<Option<Box<CallInvitationDeliveryView>>, AppError> {
+) -> Result<Option<Box<CallInvitationEnvelope>>, AppError> {
     let key = format!(
         "{}:{}",
         holder,
@@ -1079,13 +1075,7 @@ pub(crate) async fn delivery_for_device(
         desired_media: None,
     };
     let outcome = fresh_admission(state, &admission).await?;
-    Ok(outcome.admitted.then(|| {
-        Box::new(CallInvitationDeliveryView {
-            invitation: request.invitation,
-            request: admission,
-            decision: outcome,
-        })
-    }))
+    Ok(outcome.admitted.then(|| Box::new(request.invitation)))
 }
 
 async fn verify_verdict_signature(

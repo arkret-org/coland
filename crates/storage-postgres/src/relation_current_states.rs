@@ -134,7 +134,6 @@ pub(crate) async fn snapshot_rows_in_connection(
                 selector: arkret_wire::CurrentSelector::Relation {
                     primary_conflict_domain: record.primary_conflict_domain,
                 },
-                source_stream_ref,
                 revision: record.revision,
                 value: serde_json::to_value(record.relation).map_err(PersistenceError::database)?,
             })

@@ -309,7 +309,6 @@ pub(crate) async fn read(
                     entries.push(RealmActorMaterialCurrentEntry::Present {
                         current_state: CurrentState::Value {
                             selector: selector.clone(),
-                            source_stream_ref: source.stream_ref.clone(),
                             revision: arkret_wire::CurrentRevision {
                                 commit_id: source.commit_id.clone(),
                                 stream_position: source.stream_position,

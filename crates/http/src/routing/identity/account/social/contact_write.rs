@@ -1003,14 +1003,7 @@ fn validate_signed_event(event: &Event, draft: &PreparedEventDraft) -> Result<()
             .map_err(|error| AppError::param_invalid(format!("signed Contact Event: {error}")))?,
     )
     .map_err(|error| AppError::param_invalid(format!("signed Contact digest: {error}")))?;
-    if actual != expected
-        || digest != draft.event_digest
-        || event.producer_proof.is_none()
-        || event
-            .producer_proof
-            .as_ref()
-            .is_some_and(|proof| proof.event_digest != draft.event_digest)
-    {
+    if actual != expected || digest != draft.event_digest || event.producer_proof.is_none() {
         return Err(AppError::conflict(
             "signed Contact Event differs from its durable reservation draft",
         ));

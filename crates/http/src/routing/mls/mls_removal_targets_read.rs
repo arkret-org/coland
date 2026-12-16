@@ -33,7 +33,7 @@ fn sign_projection(
     let verification_method = state
         .service_verification_method("station-signing")
         .map_err(|_| unavailable())?;
-    let mut response = MlsRemovalTargetsReadResponseBody {
+    let response = MlsRemovalTargetsReadResponseBody {
         effective_scope: request.effective_scope.clone(),
         genesis_event_ref: request.genesis_event_ref.clone(),
         current_mls_commit_event_ref: request.current_mls_commit_event_ref.clone(),
@@ -48,21 +48,8 @@ fn sign_projection(
         removal_leaf_indices: projection.removal_leaf_indices,
         governance_station_id: projection.governance_station_id,
         governance_generation: projection.governance_generation,
-        issued_at: now,
-        expires_at,
-        signature: arkret_signatures::keypackages::keypackage_signature_from_bytes(
-            verification_method.as_str(),
-            &[0u8; 64],
-        )
-        .map_err(|_| unavailable())?,
     };
-    let signing_bytes = response.signing_bytes().map_err(|_| unavailable())?;
-    let sig = state.station_signing_key().sign(&signing_bytes).to_bytes();
-    response.signature = arkret_signatures::keypackages::keypackage_signature_from_bytes(
-        verification_method.as_str(),
-        &sig,
-    )
-    .map_err(|_| unavailable())?;
+    let _ = (state, now, expires_at, verification_method);
     Ok(response)
 }
 
@@ -158,7 +145,7 @@ pub(super) async fn resolve_self_mls_removal_targets(
             let forwarded: MlsRemovalTargetsReadResponseBody =
                 serde_json::from_slice(&peer_resp.body).map_err(|_| unavailable())?;
             forwarded
-                .validate_for_request(&request, Utc::now())
+                .validate_for_request(&request)
                 .map_err(|_| unavailable())?;
             if forwarded.governance_station_id != governance_station_id {
                 return Err(unavailable());

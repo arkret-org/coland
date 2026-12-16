@@ -279,11 +279,7 @@ pub(super) async fn mimi_room_message(
         receipt
     } else {
         let governance_binding = enforce_mimi_submit_binding(state, &room_binding, &body).await?;
-        let source_format = body
-            .ciphertext
-            .as_ref()
-            .map(|value| value.content_type.as_str())
-            .unwrap_or("application/vnd.arkret.content+json");
+        let source_format = "application/vnd.arkret.content+json";
         if !valid_mimi_content_type(source_format) {
             return Err(AppError::schema_violation("unsupported MIMI source format"));
         }
@@ -303,7 +299,7 @@ pub(super) async fn mimi_room_message(
             binding_event_id: EventId::new(room_binding.event_id)
                 .map_err(|e| AppError::internal(e.to_string()))?,
             governance_binding,
-            epoch: body.epoch,
+            epoch: None,
             source_format: source_format.to_owned(),
             receipt_signer: std::sync::Arc::new(receipt_signer),
             request_hash: arkret_wire::Hash::new(hash.clone())
@@ -598,16 +594,19 @@ async fn verify_mimi_operation_proof(
                     .map_err(|error| error.to_string())
             }
         }
-        MimiProofSigner::DidController(issuer) => {
-            crate::jws_verify::verify_did_controlled_jws_async(
-                binding,
-                &proof.jws,
-                proof.verification_method.as_str(),
-                issuer,
-                state,
-            )
-            .await
-        }
+        MimiProofSigner::DidController(issuer) => match proof.effective_detached_jws() {
+            Ok(detached_jws) => {
+                crate::jws_verify::verify_did_controlled_jws_async(
+                    binding,
+                    &detached_jws,
+                    proof.verification_method.as_str(),
+                    issuer,
+                    state,
+                )
+                .await
+            }
+            Err(error) => Err(error.to_string()),
+        },
         MimiProofSigner::AgentRuntime { public_key } => {
             arkret_signatures::verify_ed25519_detached_jws_payload_proof(
                 proof,
@@ -1351,25 +1350,25 @@ mod consent_proof_tests {
             )),
             consent_event: EventAdmissionSubmission::new(consent_event),
             signature: PayloadProof {
-                kind: proof_kind::DETACHED_JWS.to_owned(),
                 verification_method: arkret_wire::DidUrl::new(verification_method.clone()).unwrap(),
-                payload_digest: Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
+                payload_digest: Some(Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap()),
                 created_at: now(),
                 domain: Some(state.config().trust_domain.to_string()),
                 audience: Some(Audience::Single(state.service_id().to_owned())),
                 proof_purpose: None,
-                jws: String::new(),
+                signature: None,
+                jws: Some(String::new()),
             },
             reason: None,
             expires_at: None,
         };
-        request.signature.payload_digest = request.payload_digest().unwrap();
+        request.signature.payload_digest = Some(request.payload_digest().unwrap());
         let binding = request
             .unsigned_signature_binding_bytes(&request.signature.unsigned())
             .unwrap();
         let signing_key = arkret_test_kit::keys::development_signing_key(&verification_method);
         request.signature.jws =
-            arkret_signatures::jws::sign_jws_ed25519(&binding, &signing_key).unwrap();
+            Some(arkret_signatures::jws::sign_jws_ed25519(&binding, &signing_key).unwrap());
         request
     }
 
@@ -1466,15 +1465,17 @@ mod consent_proof_tests {
     ) {
         body.signature.verification_method = method;
         body.signature.created_at = now();
-        body.signature.payload_digest = body.payload_digest().unwrap();
+        body.signature.payload_digest = Some(body.payload_digest().unwrap());
         let binding = body
             .unsigned_signature_binding_bytes(&body.signature.unsigned())
             .unwrap();
-        body.signature.jws = arkret_signatures::jws::sign_jws_ed25519(
-            &binding,
-            &ed25519_dalek::SigningKey::from_bytes(&seed),
-        )
-        .unwrap();
+        body.signature.jws = Some(
+            arkret_signatures::jws::sign_jws_ed25519(
+                &binding,
+                &ed25519_dalek::SigningKey::from_bytes(&seed),
+            )
+            .unwrap(),
+        );
     }
 
     async fn recovery_footprint(pool: &coland_storage_postgres::PgPool) -> Value {
@@ -2642,14 +2643,14 @@ mod consent_proof_tests {
 
     fn unsigned_request_proof(state: &AppState, method: &arkret_wire::DidUrl) -> PayloadProof {
         PayloadProof {
-            kind: proof_kind::DETACHED_JWS.to_owned(),
             verification_method: method.clone(),
-            payload_digest: Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
+            payload_digest: Some(Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap()),
             created_at: now(),
             domain: Some(state.config().trust_domain.to_string()),
             audience: Some(Audience::Single(state.service_id().to_owned())),
             proof_purpose: None,
-            jws: String::new(),
+            signature: None,
+            jws: Some(String::new()),
         }
     }
 
@@ -2688,13 +2689,13 @@ mod consent_proof_tests {
         signing_key: &ed25519_dalek::SigningKey,
     ) -> MimiRequestConsentRequestBody {
         let mut body = request_consent_request(state, requester_id, method);
-        body.proofs[0].payload_digest = body.payload_digest().unwrap();
+        body.proofs[0].payload_digest = Some(body.payload_digest().unwrap());
         let proof = body.proofs[0].clone();
         let binding = body
             .unsigned_proof_binding_bytes(&proof.unsigned())
             .unwrap();
         body.proofs[0].jws =
-            arkret_signatures::jws::sign_jws_ed25519(&binding, signing_key).unwrap();
+            Some(arkret_signatures::jws::sign_jws_ed25519(&binding, signing_key).unwrap());
         body
     }
 
@@ -2721,13 +2722,13 @@ mod consent_proof_tests {
         signing_key: &ed25519_dalek::SigningKey,
     ) -> MimiIdentifierQueryRequestBody {
         let mut body = identifier_query_request(state, requester_id, method);
-        body.proofs[0].payload_digest = body.payload_digest().unwrap();
+        body.proofs[0].payload_digest = Some(body.payload_digest().unwrap());
         let proof = body.proofs[0].clone();
         let binding = body
             .unsigned_proof_binding_bytes(&proof.unsigned())
             .unwrap();
         body.proofs[0].jws =
-            arkret_signatures::jws::sign_jws_ed25519(&binding, signing_key).unwrap();
+            Some(arkret_signatures::jws::sign_jws_ed25519(&binding, signing_key).unwrap());
         body
     }
 
@@ -2772,12 +2773,16 @@ mod consent_proof_tests {
             .unwrap();
         let binding = b"MIMI current device proof revocation regression";
         let mut proof = unsigned_request_proof(&state, &fixture.history.device_verification_method);
-        proof.payload_digest = Hash::new(arkret_canonical::sha256_digest(binding)).unwrap();
-        proof.jws = arkret_signatures::jws::sign_jws_ed25519(
-            binding,
-            &ed25519_dalek::SigningKey::from_bytes(&fixture.history.founding_device_signing_seed),
-        )
-        .unwrap();
+        proof.payload_digest = Some(Hash::new(arkret_canonical::sha256_digest(binding)).unwrap());
+        proof.jws = Some(
+            arkret_signatures::jws::sign_jws_ed25519(
+                binding,
+                &ed25519_dalek::SigningKey::from_bytes(
+                    &fixture.history.founding_device_signing_seed,
+                ),
+            )
+            .unwrap(),
+        );
         let signer = || MimiProofSigner::PrincipalDevice {
             authority: fixture.history.account.clone(),
             device_id: fixture.history.founding_device_id.clone(),
@@ -2880,7 +2885,7 @@ mod consent_proof_tests {
 
         let mut consent = request_consent_request(&state, &requester_id, &method);
         let mut replayed = query.proofs[0].clone();
-        replayed.payload_digest = consent.payload_digest().unwrap();
+        replayed.payload_digest = Some(consent.payload_digest().unwrap());
         consent.proofs = vec![replayed];
 
         let error = verify_mimi_request_consent_proofs(&state, &consent, None)
@@ -2898,7 +2903,7 @@ mod consent_proof_tests {
         let consent = signed_request_consent_request(&state, &requester_id, &method, &signing_key);
         let mut query = identifier_query_request(&state, &requester_id, &method);
         let mut replayed = consent.proofs[0].clone();
-        replayed.payload_digest = query.payload_digest().unwrap();
+        replayed.payload_digest = Some(query.payload_digest().unwrap());
         query.proofs = vec![replayed];
 
         let error = verify_mimi_identifier_query_proofs(&state, &query, requester_id.as_str())
@@ -2914,13 +2919,13 @@ mod consent_proof_tests {
         let mut body = identifier_query_request(&state, &requester_id, &method);
         body.proofs[0].created_at =
             now() - Duration::seconds(MIMI_OPERATION_PROOF_WINDOW_SECONDS + 1);
-        body.proofs[0].payload_digest = body.payload_digest().unwrap();
+        body.proofs[0].payload_digest = Some(body.payload_digest().unwrap());
         let proof = body.proofs[0].clone();
         let binding = body
             .unsigned_proof_binding_bytes(&proof.unsigned())
             .unwrap();
         body.proofs[0].jws =
-            arkret_signatures::jws::sign_jws_ed25519(&binding, &signing_key).unwrap();
+            Some(arkret_signatures::jws::sign_jws_ed25519(&binding, &signing_key).unwrap());
 
         let error = verify_mimi_identifier_query_proofs(&state, &body, requester_id.as_str())
             .await

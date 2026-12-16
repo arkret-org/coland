@@ -61,9 +61,6 @@ pub(crate) async fn asset_privacy_policy_at_snapshot(
         .map_err(PersistenceError::database)?;
         Ok(arkret_wire::CurrentState::Value {
             selector: arkret_wire::CurrentSelector::RealmAssetPrivacyPolicy,
-            source_stream_ref: arkret_wire::StreamRef::Realm {
-                realm_id: realm_id.clone(),
-            },
             revision: arkret_wire::CurrentRevision {
                 commit_id: arkret_wire::StreamCommitId::new(row.current_commit_id)
                     .map_err(PersistenceError::database)?,
@@ -789,7 +786,6 @@ mod tests {
             let arkret_wire::CurrentState::Value {
                 revision,
                 value: actual,
-                source_stream_ref,
                 ..
             } = row;
             assert_eq!(actual, &serde_json::json!(value));
@@ -800,10 +796,6 @@ mod tests {
             assert_eq!(
                 revision.stream_position,
                 request.authority_commit.commit.stream_position
-            );
-            assert_eq!(
-                source_stream_ref,
-                &request.authority_commit.commit.stream_ref
             );
             previous = request.authority_commit;
         }
@@ -1011,7 +1003,6 @@ mod tests {
             let arkret_wire::CurrentState::Value {
                 revision,
                 value: actual,
-                source_stream_ref,
                 ..
             } = row;
             assert_eq!(actual, &value);
@@ -1022,10 +1013,6 @@ mod tests {
             assert_eq!(
                 revision.stream_position,
                 request.authority_commit.commit.stream_position
-            );
-            assert_eq!(
-                source_stream_ref,
-                &request.authority_commit.commit.stream_ref
             );
             previous = request.authority_commit;
         }
@@ -1181,7 +1168,6 @@ mod tests {
             let arkret_wire::CurrentState::Value {
                 revision,
                 value: actual,
-                source_stream_ref,
                 ..
             } = row;
             assert_eq!(actual, &value);
@@ -1192,10 +1178,6 @@ mod tests {
             assert_eq!(
                 revision.stream_position,
                 request.authority_commit.commit.stream_position
-            );
-            assert_eq!(
-                source_stream_ref,
-                &request.authority_commit.commit.stream_ref
             );
             previous = request.authority_commit;
         }

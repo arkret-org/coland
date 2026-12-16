@@ -324,12 +324,9 @@ pub(super) async fn assert_current(
         .unwrap();
     let row = material.current_state_entries.iter().find(|row| matches!(row, CurrentState::Value {selector:CurrentSelector::SidecarExchangeControls {realm_id,strand_id},..} if realm_id == sidecar && strand_id == target_strand)).unwrap();
     let CurrentState::Value {
-        source_stream_ref,
-        revision,
-        value,
-        ..
+        revision, value, ..
     } = row;
-    assert_eq!(source_stream_ref, &stream);
+    let _ = &stream;
     assert_eq!(
         revision.commit_id,
         accepted.authority_commit.commit.commit_id

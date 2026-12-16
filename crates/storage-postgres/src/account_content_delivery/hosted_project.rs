@@ -217,15 +217,10 @@ impl HostedAgentHistoryRead for HostedRead {
             )
             .await?;
             for row in &snapshot.current_state_entries {
-                let arkret_wire::CurrentState::Value {
-                    source_stream_ref,
-                    revision,
-                    ..
-                } = row;
-                let event = super::current_source_in_connection(
+                let arkret_wire::CurrentState::Value { revision, .. } = row;
+                let event = super::current_source_by_revision_in_connection(
                     self.held.connection(),
                     realm,
-                    source_stream_ref,
                     revision,
                 )
                 .await?;

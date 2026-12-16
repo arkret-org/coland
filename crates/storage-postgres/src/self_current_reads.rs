@@ -512,10 +512,10 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         for row in rows {
             let CurrentState::Value {
                 selector: key,
-                source_stream_ref,
                 revision,
                 value,
             } = row;
+            let source_stream_ref = request.stream_ref.clone();
             let (key, value) = match (selector, key) {
                 (Selected::Sidecar {}, CurrentSelector::Sidecar { realm_id }) => (
                     SidecarRowSelector::Sidecar { realm_id },
@@ -555,9 +555,9 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 ),
                 _ => continue,
             };
+            let _ = source_stream_ref;
             selected = Some(ExactCurrentState::Sidecar(SidecarExactCurrentState {
                 selector: key,
-                source_stream_ref,
                 revision,
                 value,
             }));
@@ -719,7 +719,6 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     current_state: ExactCurrentState::AppletRegistration(
                         CurrentAppletRegistration {
                             selector: selector.clone(),
-                            source_stream_ref: head.stream_ref.clone(),
                             revision: CurrentRevision {
                                 commit_id: row
                                     .current_commit_id
@@ -821,7 +820,6 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     current_state: ExactCurrentState::CalendarScheduleSource(
                         CurrentCalendarScheduleSource {
                             selector: selector.clone(),
-                            source_stream_ref: stream,
                             revision,
                             value,
                         },
@@ -850,7 +848,6 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     effective_stream_head: head.clone(),
                     current_state: ExactCurrentState::AgentInteraction(CurrentAgentInteraction {
                         selector: selector.clone(),
-                        source_stream_ref: head.stream_ref.clone(),
                         revision: CurrentRevision {
                             commit_id: arkret_wire::StreamCommitId::new(row.current_commit_id)
                                 .map_err(|error| corrupt(error.to_string()))?,
@@ -1008,13 +1005,13 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             .map_err(|error| corrupt(format!("stored Relation Commit id is invalid: {error}")))?,
         stream_position: to_u64(row.current_stream_position, "Relation stream position")?,
     };
+    let _ = source_stream_ref;
     let outcome = ExactCurrentStateReadResponseBody::Present {
         attribution: None,
         governance_generation: generation,
         effective_stream_head: head,
         current_state: ExactCurrentState::Relation(CurrentRelation {
             selector: selector.clone(),
-            source_stream_ref,
             revision,
             value,
         }),
@@ -1146,17 +1143,19 @@ async fn policy_exact_read(
             revision,
             payload,
             head,
-        } => ExactCurrentStateReadResponseBody::Present {
-            attribution: None,
-            governance_generation: generation,
-            effective_stream_head: *head,
-            current_state: ExactCurrentState::Policy(CurrentPolicy {
-                selector: selector.clone(),
-                source_stream_ref: source,
-                revision,
-                value: payload.value,
-            }),
-        },
+        } => {
+            let _ = source;
+            ExactCurrentStateReadResponseBody::Present {
+                attribution: None,
+                governance_generation: generation,
+                effective_stream_head: *head,
+                current_state: ExactCurrentState::Policy(CurrentPolicy {
+                    selector: selector.clone(),
+                    revision,
+                    value: payload.value,
+                }),
+            }
+        }
         ManagementPolicyCurrentRead::NotFound => {
             unreachable!("non-visible policies return before authorization")
         }
@@ -1224,7 +1223,6 @@ async fn owned_agent_grant_read(
         },
         current_state: ExactCurrentState::CapabilityGrant(CurrentCapabilityGrant {
             selector: selector.clone(),
-            source_stream_ref: current.source.stream_ref,
             revision: current.revision,
             value: current.value,
         }),
@@ -1297,7 +1295,6 @@ async fn moderation_state_read(
             effective_stream_head: head,
             current_state: ExactCurrentState::ModerationState(CurrentModerationState {
                 selector: selector.clone(),
-                source_stream_ref,
                 revision,
                 value,
             }),
@@ -1568,7 +1565,6 @@ pub(crate) async fn strand_watch_observation_in_connection(
             stream_head: head,
             current_state: CurrentStrandWatch {
                 selector,
-                source_stream_ref,
                 revision,
                 value: serde_json::from_value(row.value).map_err(PersistenceError::database)?,
             },

@@ -95,8 +95,7 @@ pub(crate) async fn verify(
             let did = arkret_identity::verification_method_did(method).map_err(|_| failed())?;
             let controller = arkret_wire::project_did_to_core_id(&did).map_err(|_| failed())?;
             if (expected != did.as_str() && expected != controller.as_str())
-                || signature.kind != "detached_jws"
-                || signature.payload_digest != proof.payload_digest().map_err(|_| failed())?
+                || signature.payload_digest != Some(proof.payload_digest().map_err(|_| failed())?)
             {
                 return Err(failed());
             }
@@ -104,9 +103,10 @@ pub(crate) async fn verify(
                 .proof_binding_object(signature)
                 .map_err(|_| failed())?;
             let bytes = arkret_canonical::canonical_json_bytes(&binding).map_err(|_| failed())?;
+            let detached_jws = signature.effective_detached_jws().map_err(|_| failed())?;
             crate::jws_verify::verify_did_controlled_jws_async(
                 &bytes,
-                &signature.jws,
+                &detached_jws,
                 method,
                 did.as_str(),
                 state,

@@ -613,15 +613,14 @@ pub fn describe(
             // Caller-signed actor-private Events without a dedicated operation
             // (actor-private-effects.md §2.1).
             arkret_wire::OperationBundleDescriptor::STATION_AGENT_RUNTIME_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_MANAGEMENT_REVIEW_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_APPLET_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_APPLET_INSTALL_V1.to_owned(),
-            // service-surface.md 2.7: the client-visible stage/resolve/status
+            // service-surface.md 2.7: the client-visible resolve/status
             // origin is the Station, which forwards the exact DTO to its
             // Account Authority. The Authority is a Station-internal role, so
             // its unavailability is runtime availability, not a missing member.
-            arkret_wire::OperationBundleDescriptor::STATION_DEVICE_PAIRING_HANDOFF_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_HTTP_CORE_CURRENT_V1.to_owned(),
+            arkret_wire::OperationBundleDescriptor::STATION_DEVICE_PAIRING_HANDOFF_READ_V1.to_owned(),
+            arkret_wire::OperationBundleDescriptor::STATION_HTTP_CORE_ACTIVE_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_RECOVERY_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_HTTP_PEER_WATCH_CURRENT_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_REALM_AUTHORITY_HANDOFF_V1.to_owned(),
@@ -1093,7 +1092,6 @@ mod tests {
         let description: arkret_models_discovery::ServiceDescribe =
             serde_json::from_value(value.clone()).expect("description round-trips");
         for operation in [
-            arkret_wire::ServiceOperationId::OpenDevicePairingCommandStageV1,
             arkret_wire::ServiceOperationId::OpenDevicePairingReadResolveV1,
             arkret_wire::ServiceOperationId::OpenDevicePairingReadStatusV1,
         ] {

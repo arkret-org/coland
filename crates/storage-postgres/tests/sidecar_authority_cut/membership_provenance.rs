@@ -657,7 +657,10 @@ pub(super) async fn assert_accepted_agent_source_after_consume(
         .unwrap();
     assert!(original.event.is_sidecar_genesis());
     assert_eq!(original.event.actor_id.as_account_id(), Some(controller));
-    assert_eq!(original.event.payload["object"]["source_realm_id"], json!(realm));
+    assert_eq!(
+        original.event.payload["object"]["source_realm_id"],
+        json!(realm)
+    );
     assert_eq!(original.event.scope_ref, ScopeRef::RealmGenesis);
     let before = groups.current(&scope).await.unwrap().unwrap();
     assert_eq!(

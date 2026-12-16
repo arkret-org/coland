@@ -40,10 +40,7 @@ fn fixture() -> (AuthenticatedServiceResolution, DetachedObjectSignature) {
         normalized_did_document: document,
     };
     let signature = DetachedObjectSignature {
-        context: DetachedSignatureContext::StreamCommit,
-        signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
         verification_method: DidUrl::new(format!("{did}#{multibase}")).unwrap(),
-        signed_digest: Hash::new(arkret_canonical::sha256_digest(b"directory test only")).unwrap(),
         created_at: chrono::DateTime::parse_from_rfc3339("2026-11-15T00:00:00.000Z")
             .unwrap()
             .to_utc(),

@@ -155,17 +155,19 @@ pub(super) fn mimi_provider_directory_value(
         .map_err(|error| AppError::internal(format!("service core id invalid: {error}")))?;
     let verification_method = arkret_wire::DidUrl::new(format!("{}#station-signing", service_did))
         .map_err(|error| AppError::internal(format!("service notary key id invalid: {error}")))?;
-    let placeholder = arkret_wire::PayloadProof {
-        kind: "detached_jws".to_owned(),
-        verification_method: verification_method.clone(),
-        payload_digest: Hash::new(format!("sha256:{}", "0".repeat(64)))
-            .map_err(|error| AppError::internal(format!("placeholder digest invalid: {error}")))?,
-        created_at: chrono::Utc::now(),
-        domain: None,
-        audience: None,
-        proof_purpose: None,
-        jws: "eyJhbGciOiJFZDI1NTE5In0..AA".to_owned(),
-    };
+    let placeholder =
+        arkret_wire::PayloadProof {
+            verification_method: verification_method.clone(),
+            payload_digest: Some(Hash::new(format!("sha256:{}", "0".repeat(64))).map_err(
+                |error| AppError::internal(format!("placeholder digest invalid: {error}")),
+            )?),
+            created_at: chrono::Utc::now(),
+            domain: None,
+            audience: None,
+            proof_purpose: None,
+            signature: None,
+            jws: Some("eyJhbGciOiJFZDI1NTE5In0..AA".to_owned()),
+        };
     let endpoints = mimi_provider_directory_endpoints(
         &state.config().public_base_url,
         &state.config().public_blob_refs,
@@ -216,17 +218,21 @@ pub(super) fn mimi_provider_directory_value(
         proof: ProviderDirectoryProof(placeholder),
         extra: Default::default(),
     };
-    directory.proof.0.payload_digest = directory
-        .payload_digest()
-        .map_err(|error| AppError::internal(format!("directory digest: {error}")))?;
+    directory.proof.0.payload_digest = Some(
+        directory
+            .payload_digest()
+            .map_err(|error| AppError::internal(format!("directory digest: {error}")))?,
+    );
     let binding = directory
         .proof_binding_bytes()
         .map_err(|error| AppError::internal(format!("directory proof binding: {error}")))?;
-    directory.proof.0.jws = arkret_signatures::sign_ed25519_detached_jws(
-        state.station_signing_key().as_ref(),
-        &binding,
-    )
-    .map_err(|error| AppError::internal(format!("directory signing: {error}")))?;
+    directory.proof.0.jws = Some(
+        arkret_signatures::sign_ed25519_detached_jws(
+            state.station_signing_key().as_ref(),
+            &binding,
+        )
+        .map_err(|error| AppError::internal(format!("directory signing: {error}")))?,
+    );
     directory.validate().map_err(|error| {
         AppError::internal(format!("directory capability declaration: {error}"))
     })?;

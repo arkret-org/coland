@@ -279,12 +279,8 @@ pub(crate) async fn admit(
             if owner != "paused"
                 || payload.recovery_begin_ref != pending.begin_ref
                 || recovery_ref != pending.begin_ref
-                || payload.expected_recovery_commit_id != recovery_ref.commit_id
-                || payload.expected_manager_commit_id != manager_ref.commit_id
                 || pending.manager_revision != revision(&manager_ref)
-                || payload.expected_control_commit_id != control.source.commit_id
                 || pending.control_revision != revision(&control.source)
-                || payload.expected_device_generation_commit_id != generation_ref.commit_id
                 || generation.current_device_generation_ref != pending.device_generation_ref
             {
                 return Err(invalid("recovery reset current CAS differs"));

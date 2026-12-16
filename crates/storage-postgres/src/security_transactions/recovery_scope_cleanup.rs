@@ -149,7 +149,7 @@ pub(super) async fn reserve(
         WHERE intent_id=$1 AND challenge_base64url=$2 FOR UPDATE",
     )
     .bind::<BigInt, _>(intent_id)
-    .bind::<Text, _>(&request.delivery_challenge_base64url)
+    .bind::<Text, _>(&request.nonce_base64url)
     .get_result::<SourceBytes>(&mut *conn)
     .await
     .optional()
@@ -192,7 +192,6 @@ pub(super) async fn reserve(
                 != reservation.predecessor_authorization_event_refs
             || attestation.superseded_endpoints != reservation.superseded_endpoints
             || attestation.nonce_base64url != request.nonce_base64url
-            || attestation.delivery_challenge_base64url != request.delivery_challenge_base64url
         {
             return Err(unavailable(
                 "source differs from reserved intent or observation",
@@ -202,7 +201,7 @@ pub(super) async fn reserve(
         let hash = arkret_canonical::canonical_sha256(attestation).map_err(unavailable)?;
         sql_query("SELECT bind_content_recovery_cleanup_challenge($1,$2,$3,$4)")
             .bind::<BigInt, _>(intent_id)
-            .bind::<Text, _>(&request.delivery_challenge_base64url)
+            .bind::<Text, _>(&request.nonce_base64url)
             .bind::<Text, _>(hash)
             .bind::<Binary, _>(bytes)
             .execute(&mut *conn)

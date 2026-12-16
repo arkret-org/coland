@@ -4331,10 +4331,9 @@ pub trait AuthorityCommitStore: Send + Sync {
         handoff: &RealmAuthorityHandoff,
         final_stream_heads: &[CommitStreamHead],
         snapshot: &RealmStateSnapshot,
-        manifest: Option<&arkret_models_collaboration::authority_commit::PcrPrivateHandoffManifest>,
         management: &arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest,
     ) -> PersistenceResult<()> {
-        let _ = (handoff, final_stream_heads, snapshot, manifest, management);
+        let _ = (handoff, final_stream_heads, snapshot, management);
         Err(PersistenceError::Conflict(
             "temporarily_unavailable: durable private import verification is unavailable".into(),
         ))

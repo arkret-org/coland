@@ -53,16 +53,12 @@ pub enum AuthorityEventAdmissionOutcome {
 // An in-memory slot required to construct the SDK DTO. Both preimages exclude
 // this slot; every returned object replaces it with the real final signature.
 fn unsigned_proof_slot(
-    context: DetachedSignatureContext,
+    _context: DetachedSignatureContext,
     verification_method: DidUrl,
     created_at: DateTime<Utc>,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
-        context,
-        signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method,
-        signed_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest([]))
-            .expect("fixed digest"),
         created_at,
         signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 64]))
             .expect("fixed encoding"),
@@ -4026,14 +4022,17 @@ impl AuthorityCommitApplication {
                 "handoff requires the complete exact installed authority history".into(),
             ));
         }
-        let originals = self
-            .handoff_originals(&request.handoff.realm_id, request.handoff.from_generation)
-            .await?;
-        request
-            .validate_imported_signer_facts(&originals)
+        let management: arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest =
+            serde_json::from_value(
+                request.private_state.clone().ok_or_else(|| {
+                    crate::ServiceError::SchemaViolation(
+                        "private_state manifest is required".into(),
+                    )
+                })?,
+            )
             .map_err(|error| {
                 crate::ServiceError::SchemaViolation(format!(
-                    "incomplete authority handoff: {error}"
+                    "invalid private_state manifest: {error}"
                 ))
             })?;
         self.store()
@@ -4041,12 +4040,7 @@ impl AuthorityCommitApplication {
                 &request.handoff,
                 &request.final_stream_heads,
                 &request.snapshot,
-                request.pcr_private_state.as_ref(),
-                request.management_private_state.as_ref().ok_or_else(|| {
-                    crate::ServiceError::SchemaViolation(
-                        "management private handoff manifest is required".into(),
-                    )
-                })?,
+                &management,
             )
             .await?;
         Ok(())
@@ -4622,12 +4616,17 @@ mod tests {
         assert_eq!(commit.stream_position, 0);
         assert!(commit.previous_commit_ref.is_none());
         assert_eq!(commit.committed_at.timestamp_subsec_micros(), 456_000);
+        let verifying_material = arkret_signatures::proof::PublicKeyMaterial::Ed25519Raw {
+            bytes: signing_key.verifying_key().to_bytes().to_vec(),
+        };
         let unsigned = arkret_canonical::unsigned_value(&commit, &["signature"]).unwrap();
-        assert_eq!(
-            commit.signature.signed_digest,
-            arkret_signatures::detached_object::detached_object_signed_digest(&unsigned).unwrap(),
-            "the signature must seal the exact wire Commit minus signature"
-        );
+        arkret_signatures::detached_object::verify_detached_object_signature(
+            &commit.signature,
+            &unsigned,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
+            &verifying_material,
+        )
+        .expect("the signature must seal the exact wire Commit minus signature");
         let replay = build_signed_event_commit(
             &event,
             &authority,
@@ -4654,11 +4653,13 @@ mod tests {
         )
         .unwrap();
         let unsigned = arkret_canonical::unsigned_value(&commit, &["signature"]).unwrap();
-        assert_eq!(
-            commit.signature.signed_digest,
-            arkret_signatures::detached_object::detached_object_signed_digest(&unsigned).unwrap(),
-            "whole-second Commit must seal the exact wire body"
-        );
+        arkret_signatures::detached_object::verify_detached_object_signature(
+            &commit.signature,
+            &unsigned,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
+            &verifying_material,
+        )
+        .expect("whole-second Commit must seal the exact wire body");
 
         let near_ceiling = CommitStreamHead {
             stream_ref: commit.stream_ref.clone(),
@@ -4718,7 +4719,6 @@ mod tests {
             }],
             current_state_entries: vec![arkret_wire::CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::RealmPolicyBundle,
-                source_stream_ref: stream_ref.clone(),
                 revision: arkret_wire::CurrentRevision {
                     commit_id: arkret_wire::StreamCommitId::from_digest([0x22; 32]),
                     stream_position: 7,
@@ -4754,12 +4754,17 @@ mod tests {
                 arkret_canonical::canonical_json_bytes(&identity).unwrap(),
             ));
         assert_eq!(snapshot.snapshot_id, expected_id);
+        let verifying_material = arkret_signatures::proof::PublicKeyMaterial::Ed25519Raw {
+            bytes: signing_key.verifying_key().to_bytes().to_vec(),
+        };
         let unsigned = arkret_canonical::unsigned_value(&snapshot, &["signature"]).unwrap();
-        assert_eq!(
-            snapshot.signature.signed_digest,
-            arkret_signatures::detached_object::detached_object_signed_digest(&unsigned).unwrap(),
-            "the signature must seal the exact wire Snapshot minus signature"
-        );
+        arkret_signatures::detached_object::verify_detached_object_signature(
+            &snapshot.signature,
+            &unsigned,
+            arkret_wire::DetachedSignatureContext::RealmSnapshot,
+            &verifying_material,
+        )
+        .expect("the signature must seal the exact wire Snapshot minus signature");
 
         let whole_second = chrono::DateTime::parse_from_rfc3339("2026-09-22T08:00:02Z")
             .unwrap()
@@ -4772,10 +4777,12 @@ mod tests {
         )
         .unwrap();
         let unsigned = arkret_canonical::unsigned_value(&snapshot, &["signature"]).unwrap();
-        assert_eq!(
-            snapshot.signature.signed_digest,
-            arkret_signatures::detached_object::detached_object_signed_digest(&unsigned).unwrap(),
-            "whole-second Snapshot must seal the exact wire body"
-        );
+        arkret_signatures::detached_object::verify_detached_object_signature(
+            &snapshot.signature,
+            &unsigned,
+            arkret_wire::DetachedSignatureContext::RealmSnapshot,
+            &verifying_material,
+        )
+        .expect("whole-second Snapshot must seal the exact wire body");
     }
 }

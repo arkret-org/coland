@@ -514,11 +514,8 @@ pub(crate) async fn governed_join_pair(
         EventKind::RealmInviteLinkAccept
             if controller_join.actor_id.as_account_id() == Some(&controller) =>
         {
-            let body: arkret_models_collaboration::governance::realm_invite_link::RealmInviteLinkAcceptPayload =
+            let _body: arkret_models_collaboration::governance::realm_invite_link::RealmInviteLinkAcceptPayload =
                 serde_json::from_value(json!(controller_join.payload)).map_err(invalid)?;
-            if body.subject_account_id != controller {
-                return Err(denied("owned controller link join names another account"));
-            }
         }
         _ => {
             return Err(denied(

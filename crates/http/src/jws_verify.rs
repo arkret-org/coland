@@ -1543,17 +1543,19 @@ mod did_binding_tests {
         let (did, verification_method) = did_key_authority(&key);
 
         let (envelope_bytes, mut proof) = event_proof_fixture(&verification_method);
+        let event_digest =
+            Hash::new(arkret_canonical::sha256_digest(&envelope_bytes)).expect("event digest");
         let actor_id = crate::test_actor_id(&did);
         let actor = arkret_wire::ActorId::service(actor_id.clone());
         let binding_bytes = proof
-            .canonical_binding_bytes(&actor)
+            .canonical_binding_bytes(&event_digest, &actor)
             .expect("binding bytes");
         let jws = detached_jws_with_header(
             &key,
             &serde_json::json!({"alg": "Ed25519", "kid": verification_method}),
             &binding_bytes,
         );
-        proof.jws = jws.clone();
+        proof.jws = Some(jws);
 
         // The Event profile must not.
         verify_registered_identity_resolution_event_proof_async(
@@ -1577,13 +1579,18 @@ mod did_binding_tests {
         let (did, verification_method) = did_key_authority(&key);
 
         let (envelope_bytes, mut proof) = event_proof_fixture(&verification_method);
+        let event_digest =
+            Hash::new(arkret_canonical::sha256_digest(&envelope_bytes)).expect("event digest");
         let actor_id = crate::test_actor_id(&did);
         let actor = arkret_wire::ActorId::service(actor_id.clone());
         let binding_bytes = proof
-            .canonical_binding_bytes(&actor)
+            .canonical_binding_bytes(&event_digest, &actor)
             .expect("binding bytes");
-        proof.jws =
-            detached_jws_with_header(&key, &serde_json::json!({"alg": "ES256"}), &binding_bytes);
+        proof.jws = Some(detached_jws_with_header(
+            &key,
+            &serde_json::json!({"alg": "ES256"}),
+            &binding_bytes,
+        ));
 
         verify_registered_identity_resolution_event_proof_async(
             &proof,
@@ -1606,13 +1613,18 @@ mod did_binding_tests {
         let (did, verification_method) = did_key_authority(&key);
 
         let (envelope_bytes, mut proof) = event_proof_fixture(&verification_method);
+        let event_digest =
+            Hash::new(arkret_canonical::sha256_digest(&envelope_bytes)).expect("event digest");
         let actor_id = crate::test_actor_id(&did);
         let actor = arkret_wire::ActorId::service(actor_id.clone());
         let binding_bytes = proof
-            .canonical_binding_bytes(&actor)
+            .canonical_binding_bytes(&event_digest, &actor)
             .expect("binding bytes");
-        proof.jws =
-            detached_jws_with_header(&key, &serde_json::json!({"alg": "Ed25519"}), &binding_bytes);
+        proof.jws = Some(detached_jws_with_header(
+            &key,
+            &serde_json::json!({"alg": "Ed25519"}),
+            &binding_bytes,
+        ));
 
         verify_registered_identity_resolution_event_proof_async(
             &proof,
@@ -1635,14 +1647,19 @@ mod did_binding_tests {
         let key = SigningKey::from_bytes(&[9u8; 32]);
         let (did, verification_method) = did_key_authority(&key);
 
-        let (_, mut proof) = event_proof_fixture(&verification_method);
+        let (envelope_bytes, mut proof) = event_proof_fixture(&verification_method);
+        let event_digest =
+            Hash::new(arkret_canonical::sha256_digest(&envelope_bytes)).expect("event digest");
         let actor_id = crate::test_actor_id(&did);
         let actor = arkret_wire::ActorId::service(actor_id.clone());
         let binding_bytes = proof
-            .canonical_binding_bytes(&actor)
+            .canonical_binding_bytes(&event_digest, &actor)
             .expect("binding bytes");
-        proof.jws =
-            detached_jws_with_header(&key, &serde_json::json!({"alg": "Ed25519"}), &binding_bytes);
+        proof.jws = Some(detached_jws_with_header(
+            &key,
+            &serde_json::json!({"alg": "Ed25519"}),
+            &binding_bytes,
+        ));
 
         verify_registered_identity_resolution_event_proof_async(
             &proof,

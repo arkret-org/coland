@@ -1416,8 +1416,13 @@ pub(crate) async fn scan_stream_for_peer(
             &request.stream_ref,
         )
         .await?;
-        let Some(realm)=request.stream_ref.realm_id() else{return Ok(coland_storage::PeerStreamScan::NotAuthorized)};
-        if crate::sidecar_authority_cut::private_id(conn, &request.stream_ref.scope_ref()).await?.is_some() {
+        let Some(realm) = request.stream_ref.realm_id() else {
+            return Ok(coland_storage::PeerStreamScan::NotAuthorized);
+        };
+        if crate::sidecar_authority_cut::private_id(conn, &request.stream_ref.scope_ref())
+            .await?
+            .is_some()
+        {
             return Ok(coland_storage::PeerStreamScan::NotAuthorized);
         }
         let Some(tenure) = sql_query("SELECT service_id FROM realm_authorities WHERE realm_id=$1")
@@ -1464,7 +1469,10 @@ pub(crate) async fn scan_stream_for_peer(
         // Ascending scans end at the terminal Commit. A bounded reverse scan
         // can still have authorized older rows beyond this page's limit.
         if let Some(last) = last
-            && matches!(request.direction, arkret_wire::StreamScanDirection::After(_))
+            && matches!(
+                request.direction,
+                arkret_wire::StreamScanDirection::After(_)
+            )
             && page
                 .committed_events
                 .iter()
@@ -1516,14 +1524,26 @@ pub(crate) async fn scan_stream_for_peer(
         let mut producer_signer_facts = Vec::new();
         for row in &committed_events {
             if let CommittedEventView::Full(full) = row
-                && let Some(fact) = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(conn, &full.event, &full.commit).await? {
-                    producer_signer_facts.push(fact);
-                }
+                && let Some(fact) =
+                    crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+                        conn,
+                        &full.event,
+                        &full.commit,
+                    )
+                    .await?
+            {
+                producer_signer_facts.push(fact);
+            }
         }
         let outcome = arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody {
-            committed_events, readable_floor: page.readable_floor, truncated: page.truncated, producer_signer_facts,
+            committed_events,
+            readable_floor: page.readable_floor,
+            truncated: page.truncated,
+            producer_signer_facts,
         };
-        outcome.validate_for_request(request).map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+        outcome
+            .validate_for_request(request)
+            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
         Ok(coland_storage::PeerStreamScan::Page(outcome))
     })
     .await

@@ -94,18 +94,19 @@ pub fn event_for_actor(
     )
     .unwrap();
     event.producer_proof = Some(arkret_wire::ProducerEventProof {
-        kind: arkret_wire::proof_kind::DETACHED_JWS.to_owned(),
         verification_method: arkret_wire::DidUrl::new(format!(
             "did:{}#key",
             signer.as_str().strip_prefix("ak:did_core:").unwrap()
         ))
         .unwrap(),
-        event_digest: digest.clone(),
         created_at: arkret_canonical::normalize_timestamp_canonical(at),
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
+        signature: None,
+        jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            &digest,
+        )),
     });
     event
 }
@@ -128,10 +129,7 @@ pub fn signature_for_did(
     at: chrono::DateTime<chrono::Utc>,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::StreamCommit,
-        signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: arkret_wire::DidUrl::new(format!("{station_did}#authority")).unwrap(),
-        signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
         created_at: at,
         signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl".to_owned()).unwrap(),
     }
@@ -461,8 +459,10 @@ pub fn reseal(event: &mut arkret_wire::Event) {
     )
     .unwrap();
     let proof = event.producer_proof.as_mut().unwrap();
-    proof.event_digest = digest.clone();
-    proof.jws = arkret_wire::test_support::structural_only_detached_jws(&digest);
+    proof.signature = None;
+    proof.jws = Some(arkret_wire::test_support::structural_only_detached_jws(
+        &digest,
+    ));
 }
 
 /// The unit of work request committing the exact `event` on the Realm stream

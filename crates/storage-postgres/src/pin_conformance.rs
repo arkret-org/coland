@@ -324,18 +324,15 @@ async fn assert_pin_snapshot(
     .await
     .unwrap()
     .unwrap();
-    let (stream, revision, value) = snapshot
+    let (revision, value) = snapshot
         .current_state_entries
         .iter()
         .find_map(|entry| match entry {
             arkret_wire::CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::Pin { pin_scope },
-                source_stream_ref,
                 revision,
                 value,
-            } if serde_json::to_value(pin_scope).unwrap() == *scope => {
-                Some((source_stream_ref, revision, value))
-            }
+            } if serde_json::to_value(pin_scope).unwrap() == *scope => Some((revision, value)),
             _ => None,
         })
         .expect("every accepted Pin write has a current row, including an empty roster");
@@ -346,7 +343,6 @@ async fn assert_pin_snapshot(
         .map(|rank| json!({"target_ref":target,"rank":rank}))
         .collect();
     assert_eq!(value, &json!({"entries":expected}));
-    assert_eq!(stream, &covering.stream_ref);
     assert_eq!(
         revision,
         &arkret_wire::CurrentRevision {

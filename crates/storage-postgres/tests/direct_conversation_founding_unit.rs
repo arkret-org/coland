@@ -652,6 +652,7 @@ async fn founding_unit(
     };
     let join = |member: &ActorId, controller_generation_ref: Option<&arkret_wire::EventId>| {
         let mut payload = serde_json::json!({
+            "realm_id":realm_id,
             "member_actor_id":member,
             "membership":"join",
             "reason":"direct_conversation_bootstrap"

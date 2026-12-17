@@ -415,11 +415,11 @@ async fn direct_founding_join_in_connection(
              AND (c.ordinality-1)=$4) \
          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.commits_json) \
              WITH ORDINALITY AS c(value,ordinality) \
-             WHERE c.value->>'realm_id' IS DISTINCT FROM $1 \
-             OR c.value->'stream_ref' IS DISTINCT FROM $5 \
+             WHERE c.value->'stream_ref' IS DISTINCT FROM $5 \
              OR c.value->>'stream_position' IS DISTINCT FROM (c.ordinality-1)::text \
              OR NOT EXISTS (SELECT 1 FROM stream_commits r \
                  WHERE r.commit_id=c.value->>'commit_id' AND r.realm_id=$1 \
+                 AND r.commit_json=c.value \
                  AND r.stream_key=$6 AND r.stream_position=c.ordinality-1 \
                  AND r.previous_commit_ref IS NOT DISTINCT FROM \
                      CASE WHEN c.ordinality=1 THEN NULL \
@@ -490,11 +490,11 @@ pub(crate) async fn registered_atomic_join_in_connection(
              WHERE c.value->>'commit_id'=$2 AND (c.ordinality-1)=$4) \
          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(u.commits_json) \
              WITH ORDINALITY AS c(value,ordinality) \
-             WHERE c.value->>'realm_id' IS DISTINCT FROM $1 \
-             OR c.value->'stream_ref' IS DISTINCT FROM $5 \
+             WHERE c.value->'stream_ref' IS DISTINCT FROM $5 \
              OR c.value->>'stream_position' IS DISTINCT FROM (c.ordinality-1)::text \
              OR NOT EXISTS (SELECT 1 FROM stream_commits r \
                  WHERE r.commit_id=c.value->>'commit_id' AND r.realm_id=$1 \
+                 AND r.commit_json=c.value \
                  AND r.stream_key=$6 AND r.stream_position=c.ordinality-1 \
                  AND r.previous_commit_ref IS NOT DISTINCT FROM \
                      CASE WHEN c.ordinality=1 THEN NULL \

@@ -2696,15 +2696,18 @@ mod realm_native_fixture {
         commit: &arkret_wire::StreamCommit,
     ) {
         let actor = &candidate.actor_id;
-        let request: RealmActorMaterialRequestBody = serde_json::from_value(json!({
-            "purpose":"current", "actor_id":actor,
-            "request_nonce":arkret_canonical::base64url_encode(rand::random::<[u8;32]>()),
-            "selectors":[
-                {"kind":"realm_actor_control", "actor_id":actor},
-                {"kind":"realm_actor_profile", "actor_id":actor}
-            ]
-        }))
-        .unwrap();
+        let request = RealmActorMaterialRequestBody::Current {
+            actor_id: actor.clone(),
+            request_nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
+            selectors: vec![
+                arkret_wire::CurrentSelector::RealmActorControl {
+                    actor_id: actor.clone(),
+                },
+                arkret_wire::CurrentSelector::RealmActorProfile {
+                    actor_id: actor.clone(),
+                },
+            ],
+        };
         let metadata = RealmActorControlHttpMetadata {
             actor_id: actor.clone(),
             control_ref: arkret_wire::CommittedEventRef {
@@ -5481,12 +5484,13 @@ mod realm_native_fixture {
         );
         assert_eq!(before, snapshot(fixture, &candidate.actor_id).await);
         accepted_admin_domain_event(fixture, permission).await;
-        let audit_request: RealmActorMaterialRequestBody = serde_json::from_value(json!({
-            "purpose":"current", "actor_id":candidate.actor_id,
-            "request_nonce":arkret_canonical::base64url_encode(rand::random::<[u8;32]>()),
-            "selectors":[{"kind":"realm_actor_recovery","actor_id":candidate.actor_id}]
-        }))
-        .unwrap();
+        let audit_request = RealmActorMaterialRequestBody::Current {
+            actor_id: candidate.actor_id.clone(),
+            request_nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
+            selectors: vec![arkret_wire::CurrentSelector::RealmActorRecovery {
+                actor_id: candidate.actor_id.clone(),
+            }],
+        };
         let (status, _) = fixture
             .admin_post_network(
                 "/_arkret/self/realm-actors/material/resolve",
@@ -5660,12 +5664,13 @@ mod realm_native_fixture {
     ) {
         // The Applet did not author the administrator's replacement. Obtain
         // its complete original coordinate solely through the signed API.
-        let request: RealmActorMaterialRequestBody = serde_json::from_value(json!({
-            "purpose":"current", "actor_id":candidate.actor_id,
-            "request_nonce":arkret_canonical::base64url_encode(rand::random::<[u8;32]>()),
-            "selectors":[{"kind":"realm_actor_recovery","actor_id":candidate.actor_id}]
-        }))
-        .unwrap();
+        let request = RealmActorMaterialRequestBody::Current {
+            actor_id: candidate.actor_id.clone(),
+            request_nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
+            selectors: vec![arkret_wire::CurrentSelector::RealmActorRecovery {
+                actor_id: candidate.actor_id.clone(),
+            }],
+        };
         let (status, response) = fixture
             .service_post(
                 &native.package,
@@ -6068,12 +6073,13 @@ mod realm_native_fixture {
         }
         boxed_step(|| realm_peer_device_lookup(fixture, &account_station, candidate)).await;
         let request = || -> RealmActorMaterialRequestBody {
-            serde_json::from_value(json!({
-                "purpose":"current", "actor_id":candidate.actor_id,
-                "request_nonce":arkret_canonical::base64url_encode(rand::random::<[u8;32]>()),
-                "selectors":[{"kind":"realm_actor_recovery","actor_id":candidate.actor_id}]
-            }))
-            .unwrap()
+            RealmActorMaterialRequestBody::Current {
+                actor_id: candidate.actor_id.clone(),
+                request_nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
+                selectors: vec![arkret_wire::CurrentSelector::RealmActorRecovery {
+                    actor_id: candidate.actor_id.clone(),
+                }],
+            }
         };
         let (status, _) = account_station
             .admin_post(

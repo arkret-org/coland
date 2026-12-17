@@ -46,6 +46,7 @@ fn method(state: &AppState) -> Result<DidUrl, AppError> {
 async fn targeted_cut(
     state: &AppState,
     request: &ConsentCurrentReadRequestBody,
+    device: Option<&arkret_wire::DeviceId>,
 ) -> Result<coland_storage::ConsentCurrentCut, AppError> {
     if request.audience_actor_id != ActorId::service(request.holder_account_id.station_id.clone())
         || !valid_nonce(&request.nonce)
@@ -54,21 +55,38 @@ async fn targeted_cut(
     }
     state
         .persistence()
-        .consent_current_cut(&request.holder_account_id, &request.peer, None)
+        .consent_current_cut(&request.holder_account_id, &request.peer, device)
         .await
         .map_err(unavailable)
+}
+
+struct HolderLocation {
+    realm_id: arkret_wire::RealmId,
+    service_id: arkret_wire::DidCoreId,
+    human_fixed_origin: bool,
 }
 
 pub(crate) async fn holder_location(
     state: &AppState,
     holder: &AccountId,
 ) -> Result<(arkret_wire::RealmId, arkret_wire::DidCoreId), AppError> {
+    let location = verified_holder_location(state, holder).await?;
+    Ok((location.realm_id, location.service_id))
+}
+
+async fn verified_holder_location(
+    state: &AppState,
+    holder: &AccountId,
+) -> Result<HolderLocation, AppError> {
     let origin = state
         .persistence()
         .principal_resolution_by_account_id(holder)
         .await
         .map_err(unavailable)?
         .ok_or_else(|| unavailable("accepted holder PCR origin is unavailable"))?;
+    if &origin.account_id != holder {
+        return Err(unavailable("registered PCR belongs to another account"));
+    }
     let governance =
         arkret_wire::GenesisGovernance::from_genesis(&origin.genesis_event).map_err(unavailable)?;
     if let arkret_wire::GenesisGovernance::Human(account)
@@ -93,7 +111,11 @@ pub(crate) async fn holder_location(
         governance
             .validate_current(&current.service_id, current.generation)
             .map_err(unavailable)?;
-        return Ok((origin.pcr_realm_id, holder.station_id.clone()));
+        return Ok(HolderLocation {
+            realm_id: origin.pcr_realm_id,
+            service_id: holder.station_id.clone(),
+            human_fixed_origin: governance.is_human(),
+        });
     }
     let endpoint_url = if holder.station_id == state.service_core_id() {
         None
@@ -122,46 +144,88 @@ pub(crate) async fn holder_location(
         &arkret_wire::Base64UrlString::new(nonce()).map_err(invalid)?,
     )
     .await?;
-    Ok((
-        origin.pcr_realm_id,
-        located.authority.current_service_id().clone(),
-    ))
+    Ok(HolderLocation {
+        realm_id: origin.pcr_realm_id,
+        service_id: located.authority.current_service_id().clone(),
+        human_fixed_origin: false,
+    })
+}
+
+fn current_value(
+    records: Vec<coland_storage::ConsentCurrentRecord>,
+) -> Result<ConsentCurrentReadState, AppError> {
+    if records.len() > 1 {
+        return Err(unavailable(
+            "exact peer has multiple Consent current values",
+        ));
+    }
+    Ok(match records.into_iter().next() {
+        Some(r) => ConsentCurrentReadState::Present {
+            current_state: CurrentConsent {
+                selector: ConsentCurrentSelector {
+                    kind: ConsentCurrentSelectorKind::Consent,
+                    peer_id: r.peer.actor_id().clone(),
+                },
+                revision: arkret_wire::CurrentRevision {
+                    commit_id: r.commit.commit_id,
+                    stream_position: r.commit.stream_position,
+                },
+                value: r.value,
+            },
+        },
+        None => ConsentCurrentReadState::NeverWritten,
+    })
+}
+
+fn human_current_from_cut(
+    request: &ConsentCurrentReadRequestBody,
+    realm: &arkret_wire::RealmId,
+    cut: coland_storage::ConsentCurrentCut,
+    session_expires_at: chrono::DateTime<Utc>,
+    now: chrono::DateTime<Utc>,
+) -> Result<HumanSelfConsentCurrentReadResponseBody, AppError> {
+    if !cut.device_admitted {
+        return Err(AppError::capability_denied(
+            "current read requires an active holder device",
+        ));
+    }
+    if &cut.realm_id != realm
+        || cut.service_id != request.holder_account_id.station_id
+        || cut.generation != 0
+    {
+        return Err(unavailable(
+            "current cut differs from the registered Human PCR",
+        ));
+    }
+    let outcome = HumanSelfConsentCurrentReadResponseBody {
+        request_digest: canonical_request_digest(request).map_err(invalid)?,
+        realm_id: cut.realm_id,
+        governance_generation: cut.generation,
+        effective_stream_head: cut.head,
+        current: current_value(cut.records)?,
+        evaluated_at: cut.evaluated_at,
+        expires_at: (cut.evaluated_at + Duration::seconds(30)).min(session_expires_at),
+    };
+    outcome
+        .validate_for_request(request, now)
+        .map_err(unavailable)?;
+    Ok(outcome)
 }
 
 async fn current_at_authority(
     state: &AppState,
     request: &ConsentCurrentReadRequestBody,
 ) -> Result<ConsentCurrentReadResponseBody, AppError> {
-    let cut = targeted_cut(state, request).await?;
+    let cut = targeted_cut(state, request, None).await?;
     if cut.service_id != state.service_core_id() {
         return Err(unavailable("this Station no longer governs holder PCR"));
-    }
-    if cut.records.len() > 1 {
-        return Err(unavailable(
-            "exact peer has multiple Consent current values",
-        ));
     }
     let mut outcome = ConsentCurrentReadResponseBody {
         request_digest: canonical_request_digest(request).map_err(invalid)?,
         realm_id: cut.realm_id,
         governance_generation: cut.generation,
         effective_stream_head: cut.head,
-        current: match cut.records.into_iter().next() {
-            Some(r) => ConsentCurrentReadState::Present {
-                current_state: CurrentConsent {
-                    selector: ConsentCurrentSelector {
-                        kind: ConsentCurrentSelectorKind::Consent,
-                        peer_id: r.peer.actor_id().clone(),
-                    },
-                    revision: arkret_wire::CurrentRevision {
-                        commit_id: r.commit.commit_id,
-                        stream_position: r.commit.stream_position,
-                    },
-                    value: r.value,
-                },
-            },
-            None => ConsentCurrentReadState::NeverWritten,
-        },
+        current: current_value(cut.records)?,
         evaluated_at: cut.evaluated_at,
         expires_at: cut.evaluated_at + Duration::seconds(30),
         proof: ConsentCurrentReadProof {
@@ -276,7 +340,20 @@ pub(crate) async fn read_current_for_holder(
     state: &AppState,
     request: &ConsentCurrentReadRequestBody,
 ) -> Result<ConsentCurrentReadResponseBody, AppError> {
-    let (realm, service) = holder_location(state, &request.holder_account_id).await?;
+    let location = verified_holder_location(state, &request.holder_account_id).await?;
+    read_signed_current(state, request, location).await
+}
+
+async fn read_signed_current(
+    state: &AppState,
+    request: &ConsentCurrentReadRequestBody,
+    location: HolderLocation,
+) -> Result<ConsentCurrentReadResponseBody, AppError> {
+    let HolderLocation {
+        realm_id: realm,
+        service_id: service,
+        ..
+    } = location;
     let outcome = if service == state.service_core_id() {
         current_at_authority(state, request).await?
     } else {
@@ -320,7 +397,7 @@ async fn self_current(
     aa: AuthArgs,
     depot: &mut Depot,
     req: &mut Request,
-) -> JsonResult<ConsentCurrentReadResponseBody> {
+) -> JsonResult<SelfConsentCurrentReadResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let request: ConsentCurrentReadRequestBody = req.parse_json().await.map_err(invalid)?;
@@ -331,7 +408,30 @@ async fn self_current(
             "current read belongs only to exact holder",
         ));
     }
-    let outcome = read_current_for_holder(state, &request).await?;
+    let location = verified_holder_location(state, &holder).await?;
+    let outcome = if location.human_fixed_origin {
+        if location.service_id != state.service_core_id() {
+            return Err(AppError::capability_denied(
+                "current read requires the original holder Station",
+            ));
+        }
+        let device = session
+            .human_device_id()
+            .and_then(|device| arkret_wire::DeviceId::new(device.clone()).ok())
+            .ok_or_else(|| AppError::capability_denied("current read requires a holder device"))?;
+        let cut = targeted_cut(state, &request, Some(&device)).await?;
+        SelfConsentCurrentReadResponseBody::HumanSelf(human_current_from_cut(
+            &request,
+            &location.realm_id,
+            cut,
+            session.expires_at,
+            Utc::now(),
+        )?)
+    } else {
+        SelfConsentCurrentReadResponseBody::Signed(
+            read_signed_current(state, &request, location).await?,
+        )
+    };
     super::identity::session_actor::validated_session_actor(state, &session).await?;
     json_ok(outcome)
 }
@@ -1133,6 +1233,79 @@ pub(in crate::routing) async fn verify_verdict_signature(
 #[cfg(test)]
 mod verdict_tests {
     use super::*;
+
+    #[test]
+    fn human_self_consent_current_requires_exact_active_cut_and_omits_proof() {
+        let station =
+            arkret_wire::DidCoreId::new("ak:did_core:web:station.example".to_owned()).unwrap();
+        let holder = AccountId::new(
+            arkret_wire::DidCoreId::new("ak:did_core:web:holder.example".to_owned()).unwrap(),
+            station.clone(),
+        );
+        let request = ConsentCurrentReadRequestBody {
+            holder_account_id: holder,
+            peer: ConsentPeer::Actor {
+                actor_id: ActorId::service(
+                    arkret_wire::DidCoreId::new("ak:did_core:web:peer.example".to_owned()).unwrap(),
+                ),
+            },
+            audience_actor_id: ActorId::service(station.clone()),
+            nonce: arkret_canonical::base64url_encode([7; 32]),
+        };
+        let realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [3; 32],
+        ));
+        let now: chrono::DateTime<Utc> = "2026-12-17T00:00:00Z".parse().unwrap();
+        let expiry = now + Duration::seconds(15);
+        let cut = coland_storage::ConsentCurrentCut {
+            realm_id: realm.clone(),
+            generation: 0,
+            service_id: station,
+            head: arkret_wire::CommitStreamHead {
+                stream_ref: arkret_wire::StreamRef::Realm {
+                    realm_id: realm.clone(),
+                },
+                commit_id: arkret_wire::StreamCommitId::from_digest([4; 32]),
+                stream_position: 0,
+            },
+            records: Vec::new(),
+            evaluated_at: now,
+            device_admitted: true,
+        };
+        let outcome = human_current_from_cut(&request, &realm, cut.clone(), expiry, now).unwrap();
+        assert_eq!(outcome.expires_at, expiry);
+        assert!(matches!(
+            outcome.current,
+            ConsentCurrentReadState::NeverWritten
+        ));
+        assert!(
+            serde_json::to_value(outcome)
+                .unwrap()
+                .get("proof")
+                .is_none()
+        );
+
+        let mut invalid = cut.clone();
+        invalid.device_admitted = false;
+        assert!(human_current_from_cut(&request, &realm, invalid, expiry, now).is_err());
+        let mut invalid = cut.clone();
+        invalid.generation = 1;
+        assert!(human_current_from_cut(&request, &realm, invalid, expiry, now).is_err());
+        let mut invalid = cut.clone();
+        invalid.service_id =
+            arkret_wire::DidCoreId::new("ak:did_core:web:other.example".to_owned()).unwrap();
+        assert!(human_current_from_cut(&request, &realm, invalid, expiry, now).is_err());
+        let mut invalid = cut.clone();
+        invalid.head.stream_ref = arkret_wire::StreamRef::Realm {
+            realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+                arkret_canonical::DigestSuite::Sha256,
+                [5; 32],
+            )),
+        };
+        assert!(human_current_from_cut(&request, &realm, invalid, expiry, now).is_err());
+        assert!(human_current_from_cut(&request, &realm, cut, now, now).is_err());
+    }
 
     #[tokio::test]
     async fn verdict_signature_uses_registered_native_history_and_exact_assertion_method() {

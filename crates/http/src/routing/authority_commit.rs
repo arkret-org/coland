@@ -195,24 +195,25 @@ async fn parse_self_submission(
         arkret_models_collaboration::authority_commit::SelfAuthoritySubmitHttpBody,
     >(req, res)
     .await?;
-    let request = match single_idempotency_key(req)
-        .and_then(|key| request.into_submission(key).map_err(|e| e.to_string()))
-    {
-        Ok(request) => request,
+    let key = match single_idempotency_key(req) {
+        Ok(key) => key,
         Err(error) => {
             crate::error::render_error_code(ErrorCode::SchemaViolation, res, &error);
             return None;
         }
     };
-    if let Err(error) = request.validate() {
-        let code = if error.error_code() == Some(ErrorCode::PayloadTooLarge) {
-            ErrorCode::PayloadTooLarge
-        } else {
-            ErrorCode::SchemaViolation
-        };
-        crate::error::render_error_code(code, res, &validation_error(error));
-        return None;
-    }
+    let request = match request.into_submission(key) {
+        Ok(request) => request,
+        Err(error) => {
+            let code = if error.error_code() == Some(ErrorCode::PayloadTooLarge) {
+                ErrorCode::PayloadTooLarge
+            } else {
+                ErrorCode::SchemaViolation
+            };
+            crate::error::render_error_code(code, res, &validation_error(error));
+            return None;
+        }
+    };
     Some((request, bytes))
 }
 

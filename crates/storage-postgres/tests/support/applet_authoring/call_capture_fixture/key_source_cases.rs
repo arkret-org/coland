@@ -298,7 +298,7 @@ pub(super) async fn reject_stale_start(
     // accepted permission isolates the stale-Q gate from quota exhaustion.
     let actor = ActorId::account(fixture.pcr.history.account.clone());
     let permission=fixture.admin_event(EventKind::CapabilityGrant,start.scope_ref.clone(),json!({"grant":{
-        "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_id":actor,"subject":actor,
+        "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_actor_id":actor,"subject":actor,
         "actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":fixture.realm}],
         "constraints":[{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"PT1H","constraint_scope":"per_actor"}],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],

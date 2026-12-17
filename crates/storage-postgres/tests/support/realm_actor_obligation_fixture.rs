@@ -50,13 +50,10 @@ async fn obligation_terminal_child(
     }
     // This terminal is exercised by a verified RealmDevice, with no Account
     // session. Even a zero session duration cannot close that business path.
-    child.constraints.push(
-        serde_json::from_value(json!({
-            "constraint_kind":"temporal", "effect":"allow",
-            "max_session_duration_ms":0, "evaluation_class":"external"
-        }))
-        .unwrap(),
-    );
+    let mut session_budget =
+        GrantConstraint::new(GrantConstraintKind::Temporal, GrantConstraintEffect::Allow);
+    session_budget.max_session_duration_ms = Some(0);
+    child.constraints.push(session_budget);
     let signer = Ed25519PayloadSigner::new(
         applet_service_signing_key(&package.webhook_signature_policy.key_ref),
         applet_service_did(package),

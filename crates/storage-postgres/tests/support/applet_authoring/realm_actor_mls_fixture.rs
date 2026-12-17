@@ -596,10 +596,17 @@ async fn foreign_member(governor: &Fixture, member: &Fixture) {
     let accept = member.admin_event(
         EventKind::InviteAccept,
         scope,
-        json!({
-            "invite_id":arkret_wire::InviteId::from_event_id(&invite.event_id),
-            "expected_state":"pending","invitee_account_id":member.pcr.history.account
-        }),
+        {
+            use arkret_models_collaboration::governance::membership_invite::{
+                InviteAcceptPayload, InviteExpectedState,
+            };
+            InviteAcceptPayload::directed(
+                arkret_wire::InviteId::from_event_id(&invite.event_id),
+                InviteExpectedState::Pending,
+            )
+            .to_value()
+            .unwrap()
+        },
     );
     let (status, value) = member
         .admin_post(
@@ -878,10 +885,8 @@ async fn genesis(
         at,
     );
     assert_eq!(genesis.created_at, at);
-    assert_eq!(
-        genesis.payload["created_at"],
-        json!(arkret_canonical::format_timestamp_canonical(at))
-    );
+    assert_eq!(genesis.producer_proof.as_ref().unwrap().created_at, at);
+    assert!(genesis.payload.get("created_at").is_none());
     eprintln!("native MLS: submitting Genesis");
     let (status, value) = boxed_step(|| {
         device_post(

@@ -200,7 +200,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
     }
     let actor = ActorId::account(factory.fixture.pcr.history.account.clone());
     let permission = factory.fixture.admin_event(EventKind::CapabilityGrant, scope.clone(), json!({"grant":{
-        "schema":"ak.schema.capability.v1","realm_id":factory.fixture.realm,"issuer_id":actor,"subject":actor,
+        "schema":"ak.schema.capability.v1","realm_id":factory.fixture.realm,"issuer_actor_id":actor,"subject":actor,
         "actions":["ak.call.record"],"resources":[{"kind":"realm","realm_id":factory.fixture.realm}],
         "constraints":[{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":1,"period":"PT1H","constraint_scope":"per_actor"}],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":factory.fixture.realm,"authority_event_id":factory.fixture.authority_event_ref,"authority_generation":"0"}],

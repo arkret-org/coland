@@ -141,7 +141,10 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
         realm_actor_mls_fixture::business_parent(fixture, package, &candidate.actor_id, &scope)
     })
     .await;
-    let material_path = format!("/_arkret/self/applets/{applet}/authority/material");
+    let material_path = arkret_wire::ServiceOperationId::EdgeAppletAuthorityMaterialReadResolveV1
+        .descriptor()
+        .http_path
+        .replace("{applet_id}", &applet.to_string());
     for (parent, registration) in [
         (&p1, &first_outcome.registration_event_ref),
         (&p2, &second_outcome.registration_event_ref),

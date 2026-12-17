@@ -375,10 +375,10 @@ async fn install_admission_exact_material_binding(
         effective_scope: scope.clone(),
         grant_ids: install.capability_grant_refs.clone(),
     };
-    let path = format!(
-        "/_arkret/self/applets/{}/authority/material",
-        install.applet_id
-    );
+    let path = arkret_wire::ServiceOperationId::EdgeAppletAuthorityMaterialReadResolveV1
+        .descriptor()
+        .http_path
+        .replace("{applet_id}", &install.applet_id.to_string());
     let footprint = boxed_step(|| install_admission_footprint(fixture)).await;
     let read_key = uuid::Uuid::now_v7().to_string();
     let (status, value) = boxed_step(|| async {

@@ -455,7 +455,7 @@ async fn run_manager_runtime_transfer(
     let registration: Event = serde_json::from_value(record["registration_event"].clone()).unwrap();
     let grant = fixture.admin_event(EventKind::CapabilityGrant, ScopeRef::Realm { realm_id: fixture.realm.clone() },
         json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":fixture.realm,
-            "issuer_id":ActorId::account(fixture.pcr.history.account.clone()),
+            "issuer_actor_id":ActorId::account(fixture.pcr.history.account.clone()),
             "subject":ActorId::service(receiving.package.service_id.clone()),"actions":["ak.realm.actor.manager.change"],
             "resources":[{"kind":"realm_actor","actor_id":actor}],"constraints":[],
             "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],

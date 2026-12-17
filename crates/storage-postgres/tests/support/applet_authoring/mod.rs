@@ -4145,10 +4145,10 @@ mod realm_native_fixture {
             }),
         );
         eprintln!("recovery: revoking business grant");
-        let authority_path = format!(
-            "/_arkret/self/applets/{}/authority/material",
-            candidate.applet_id
-        );
+        let authority_path = arkret_wire::ServiceOperationId::EdgeAppletAuthorityMaterialReadResolveV1
+            .descriptor()
+            .http_path
+            .replace("{applet_id}", &candidate.applet_id.to_string());
         let authority_request = json!({"effective_scope":candidate.creation_scope,"grant_ids":[candidate.creation_authorization_ref]});
         let (status, active_material) = fixture
             .service_post(
@@ -4916,7 +4916,7 @@ mod realm_native_fixture {
                 realm_id: fixture.realm.clone(),
             },
             json!({"grant":{"schema":"ak.schema.capability.v1","realm_id":fixture.realm,
-                "issuer_id":ActorId::account(fixture.pcr.history.account.clone()),
+                "issuer_actor_id":ActorId::account(fixture.pcr.history.account.clone()),
                 "subject":ActorId::service(receiving.package.service_id.clone()),
                 "actions":["ak.realm.actor.manager.change"],
                 "resources":[{"kind":"realm_actor","actor_id":actor}],"constraints":[],
@@ -5437,7 +5437,7 @@ mod realm_native_fixture {
         let admin = ActorId::account(fixture.pcr.history.account.clone());
         let permission = fixture.admin_event(EventKind::CapabilityGrant,
             ScopeRef::Realm { realm_id: fixture.realm.clone() }, json!({"grant":{
-                "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_id":admin,"subject":admin,
+                "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_actor_id":admin,"subject":admin,
                 "actions":["ak.realm.actor.manage"],"resources":[{"kind":"realm_actor","actor_id":candidate.actor_id}],"constraints":[],
                 "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
                 "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
@@ -5498,7 +5498,7 @@ mod realm_native_fixture {
         assert_eq!(status, StatusCode::NOT_FOUND, "manage does not imply audit");
         let audit_permission = fixture.admin_event(EventKind::CapabilityGrant,
             ScopeRef::Realm { realm_id: fixture.realm.clone() }, json!({"grant":{
-                "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_id":admin,"subject":admin,
+                "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_actor_id":admin,"subject":admin,
                 "actions":["ak.realm.actor.audit"],"resources":[{"kind":"realm_actor","actor_id":candidate.actor_id}],"constraints":[],
                 "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
                 "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
@@ -6011,10 +6011,17 @@ mod realm_native_fixture {
         let accept = account_station.admin_event(
             EventKind::InviteAccept,
             scope.clone(),
-            json!({
-                "invite_id":arkret_wire::InviteId::from_event_id(&invite.event_id),
-                "expected_state":"pending", "invitee_account_id":account_station.pcr.history.account
-            }),
+            {
+                use arkret_models_collaboration::governance::membership_invite::{
+                    InviteAcceptPayload, InviteExpectedState,
+                };
+                InviteAcceptPayload::directed(
+                    arkret_wire::InviteId::from_event_id(&invite.event_id),
+                    InviteExpectedState::Pending,
+                )
+                .to_value()
+                .unwrap()
+            },
         );
         let (status, response) = account_station
             .admin_post(
@@ -6083,7 +6090,7 @@ mod realm_native_fixture {
         );
         let grant = fixture.admin_event(EventKind::CapabilityGrant, scope.clone(), json!({"grant":{
             "schema":"ak.schema.capability.v1","realm_id":fixture.realm,
-            "issuer_id":ActorId::account(fixture.pcr.history.account.clone()),"subject":requester,
+            "issuer_actor_id":ActorId::account(fixture.pcr.history.account.clone()),"subject":requester,
             "actions":["ak.realm.actor.audit"],"resources":[{"kind":"realm_actor","actor_id":candidate.actor_id}],"constraints":[],
             "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
             "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));

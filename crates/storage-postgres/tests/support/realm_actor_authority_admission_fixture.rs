@@ -442,10 +442,10 @@ async fn authority_material_survives_service_rotation(
     use arkret_models_collaboration::applet_installation_authority::{
         AppletAuthorityMaterialRequestBody, AppletAuthorityMaterialResponseBody,
     };
-    let path = format!(
-        "/_arkret/self/applets/{}/authority/material",
-        install.applet_id
-    );
+    let path = arkret_wire::ServiceOperationId::EdgeAppletAuthorityMaterialReadResolveV1
+        .descriptor()
+        .http_path
+        .replace("{applet_id}", &install.applet_id.to_string());
     let request = AppletAuthorityMaterialRequestBody {
         effective_scope: ScopeRef::Realm {
             realm_id: fixture.realm.clone(),
@@ -497,7 +497,7 @@ async fn authority_material_survives_service_rotation(
     );
     let account = ActorId::account(fixture.pcr.history.account.clone());
     let event=fixture.admin_event(EventKind::CapabilityGrant,request.effective_scope.clone(),json!({"grant":{
-        "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_id":account,"subject":account,
+        "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_actor_id":account,"subject":account,
         "actions":["ak.event.read"],"resources":[{"kind":"realm","realm_id":fixture.realm}],"constraints":[],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_id":fixture.authority_event_ref,"authority_generation":"0"}],
         "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())

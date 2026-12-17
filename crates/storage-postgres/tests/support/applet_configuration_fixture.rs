@@ -1543,10 +1543,17 @@ async fn cross_station_configuration(
         .record_remote_authority(&authority, &account_station.state.service_core_id())
         .await
         .unwrap();
-    let accept = account_station.admin_event(EventKind::InviteAccept, realm_scope.clone(), json!({
-        "invite_id":arkret_wire::InviteId::from_event_id(&invite.event_id),"expected_state":"pending",
-        "invitee_account_id":account_station.pcr.history.account
-    }));
+    let accept = account_station.admin_event(EventKind::InviteAccept, realm_scope.clone(), {
+        use arkret_models_collaboration::governance::membership_invite::{
+            InviteAcceptPayload, InviteExpectedState,
+        };
+        InviteAcceptPayload::directed(
+            arkret_wire::InviteId::from_event_id(&invite.event_id),
+            InviteExpectedState::Pending,
+        )
+        .to_value()
+        .unwrap()
+    });
     let accept_body = json!(SelfAuthoritySubmitRequestBody::Event(
         arkret_wire::EventAdmissionSubmission::new(accept)
     ));
@@ -1623,7 +1630,7 @@ async fn cross_station_configuration(
     );
     let grant = governor.admin_event(EventKind::CapabilityGrant, realm_scope, json!({"grant":{
         "schema":"ak.schema.capability.v1","realm_id":governor.realm,
-        "issuer_id":ActorId::account(governor.pcr.history.account.clone()),
+        "issuer_actor_id":ActorId::account(governor.pcr.history.account.clone()),
         "subject":ActorId::account(account_station.pcr.history.account.clone()),
         "actions":["ak.realm.admin"],"resources":[{"kind":"realm","realm_id":governor.realm}],"constraints":[],
         "issuer_authority_refs":[{"kind":"realm_root","realm_id":governor.realm,"authority_event_id":governor.authority_event_ref,"authority_generation":"0"}],

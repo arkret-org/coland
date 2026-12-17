@@ -2,6 +2,33 @@ const INITIAL_UP: &str = include_str!("../migrations/00000000000000_initial/up.s
 const INITIAL_DOWN: &str = include_str!("../migrations/00000000000000_initial/down.sql");
 
 #[test]
+fn storage_schema_has_only_the_initial_migration() {
+    let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let directories: Vec<_> = std::fs::read_dir(migrations)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    assert_eq!(directories.len(), 1, "{directories:?}");
+    assert!(directories[0].ends_with("00000000000000_initial"));
+}
+
+#[test]
+fn push_registration_outcomes_are_keyed_by_source_and_registration() {
+    let table = INITIAL_UP
+        .split_once("CREATE TABLE public.push_registration_outcomes (")
+        .unwrap()
+        .1
+        .split_once(");")
+        .unwrap()
+        .0;
+    assert!(table.contains("PRIMARY KEY (source_station_id, registration_id)"));
+    assert!(table.contains("push_target_id text NOT NULL"));
+    assert!(table.contains("client_input_digest text NOT NULL"));
+    assert!(INITIAL_DOWN.contains("DROP TABLE IF EXISTS push_registration_outcomes;"));
+}
+
+#[test]
 fn initial_migration_supports_awaiting_source_commit() {
     assert!(INITIAL_UP.contains("awaiting_source_commit"));
 }

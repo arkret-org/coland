@@ -1,1 +1,0 @@
-DROP INDEX direct_conversation_founding_pair;

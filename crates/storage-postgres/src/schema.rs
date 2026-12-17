@@ -749,16 +749,14 @@ diesel::table! {
         device_id -> Nullable<Text>,
         backup_kind -> Nullable<Text>,
         backup_version -> Nullable<Text>,
-        payload -> Jsonb,
-        metadata -> Jsonb,
-        last_accessed_at -> Nullable<Timestamptz>,
-        scheme -> Nullable<Text>,
-        version -> Int4,
-        key_material_encrypted -> Nullable<Bytea>,
-        series_actor_id -> Nullable<Text>,
         series_id -> Nullable<Text>,
         series_sequence -> Nullable<Int8>,
         created_at -> Timestamptz,
+        payload -> Jsonb,
+        metadata -> Jsonb,
+        last_accessed_at -> Nullable<Timestamptz>,
+        account_pk -> Nullable<Int8>,
+        series_actor_id -> Nullable<Text>,
     }
 }
 
@@ -1004,9 +1002,9 @@ diesel::table! {
     push_registration_outcomes (source_station_id, registration_id) {
         source_station_id -> Text,
         registration_id -> Text,
-        client_input_digest -> Text,
         push_target_id -> Text,
         expires_at -> Nullable<Timestamptz>,
+        client_input_digest -> Text,
     }
 }
 

@@ -186,16 +186,16 @@ pub trait DeviceRevocationStore: Send + Sync {
     }
 
     /// After cryptographic verification, re-read the exact Device instance
-    /// under its RealmControl writer lock and durably consume the HTTP nonce.
+    /// under its RealmControl writer lock. The signed nonce has already been claimed.
     /// This does not consume business approvals or grant permission to a resource.
-    async fn consume_applet_managed_device_nonce(
+    async fn recheck_applet_managed_device(
         &self,
         _expected: &AppletManagedDeviceAuthority,
         _metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
-        _retain_until: DateTime<Utc>,
+        _signature_expires_at: DateTime<Utc>,
     ) -> PersistenceResult<AppletManagedDeviceAuthority> {
         Err(PersistenceError::SchemaViolation(
-            "managed Device nonce provider is unavailable".to_owned(),
+            "managed Device authority provider is unavailable".to_owned(),
         ))
     }
 
@@ -228,14 +228,14 @@ pub trait DeviceRevocationStore: Send + Sync {
         ))
     }
 
-    async fn consume_native_backup_put_device_nonce(
+    async fn recheck_native_backup_put_device(
         &self,
         _expected: &AppletManagedDeviceAuthority,
         _metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
-        _retain_until: DateTime<Utc>,
+        _signature_expires_at: DateTime<Utc>,
     ) -> PersistenceResult<AppletManagedDeviceAuthority> {
         Err(PersistenceError::SchemaViolation(
-            "native backup PUT nonce provider is unavailable".to_owned(),
+            "native backup PUT authority provider is unavailable".to_owned(),
         ))
     }
 

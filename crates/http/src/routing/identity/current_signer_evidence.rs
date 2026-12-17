@@ -467,24 +467,51 @@ async fn deliver_bundles(
     request: &SignerKeysQueryRequestBody,
     output: &mut SignerKeyQueryResponseBody,
 ) -> Result<(), AppError> {
-    let mut bundles = std::collections::BTreeMap::new();
-    for row in &mut output.resolutions {
+    output.endpoint_auth_bundles = validated_dictionary(
+        &mut output.resolutions,
+        &request.known_endpoint_bundle_ids,
+        |id| async move {
+            state
+                .persistence()
+                .endpoint_auth_bundle_by_id(&id)
+                .await
+                .ok()
+        },
+    )
+    .await;
+    Ok(())
+}
+
+/// Keep this cache local to the frozen, authenticated request. A hint only
+/// affects transmission. It carries no authority to install or disclose a row.
+async fn validated_dictionary<
+    F: std::future::Future<Output = Option<arkret_wire::EndpointAuthBundleEntry>> + Send,
+>(
+    rows: &mut [SignerKeyResolution],
+    known: &[arkret_wire::EndpointAuthBundleId],
+    mut load: impl FnMut(arkret_wire::EndpointAuthBundleId) -> F + Send,
+) -> Vec<arkret_wire::EndpointAuthBundleEntry> {
+    use std::collections::btree_map::Entry;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut cache = BTreeMap::new();
+    let mut deliver = BTreeSet::new();
+    for row in rows {
         let Some(id) = row.endpoint_auth_bundle_id().cloned() else {
             continue;
         };
-        let bundle = state
-            .persistence()
-            .endpoint_auth_bundle_by_id(&id)
-            .await
-            .ok()
-            .filter(|entry| {
-                entry.endpoint_auth_bundle_id == id
-                    && entry.validate_content_address().is_ok()
-                    && matches_signer_endpoint(row, entry)
-            });
-        if let Some(entry) = bundle {
-            if !request.known_endpoint_bundle_ids.contains(&id) {
-                bundles.insert(id, entry);
+        let bundle = match cache.entry(id.clone()) {
+            Entry::Occupied(hit) => Some(hit.into_mut()),
+            Entry::Vacant(slot) => load(id.clone())
+                .await
+                .filter(|entry| {
+                    entry.endpoint_auth_bundle_id == id && entry.validate_content_address().is_ok()
+                })
+                .map(|entry| slot.insert(entry)),
+        };
+        if bundle.is_some_and(|entry| matches_signer_endpoint(row, entry)) {
+            if !known.contains(&id) {
+                deliver.insert(id);
             }
         } else {
             *row = SignerKeyResolution::Unavailable {
@@ -492,8 +519,10 @@ async fn deliver_bundles(
             };
         }
     }
-    output.endpoint_auth_bundles = bundles.into_values().collect();
-    Ok(())
+    cache
+        .into_iter()
+        .filter_map(|(id, entry)| deliver.contains(&id).then_some(entry))
+        .collect()
 }
 
 fn matches_signer_endpoint(
@@ -511,6 +540,20 @@ fn matches_signer_endpoint(
         | SignerKeyResolution::CompensationDeviceResolved { key, .. } => &key.public_key_base64url,
         _ => return false,
     };
+    if let Some(device) = selector.device_id() {
+        let Some((did, fragment)) = selector.verification_method().as_str().split_once('#') else {
+            return false;
+        };
+        if fragment != device.as_str()
+            || arkret_wire::Did::new(did)
+                .ok()
+                .and_then(|did| arkret_wire::project_did_to_core_id(&did).ok())
+                .as_ref()
+                != Some(&actor.principal_id)
+        {
+            return false;
+        }
+    }
     let bundle = &entry.bundle;
     match bundle
         .capability_certificates
@@ -996,4 +1039,98 @@ async fn current_realm_device_key(
             .ok()?,
         },
     })
+}
+
+#[cfg(test)]
+mod dictionary_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn one_load_per_valid_package_does_not_authorize_another_slot_or_request() {
+        use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
+
+        let fixture = HumanPcrOriginalsFixture::webvh(HumanPcrFixtureInput {
+            station_id: &"ak:did_core:web:station.example".parse().unwrap(),
+            endpoint: &"https://principal.example/".parse().unwrap(),
+            root_seed: [1; 32],
+            next_root_seed: [2; 32],
+            device_seed: [4; 32],
+            device_hpke_private_key: [8; 32],
+            device_id: "ak:device:0196419b-0000-7000-8000-000000000001"
+                .parse()
+                .unwrap(),
+            genesis_salt: arkret_wire::GenesisSalt::new(arkret_canonical::base64url_encode(
+                [3; 32],
+            ))
+            .unwrap(),
+            created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+        })
+        .unwrap();
+        let package = fixture.endpoint_auth_bundle;
+        let id = package.endpoint_auth_bundle_id.clone();
+        let selector = SignerKeyQuerySelector::CurrentAdmission {
+            sender: CurrentSignerKeyQuerySender::AccountDevice {
+                actor: arkret_wire::ActorId::account(fixture.account),
+                device_id: fixture.device_id,
+                verification_method: fixture.device_verification_method,
+            },
+        };
+        let ok = SignerKeyResolution::CurrentDeviceResolved {
+            endpoint_auth_bundle_id: id.clone(),
+            selector: selector.clone(),
+            key: CurrentDeviceSigningKey {
+                public_key_base64url: arkret_wire::Base64UrlString::new(
+                    arkret_canonical::base64url_encode(
+                        fixture.device_signing_key.verifying_key().as_bytes(),
+                    ),
+                )
+                .unwrap(),
+            },
+        };
+        let unavailable = SignerKeyResolution::Unavailable { selector };
+        let mut wrong = ok.clone();
+        let SignerKeyResolution::CurrentDeviceResolved { key, .. } = &mut wrong else {
+            unreachable!()
+        };
+        key.public_key_base64url =
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([9; 32])).unwrap();
+        for known in [vec![], vec![id.clone()]] {
+            let mut rows = vec![ok.clone(), wrong.clone(), unavailable.clone(), ok.clone()];
+            let mut reads = 0;
+            let dictionary = validated_dictionary(&mut rows, &known, |requested| {
+                assert_eq!(requested, id);
+                reads += 1;
+                std::future::ready(Some(package.clone()))
+            })
+            .await;
+            assert_eq!(reads, 1);
+            assert_eq!(
+                rows,
+                [
+                    ok.clone(),
+                    unavailable.clone(),
+                    unavailable.clone(),
+                    ok.clone()
+                ]
+            );
+            assert_eq!(
+                dictionary,
+                if known.is_empty() {
+                    vec![package.clone()]
+                } else {
+                    vec![]
+                }
+            );
+        }
+        let mut rows = [ok.clone(), ok.clone()];
+        let mut reads = 0;
+        let dictionary = validated_dictionary(&mut rows, &[], |_| {
+            reads += 1;
+            std::future::ready((reads > 1).then(|| package.clone()))
+        })
+        .await;
+        assert_eq!(reads, 2);
+        assert_eq!(rows, [unavailable, ok]);
+        assert_eq!(dictionary, [package]);
+    }
 }

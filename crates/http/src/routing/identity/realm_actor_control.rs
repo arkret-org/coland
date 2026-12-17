@@ -20,7 +20,7 @@ fn refused(detail: impl std::fmt::Display) -> AppError {
 }
 fn authority_error(error: coland_services::ServiceError) -> AppError {
     match error {
-        coland_services::ServiceError::Conflict(_) => refused("control identity or nonce refused"),
+        coland_services::ServiceError::Conflict(_) => refused("control identity refused"),
         _ => crate::app_error!(
             TemporarilyUnavailable,
             "Realm control authority is unavailable"
@@ -132,7 +132,7 @@ pub(crate) async fn verify(
         .ok_or_else(|| refused("invalid signature expiry"))?;
     state
         .authority_commits()
-        .consume_realm_actor_control_nonce(&carrier, &metadata, expires_at)
+        .recheck_realm_actor_control(&carrier, &metadata, expires_at)
         .await
         .map_err(authority_error)?;
     Ok(VerifiedRealmActorControl {

@@ -50,12 +50,17 @@ async fn real_erasure_lock_waiter_cannot_recreate_deleted_mimi_decision_or_corre
     let owner = fixture.controller.history.account.clone();
     let other = foreign(&owner);
     let mut observer = fixture.pool.get().await.unwrap();
-    sql_query("INSERT INTO accounts(principal_id,station_id,payload) VALUES($1,$2,'{}'::jsonb)")
-        .bind::<Text, _>(other.principal_id.as_str())
-        .bind::<Text, _>(other.station_id.as_str())
-        .execute(&mut *observer)
+    // OriginFixture admits the PCR and endpoint, but does not issue a
+    // private account. Both hosting Stations need independently live rows.
+    for account in [&owner, &other] {
+        crate::accounts::create_native_holder_account_in_connection(
+            &mut observer,
+            account,
+            Utc::now(),
+        )
         .await
         .unwrap();
+    }
     let store = PgMimiConsentCorrelationStore {
         pool: fixture.pool.clone(),
     };

@@ -468,9 +468,14 @@ pub(crate) async fn authorizing_key_scope_in_connection(
         || disclosure.verifier_id != *station
         || disclosure.audience.as_str() != "ak.gate.account.command.pair_agent_key.v1"
         || binding.requested_scope_digest != payload.requested_scope_digest
-        || binding.verified_at < disclosure.issued_at
-        || binding.verified_at > disclosure.expires_at
-        || binding.initial_resolution.did != binding.binding_resolution.did
+        || disclosure.validate_at(binding.verified_at).is_err()
+        || disclosure.challenge.as_str() != command.pairing_request_id.as_str()
+        || command
+            .pairing_request_id
+            .as_str()
+            .strip_prefix("agent_pairing_request:")
+            .is_none_or(|uuid| disclosure.request_id.as_str() != format!("ak:request:{uuid}"))
+        || binding.initial_resolution != binding.binding_resolution
         || arkret_wire::project_did_to_core_id(&binding.initial_resolution.did)
             .map_err(PersistenceError::database)?
             != endpoint.agent_id
@@ -493,7 +498,12 @@ pub(crate) async fn authorizing_key_scope_in_connection(
             serde_json::to_value(&genesis.event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(PersistenceError::database)?;
-    if !matches_source(&genesis, &binding.pcr_genesis_ref)
+    if arkret_signatures::agent::verify_agent_genesis_birth(&genesis.event).is_err()
+        || genesis_payload
+            .birth_anchor_assertion
+            .as_ref()
+            .is_none_or(|proof| proof.requested_scope_digest != binding.requested_scope_digest)
+        || !matches_source(&genesis, &binding.pcr_genesis_ref)
         || genesis
             .event
             .require_realm_id()

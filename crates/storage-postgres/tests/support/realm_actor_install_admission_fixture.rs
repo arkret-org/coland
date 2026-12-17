@@ -852,7 +852,6 @@ pub(super) async fn policy_blocks_fresh_native_join(
         authorization_event_id: authority.authorization_ref.event_id.clone(),
         applet_id: package.applet_id.clone(),
         effective_scope: scope,
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     let key = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
     let native_method = DidUrl::new(format!("did:key:{key}#{key}")).unwrap();
@@ -1035,13 +1034,12 @@ pub(super) async fn admission_native_endpoint(
         arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(authored.into_event()),
         );
-    let mut metadata = AppletManagedDeviceMetadata {
+    let metadata = AppletManagedDeviceMetadata {
         actor_id: candidate.actor_id.clone(),
         device_id: device,
         authorization_event_id: authority.authorization_ref.event_id.clone(),
         applet_id: package.applet_id.clone(),
         effective_scope: scope,
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     let key = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
     let method = DidUrl::new(format!("did:key:{key}#{key}")).unwrap();
@@ -1151,7 +1149,7 @@ pub(super) async fn admission_native_endpoint(
         );
         assert_eq!(after, before);
     }
-    metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
+
     let (status, value) = boxed_step(|| async {
         managed_device_post(
             fixture,

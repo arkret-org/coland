@@ -151,6 +151,7 @@ pub(crate) async fn execute(
     }
     crate::pcr_private_authority::require_active_human_account(conn, &request.holder_account_id)
         .await?;
+    let prepared = prepared.filter(|material| material.matches(request));
     let digest = request.digest().map_err(invalid)?;
     let holder = serde_json::to_value(&request.holder_account_id).map_err(invalid)?;
     let generation = i64::try_from(cut.generation).map_err(invalid)?;
@@ -165,15 +166,33 @@ pub(crate) async fn execute(
                 )
                 .into());
             }
-            let outcome: ConsentPrivateProxyResponseBody =
+            let mut outcome: ConsentPrivateProxyResponseBody =
                 serde_json::from_value(held.outcome).map_err(invalid)?;
             outcome
                 .validate_for_request(request, now)
                 .map_err(invalid)?;
+            if let ConsentPrivateCommand::InviteDelivery(command) = &request.command {
+                let verified = prepared
+                    .ok_or_else(|| unavailable("Invite retry lacks its authenticated original"))?;
+                let ConsentPrivateCommandResponseBody::InviteDelivery(held) =
+                    &mut outcome.response_body
+                else {
+                    return Err(invalid("stored Invite response branch differs").into());
+                };
+                held.body = crate::consent_private_invites::admit(
+                    conn,
+                    &request.holder_account_id,
+                    &cut.realm_id,
+                    &command.body,
+                    verified,
+                    crate::consent_private_invites::DeliveryMode::Replay(&held.body),
+                    now,
+                )
+                .await?;
+            }
             return Ok(outcome);
         }
     }
-    let prepared = prepared.filter(|material| material.matches(request));
     let outcome = apply_command(
         conn,
         &request.holder_account_id,
@@ -296,7 +315,7 @@ async fn apply_command(
                 realm,
                 &command.body,
                 verified,
-                quota,
+                crate::consent_private_invites::DeliveryMode::Admit(quota),
                 now,
             )
             .await?;

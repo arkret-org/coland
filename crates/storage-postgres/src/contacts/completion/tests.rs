@@ -301,7 +301,19 @@ fn pending_row(intent: &ContactCompletionIntent) -> coland_storage::ContactRecor
 }
 
 async fn stage(pool: &PgPool, fixture: &Fixture) {
+    // A private terminal result requires the actual active local Account.
+    let holder = fixture
+        .ready
+        .intent
+        .plan
+        .event
+        .actor_id
+        .as_account_id()
+        .unwrap();
     let mut conn = pg_conn(pool).await.unwrap();
+    crate::accounts::create_native_holder_account_in_connection(&mut conn, holder, base())
+        .await
+        .unwrap();
     crate::unit_of_work::commit_contact_projection(
         &mut conn,
         None,

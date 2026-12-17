@@ -297,7 +297,7 @@ pub(crate) async fn selected_series(
         JOIN content_recovery_episodes e ON e.authorization_event_ref=b.payload->'signature_proof'->>'device_authorize_event_id'
         WHERE i.actor_id=$1 AND i.series_id=$2 AND e.actor_id=$3 AND e.state='prepared'
         AND e.security_completed_at IS NULL AND EXISTS(SELECT 1 FROM jsonb_array_elements(i.content_index) item
-        JOIN canonical_events ev ON ev.envelope->>'event_id'=item->'root_context'->>'group_state_ref'
+        JOIN canonical_events ev ON ev.envelope->>'event_id'=item->'root_context'->>'group_state_event_id'
         WHERE ev.kind='ak.mls.commit' AND ev.envelope->'payload'->'recovery_binding'->>'authorization_event_id'=e.authorization_event_ref)
         ORDER BY i.series_sequence")
         .bind::<Text,_>(actor.to_string()).bind::<Text,_>(series.as_str()).bind::<Jsonb,_>(json!(actor))

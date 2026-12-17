@@ -62,7 +62,22 @@ pub(crate) async fn require_current_basis_in_connection(
         ));
     }
     let stream = serde_json::to_value(&head.stream_ref).map_err(PersistenceError::database)?;
-    let complete = sql_query("SELECT (count(*)=$3+1 AND count(e.pk)=count(*) AND count(*) FILTER (WHERE c.stream_position=0 AND c.commit_json->'previous_commit_ref' IS NULL OR c.stream_position=0 AND c.commit_json->'previous_commit_ref'='null'::jsonb)=1 AND count(*) FILTER (WHERE c.stream_position=$3 AND c.commit_id=$4)=1 AND bool_and(c.stream_position=0 OR EXISTS(SELECT 1 FROM stream_commits p WHERE p.realm_id=c.realm_id AND p.stream_ref=c.stream_ref AND p.stream_position=c.stream_position-1 AND p.commit_id=c.commit_json->>'previous_commit_ref'))) AS present FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.realm_id=c.realm_id AND e.envelope->>'event_id'=c.commit_json->>'event_id' WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<=$3")
+    let complete = sql_query(
+        "SELECT (count(*)=$3+1 AND count(e.pk)=count(*) \
+         AND count(*) FILTER (WHERE c.stream_position=0 AND c.previous_commit_ref IS NULL \
+            AND c.commit_json->'previous_commit_id'='null'::jsonb)=1 \
+         AND count(*) FILTER (WHERE c.stream_position=$3 AND c.commit_id=$4)=1 \
+         AND bool_and(COALESCE(c.commit_json->>'commit_id'=c.commit_id \
+            AND c.commit_json->'stream_ref'=c.stream_ref \
+            AND c.commit_json->>'stream_position'=c.stream_position::text \
+            AND (c.stream_position=0 OR EXISTS(SELECT 1 FROM stream_commits p \
+              WHERE p.realm_id=c.realm_id AND p.stream_ref=c.stream_ref \
+              AND p.stream_position=c.stream_position-1 AND p.commit_id=c.previous_commit_ref \
+              AND p.commit_id=c.commit_json->>'previous_commit_id')),false))) AS present \
+         FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
+            AND e.realm_id=c.realm_id AND e.envelope->>'event_id'=c.commit_json->>'event_id' \
+         WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position<=$3"
+    )
         .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(&stream)
         .bind::<BigInt,_>(i64::try_from(head.stream_position).map_err(PersistenceError::database)?).bind::<Text,_>(head.commit_id.as_str())
         .get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;

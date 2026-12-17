@@ -20,6 +20,7 @@ fn native_read_refusal(
 
 async fn realm_native_read_boundaries(
     fixture: &Fixture,
+    devices: &arkret_bridge_runtime::managed_device::ManagedDeviceRuntime,
     reader: &arkret_bridge_runtime::managed_device::ManagedDevice,
     parent: &arkret_bridge_runtime::managed_device::ManagedDevice,
     event_id: &EventId,
@@ -142,8 +143,11 @@ async fn realm_native_read_boundaries(
         queries: vec![selector.clone(), current, wrong_coordinate],
     };
     query.validate().unwrap();
-    let keys = boxed_step(|| reader.client().signer_keys_query(&query))
+    let lease = boxed_step(|| devices.open_reader(reader)).await.unwrap();
+    let keys = boxed_step(|| lease.client().signer_keys_query(&query))
         .await
+        .unwrap()
+        .into_value()
         .unwrap();
     keys.validate_for_request(&query).unwrap();
     let SignerKeyResolution::HistoricalRealmDeviceResolved {
@@ -225,13 +229,11 @@ async fn realm_native_read_boundaries(
         Some(&reader.actor_id)
     );
     wrong_recipient.validate().unwrap();
-    native_read_refusal(
-        boxed_step(|| reader.client().signer_keys_query(&wrong_recipient))
-            .await
-            .unwrap_err(),
-        404,
-        ErrorCode::NotFound,
-    );
+    // Recipient is a local constraint and must never be sent as a wire selector.
+    assert!(matches!(
+        boxed_step(|| lease.client().signer_keys_query(&wrong_recipient)).await,
+        Err(arkret::http_client::Error::Protocol(message)) if message.contains("another Device actor")
+    ));
 
     let stream = StreamRef::from_scope(reader.effective_scope(), None).unwrap();
     let mut request = StreamScanRequestBody {
@@ -379,10 +381,12 @@ async fn realm_native_read_boundaries(
         401,
         ErrorCode::Unauthenticated,
     );
+    let parent_lease = boxed_step(|| devices.open_reader(parent)).await.unwrap();
     native_read_refusal(
-        boxed_step(|| parent.client().signer_keys_query(&query))
+        boxed_step(|| parent_lease.client().signer_keys_query(&query))
             .await
-            .unwrap_err(),
+            .err()
+            .expect("unauthorized parent signer query must fail"),
         401,
         ErrorCode::Unauthenticated,
     );

@@ -559,7 +559,7 @@ pub(crate) async fn originals(
         }
         let reservations=sql_query("SELECT s.snapshot_json,r.expires_at_ms FROM realm_state_snapshot_window_reservations r
             JOIN realm_state_snapshots s USING(snapshot_id) JOIN realm_state_snapshot_issuances i ON i.snapshot_id=s.snapshot_id AND i.account_id=r.account_id
-            WHERE s.realm_id=$1 AND r.account_id=$2 AND r.stream_key=$3 AND r.expires_at_ms>$4 AND s.snapshot_json->>'purpose'='stream_history'
+            WHERE s.realm_id=$1 AND r.account_id=$2 AND r.stream_key=$3 AND r.expires_at_ms>$4 AND s.snapshot_json->>'snapshot_kind'='stream_history'
               AND s.snapshot_json#>'{history_basis,stream_ref}'=$5
             ORDER BY r.expires_at_ms DESC,s.snapshot_id FOR SHARE OF r,i,s")
             .bind::<Text,_>(private_realm.as_str()).bind::<Text,_>(&account).bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)
@@ -975,7 +975,7 @@ pub(crate) async fn by_ref(
     let found = sql_query(
         "SELECT s.snapshot_json FROM realm_state_snapshots s
         JOIN realm_state_snapshot_issuances i USING(snapshot_id)
-        WHERE s.snapshot_id=$1 AND i.account_id=$2 AND s.snapshot_json->>'purpose'='stream_history'
+        WHERE s.snapshot_id=$1 AND i.account_id=$2 AND s.snapshot_json->>'snapshot_kind'='stream_history'
         AND s.realm_id=$3 AND s.snapshot_json#>'{history_basis,stream_ref}'=$4",
     )
     .bind::<Text, _>(id.as_str())
@@ -1195,7 +1195,7 @@ pub(crate) async fn guard_frame(
                 return Err(rejected());
             }
         } else {
-            let rows=sql_query("SELECT s.snapshot_json FROM realm_state_snapshots s JOIN realm_state_snapshot_issuances i USING(snapshot_id) WHERE s.realm_id=$1 AND i.account_id=$2 AND s.snapshot_json->>'purpose'='stream_history' AND s.snapshot_json->'history_basis'->'stream_ref'=$3 AND s.snapshot_json->'visible_stream_heads' @> $4 ORDER BY i.issued_at DESC LIMIT $5")
+            let rows=sql_query("SELECT s.snapshot_json FROM realm_state_snapshots s JOIN realm_state_snapshot_issuances i USING(snapshot_id) WHERE s.realm_id=$1 AND i.account_id=$2 AND s.snapshot_json->>'snapshot_kind'='stream_history' AND s.snapshot_json->'history_basis'->'stream_ref'=$3 AND s.snapshot_json->'visible_stream_heads' @> $4 ORDER BY i.issued_at DESC LIMIT $5")
             .bind::<Text,_>(private_realm.as_str()).bind::<Text,_>(account_key(reader.account())?)
             .bind::<Jsonb,_>(serde_json::to_value(&window.stream_ref).map_err(PersistenceError::database)?)
             .bind::<Jsonb,_>(serde_json::to_value([&head]).map_err(PersistenceError::database)?)

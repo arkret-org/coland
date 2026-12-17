@@ -189,7 +189,7 @@ async fn covers_policy_history(
          COALESCE(c.commit_json->'stream_ref'=$2
          AND c.commit_json->>'governance_generation'=c.governance_generation::text
          AND c.commit_json->>'stream_position'=c.stream_position::text
-         AND c.commit_json->>'commit_id'=c.commit_id AND c.commit_json->>'previous_commit_ref' IS NOT DISTINCT FROM c.previous_commit_ref
+         AND c.commit_json->>'commit_id'=c.commit_id AND c.commit_json ? 'previous_commit_id' AND c.commit_json->>'previous_commit_id' IS NOT DISTINCT FROM c.previous_commit_ref
          AND e.state='committed' AND e.realm_id=$1 AND e.envelope->>'event_id'=c.commit_json->>'event_id'
          AND e.envelope->>'kind'=e.kind AND ((c.stream_position=0 AND c.previous_commit_ref IS NULL
          AND e.kind='ak.realm.create' AND e.envelope->'scope_ref'=jsonb_build_object('kind','realm_genesis'))

@@ -2,7 +2,7 @@
 
 use arkret_identifiers::DidCoreId;
 use arkret_models_collaboration::governance::invite_addressing::{
-    DisclosedInviteDeliveryOutcome, DisclosureLevel, IntroductionEvidence, InviteReceivePolicy,
+    DisclosedInviteDeliveryOutcome, DisclosureLevel, InviteDeliveryEvidence, InviteReceivePolicy,
 };
 use arkret_models_identity::handle::Handle;
 use arkret_models_identity::{HandleClaim, HandleClaimStatus};
@@ -49,7 +49,7 @@ pub fn evaluate_resolved(
     locator_verified: bool,
     at: chrono::DateTime<chrono::Utc>,
     policy: &InviteReceivePolicy,
-    evidence: &IntroductionEvidence,
+    evidence: &InviteDeliveryEvidence,
     inviter_actor_id: &arkret_wire::ActorId,
     subject: &str,
     recipient_id: &str,
@@ -90,26 +90,20 @@ pub fn evaluate_resolved(
     }
 
     let verified_kind: &'static str = match evidence {
-        IntroductionEvidence::LocatorRef { principal_locator } => {
-            if locator_verified
-                && principal_locator.account_id.principal_id.as_str() == subject
-                && principal_locator.account_id.station_id.as_str() == recipient_id
-                && principal_locator.issued_at <= now
-                && now < principal_locator.expires_at
-            {
-                "locator_ref"
-            } else {
-                "explicit_address"
+        InviteDeliveryEvidence::LocatorRef { .. } => {
+            if !locator_verified {
+                return opaque_drop("locator_ref");
             }
+            "locator_ref"
         }
-        IntroductionEvidence::ConsentGrant { .. } => {
+        InviteDeliveryEvidence::ConsentGrant { .. } => {
             if verified_consent {
                 "consent_grant"
             } else {
                 "explicit_address"
             }
         }
-        IntroductionEvidence::SharedRealm { realm_id, .. } => {
+        InviteDeliveryEvidence::SharedRealm { realm_id, .. } => {
             if policy.trusted_realm_ids.is_empty()
                 || policy
                     .trusted_realm_ids
@@ -121,7 +115,7 @@ pub fn evaluate_resolved(
                 "explicit_address"
             }
         }
-        IntroductionEvidence::HandleClaim {
+        InviteDeliveryEvidence::HandleClaim {
             handle,
             handle_claim,
             resolved_by,
@@ -142,7 +136,7 @@ pub fn evaluate_resolved(
                 "explicit_address"
             }
         }
-        IntroductionEvidence::ExplicitAddress => "explicit_address",
+        InviteDeliveryEvidence::ExplicitAddress => "explicit_address",
     };
     let effective_kind = if verified_kind == "explicit_address" && same_station {
         "same_station"

@@ -217,12 +217,13 @@ pub(crate) async fn exact_current_evidence(
     let mut entries = Vec::with_capacity(selectors.len());
     for selector in selectors {
         let Some(row) = diesel::sql_query(
-            "SELECT jsonb_build_object('selector',selector,'source_stream_ref',source_stream_ref, \
+            "SELECT jsonb_build_object('selector',selector, \
              'revision',jsonb_build_object('commit_id',current_commit_id,'stream_position',current_stream_position), \
-             'value',value) AS entry_json FROM replica_authorization_rows WHERE realm_id=$1 AND selector=$2",
+             'value',value) AS entry_json FROM replica_authorization_rows WHERE realm_id=$1 AND selector=$2 AND source_stream_ref=$3",
         )
         .bind::<Text, _>(realm.as_str())
         .bind::<Jsonb, _>(serde_json::to_value(selector).map_err(invalid)?)
+        .bind::<Jsonb, _>(serde_json::to_value(stream).map_err(invalid)?)
         .get_result::<CurrentEvidenceRow>(&mut *conn)
         .await
         .optional()
@@ -672,10 +673,12 @@ pub(crate) async fn snapshot_current_evidence(
     heads: &[arkret_wire::CommitStreamHead],
 ) -> PersistenceResult<Vec<CurrentState>> {
     let rows = diesel::sql_query(
-        "SELECT jsonb_build_object('selector',selector,'source_stream_ref',source_stream_ref, \
+        "SELECT jsonb_build_object('selector',selector, \
          'revision',jsonb_build_object('commit_id',current_commit_id,'stream_position',current_stream_position), \
-         'value',value) AS entry_json FROM replica_authorization_rows WHERE realm_id=$1",
-    ).bind::<Text, _>(realm.as_str()).load::<CurrentEvidenceRow>(conn)
+         'value',value) AS entry_json FROM replica_authorization_rows WHERE realm_id=$1 AND source_stream_ref=$2",
+    ).bind::<Text, _>(realm.as_str())
+        .bind::<Jsonb, _>(serde_json::to_value(arkret_wire::StreamRef::Realm { realm_id: realm.clone() }).map_err(invalid)?)
+        .load::<CurrentEvidenceRow>(conn)
         .await.map_err(PersistenceError::database)?;
     if rows.is_empty() {
         return Ok(Vec::new());

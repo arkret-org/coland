@@ -212,6 +212,7 @@ pub(super) async fn reconcile_accepted_agent_authorization(
             pairing_failed_precondition("pending pairing lacks private scope custody")
         })?;
     let private = load_scope_custody(state, reference).await?;
+    Box::pin(recheck_pending_scope(state, &agent_record, &private)).await?;
     if private.command.authorize_event.event.event_id.as_str()
         != pending_commit_intent.authorize_event_id
         || private.request_digest != pending_commit_intent.request_digest
@@ -611,6 +612,7 @@ pub(super) async fn agent_key_pair(
                 pairing_failed_precondition("pending command lacks private scope custody")
             })?;
             let original = load_scope_custody(state, reference).await?;
+            Box::pin(recheck_pending_scope(state, &agent_record, &original)).await?;
             if !same_scope_command(&original.command, &body)?
                 || original.request_digest != paired_request_digest
             {
@@ -940,7 +942,7 @@ async fn validate_requested_scope_disclosure(
         ));
     }
     let now = chrono::Utc::now();
-    if now < disclosure.issued_at || now > disclosure.expires_at {
+    if disclosure.validate_at(now).is_err() {
         return Err(AppError::param_invalid(
             "requested_scope_disclosure presentation window is not active",
         ));
@@ -993,35 +995,10 @@ async fn validate_requested_scope_disclosure(
     // PCR cut; a DID Document lists no device keys.
     let controller_account =
         crate::routing::identity::agent_pcr::agent_controller_account(state, agent_record).await?;
-    let mut proof_errors = Vec::new();
-    for proof in &disclosure.proofs {
-        if proof.created_at < disclosure.issued_at || proof.created_at > disclosure.expires_at {
-            proof_errors.push("proof created_at is outside the disclosure window".to_owned());
-            continue;
-        }
-        let binding_bytes = match disclosure.canonical_proof_binding_bytes(proof) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                proof_errors.push(error.to_string());
-                continue;
-            }
-        };
-        match crate::state::verify_account_device_payload_proof(
-            state,
-            &controller_account,
-            proof,
-            &binding_bytes,
-        )
+    crate::state::verify_scope_controller(state, &controller_account, disclosure)
         .await
-        {
-            Ok(()) => return Ok(accepted_binding),
-            Err(error) => proof_errors.push(error.to_string()),
-        }
-    }
-    Err(AppError::param_invalid(format!(
-        "requested_scope_disclosure has no valid controller proof: {}",
-        proof_errors.join("; ")
-    )))
+        .map_err(|_| AppError::capability_denied("requested scope controller proof is invalid"))?;
+    Ok(accepted_binding)
 }
 
 fn ensure_current_runtime_key_request_matches(
@@ -1843,34 +1820,51 @@ fn validate_custody_material(
         || disclosure.audience.as_str() != "ak.gate.account.command.pair_agent_key.v1"
         || disclosure.challenge.as_str() != command.pairing_request_id.as_str()
         || disclosure.request_id.as_str() != format!("ak:request:{request_uuid}")
-        || binding.verified_at < disclosure.issued_at
-        || binding.verified_at > disclosure.expires_at
+        || disclosure.validate_at(binding.verified_at).is_err()
         || agent_key_pair_request_digest(command)? != material.request_digest
         || arkret_wire::project_did_to_core_id(&binding.initial_resolution.did)
             .ok()
             .as_ref()
             != Some(&disclosure.agent_id)
-        || binding.initial_resolution.did != binding.binding_resolution.did
-        || !binding.initial_resolution.version_id.starts_with("1-")
-        || !binding.binding_resolution.version_id.starts_with("2-")
+        || binding.initial_resolution != binding.binding_resolution
+        || crate::routing::identity::agent_pcr::verify_owned_agent_did_key_resolution(
+            &binding.initial_resolution.did,
+        )? != binding.initial_resolution
     {
         return Err(AppError::capability_denied(
             "private scope evidence binding differs",
         ));
     }
-    // This only verifies the original transcript consistency, not the current
-    // Device signature or today's presentation window. Those were verified on
-    // first receipt; current key/lifecycle checks are independent.
-    if !disclosure.proofs.iter().any(|proof| {
-        proof.created_at >= disclosure.issued_at
-            && proof.created_at <= disclosure.expires_at
-            && disclosure.canonical_proof_binding_bytes(proof).is_ok()
-    }) {
+    Ok(())
+}
+
+/// Completing an accepted challenge may outlive its presentation window.
+/// Recheck the frozen source, the controller and the original signer today.
+async fn recheck_pending_scope(
+    state: &AppState,
+    record: &AgentPrincipalRecord,
+    material: &AgentScopeCustodyMaterial,
+) -> Result<(), AppError> {
+    let binding = &material.accepted_binding;
+    let current = crate::routing::identity::agent_pcr::qualified_agent_scope_binding_at(
+        state,
+        record,
+        &binding.requested_scope_digest,
+        chrono::Utc::now(),
+    )
+    .await?;
+    if normalized_scope_binding(&current)? != normalized_scope_binding(binding)? {
         return Err(AppError::capability_denied(
-            "private scope evidence lacks its frozen proof",
+            "Agent pairing controller or birth commitment changed",
         ));
     }
-    Ok(())
+    crate::state::verify_scope_controller(
+        state,
+        &binding.controller_account,
+        &material.command.requested_scope_disclosure,
+    )
+    .await
+    .map_err(|_| AppError::capability_denied("Agent pairing controller device lost authority"))
 }
 
 fn scope_custody_aad(material: &AgentScopeCustodyMaterial) -> Value {

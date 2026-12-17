@@ -2090,15 +2090,15 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-    pub async fn consume_realm_actor_control_nonce(
+    pub async fn recheck_realm_actor_control(
         &self,
         expected: &coland_storage::AppletControlCarrier,
         metadata: &arkret_models_integration::RealmActorControlHttpMetadata,
-        retain_until: DateTime<Utc>,
+        signature_expires_at: DateTime<Utc>,
     ) -> ServiceResult<()> {
         Ok(self
             .store()
-            .consume_realm_actor_control_nonce(expected, metadata, retain_until)
+            .recheck_realm_actor_control(expected, metadata, signature_expires_at)
             .await?)
     }
 

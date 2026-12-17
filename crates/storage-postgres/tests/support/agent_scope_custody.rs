@@ -358,29 +358,21 @@ async fn prepare_delivery_scope_custody(
         challenge: arkret_wire::NonEmptyString::new(pairing_request_id.as_str()).unwrap(),
         issued_at: now - chrono::TimeDelta::seconds(1),
         expires_at: now + chrono::TimeDelta::seconds(5),
-        proofs: vec![arkret_wire::PayloadProof {
-            verification_method: principal.device_verification_method.clone(),
-            payload_digest: Some(
-                arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
-            ),
-            created_at: now,
-            domain: None,
-            audience: None,
-            proof_purpose: None,
-            signature: None,
-            jws: Some("eyJhbGciOiJFZDI1NTE5In0..c2ln".to_owned()),
-        }],
+        proofs: [
+            arkret_models_collaboration::agent_scope::AgentRequestedScopeDisclosureProof {
+                verification_method: principal.device_verification_method.clone(),
+                created_at: now,
+                jws: String::new(),
+            },
+        ],
     };
-    disclosure.proofs[0].payload_digest = Some(disclosure.payload_digest().unwrap());
-    disclosure.proofs[0].jws = Some(
-        arkret_signatures::proof::sign_ed25519_detached_jws(
-            &ed25519_dalek::SigningKey::from_bytes(&principal.founding_device_signing_seed),
-            &disclosure
-                .canonical_proof_binding_bytes(&disclosure.proofs[0])
-                .unwrap(),
-        )
-        .unwrap(),
-    );
+    disclosure.proofs[0].jws = arkret_signatures::proof::sign_ed25519_detached_jws(
+        &ed25519_dalek::SigningKey::from_bytes(&principal.founding_device_signing_seed),
+        &disclosure
+            .canonical_proof_binding_bytes(&disclosure.proofs[0])
+            .unwrap(),
+    )
+    .unwrap();
     let body = AgentKeyPairRequestBody {
         pairing_request_id: pairing_request_id.clone(),
         approval_request_id: approval_request_id.clone(),

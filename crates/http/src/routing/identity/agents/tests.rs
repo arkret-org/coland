@@ -521,25 +521,46 @@ fn key_pair_request_body(
     let controller_principal_id =
         DidCoreId::new("ak:did_core:web:controller.example".to_owned()).unwrap();
     let requested_scope: AgentKeyScope = serde_json::from_value(requested_agent_scope()).unwrap();
-    let requested_scope_disclosure = serde_json::from_value(json!({
-        "schema": "ak.schema.agent_requested_scope_disclosure.v1",
-        "request_id": "ak:request:01999999-0000-7000-8000-000000000099",
-        "agent_id": agent_id.as_str(),
-        "controller_principal_id": controller_principal_id.as_str(),
-        "requested_scope": requested_scope,
-        "verifier_id": service_id,
-        "audience": "ak.gate.account.command.pair_agent_key.v1",
-        "challenge": "pairing-challenge-0001",
-        "issued_at": "2026-07-06T00:00:00.000Z",
-        "expires_at": "2026-07-06T00:05:00.000Z",
-        "proofs": [{
-            "kind": "detached_jws",
-            "verification_method": "did:web:controller.example#key-1",
-            "payload_digest": format!("sha256:{}", "0".repeat(64)),
-            "created_at": "2026-07-06T00:00:00.000Z",
-            "jws": "eyJhbGciOiJFZDI1NTE5In0..c2ln"
-        }]
-    }))
+    use arkret_models_collaboration::agent_scope::{
+        AgentRequestedScopeDisclosure, AgentRequestedScopeDisclosureProof,
+    };
+    let issued_at = "2026-07-06T00:00:00.000Z"
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .unwrap();
+    let mut requested_scope_disclosure = AgentRequestedScopeDisclosure {
+        schema: arkret_wire::SchemaId::AgentRequestedScopeDisclosureV1,
+        request_id: arkret_wire::RequestId::new(
+            "ak:request:01999999-0000-7000-8000-000000000099".to_owned(),
+        )
+        .unwrap(),
+        agent_id: agent_id.clone(),
+        controller_principal_id: controller_principal_id.clone(),
+        requested_scope: requested_scope.clone(),
+        verifier_id: DidCoreId::new(service_id.to_owned()).unwrap(),
+        audience: arkret_wire::NonEmptyString::new(
+            "ak.gate.account.command.pair_agent_key.v1".to_owned(),
+        )
+        .unwrap(),
+        challenge: arkret_wire::NonEmptyString::new("pairing-challenge-0001").unwrap(),
+        issued_at,
+        expires_at: issued_at + chrono::Duration::minutes(5),
+        proofs: [AgentRequestedScopeDisclosureProof {
+            verification_method: arkret_wire::DidUrl::new(
+                "did:web:controller.example#ak:device:01904100-0000-7000-8000-000000000002"
+                    .to_owned(),
+            )
+            .unwrap(),
+            created_at: issued_at,
+            jws: String::new(),
+        }],
+    };
+    let transcript = requested_scope_disclosure
+        .canonical_proof_binding_bytes(&requested_scope_disclosure.proofs[0])
+        .unwrap();
+    requested_scope_disclosure.proofs[0].jws = arkret_signatures::proof::sign_ed25519_detached_jws(
+        &ed25519_dalek::SigningKey::from_bytes(&[37; 32]),
+        &transcript,
+    )
     .unwrap();
     let authorize_event = crate::test_event::raw_event(
         "ak.agent.key.authorize",
@@ -564,6 +585,35 @@ fn key_pair_request_body(
             .unwrap(),
         requested_scope_disclosure,
         authorize_event: initial_submission(authorize_event, agent_id),
+    }
+}
+
+#[test]
+fn compact_scope_receipt_is_bound_to_one_valid_proof_and_its_original_cut() {
+    let (request, accepted, _) = imported_scope_custody_fixture("ak:did_core:web:station.example");
+    let disclosure = request.requested_scope_disclosure;
+    disclosure.validate_at(accepted.verified_at).unwrap();
+    assert!(disclosure.validate_at(disclosure.expires_at).is_err());
+    assert!(
+        disclosure
+            .validate_at(disclosure.proofs[0].created_at - chrono::Duration::milliseconds(1))
+            .is_err()
+    );
+    let original = serde_json::to_value(&disclosure).unwrap();
+    let proof = original["proofs"][0].clone();
+    for proofs in [
+        json!([]),
+        json!([proof, proof]),
+        json!([{ "kind":"controller", "verification_method":proof["verification_method"],"created_at":proof["created_at"],"jws":proof["jws"] }]),
+    ] {
+        let mut altered = original.clone();
+        altered["proofs"] = proofs;
+        assert!(
+            serde_json::from_value::<
+                arkret_models_collaboration::agent_scope::AgentRequestedScopeDisclosure,
+            >(altered)
+            .is_err()
+        );
     }
 }
 
@@ -615,11 +665,11 @@ fn bind_pairing_request_to_controller_device(
     body.authorize_event.event.producer_proof = Some(arkret_wire::ProducerEventProof {
         verification_method: proof.verification_method,
         created_at: proof.created_at,
-        domain: proof.domain,
-        audience: proof.audience,
-        proof_purpose: proof.proof_purpose,
+        domain: None,
+        audience: None,
+        proof_purpose: None,
         signature: None,
-        jws: proof.jws,
+        jws: Some(proof.jws),
     });
 }
 
@@ -1546,12 +1596,23 @@ pub(super) fn imported_scope_custody_fixture(
     coland_storage::AgentScopeAcceptedBinding,
     String,
 ) {
-    use arkret_signatures::webvh::{AgentBindingUpdateInput, prepare_agent_binding_update};
-    let mut fixture = QualifiedAgentHistoryFixture::new();
-    let method = format!("{}#runtime", fixture.did);
-    let mut command = key_pair_request_body(fixture.did.as_str(), &method, service_id);
+    let birth = ed25519_dalek::SigningKey::from_bytes(&[27; 32]);
+    let multibase =
+        arkret_canonical::ed25519_pubkey_to_did_key_multibase(birth.verifying_key().as_bytes());
+    let did = Did::new(format!("did:key:{multibase}")).unwrap();
+    let initial =
+        crate::routing::identity::agent_pcr::verify_owned_agent_did_key_resolution(&did).unwrap();
+    let realm = RealmId::from_event_id(&EventId::from_digest(
+        arkret_canonical::DigestSuite::Sha256,
+        [93; 32],
+    ));
+    let method = format!("{did}#runtime");
+    let mut command = key_pair_request_body(did.as_str(), &method, service_id);
     let controller_account = arkret_wire::AccountId::new(
-        fixture.controller.clone(),
+        command
+            .requested_scope_disclosure
+            .controller_principal_id
+            .clone(),
         DidCoreId::new(service_id).unwrap(),
     );
     let disclosure = &mut command.requested_scope_disclosure;
@@ -1572,32 +1633,14 @@ pub(super) fn imported_scope_custody_fixture(
         &disclosure.requested_scope,
     )
     .unwrap();
-    fixture.digest = digest.clone();
-    fixture.raw.truncate(1);
-    let binding = prepare_agent_binding_update(&AgentBindingUpdateInput {
-        did: fixture.did.as_str(),
-        local_id: "qualified-agent",
-        previous_entries: &fixture.raw,
-        version_created_at: "2026-07-01T00:00:01Z".parse().unwrap(),
-        current_root_seed: &fixture.update_seeds[1],
-        next_root_public_key_multibase: &qualified_agent_update_public(&fixture.update_seeds[2]),
-        controller_principal_id: &fixture.controller,
-        principal_control_realm_id: &fixture.realm,
-        requested_scope_digest: &digest,
-    })
-    .unwrap();
-    fixture.raw.push(binding.log_entry);
-    fixture.validate_at("2026-07-06T00:00:01Z").unwrap();
     let key = ed25519_dalek::SigningKey::from_bytes(&rand::random());
-    disclosure.proofs[0].payload_digest = Some(disclosure.payload_digest().unwrap());
     let transcript = disclosure
         .canonical_proof_binding_bytes(&disclosure.proofs[0])
         .unwrap();
     disclosure.proofs[0].jws =
-        Some(arkret_signatures::proof::sign_ed25519_detached_jws(&key, &transcript).unwrap());
-    arkret_signatures::proof::verify_ed25519_detached_jws_payload_proof(
-        &disclosure.proofs[0],
-        &transcript,
+        arkret_signatures::proof::sign_ed25519_detached_jws(&key, &transcript).unwrap();
+    arkret_signatures::agent::verify_requested_scope_disclosure_proof(
+        disclosure,
         &arkret_signatures::proof::PublicKeyMaterial::Ed25519Raw {
             bytes: key.verifying_key().to_bytes().to_vec(),
         },
@@ -1605,7 +1648,7 @@ pub(super) fn imported_scope_custody_fixture(
     .unwrap();
     let event = &mut command.authorize_event.event;
     event.scope_ref = arkret_wire::ScopeRef::Realm {
-        realm_id: fixture.realm.clone(),
+        realm_id: realm.clone(),
     };
     event.actor_id = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         disclosure.agent_id.clone(),
@@ -1619,18 +1662,14 @@ pub(super) fn imported_scope_custody_fixture(
         event_id: EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [seed; 32]),
         commit_id: arkret_wire::StreamCommitId::from_digest([seed; 32]),
         stream_ref: arkret_wire::StreamRef::Realm {
-            realm_id: fixture.realm.clone(),
+            realm_id: realm.clone(),
         },
         stream_position: 0,
     };
     let accepted = coland_storage::AgentScopeAcceptedBinding {
         controller_account,
-        initial_resolution: fixture.initial,
-        binding_resolution: arkret_models_identity::ResolutionCommitment {
-            did: fixture.did,
-            version_id: binding.version_id,
-            method_history_head: arkret_canonical::canonical_sha256(&fixture.raw[1]).unwrap(),
-        },
+        initial_resolution: initial.clone(),
+        binding_resolution: initial,
         provision_ref: reference(92),
         pcr_genesis_ref: reference(93),
         requested_scope_digest: digest,

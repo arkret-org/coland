@@ -396,8 +396,8 @@ async fn admission_native_mls_writer_expiry(
     // This is the real MLS state upsert after authentication/producer and
     // initial admission, not a Realm lock that could stop authentication.
     holder.batch_execute(&format!("CREATE FUNCTION test_native_mls_finalization_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.value->>'current_mls_commit_event_id'=TG_ARGV[0] THEN PERFORM pg_advisory_xact_lock(TG_ARGV[1]::bigint); END IF; RETURN NEW; END $$; CREATE TRIGGER test_native_mls_finalization_wait AFTER INSERT OR UPDATE ON mls_group_current_states FOR EACH ROW EXECUTE FUNCTION test_native_mls_finalization_wait('{}','{}');",event.event_id.as_str().replace('\'',"''"),key)).await.unwrap();
-    let prior=diesel::sql_query("SELECT nonce,consumed_at FROM applet_managed_device_nonces WHERE actor_id=$1 AND device_id=$2")
-        .bind::<diesel::sql_types::Jsonb,_>(json!(authority.actor_id)).bind::<diesel::sql_types::Text,_>(authority.device_id.as_str())
+    let prior=diesel::sql_query("SELECT nonce,consumed_at FROM federation_signature_nonces WHERE source_service_id=$1 AND key_id=$2")
+        .bind::<diesel::sql_types::Text,_>(authority.actor_id.to_string()).bind::<diesel::sql_types::Text,_>(managed_transport_key(&authority.public_key))
         .load::<Nonce>(&mut holder).await.unwrap();
     holder.batch_execute("BEGIN").await.unwrap();
     let pid = diesel::sql_query("SELECT pg_backend_pid() AS pid")
@@ -432,8 +432,8 @@ async fn admission_native_mls_writer_expiry(
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         };
-        let nonces=diesel::sql_query("SELECT nonce,consumed_at FROM applet_managed_device_nonces WHERE actor_id=$1 AND device_id=$2")
-            .bind::<diesel::sql_types::Jsonb,_>(json!(authority.actor_id)).bind::<diesel::sql_types::Text,_>(authority.device_id.as_str())
+        let nonces=diesel::sql_query("SELECT nonce,consumed_at FROM federation_signature_nonces WHERE source_service_id=$1 AND key_id=$2")
+            .bind::<diesel::sql_types::Text,_>(authority.actor_id.to_string()).bind::<diesel::sql_types::Text,_>(managed_transport_key(&authority.public_key))
             .load::<Nonce>(&mut observer).await.unwrap();
         let fresh = nonces
             .iter()

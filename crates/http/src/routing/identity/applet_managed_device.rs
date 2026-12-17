@@ -26,9 +26,7 @@ fn refused(detail: impl std::fmt::Display) -> AppError {
 
 fn authority_error(error: coland_storage::PersistenceError) -> AppError {
     match error {
-        coland_storage::PersistenceError::Conflict(_) => {
-            refused("current identity or nonce refused")
-        }
+        coland_storage::PersistenceError::Conflict(_) => refused("current identity refused"),
         _ => crate::app_error!(
             TemporarilyUnavailable,
             "managed Device current authority is unavailable"
@@ -209,20 +207,21 @@ pub(crate) async fn verify(
         &verified.signature_input,
     )
     .await?;
-    let retain_until = chrono::DateTime::from_timestamp(verified.signature_input.expires, 0)
-        .ok_or_else(|| refused("signature expiry cannot be represented"))?;
+    let signature_expires_at =
+        chrono::DateTime::from_timestamp(verified.signature_input.expires, 0)
+            .ok_or_else(|| refused("signature expiry cannot be represented"))?;
     let authority = if put_outcome {
-        coland_storage::DeviceRevocationStore::consume_native_backup_put_device_nonce(
+        coland_storage::DeviceRevocationStore::recheck_native_backup_put_device(
             state.persistence(),
             &authority,
             &metadata,
-            retain_until,
+            signature_expires_at,
         )
         .await
     } else {
         state
             .persistence()
-            .consume_applet_managed_device_nonce(&authority, &metadata, retain_until)
+            .recheck_applet_managed_device(&authority, &metadata, signature_expires_at)
             .await
     }
     .map_err(authority_error)?;
@@ -230,7 +229,7 @@ pub(crate) async fn verify(
         metadata,
         authority,
         operation,
-        transport_expires_at: retain_until,
+        transport_expires_at: signature_expires_at,
     })
 }
 

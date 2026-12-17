@@ -2572,10 +2572,8 @@ mod tests {
 
     #[tokio::test]
     async fn mounted_authority_reads_gate_before_delegating() {
-        let service = crate::service(AppState::new(
-            crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: None },
-        ));
+        let state = crate::routing::webvh_test_station();
+        let service = crate::service(state.clone());
         let post = |path: &str, operation: &str| {
             assert!(
                 arkret_wire::ServiceOperationId::from_wire(operation)
@@ -2654,6 +2652,93 @@ mod tests {
         .json(&serde_json::json!({}))
         .send(&service)
         .await;
+        assert_eq!(response.status_code, Some(StatusCode::UNAUTHORIZED));
+        let problem: serde_json::Value = response.take_json().await.unwrap();
+        assert_eq!(
+            problem["type"],
+            "https://arkret.org/problems/http_signature_required"
+        );
+
+        // Sign the actual handoff path using the Station's registered WebVH assertion key.
+        let target = format!(
+            "{}/_arkret/peer/realm-authority/handoff",
+            state.config().public_base_url.trim_end_matches('/')
+        );
+        let source = state.service_id();
+        let body = b"{}".to_vec();
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (name, value) in [
+            ("content-type", "application/json".to_owned()),
+            (
+                "content-digest",
+                crate::http_signature::rfc9530_content_digest(&body),
+            ),
+            ("source-service-id", source.to_owned()),
+            ("destination-service-id", state.service_id().to_owned()),
+            (
+                "source-trust-domain",
+                state.config().trust_domain.to_string(),
+            ),
+            (
+                "destination-trust-domain",
+                state.config().trust_domain.to_string(),
+            ),
+        ] {
+            headers.insert(
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        {
+            let method = state
+                .service_verification_method("station-signing")
+                .unwrap();
+            let signing_key = state.station_signing_key();
+            let uri: salvo::http::uri::Uri = target.parse().unwrap();
+            let parts = arkret_signatures::http_signature::SignedRequestParts {
+                method: "POST".into(),
+                target_uri: target.clone(),
+                authority: uri.authority().unwrap().as_str().to_owned(),
+                path: uri.path().to_owned(),
+                body_digest: Some(crate::http_signature::rfc9530_content_digest(&body)),
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+                    .collect(),
+            };
+            let signature = arkret_signatures::http_signature::sign_http_message_for_scenario(
+                &parts,
+                arkret_signatures::http_signature::HttpSignatureScenario::ServiceToServiceV1,
+                &[
+                    "content-digest",
+                    "source-trust-domain",
+                    "destination-trust-domain",
+                ],
+                "sig1",
+                method.as_str(),
+                chrono::Utc::now().timestamp(),
+                signing_key.as_ref(),
+            )
+            .unwrap();
+            headers.insert(
+                "signature-input",
+                signature.signature_input_header.parse().unwrap(),
+            );
+            headers.insert("signature", signature.signature_header.parse().unwrap());
+        }
+
+        let signed = |strip_trust: bool| {
+            let mut builder = TestClient::post(target.clone()).body(body.clone());
+            for (name, value) in &headers {
+                if strip_trust && name.as_str() == "destination-trust-domain" {
+                    continue;
+                }
+                builder = builder.add_header(name.clone(), value.to_str().unwrap(), true);
+            }
+            builder
+        };
+        // Removing the signed destination must hit the trust-header gate.
+        let mut response = signed(true).send(&service).await;
         assert_eq!(response.status_code, Some(StatusCode::UNPROCESSABLE_ENTITY));
         let problem: serde_json::Value = response.take_json().await.unwrap();
         assert_eq!(
@@ -2665,6 +2750,27 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("federation header")
+        );
+
+        // With all original signed headers present the request reaches the
+        // closed body decoder. A missing handoff is rejected before dispatch.
+        let mut response = signed(false).send(&service).await;
+        let problem: serde_json::Value = response.take_json().await.unwrap();
+        assert_eq!(
+            response.status_code,
+            Some(StatusCode::UNPROCESSABLE_ENTITY),
+            "{problem}"
+        );
+        assert_eq!(
+            problem["type"],
+            "https://arkret.org/problems/schema_violation"
+        );
+        assert!(
+            problem["detail"]
+                .as_str()
+                .unwrap()
+                .contains("invalid request body"),
+            "{problem}"
         );
         // The retired resolver is still absent.
         for path in ["/_arkret/peer/streams/resolve"] {

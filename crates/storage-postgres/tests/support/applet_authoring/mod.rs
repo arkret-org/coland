@@ -385,14 +385,30 @@ impl Fixture {
         self.sign_admin(event)
     }
 
-    async fn bridge_admin_grant(&self, realm: &RealmId) -> arkret_wire::GrantId {
+    async fn bridge_admin_grant(&self, realm: &RealmId, actions: &[&str]) -> EventId {
+        // All child grants must descend from one exact, current parent. The
+        // registered Bridge actions require an explicit administrator grant.
+        let mut parent_actions = std::collections::BTreeSet::new();
+        for action in actions {
+            let issuer_action = arkret_wire::PROFILE_REQUIREMENTS
+                .values()
+                .flat_map(|profile| {
+                    profile
+                        .non_event_grant_authority_rules
+                        .iter()
+                        .chain(profile.event_grant_authority_rules)
+                })
+                .find(|rule| rule.grantable_action == *action)
+                .map_or(*action, |rule| rule.issuer_action);
+            parent_actions.insert(issuer_action.to_owned());
+        }
         let issuer = ActorId::account(self.pcr.history.account.clone());
         let grant = CapabilityGrantCreateBody {
             schema: arkret_wire::SchemaId::CAPABILITY_V1.to_owned(),
             realm_id: Some(realm.clone()),
             issuer_id: issuer.clone(),
             subject: CapabilitySubject::Actor(issuer),
-            actions: vec![arkret_wire::CapabilityActionId::REALM_ADMIN.to_owned()],
+            actions: parent_actions.into_iter().collect(),
             resources: vec![arkret_wire::WireResourceSelector::realm(realm.clone())],
             constraints: vec![GrantConstraint::authority_control(1, true)],
             issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
@@ -407,7 +423,7 @@ impl Fixture {
             ScopeRef::realm(realm.clone()),
             json!(CapabilityGrantPayload { grant }),
         );
-        let id = arkret_wire::GrantId::from_event_id(&event.event_id);
+        let id = event.event_id.clone();
         let request =
             arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
                 arkret_wire::EventAdmissionSubmission::new(event),
@@ -422,6 +438,72 @@ impl Fixture {
             .await;
         assert_eq!(status, StatusCode::OK, "explicit Bridge admin: {value}");
         id
+    }
+
+    async fn preview_install(
+        &self,
+        package: &AppletPackage,
+        intent: AppletInstallIntent,
+        source: IssuerAuthorityRef,
+        registration: Value,
+    ) -> (AppletInstallAuthoringRequestBasis, AppletInstallPlan) {
+        let (scopes, grants) = intent.project_grants(package, source).unwrap();
+        let mut planned = vec![intent.planned_registration(package).unwrap()];
+        planned.extend(grants);
+        let preview_body = json!(AppletInstallPrepareRequestBody {
+            applet_package: package.clone(),
+            install_intent: intent.clone(),
+        });
+        let (status, preview) = self
+            .admin_post(
+                "/_arkret/self/applets/install/preview",
+                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_READ_PREVIEW_V1,
+                &preview_body,
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "install preview: {preview}");
+        assert!(preview.get("authoring_request").is_none());
+        let plan: AppletInstallPlan = serde_json::from_value(preview["plan"].clone()).unwrap();
+        assert_eq!(plan.plan_digest, plan.compute_plan_digest().unwrap());
+        assert_eq!(json!(plan.approved_scopes), json!(scopes));
+        assert_eq!(json!(plan.planned_events), json!(planned));
+        assert_eq!(plan.package_digest, intent.package_digest);
+        assert_eq!(plan.effective_scope, intent.effective_scope);
+        // Sign only locally reconstructed originals after matching the preview.
+        let registration_event = self.admin_event(
+            EventKind::AppletRegistration,
+            intent.effective_scope.clone(),
+            registration,
+        );
+        let capability_grant_events = planned
+            .into_iter()
+            .skip(1)
+            .map(|grant| {
+                self.admin_event(
+                    EventKind::CapabilityGrant,
+                    intent.effective_scope.clone(),
+                    json!(grant.payload),
+                )
+            })
+            .collect();
+        let basis = AppletInstallAuthoringRequestBasis {
+            schema: AppletInstallAuthoringRequestBasis::SCHEMA.into(),
+            target_station_id: intent.target_station_id,
+            install_actor_id: intent.install_actor_id,
+            applet_id: intent.applet_id,
+            service_id: intent.service_id,
+            package_digest: intent.package_digest,
+            effective_scope: intent.effective_scope,
+            approval_request: intent.approval_request,
+            actor_policy: intent.actor_policy,
+            e2ee_policy: intent.e2ee_policy,
+            widget_policy: intent.widget_policy,
+            registration_event,
+            capability_grant_events,
+        };
+        basis.install_intent().unwrap();
+        (basis, plan)
     }
 
     fn admin_post<'a>(
@@ -451,11 +533,12 @@ impl Fixture {
                 &self.holder_key,
             )
             .unwrap();
+            let (bytes, idempotency) = submission_http_parts(operation, body, idempotency);
             let mut request = TestClient::post(format!("http://server{path}"))
                 .add_header("authorization", format!("DPoP {}", self.token), true)
                 .add_header("dpop", dpop.header_value, true)
                 .add_header("content-type", "application/json", true)
-                .body(arkret_canonical::canonical_json_bytes(body).unwrap());
+                .body(bytes);
             if let Some(key) = idempotency {
                 request = request.add_header("Idempotency-Key", key, true);
             }
@@ -507,16 +590,16 @@ impl Fixture {
             )
             .build()
             .unwrap();
-        let response = client
+        let (bytes, key) = submission_http_parts(operation, body, Some(idempotency));
+        let mut request = client
             .post(url)
             .header("authorization", format!("DPoP {}", self.token))
             .header("dpop", dpop.header_value)
-            .header("content-type", "application/json")
-            .header("Idempotency-Key", idempotency)
-            .body(arkret_canonical::canonical_json_bytes(body).unwrap())
-            .send()
-            .await
-            .unwrap();
+            .header("content-type", "application/json");
+        if let Some(key) = key {
+            request = request.header("Idempotency-Key", key);
+        }
+        let response = request.body(bytes).send().await.unwrap();
         let status = response.status();
         (status, response.json().await.unwrap())
     }
@@ -549,7 +632,7 @@ impl Fixture {
         key: &str,
         created: i64,
     ) -> (StatusCode, Value) {
-        let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
+        let (bytes, key) = submission_http_parts(operation, body, Some(key));
         self.service_post_bytes(package, path, operation, bytes, key, created)
             .await
     }
@@ -560,7 +643,7 @@ impl Fixture {
         path: &str,
         operation: &str,
         bytes: Vec<u8>,
-        key: &str,
+        key: Option<String>,
         created: i64,
     ) -> (StatusCode, Value) {
         let digest = content_digest_header(&bytes);
@@ -622,11 +705,18 @@ impl Fixture {
                     "destination-service-id".to_owned(),
                     destination_service_id.clone(),
                 ),
-                ("idempotency-key".to_owned(), key.to_owned()),
             ],
             body_digest: Some(digest.clone()),
         };
-        if operation == arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1 {
+        let mut covered = vec!["content-digest"];
+        if let Some(id) = &key {
+            signed_request
+                .headers
+                .push(("idempotency-key".into(), id.clone()));
+            covered.push("idempotency-key");
+        }
+        if peer_forward {
+            covered.extend(["source-trust-domain", "destination-trust-domain"]);
             for name in ["source-trust-domain", "destination-trust-domain"] {
                 signed_request.headers.push((
                     name.to_owned(),
@@ -637,16 +727,7 @@ impl Fixture {
         let signature = sign_http_message_for_scenario(
             &signed_request,
             HttpSignatureScenario::ServiceToServiceV1,
-            if operation == arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1 {
-                &[
-                    "content-digest",
-                    "idempotency-key",
-                    "source-trust-domain",
-                    "destination-trust-domain",
-                ]
-            } else {
-                &["content-digest", "idempotency-key"]
-            },
+            &covered,
             "sig1",
             &transport_method,
             created,
@@ -658,10 +739,12 @@ impl Fixture {
             .add_header("Content-Digest", digest, true)
             .add_header("Source-Service-ID", source_service_id, true)
             .add_header("Destination-Service-ID", destination_service_id, true)
-            .add_header("Idempotency-Key", key, true)
             .add_header("Signature-Input", signature.signature_input_header, true)
             .add_header("Signature", signature.signature_header, true)
             .body(bytes);
+        if let Some(id) = key {
+            request = request.add_header("Idempotency-Key", id, true);
+        }
         if peer_forward {
             request = request
                 .add_header(
@@ -684,6 +767,55 @@ impl Fixture {
             response.status_code.unwrap(),
             response.take_json().await.unwrap(),
         )
+    }
+}
+
+// Project a semantic request before computing the content digest and RFC 9421
+// signature. A single Event is identified by its EventId, never by a second
+// transport key. Preserve deliberately malformed Event fixtures byte-for-byte.
+fn submission_http_parts(
+    operation: &str,
+    body: &Value,
+    ordinary_key: Option<&str>,
+) -> (Vec<u8>, Option<String>) {
+    use arkret_models_collaboration::authority_commit::{
+        PeerAuthoritySubmitRequestBody, SelfAuthoritySubmitRequestBody,
+    };
+    use arkret_wire::ServiceOperationId;
+    match operation {
+        ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1
+            if body.get("idempotency_key").is_some() =>
+        {
+            let submission: SelfAuthoritySubmitRequestBody =
+                serde_json::from_value(body.clone()).unwrap();
+            (
+                arkret_canonical::canonical_json_bytes(&submission.http_body()).unwrap(),
+                submission
+                    .http_idempotency_key()
+                    .map(|key| key.as_uuid().to_string()),
+            )
+        }
+        ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1
+            if body.get("mls_submission").is_some()
+                || body.get("direct_conversation_founding_forward").is_some() =>
+        {
+            let submission: PeerAuthoritySubmitRequestBody =
+                serde_json::from_value(body.clone()).unwrap();
+            (
+                arkret_canonical::canonical_json_bytes(&submission.http_body()).unwrap(),
+                submission
+                    .http_idempotency_key()
+                    .map(|key| key.as_uuid().to_string()),
+            )
+        }
+        ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1
+        | ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1 => {
+            (arkret_canonical::canonical_json_bytes(body).unwrap(), None)
+        }
+        _ => (
+            arkret_canonical::canonical_json_bytes(body).unwrap(),
+            ordinary_key.map(str::to_owned),
+        ),
     }
 }
 
@@ -1604,15 +1736,10 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
             arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody::NeverWritten { .. } => None,
             _ => panic!("wrong registration current family"),
         };
-        let registration = self.fixture.admin_event(
-            EventKind::AppletRegistration,
-            ScopeRef::realm(realm.clone()),
-            serde_json::to_value(
-                package
-                    .to_registration(&evidence, expected_commit_id)
-                    .unwrap(),
-            )
-            .unwrap(),
+        let registration = json!(
+            package
+                .to_registration(&evidence, expected_commit_id.clone())
+                .unwrap()
         );
         let mut actions = vec![
             "ak.message.create",
@@ -1644,7 +1771,10 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
         // Durable capabilities are the canonical set projection of the
         // accepted grants, as in the production install finalizer.
         actions.sort_unstable();
-        let bridge_admin = self.fixture.bridge_admin_grant(realm).await;
+        let authority_ref = self.fixture.bridge_admin_grant(realm, &actions).await;
+        let source = IssuerAuthorityRef::Grant {
+            grant_id: arkret_wire::GrantId::from_event_id(&authority_ref),
+        };
         let grants = actions
             .iter()
             .map(|action| {
@@ -1653,87 +1783,42 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
                     ActorId::service(package.service_id.clone()),
                     package.registration_epoch.clone(),
                 );
-                let (source, constraints) = if matches!(*action, arkret_wire::CapabilityActionId::REALM_GHOST_CREATE | arkret_wire::CapabilityActionId::REALM_GHOST_RESOLVE) {
-                    let namespace = arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace {
+                let namespace =
+                    arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace {
                         protocol: "fixture".into(),
                         instance_id: "bridge-native".into(),
                     };
-                    if *action == arkret_wire::CapabilityActionId::REALM_GHOST_RESOLVE {
-                        binding.ghost_lookup_namespaces = Some(vec![namespace]);
-                    } else {
-                        binding.ghost_external_namespace = Some(namespace);
+                match *action {
+                    arkret_wire::CapabilityActionId::REALM_GHOST_CREATE => {
+                        binding.ghost_external_namespace = Some(namespace)
                     }
-                    (
-                        IssuerAuthorityRef::Grant {
-                            grant_id: bridge_admin.clone(),
-                        },
-                        vec![GrantConstraint::authority_control(0, false), binding],
-                    )
-                } else {
-                    (
-                        IssuerAuthorityRef::RealmRoot {
-                            realm_id: realm.clone(),
-                            authority_event_ref: realm.event_id(),
-                            authority_generation: 0,
-                        },
-                        vec![binding],
-                    )
-                };
-                let grant = CapabilityGrantCreateBody {
-                    schema: arkret_wire::SchemaId::CAPABILITY_V1.to_owned(),
-                    realm_id: Some(realm.clone()),
-                    issuer_id: ActorId::account(self.fixture.pcr.history.account.clone()),
-                    subject: CapabilitySubject::Actor(ActorId::service(package.service_id.clone())),
+                    arkret_wire::CapabilityActionId::REALM_GHOST_RESOLVE => {
+                        binding.ghost_lookup_namespaces = Some(vec![namespace])
+                    }
+                    _ => {}
+                }
+                InstallCapabilityGrantIntent {
                     actions: vec![(*action).to_owned()],
-                    resources: vec![arkret_wire::WireResourceSelector::realm(realm.clone())],
-                    constraints,
-                    issuer_authority_refs: vec![source],
-                    issued_at: chrono::Utc::now(),
-                };
-                self.fixture.admin_event(
-                    EventKind::CapabilityGrant,
-                    ScopeRef::Realm {
-                        realm_id: realm.clone(),
-                    },
-                    serde_json::to_value(CapabilityGrantPayload { grant }).unwrap(),
-                )
+                    constraints: vec![GrantConstraint::authority_control(0, false), binding],
+                }
             })
             .collect::<Vec<_>>();
-        let basis:AppletInstallAuthoringRequestBasis=serde_json::from_value(json!({
-            "schema":AppletInstallAuthoringRequestBasis::SCHEMA,"purpose":"install_applet","target_station_id":self.fixture.state.service_core_id(),
-            "install_actor_id":registration.actor_id,"applet_id":package.applet_id,"service_id":package.service_id,"package_digest":package.package_digest,
+        let intent: AppletInstallIntent = serde_json::from_value(json!({
+            "schema": arkret_wire::SchemaId::APPLET_INSTALL_INTENT_V1,
+            "target_station_id": self.fixture.state.service_core_id(),
+            "install_actor_id": ActorId::account(self.fixture.pcr.history.account.clone()),
+            "applet_id":package.applet_id,"service_id":package.service_id,"package_digest":package.package_digest,
+            "expected_commit_id": expected_commit_id, "expected_registration_epoch": package.registration_epoch,
+            "issued_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+            "authority_ref":authority_ref,"capability_grants":grants,
             "effective_scope":scope,"approval_request":{"approve_actions":actions,
                 "ghost_actor_mode":"policy_declared","delegated_native_actors_allowed":false,"e2ee_join_allowed":package.e2ee_policy.enabled,"widget_allowed":false},
-            "actor_policy":{"ghost_actor_mode":"policy_declared"},"e2ee_policy":{"mls_join_allowed":package.e2ee_policy.enabled},"widget_policy":{"widget_allowed":false},
-            "registration_event":registration,"capability_grant_events":grants,
+            "actor_policy":{"ghost_actor_mode":"policy_declared"},"e2ee_policy":{"mls_join_allowed":package.e2ee_policy.enabled},"widget_policy":{"widget_allowed":false}
         })).unwrap();
-        let preview_body = serde_json::to_value(AppletInstallPrepareRequestBody {
-            applet_package: package.clone(),
-            install_intent: basis
-                .install_intent()
-                .expect("valid signed installation basis"),
-        })
-        .unwrap();
-        let (status, preview) = self
+        let (basis, plan) = self
             .fixture
-            .admin_post(
-                "/_arkret/self/applets/install/preview",
-                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_READ_PREVIEW_V1,
-                &preview_body,
-                None,
-            )
+            .preview_install(&package, intent, source, registration)
             .await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "install preview for {applet_id} in {scope_label}: {preview}"
-        );
-        assert!(
-            preview.get("authoring_request").is_none(),
-            "Service install never authors a managed identity"
-        );
-        let plan: AppletInstallPlan = serde_json::from_value(preview["plan"].clone()).unwrap();
-
         let body = AppletInstallRequestBody {
             applet_package: package.clone(),
             authoring_request_basis: basis,
@@ -2207,11 +2292,51 @@ mod realm_native_fixture {
         body: &Value,
         seed: &[u8; 32],
     ) -> (StatusCode, Value) {
+        let request = signed_control_post(fixture, metadata, method, path, operation, body, seed);
+        request.send(fixture).await
+    }
+
+    struct SignedControlPost {
+        path: String,
+        headers: Vec<(String, String)>,
+        bytes: Vec<u8>,
+    }
+
+    impl SignedControlPost {
+        async fn send(&self, fixture: &Fixture) -> (StatusCode, Value) {
+            let mut request = TestClient::post(format!("http://server{}", self.path));
+            for (name, value) in &self.headers {
+                request = request.add_header(
+                    salvo::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                    value.clone(),
+                    true,
+                );
+            }
+            let mut response = request
+                .body(self.bytes.clone())
+                .send(&service(fixture.state.clone()))
+                .await;
+            (
+                response.status_code.unwrap(),
+                response.take_json().await.unwrap(),
+            )
+        }
+    }
+
+    fn signed_control_post(
+        fixture: &Fixture,
+        metadata: &RealmActorControlHttpMetadata,
+        method: &DidUrl,
+        path: &str,
+        operation: arkret_wire::ServiceOperationId,
+        body: &Value,
+        seed: &[u8; 32],
+    ) -> SignedControlPost {
         assert!(
             operation
                 .matches_http_request("POST", path.split_once('?').map_or(path, |(path, _)| path))
         );
-        let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
+        let (bytes, key) = submission_http_parts(operation.as_str(), body, None);
         let digest = content_digest_header(&bytes);
         let metadata = metadata.to_header_value().unwrap();
         let scheme = fixture
@@ -2221,7 +2346,7 @@ mod realm_native_fixture {
             .split_once("://")
             .unwrap()
             .0;
-        let parts = SignedRequestParts {
+        let mut parts = SignedRequestParts {
             method: "POST".into(),
             target_uri: format!("{scheme}://server{path}"),
             authority: "server".into(),
@@ -2234,38 +2359,35 @@ mod realm_native_fixture {
                     fixture.state.service_id().into(),
                 ),
                 ("arkret-realm-actor-control".into(), metadata),
-                ("idempotency-key".into(), uuid::Uuid::now_v7().to_string()),
             ],
             body_digest: Some(digest),
         };
+        let mut covered = vec!["content-digest"];
+        if let Some(id) = key {
+            parts.headers.push(("idempotency-key".into(), id));
+            covered.push("idempotency-key");
+        }
         let signature = sign_http_message_for_scenario(
             &parts,
             HttpSignatureScenario::RealmActorDirectV1,
-            &["content-digest", "idempotency-key"],
+            &covered,
             "sig1",
             method.as_str(),
             chrono::Utc::now().timestamp(),
             &SigningKey::from_bytes(seed),
         )
         .unwrap();
-        let mut request = TestClient::post(format!("http://server{path}"));
-        for (name, value) in parts.headers {
-            request = request.add_header(
-                salvo::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
-                value,
-                true,
-            );
+        parts
+            .headers
+            .push(("signature-input".into(), signature.signature_input_header));
+        parts
+            .headers
+            .push(("signature".into(), signature.signature_header));
+        SignedControlPost {
+            path: path.to_owned(),
+            headers: parts.headers,
+            bytes,
         }
-        let mut response = request
-            .add_header("signature-input", signature.signature_input_header, true)
-            .add_header("signature", signature.signature_header, true)
-            .body(bytes)
-            .send(&service(fixture.state.clone()))
-            .await;
-        (
-            response.status_code.unwrap(),
-            response.take_json().await.unwrap(),
-        )
     }
 
     pub(super) async fn managed_device_post(
@@ -2301,21 +2423,24 @@ mod realm_native_fixture {
             operation
                 .matches_http_request("POST", path.split_once('?').map_or(path, |(path, _)| path))
         );
-        let mut bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
-        let digest = content_digest_header(&bytes);
-        let metadata = metadata.to_header_value().unwrap();
         let idempotency = body
             .get("claim_request_id")
             .or_else(|| body.get("idempotency_key"))
             .and_then(Value::as_str)
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+        let ordinary_key = (operation.descriptor().idempotency_mechanism
+            == Some("idempotency_key"))
+        .then_some(idempotency.as_str());
+        let (mut bytes, key) = submission_http_parts(operation.as_str(), body, ordinary_key);
+        let digest = content_digest_header(&bytes);
+        let metadata = metadata.to_header_value().unwrap();
         let request_url = format!(
             "{}{path}",
             fixture.state.config().public_base_url.trim_end_matches('/')
         );
         let target = url::Url::parse(&request_url).unwrap();
-        let parts = SignedRequestParts {
+        let mut parts = SignedRequestParts {
             method: "POST".into(),
             target_uri: request_url.clone(),
             authority: target[url::Position::BeforeHost..url::Position::AfterPort].into(),
@@ -2328,14 +2453,18 @@ mod realm_native_fixture {
                     fixture.state.service_id().into(),
                 ),
                 ("arkret-managed-device".into(), metadata),
-                ("idempotency-key".into(), idempotency),
             ],
             body_digest: Some(digest),
         };
+        let mut covered = vec!["content-digest"];
+        if let Some(id) = key {
+            parts.headers.push(("idempotency-key".into(), id));
+            covered.push("idempotency-key");
+        }
         let signature = sign_http_message_for_scenario(
             &parts,
             HttpSignatureScenario::AppletManagedDeviceV1,
-            &["content-digest", "idempotency-key"],
+            &covered,
             "sig1",
             method.as_str(),
             chrono::Utc::now().timestamp()
@@ -2373,13 +2502,24 @@ mod realm_native_fixture {
         if fault == Some("mixed_credentials") {
             request = request.header("authorization", "Bearer unrelated-session");
         }
-        let response = request
+        let request = request
             .header("signature-input", signature.signature_input_header)
             .header("signature", signature.signature_header)
-            .body(bytes)
-            .send()
-            .await
-            .unwrap();
+            .body(bytes);
+        if fault == Some("replay_signature") {
+            let first = request
+                .try_clone()
+                .expect("buffered signed request")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                first.status().as_u16(),
+                200,
+                "fresh Device signature must authenticate"
+            );
+        }
+        let response = request.send().await.unwrap();
         let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
         (status, response.json().await.unwrap())
     }
@@ -2575,15 +2715,16 @@ mod realm_native_fixture {
             },
         };
         let body = serde_json::to_value(&request).unwrap();
-        let (status, response) = control_post(
+        let signed = signed_control_post(
             fixture,
             &metadata,
             &candidate.control_method_kid,
             "/_arkret/self/realm-actors/material/resolve",
             arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1,
             &body,
-        )
-        .await;
+            &[33; 32],
+        );
+        let (status, response) = signed.send(fixture).await;
         assert_eq!(status, StatusCode::OK, "private material: {response}");
         let material: RealmActorMaterialResponseBody = serde_json::from_value(response).unwrap();
         material
@@ -2636,7 +2777,19 @@ mod realm_native_fixture {
             &entries[1],
             RealmActorMaterialCurrentEntry::NeverWritten { .. }
         ));
-        let (status, _) = control_post(
+        // Replaying the exact RFC 9421 signature must fail. A new signature
+        // for the same material request has an independent transport nonce.
+        let (status, problem) = signed.send(fixture).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "control nonce replay: {problem}"
+        );
+        assert_eq!(
+            problem["type"],
+            "https://arkret.org/problems/http_signature_invalid"
+        );
+        let (status, response) = control_post(
             fixture,
             &metadata,
             &candidate.control_method_kid,
@@ -2645,11 +2798,7 @@ mod realm_native_fixture {
             &body,
         )
         .await;
-        assert_eq!(
-            status,
-            StatusCode::UNAUTHORIZED,
-            "control nonce must not be replayed"
-        );
+        assert_eq!(status, StatusCode::OK, "fresh material request: {response}");
     }
     pub(super) async fn authorize_obligation_device(
         fixture: &Fixture,
@@ -2940,7 +3089,6 @@ mod realm_native_fixture {
             authorization_event_id: authority.authorization_ref.event_id,
             applet_id: candidate.applet_id.clone(),
             effective_scope: candidate.creation_scope.clone(),
-            nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
         };
         let fingerprint =
             arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
@@ -6579,7 +6727,8 @@ mod realm_native_fixture {
                     changed["tables"]
                         .as_object_mut()
                         .unwrap()
-                        .remove("realm_actor_control_nonces");
+                        .remove("realm_actor_operation_outcomes")
+                        .expect("required management domain");
                 }
                 "extra_domain" => {
                     changed["tables"]["private_keys"] = json!([]);
@@ -6970,9 +7119,9 @@ mod realm_native_fixture {
                 count: i64,
             }
             diesel::sql_query(
-                "SELECT COUNT(*) AS count FROM realm_actor_control_nonces WHERE actor_id=$1",
+                "SELECT COUNT(*) AS count FROM federation_signature_nonces WHERE source_service_id=$1 AND key_id LIKE 'did:webvh:%'",
             )
-            .bind::<diesel::sql_types::Jsonb, _>(json!(actor))
+            .bind::<diesel::sql_types::Text, _>(actor.to_string())
             .get_result::<Count>(&mut pool.get().await.unwrap())
             .await
             .unwrap()
@@ -8895,7 +9044,7 @@ mod realm_native_fixture {
         if let Some(parent) = parent_device.as_ref() {
             let original = EventId::new(&event_id).unwrap();
             boxed_step(|| {
-                realm_native_read_boundaries(&factory.fixture, &device, parent, &original)
+                realm_native_read_boundaries(&factory.fixture, &devices, &device, parent, &original)
             })
             .await;
         }

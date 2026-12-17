@@ -812,44 +812,11 @@ async fn require_applet_producer_inner(
             ..Default::default()
         };
         if let Some((commit, prepared)) = acceptance {
-            if ghost.is_some() {
-                accepted.extend(
-                    crate::realm_authorization_cut::RealmAuthorizationCut::require_ghost_creation(
-                        conn, event, commit, prepared, &grant_id, &resource, &facts,
-                    )
-                    .await?,
-                );
-            } else {
-                accepted.extend(
-                    require_producer_grant(
-                        conn,
-                        event,
-                        commit,
-                        prepared,
-                        grant,
-                        &service,
-                        &[action],
-                        &resource,
-                        &facts,
-                    )
-                    .await?,
-                );
-                // The creation scope consumes the independent Realm governance quorum.
-                accepted.extend(
-                    crate::approval_admission::require_governance(
-                        conn,
-                        event,
-                        commit,
-                        prepared,
-                        arkret_wire::CapabilityActionId::from_wire(action)
-                            .ok_or_else(|| denied("creation action is unregistered"))?,
-                        &resource,
-                        &facts,
-                        std::slice::from_ref(&grant_id),
-                    )
-                    .await?,
-                );
-            }
+            accepted.extend(
+                crate::boxed_future(|| crate::realm_authorization_cut::RealmAuthorizationCut::require_applet_actor_creation(
+                    conn, event, commit, prepared, &grant_id, &resource, &facts,
+                )).await?,
+            );
         }
     }
 

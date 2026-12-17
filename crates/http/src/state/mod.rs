@@ -65,7 +65,7 @@ pub(crate) use authority_forward::{
 };
 pub(crate) use authority_producer_validation::{
     verify_account_device_payload_proof, verify_account_device_producer,
-    verify_mimi_binding_producer, verify_self_event_producer,
+    verify_mimi_binding_producer, verify_scope_controller, verify_self_event_producer,
 };
 pub(crate) use authority_self_event_unit::{
     refresh_direct_conversation_peer_claim, submit_applet_event, submit_applet_ghost_creation,

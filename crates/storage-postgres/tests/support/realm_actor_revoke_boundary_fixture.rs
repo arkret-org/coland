@@ -40,7 +40,6 @@ async fn active_revoke_device_submit(
         authorization_event_id: authority.authorization_ref.event_id.clone(),
         applet_id: authority.applet_id.clone(),
         effective_scope: event.scope_ref.clone(),
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
     let request =

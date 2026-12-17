@@ -1423,7 +1423,32 @@ impl FederationDispatcher {
             self.commit(command).await;
             return;
         }
-        let body_bytes = row.delivery.payload_json.as_bytes().to_vec();
+        let body_bytes = if row.delivery.endpoint == "/_arkret/peer/invites" {
+            match super::super::invites::private_retry::delivery(
+                &self.state,
+                row.delivery.peer_id.as_str(),
+                &row.delivery.idempotency_key,
+                &row.delivery.payload_json,
+            ) {
+                Ok(Some((_, clear))) => clear.to_vec(),
+                Ok(None) => row.delivery.payload_json.as_bytes().to_vec(),
+                Err(_) => {
+                    self.commit(self.dead_letter(
+                        &row,
+                        &lease_token,
+                        row.attempts,
+                        row.last_http_status,
+                        "invite_retry_unavailable",
+                        "private Invite retry expired or unavailable".into(),
+                        now_unix_secs(),
+                    ))
+                    .await;
+                    return;
+                }
+            }
+        } else {
+            row.delivery.payload_json.as_bytes().to_vec()
+        };
         // SOL-03-002: build a per-delivery client that pins the validated IPs
         // (egress check and connection resolve to the same addresses), closing
         // the DNS-rebinding TOCTOU window. Peer URLs vary per delivery, so the

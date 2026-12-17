@@ -121,3 +121,35 @@ pub(crate) async fn actor_delivery_station(
         })?;
     Ok(authority.service_id)
 }
+
+/// A native WebVH Station with a verified inception and the same signing key
+/// in the runtime, service document and PostgreSQL history.
+#[cfg(test)]
+pub(crate) fn webvh_test_station() -> crate::state::AppState {
+    use coland_test_support::AppStateTestExt as _;
+    let mut external = coland_test_support::app_config();
+    external.station_signing_key_seed = Some([83; 32]);
+    external.seed_demo_data = false;
+    external.development_mode = false;
+    external.did_resolver_allow_methods.push("webvh".into());
+    let (leased, pool) = coland_test_support::app_state_with_pool(external.clone());
+    let config = crate::config::AppConfig {
+        public_base_url: external.public_base_url.clone(),
+        station_signing_key_seed: external.station_signing_key_seed,
+        did_resolver_allow_methods: external.did_resolver_allow_methods.clone(),
+        seed_demo_data: false,
+        development_mode: false,
+        object_storage: crate::config::ObjectStorageConfig::local(
+            std::env::temp_dir().join("coland-webvh-test-blobs"),
+        ),
+        ..crate::config::AppConfig::test_default()
+    };
+    crate::state::AppState::new_with_service_identity(
+        config,
+        coland_storage_postgres::Db { pool: Some(pool) },
+        leased.test_persistence(),
+        coland_test_support::fixture_service_identity(&external),
+        leased.service_resolution_commitment().as_ref().clone(),
+        [83; 32],
+    )
+}

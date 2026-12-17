@@ -73,13 +73,18 @@ async fn save(
         )),
     }
 }
+pub(crate) enum DeliveryMode<'a> {
+    Admit(&'a NewSourceQuotaConstraints),
+    Replay(&'a InviteDeliveryResponseBody),
+}
+
 pub(crate) async fn admit(
     conn: &mut AsyncPgConnection,
     holder: &arkret_wire::AccountId,
     realm: &arkret_wire::RealmId,
     body: &ConsentPrivateInviteDeliveryBody,
     prepared: &PreparedPrivateInviteDelivery,
-    quota: &NewSourceQuotaConstraints,
+    mode: DeliveryMode<'_>,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<InviteDeliveryResponseBody, crate::PgTransactionError> {
     let delivery = &body.delivery;
@@ -97,7 +102,7 @@ pub(crate) async fn admit(
         .as_account_id()
         .ok_or_else(|| invalid("Invite producer is not a human Account"))?;
     let records = crate::consent_current::records_in_connection(conn, holder, realm).await?;
-    let consent = if let IntroductionEvidence::ConsentGrant { consent_grant_ref } =
+    let consent = if let InviteDeliveryEvidence::ConsentGrant { consent_grant_ref } =
         &delivery.introduction_evidence
     {
         #[derive(diesel::QueryableByName)]
@@ -153,9 +158,6 @@ pub(crate) async fn admit(
         inviter.station_id == holder.station_id,
         consent,
     );
-    if decision.action == InviteReceiveAction::Drop {
-        return Ok(deferred(at, decision.disclosed_outcome));
-    }
     let event_value = serde_json::to_value(&delivery.invite_event).map_err(invalid)?;
     let created = delivery.invite_event.created_at;
     let expires = event_value["payload"]
@@ -167,6 +169,94 @@ pub(crate) async fn admit(
         .unwrap_or(created + chrono::Duration::days(7));
     if expires <= at {
         return Ok(deferred(at, None));
+    }
+    // Replaying an accepted proxy nonce is read-only. Preserve the original
+    // response window and disclose no more than either policy cut allowed.
+    let quota = match mode {
+        DeliveryMode::Admit(quota) => quota,
+        DeliveryMode::Replay(held) => {
+            if matches!(
+                delivery.introduction_evidence,
+                InviteDeliveryEvidence::LocatorRef { .. }
+            ) {
+                let intent = coland_storage::invite_delivery_intent(
+                    &body.notification_source_service_id,
+                    delivery,
+                )?;
+                if !prepared.locator_verified() || prepared.idempotency_key() != intent.as_str() {
+                    return Err(invalid("retry lacks the verified locator binding").into());
+                }
+            }
+            let mut reply = held.clone();
+            if decision.action != InviteReceiveAction::Notify
+                || reply.disclosed_outcome != decision.disclosed_outcome
+            {
+                reply.disclosed_outcome = None;
+            }
+            if decision.action != InviteReceiveAction::Notify {
+                reply.status = InviteDeliveryOutcomeStatus::Deferred;
+            }
+            return Ok(reply);
+        }
+    };
+    if let InviteDeliveryEvidence::LocatorRef {
+        principal_locator_digest,
+    } = &delivery.introduction_evidence
+    {
+        let intent =
+            coland_storage::invite_delivery_intent(&body.notification_source_service_id, delivery)?;
+        if !prepared.locator_verified() || prepared.idempotency_key() != intent.as_str() {
+            return Ok(deferred(at, None));
+        }
+        #[derive(diesel::QueryableByName)]
+        struct Decision {
+            #[diesel(sql_type=diesel::sql_types::Bool)]
+            notified: bool,
+        }
+        // On the hosting Station the issuing record is required, including on
+        // exact retries. A separated G instead authenticates H and its bounded
+        // proxy window under the locked authority cut.
+        if prepared.matches_local_locator() {
+            let index = arkret_canonical::sha256_digest(principal_locator_digest.as_str());
+            let bound=sql_query("SELECT EXISTS(SELECT 1 FROM invite_locator_bindings b
+              JOIN invite_locator_issuances i USING(reference_hash)
+              JOIN invite_locators l USING(locator_id)
+              WHERE b.intent_digest=$1 AND b.reference_hash=$2 AND i.principal_id=$3 AND i.station_id=$4
+                AND b.valid_until>clock_timestamp() AND l.revoked_at IS NULL) AS notified")
+              .bind::<Text,_>(intent.as_str()).bind::<Text,_>(&index)
+              .bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str())
+              .get_result::<Decision>(&mut *conn).await?;
+            if !bound.notified {
+                return Ok(deferred(at, None));
+            }
+        }
+        let notify = decision.action == InviteReceiveAction::Notify;
+        let fresh = sql_query(
+            "INSERT INTO invite_delivery_decisions(intent_digest,expires_at,notified)
+            SELECT $1,$2,$3 WHERE $2>clock_timestamp() ON CONFLICT DO NOTHING",
+        )
+        .bind::<Text, _>(intent.as_str())
+        .bind::<diesel::sql_types::Timestamptz, _>(expires)
+        .bind::<diesel::sql_types::Bool, _>(notify)
+        .execute(&mut *conn)
+        .await?;
+        if fresh == 0 {
+            let original=sql_query("SELECT notified FROM invite_delivery_decisions WHERE intent_digest=$1 AND expires_at>clock_timestamp()")
+                .bind::<Text,_>(intent.as_str()).get_result::<Decision>(&mut *conn).await.optional()?;
+            return Ok(if notify && original.is_some_and(|held| held.notified) {
+                InviteDeliveryResponseBody {
+                    status: InviteDeliveryOutcomeStatus::Duplicate,
+                    disclosed_outcome: decision.disclosed_outcome,
+                    received_at: Some(at),
+                    retry_after_ms: None,
+                }
+            } else {
+                deferred(at, None)
+            });
+        }
+    }
+    if decision.action == InviteReceiveAction::Drop {
+        return Ok(deferred(at, decision.disclosed_outcome));
     }
     if decision.action == InviteReceiveAction::Notify {
         let old = cell(conn, holder, AccountDataKey::ACCOUNT_INVITE_DELIVERY).await?;

@@ -1,4 +1,4 @@
-//! Current subject-control transport identity and durable replay prevention.
+//! Current subject-control transport identity after RFC 9421 verification.
 use arkret_models_integration::RealmActorControlHttpMetadata;
 use arkret_wire::DidCoreId;
 use coland_storage::{AppletControlCarrier, PersistenceError, PersistenceResult};
@@ -70,19 +70,24 @@ pub(crate) async fn current_carrier(
     })
 }
 
-pub(crate) async fn consume_nonce(
+pub(crate) async fn recheck_current(
     conn: &mut AsyncPgConnection,
     expected: &AppletControlCarrier,
     metadata: &RealmActorControlHttpMetadata,
-    retain_until: chrono::DateTime<chrono::Utc>,
+    signature_expires_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     let now = chrono::Utc::now();
     let maximum = arkret_signatures::http_signature::HTTP_SIGNATURE_MAX_LIFETIME_SECONDS
         + arkret_signatures::http_signature::HTTP_SIGNATURE_CREATED_SKEW_SECONDS;
-    if retain_until <= now || retain_until > now + chrono::Duration::seconds(maximum) {
+    if signature_expires_at <= now
+        || signature_expires_at > now + chrono::Duration::seconds(maximum)
+    {
         return Err(denied("control signature window is not current"));
     }
     let actual = carrier(conn, metadata, &expected.governance_service_id, now).await?;
+    if signature_expires_at <= chrono::Utc::now() {
+        return Err(denied("control signature expired during recheck"));
+    }
     if &actual != expected {
         return Err(denied("control identity changed while verifying transport"));
     }

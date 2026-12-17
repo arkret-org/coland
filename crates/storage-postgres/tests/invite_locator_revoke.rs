@@ -23,6 +23,7 @@ async fn invite_revoke_is_owner_bound_idempotent_after_ttl_and_restart() {
         token_digest: "sha256:owned-secret".into(),
         subject_id: owner.principal_id.to_string(),
         recipient_id: owner.station_id.to_string(),
+        service_resolution: None,
         issued_at: now,
         expires_at: now + Duration::seconds(60),
         one_time_use: false,
@@ -53,7 +54,7 @@ async fn invite_revoke_is_owner_bound_idempotent_after_ttl_and_restart() {
     assert_eq!(two.unwrap().unwrap().revoked_at, Some(first));
     assert!(
         store
-            .resolve_and_consume(&record.token_digest, now)
+            .pending_resolution(&record.token_digest, now)
             .await
             .unwrap()
             .is_none()
@@ -76,14 +77,45 @@ async fn invite_revoke_is_owner_bound_idempotent_after_ttl_and_restart() {
     consumed.token_digest = "sha256:one-use-secret".into();
     consumed.one_time_use = true;
     restarted.insert(&consumed, 16, now).await.unwrap();
-    restarted
-        .resolve_and_consume(&consumed.token_digest, now)
+    let pending = restarted
+        .pending_resolution(&consumed.token_digest, now)
         .await
         .unwrap()
         .unwrap();
     assert!(
         restarted
+            .register_resolution(&pending, &digest("signed"), now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        restarted
+            .pending_resolution(&consumed.token_digest, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Consumption ends scanning. With no bound delivery, revocation remains valid.
+    assert!(
+        restarted
             .revoke(&owner, &consumed.locator_id, now)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        restarted
+            .bind_delivery(
+                &owner,
+                &digest("signed"),
+                &digest("intent"),
+                coland_storage::InviteTransportAttempt {
+                    key_digest: &digest("key"),
+                    request_digest: &digest("body")
+                },
+                consumed.expires_at,
+                now
+            )
             .await
             .unwrap()
             .is_none()
@@ -138,6 +170,7 @@ async fn locator_full_account_quota_and_late_terminal_writes_are_isolated() {
         token_digest:format!("sha256:{label}"),
         subject_id:owner.principal_id.to_string(),
         recipient_id:owner.station_id.to_string(),
+        service_resolution:None,
         issued_at:now, expires_at:now+Duration::minutes(10), one_time_use:false,
         display_hint:Some(arkret_models_collaboration::governance::invite_addressing::PrincipalLocatorDisplayHint { display_name_hint:Some(label.into()),avatar_blob_ref:None }), revoked_at:None, consumed_at:None,
     }
@@ -165,7 +198,7 @@ async fn locator_full_account_quota_and_late_terminal_writes_are_isolated() {
     drop(conn);
     assert!(
         store
-            .resolve_and_consume(&home_record.token_digest, now)
+            .pending_resolution(&home_record.token_digest, now)
             .await
             .unwrap()
             .is_none()
@@ -188,9 +221,189 @@ async fn locator_full_account_quota_and_late_terminal_writes_are_isolated() {
     );
     assert!(
         store
-            .resolve_and_consume(&foreign_record.token_digest, now)
+            .pending_resolution(&foreign_record.token_digest, now)
             .await
             .unwrap()
             .is_some()
     );
+}
+
+fn digest(label: &str) -> arkret_wire::Hash {
+    arkret_wire::Hash::new(arkret_canonical::sha256_digest(label)).unwrap()
+}
+
+#[tokio::test]
+async fn only_the_winning_signed_locator_and_one_delivery_survive_concurrent_claims() {
+    let db = TestDatabase::lease().await;
+    let owner = account("home");
+    seed_private_owner(&db, &owner).await;
+    let store = PgInviteLocatorStore { pool: db.pool() };
+    let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let make = |code: &str| InviteLocatorRecord {
+        locator_id: format!("ak:invite_locator:{}", uuid::Uuid::now_v7()),
+        token_digest: digest(code).to_string(),
+        subject_id: owner.principal_id.to_string(),
+        recipient_id: owner.station_id.to_string(),
+        issued_at: now,
+        expires_at: now + Duration::minutes(5),
+        service_resolution: None,
+        one_time_use: true,
+        display_hint: None,
+        consumed_at: None,
+        revoked_at: None,
+    };
+    let a = make("one");
+    let b = make("two");
+    for original in [&a, &b] {
+        store.insert(original, 16, now).await.unwrap();
+    }
+    let left = digest("signed-original-left");
+    let right = digest("signed-original-right");
+    let (first, second) = tokio::join!(
+        store.register_resolution(&a, &left, now),
+        store.register_resolution(&a, &right, now)
+    );
+    let (winner, loser) = match (first.unwrap(), second.unwrap()) {
+        (true, false) => (left, right),
+        (false, true) => (right, left),
+        other => panic!("incorrect single-use race: {other:?}"),
+    };
+    let claim = async |reference: &arkret_wire::Hash, intent: &str, key: &str| {
+        store
+            .bind_delivery(
+                &owner,
+                reference,
+                &digest(intent),
+                coland_storage::InviteTransportAttempt {
+                    key_digest: &digest(key),
+                    request_digest: &digest("body"),
+                },
+                a.expires_at,
+                now,
+            )
+            .await
+    };
+    assert!(claim(&loser, "x", "k").await.unwrap().is_none());
+    assert!(claim(&digest("one"), "x", "k").await.unwrap().is_none());
+    let (x, y) = tokio::join!(claim(&winner, "x", "kx"), claim(&winner, "y", "ky"));
+    let (accepted, rejected, key) = match (x.unwrap(), y.unwrap()) {
+        (Some(_), None) => ("x", "y", "kx"),
+        (None, Some(_)) => ("y", "x", "ky"),
+        other => panic!("incorrect delivery race: {other:?}"),
+    };
+    assert!(
+        store
+            .revoke(&owner, &a.locator_id, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        claim(&winner, rejected, key).await,
+        Err(coland_storage::PersistenceError::Conflict(_))
+    ));
+    assert!(claim(&winner, rejected, "fresh").await.unwrap().is_none());
+    assert!(matches!(
+        store
+            .bind_delivery(
+                &owner,
+                &winner,
+                &digest(accepted),
+                coland_storage::InviteTransportAttempt {
+                    key_digest: &digest(key),
+                    request_digest: &digest("changed-hints")
+                },
+                a.expires_at,
+                now
+            )
+            .await,
+        Err(coland_storage::PersistenceError::Conflict(_))
+    ));
+    assert!(claim(&winner, accepted, "retry").await.unwrap().is_some());
+    let other = digest("different-code-same-holder");
+    assert!(store.register_resolution(&b, &other, now).await.unwrap());
+    assert!(matches!(
+        claim(&other, "different", key).await,
+        Err(coland_storage::PersistenceError::Conflict(_))
+    ));
+    assert!(
+        claim(&other, "other-intent", "unique")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn issuance_replays_only_while_the_exact_credential_is_live() {
+    use coland_storage::{InviteLocatorIssue, IssuedLocator};
+    let db = TestDatabase::lease().await;
+    let owner = account("home");
+    seed_private_owner(&db, &owner).await;
+    let store = PgInviteLocatorStore { pool: db.pool() };
+    let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let proposal = |label: &str| InviteLocatorRecord {
+        locator_id: format!("ak:invite_locator:{}", uuid::Uuid::now_v7()),
+        token_digest: digest(label).to_string(),
+        subject_id: owner.principal_id.to_string(),
+        recipient_id: owner.station_id.to_string(),
+        issued_at: now,
+        expires_at: now + Duration::minutes(5),
+        service_resolution: None,
+        one_time_use: true,
+        display_hint: None,
+        consumed_at: None,
+        revoked_at: None,
+    };
+    let original = proposal("first");
+    let retry = proposal("uncommitted-retry");
+    let key = digest("scope|key");
+    let issue = async |candidate: &InviteLocatorRecord, request: &str, secret: &str| {
+        store
+            .issue_or_replay(InviteLocatorIssue {
+                proposed: candidate,
+                replacement: None,
+                key_digest: key.as_str(),
+                request_hash: digest(request).as_str(),
+                token_ciphertext: secret,
+                active_limit: 1,
+            })
+            .await
+            .unwrap()
+    };
+    for result in [
+        issue(&original, "body", "opaque-cipher-a").await,
+        issue(&retry, "body", "opaque-cipher-b").await,
+    ] {
+        let IssuedLocator::Available(record, secret) = result else {
+            panic!("unexpected rejection")
+        };
+        assert_eq!(record, original);
+        assert_eq!(secret, "opaque-cipher-a");
+    }
+    assert!(matches!(
+        issue(&retry, "variant", "ignored").await,
+        IssuedLocator::Conflict
+    ));
+    assert!(
+        store
+            .pending_resolution(&retry.token_digest, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .register_resolution(&original, &digest("signed-original"), now)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        issue(&retry, "body", "ignored").await,
+        IssuedLocator::Unavailable
+    ));
+    assert!(matches!(
+        issue(&retry, "variant", "ignored").await,
+        IssuedLocator::Conflict
+    ));
 }

@@ -81,7 +81,7 @@ async fn realm_device_transport_refusals(
         "wrong_applet",
     ] {
         let mut metadata = original_metadata.clone();
-        metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
+
         match fault {
             "wrong_authorization" => {
                 metadata.authorization_event_id =
@@ -135,11 +135,9 @@ async fn realm_device_transport_refusals(
         .len();
     oversized["event"]["payload"]["x_padding"] =
         json!("a".repeat(arkret_wire::MAX_EVENT_ENVELOPE_BYTES + 1 - original_size));
-    let mut metadata = original_metadata.clone();
-    metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
     let (status, problem) = managed_device_post(
         fixture,
-        &metadata,
+        original_metadata,
         &method,
         "/_arkret/self/events",
         arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1,
@@ -157,12 +155,35 @@ async fn realm_device_transport_refusals(
         before
     );
 
+    let (status, problem) = managed_device_post_with_fault(
+        fixture,
+        original_metadata,
+        &method,
+        "/_arkret/self/events",
+        arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1,
+        &json!(original_request),
+        &[79; 32],
+        Some("replay_signature"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "Device signature replay: {problem}"
+    );
+    assert_eq!(
+        problem["type"],
+        "https://arkret.org/problems/http_signature_invalid"
+    );
+    assert_eq!(
+        boxed_step(|| native_business_footprint(fixture)).await,
+        before
+    );
+
     // A new valid HTTP proof recovers the original accepted join and Commit.
-    let mut metadata = original_metadata.clone();
-    metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
     let (status, replay) = managed_device_post(
         fixture,
-        &metadata,
+        original_metadata,
         &method,
         "/_arkret/self/events",
         arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1,
@@ -235,7 +256,6 @@ async fn realm_device_physical_expiry_refuses_current_http(
         authorization_event_id: authority.authorization_ref.event_id,
         applet_id: candidate.applet_id.clone(),
         effective_scope: candidate.creation_scope.clone(),
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
     let before = boxed_step(|| native_business_footprint(fixture)).await;

@@ -99,40 +99,9 @@ pub async fn admit_controller_history_custody(
         let at = arkret_canonical::normalize_timestamp_canonical(
             head.committed_at + Duration::seconds(1),
         );
-        let expires = at + Duration::days(3650);
-        let issued_at = arkret_canonical::format_timestamp_canonical(at);
-        let expires_at = arkret_canonical::format_timestamp_canonical(expires);
-        let material =
-            arkret::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
+        // Disclose the exact initial policy signed into the founding certificate.
+        let policy = principal.history.initial_policy.clone();
         let method = &principal.history.device_verification_method;
-        let did = &principal.history.did;
-        let trust_domain =
-            principal.unit.transactions[0].event.payload["object"]["trust_domain"].clone();
-        let mut policy: arkret_models_crypto::RecoveryPolicy = serde_json::from_value(serde_json::json!({
-            "schema":"ak.schema.recovery_policy.v1","policy_id":format!("ak:policy:{}",uuid::Uuid::now_v7()),
-            "account_id":account,"policy_revision":1,"supersedes_id":null,"trust_domain":trust_domain,"issued_at":issued_at,
-            "signature_proof":{"verification_method":method,"signature_algorithm":"Ed25519","signature":"AA"},
-            "methods":[{"kind":"recovery_unlock","keys":[{
-                "verification_method":format!("{did}#recovery-proof-0"),
-                "public_key_multibase":material.recovery_proof_public_key_multikey,
-                "signature_algorithm":"Ed25519","not_before":issued_at,"expires_at":expires_at,
-                "backup_hpke":{"key_agreement_ref":format!("{did}#backup-hpke-0"),
-                    "key_agreement_algorithm":"X25519","public_key_multibase":material.backup_hpke_public_key_multikey,
-                    "hpke_suites":["ak.hpke_x25519_aead_chacha20poly1305.v1"],"use":"backup_hpke",
-                    "not_before":issued_at,"expires_at":expires_at}
-            }]}]
-        })).unwrap();
-        policy.signature_proof.signature =
-            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-                SigningKey::from_bytes(&principal.history.founding_device_signing_seed)
-                    .sign(
-                        &arkret_models_crypto::recovery_policy_signature_transcript_bytes(&policy)
-                            .unwrap(),
-                    )
-                    .to_bytes(),
-            ))
-            .unwrap();
-        policy.validate_shape().unwrap();
         let event = device_history_fixture::sign_event(
             arkret_wire::test_support::raw_event_for_actor_at(
                 EventKind::PolicySet.as_str(),

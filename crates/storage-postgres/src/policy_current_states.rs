@@ -268,7 +268,7 @@ async fn require_complete_policy_stream(
          AND commit_json->>'commit_id'=commit_id \
          AND commit_json->'stream_ref'=stream_ref \
          AND commit_json->>'stream_position'=stream_position::text \
-         AND commit_json->>'previous_commit_ref' IS NOT DISTINCT FROM previous_commit_ref \
+         AND commit_json ? 'previous_commit_id' AND commit_json->>'previous_commit_id' IS NOT DISTINCT FROM previous_commit_ref \
          AND commit_json->>'event_id'=envelope->>'event_id' \
          AND ((stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND stream_position=0 \
                AND event_kind='ak.realm.create' \

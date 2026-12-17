@@ -9177,7 +9177,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
         parent,
         EventKind::MemberState,
         controller_actor.clone(),
-        serde_json::json!({"member_actor_id":controller_actor,"membership":"join"}),
+        serde_json::json!({"realm_id": parent.event.require_realm_id().unwrap(), "member_actor_id":controller_actor,"membership":"join"}),
         parent.commit.committed_at + chrono::TimeDelta::milliseconds(1),
     );
     let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
@@ -9239,6 +9239,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
         );
         authorization["agent_key_scope"] = serde_json::to_value(&scope).unwrap();
         authorization["audience"] = serde_json::json!([station.core]);
+        sidecar_agent::certify_runtime(&mut authorization, &controller.history);
         let key = sidecar_agent::agent_control_event(
             &controller.history,
             &account,
@@ -9279,7 +9280,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
             &head,
             EventKind::MemberState,
             arkret_wire::ActorId::account(controller.history.account.clone()),
-            serde_json::json!({"member_actor_id":arkret_wire::ActorId::account(account.clone()),"membership":"join",
+            serde_json::json!({"realm_id":realm,"member_actor_id":arkret_wire::ActorId::account(account.clone()),"membership":"join",
                 "agent_controller_binding":{"controller_account_id":controller.history.account,
                     "controller_membership_generation_event_id":join.authority_commit.event.event_id}}),
             head.commit.committed_at.max(committed.committed_at)

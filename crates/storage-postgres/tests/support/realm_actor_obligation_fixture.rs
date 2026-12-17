@@ -386,15 +386,20 @@ enum NativeWriterWaitTarget<'a> {
     ConsumePackage {
         keypackage_ref: &'a str,
         actor_id: &'a ActorId,
-        device_id: &'a DeviceId,
+        public_key: &'a [u8; 32],
     },
     ConsumeFinalization {
         source_id: &'a str,
         claim_request_id: &'a str,
         actor_id: &'a ActorId,
-        device_id: &'a DeviceId,
+        public_key: &'a [u8; 32],
         lock_key: i64,
     },
+}
+
+fn managed_transport_key(public_key: &[u8; 32]) -> String {
+    let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(public_key);
+    format!("did:key:{fingerprint}#{fingerprint}")
 }
 
 async fn obligation_post_through_expiry<F>(
@@ -486,19 +491,19 @@ where
         .pid;
     let original_nonces = if let NativeWriterWaitTarget::ConsumePackage {
         actor_id,
-        device_id,
+        public_key,
         ..
     }
     | NativeWriterWaitTarget::ConsumeFinalization {
         actor_id,
-        device_id,
+        public_key,
         ..
     } = target
     {
         Some(
-            diesel::sql_query("SELECT nonce,consumed_at FROM applet_managed_device_nonces WHERE actor_id=$1 AND device_id=$2")
-                .bind::<diesel::sql_types::Jsonb, _>(json!(actor_id))
-                .bind::<Text, _>(device_id.as_str())
+            diesel::sql_query("SELECT nonce,consumed_at FROM federation_signature_nonces WHERE source_service_id=$1 AND key_id=$2")
+                .bind::<Text, _>(actor_id.to_string())
+                .bind::<Text, _>(managed_transport_key(public_key))
                 .load::<AuthenticatedNonce>(&mut holder)
                 .await
                 .unwrap(),
@@ -574,18 +579,18 @@ where
         let observed_at = chrono::Utc::now();
         let authenticated_before_wait = if let NativeWriterWaitTarget::ConsumePackage {
             actor_id,
-            device_id,
+            public_key,
             ..
         }
         | NativeWriterWaitTarget::ConsumeFinalization {
             actor_id,
-            device_id,
+            public_key,
             ..
         } = target
         {
-            let nonces = diesel::sql_query("SELECT nonce,consumed_at FROM applet_managed_device_nonces WHERE actor_id=$1 AND device_id=$2")
-                .bind::<diesel::sql_types::Jsonb, _>(json!(actor_id))
-                .bind::<Text, _>(device_id.as_str())
+            let nonces = diesel::sql_query("SELECT nonce,consumed_at FROM federation_signature_nonces WHERE source_service_id=$1 AND key_id=$2")
+                .bind::<Text, _>(actor_id.to_string())
+                .bind::<Text, _>(managed_transport_key(public_key))
                 .load::<AuthenticatedNonce>(&mut monitor)
                 .await
                 .unwrap();
@@ -1313,7 +1318,6 @@ async fn obligation_recipient_post(
         effective_scope: ScopeRef::Realm {
             realm_id: fixture.realm.clone(),
         },
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
     super::realm_native_fixture::managed_device_post(
@@ -1853,7 +1857,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
                     NativeWriterWaitTarget::ConsumePackage {
                         keypackage_ref: command.keypackage_ref.as_str(),
                         actor_id: &recipient_authority.actor_id,
-                        device_id: &recipient_authority.device_id,
+                        public_key: &recipient_authority.public_key,
                     }
                 }
                 NativeConsumeExpiryBoundary::Finalization => {
@@ -1861,7 +1865,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
                         source_id: claim.claim_receipt.source_id.as_str(),
                         claim_request_id: claim.claim_request_id.as_str(),
                         actor_id: &recipient_authority.actor_id,
-                        device_id: &recipient_authority.device_id,
+                        public_key: &recipient_authority.public_key,
                         lock_key: rand::random::<i64>(),
                     }
                 }

@@ -350,6 +350,23 @@ pub(crate) async fn verify_mimi_binding_producer(
 /// its PCR cut and at its revocation gate: a controller's own proof over a
 /// private object it authorizes (device-lifecycle §8.2.2), never a key read
 /// from its DID Document, which lists no device keys.
+pub(crate) async fn verify_scope_controller(
+    state: &AppState,
+    account: &AccountId,
+    disclosure: &arkret_models_collaboration::agent_scope::AgentRequestedScopeDisclosure,
+) -> ServiceResult<()> {
+    let [proof] = &disclosure.proofs;
+    let (key, _) = account_device_producer_key(state, account, &proof.verification_method).await?;
+    arkret_signatures::agent::verify_requested_scope_disclosure_proof(disclosure, &key).map_err(
+        |_| {
+            ServiceError::protocol(
+                arkret_wire::ErrorCode::SignatureInvalid,
+                "Agent scope disclosure is not signed by the active controller device",
+            )
+        },
+    )
+}
+
 pub(crate) async fn verify_account_device_payload_proof(
     state: &AppState,
     account: &AccountId,

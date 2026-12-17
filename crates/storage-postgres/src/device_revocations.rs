@@ -97,17 +97,17 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
         crate::realm_actor_device_authority::for_event(&self.pool, event, now).await
     }
 
-    async fn consume_applet_managed_device_nonce(
+    async fn recheck_applet_managed_device(
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
         metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
-        retain_until: chrono::DateTime<chrono::Utc>,
+        signature_expires_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
-        crate::realm_actor_device_authority::consume_nonce(
+        crate::realm_actor_device_authority::recheck_current(
             &self.pool,
             expected,
             metadata,
-            retain_until,
+            signature_expires_at,
         )
         .await
     }
@@ -133,17 +133,17 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
         .await
     }
 
-    async fn consume_native_backup_put_device_nonce(
+    async fn recheck_native_backup_put_device(
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
         metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
-        retain_until: chrono::DateTime<chrono::Utc>,
+        signature_expires_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
-        crate::realm_actor_device_authority::consume_backup_put_nonce(
+        crate::realm_actor_device_authority::recheck_backup_put(
             &self.pool,
             expected,
             metadata,
-            retain_until,
+            signature_expires_at,
         )
         .await
     }

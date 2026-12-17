@@ -3648,7 +3648,9 @@ impl RealmAuthorizationCut {
         Ok((markers, accepted, missing_approvals, dependencies))
     }
 
-    pub(crate) async fn require_ghost_creation(
+    /// A Service creating a Bot or Ghost spends the selected grant and its
+    /// complete contributing authority path on the same cut as governance.
+    pub(crate) async fn require_applet_actor_creation(
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
         commit: &arkret_wire::StreamCommit,
@@ -3657,19 +3659,24 @@ impl RealmAuthorizationCut {
         target: &WireResourceSelector,
         facts: &OperationFacts,
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
+        let action = match event.kind {
+            EventKind::RealmActorCreate => CapabilityActionId::AppletBotProvision,
+            EventKind::RealmGhostCreate => CapabilityActionId::RealmGhostCreate,
+            _ => return Err(capability_denied("expected an Applet actor creation")),
+        };
         let mut cut = Self::read_for_event(conn, event).await?;
         cut.require_open_lifecycle(event)?;
-        cut.native_operation = Some((CapabilityActionId::RealmGhostCreate, target.clone()));
+        cut.native_operation = Some((action, target.clone()));
         cut.selected_grant = Some(grant_id.clone());
         cut.require_selected_action_with_approvals(
             conn,
             event,
             commit,
             prepared,
-            CapabilityActionId::RealmGhostCreate,
+            action,
             target,
             facts,
-            &[CapabilityActionId::REALM_GHOST_CREATE],
+            &[action.as_str()],
         )
         .await
     }

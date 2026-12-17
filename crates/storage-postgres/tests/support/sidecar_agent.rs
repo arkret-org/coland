@@ -279,6 +279,53 @@ pub(super) fn runtime_key_authorization(
     payload
 }
 
+/// Authorize this exact runtime scope with the actor's own key and the
+/// controller's admitted founding Device, before the Event itself is signed.
+pub(super) fn certify_runtime(
+    authorization: &mut serde_json::Value,
+    controller: &device_authorization_history::DeviceHistoryFixture,
+) {
+    use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
+    use arkret_signatures::endpoint_auth::{
+        capability_candidate_pop_input, countersign_endpoint_capability, sign_endpoint_input,
+    };
+    let payload: AgentKeyAuthorizePayload = serde_json::from_value(authorization.clone()).unwrap();
+    let expires_at = payload.issued_at + chrono::Duration::days(7);
+    let empty =
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0; 64])).unwrap();
+    let mut cert = arkret_wire::EndpointCapabilityCert {
+        account_id: controller.account.clone(),
+        device_generation: controller.founding_endpoint().bundle.generation_entries[0]
+            .certificate
+            .device_generation,
+        issuer_device_id: controller.founding_device_id.clone(),
+        delegation_depth: 1,
+        endpoint_subject: arkret_wire::EndpointSubject::OwnedAgentRuntime {
+            agent_id: payload.agent_id,
+            key_id: arkret_wire::AgentKeyId::new(payload.key_id.as_str()).unwrap(),
+            verification_method: payload.verification_method,
+            signing_key: payload.public_key.key,
+            agent_key_scope_digest: arkret_wire::Hash::new(
+                arkret_canonical::canonical_sha256(&payload.agent_key_scope).unwrap(),
+            )
+            .unwrap(),
+        },
+        not_before: payload.issued_at,
+        expires_at,
+        candidate_pop_signature: empty.clone(),
+        issuer_signature: empty,
+    };
+    cert.candidate_pop_signature = sign_endpoint_input(
+        &capability_candidate_pop_input(&cert).unwrap(),
+        &AUTHORIZED_RUNTIME_SEED,
+    )
+    .unwrap();
+    countersign_endpoint_capability(&mut cert, &controller.founding_device_signing_seed).unwrap();
+    authorization["endpoint_capability_cert"] = serde_json::to_value(cert).unwrap();
+    authorization["expires_at"] =
+        serde_json::Value::String(arkret_canonical::format_timestamp_canonical(expires_at));
+}
+
 pub(super) fn first_runtime_key_claim(
     agent: &AccountId,
     controller: &AccountId,

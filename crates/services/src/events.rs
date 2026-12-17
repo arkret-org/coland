@@ -1751,7 +1751,7 @@ pub trait InviteLocatorPort: Send + Sync {
         active_limit: usize,
         now: DateTime<Utc>,
     ) -> ServiceResult<InviteLocatorInsertResult>;
-    async fn resolve_and_consume(
+    async fn pending_resolution(
         &self,
         token_digest: &str,
         now: DateTime<Utc>,
@@ -1792,12 +1792,12 @@ impl InviteLocatorService {
         self.locators.insert(record, active_limit, now).await
     }
 
-    pub async fn resolve_and_consume_locator(
+    pub async fn pending_resolution_locator(
         &self,
         token_digest: &str,
         now: DateTime<Utc>,
     ) -> ServiceResult<Option<InviteLocatorState>> {
-        self.locators.resolve_and_consume(token_digest, now).await
+        self.locators.pending_resolution(token_digest, now).await
     }
 
     pub async fn rotate_locator(

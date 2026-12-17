@@ -1121,7 +1121,7 @@ impl crate::events::InviteLocatorPort for PersistenceInviteLocators {
             .await?)
     }
 
-    async fn resolve_and_consume(
+    async fn pending_resolution(
         &self,
         token_digest: &str,
         now: chrono::DateTime<chrono::Utc>,
@@ -1129,7 +1129,7 @@ impl crate::events::InviteLocatorPort for PersistenceInviteLocators {
         Ok(self
             .0
             .invite_locators()
-            .resolve_and_consume(token_digest, now)
+            .pending_resolution(token_digest, now)
             .await?)
     }
 

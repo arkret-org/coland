@@ -691,7 +691,7 @@ pub(crate) async fn peer_mls_admission_snapshot(
                AND welcome.value->>'keypackage_claim_id'=att.claim_id \
                AND fan.peer_id=att.recipient_station_id \
                AND fan.peer_id=c.outcome #>> '{claim_receipt,destination_id}' \
-               AND c.consume_receipt #>> '{recipient_durable_receipt,welcome_ref}'=att.welcome_id \
+               AND c.consume_receipt #>> '{recipient_durable_receipt,welcome_delivery_id}'=att.welcome_id \
            ))) AS durable \
          FROM active a \
          LEFT JOIN mls_welcome_provenance att ON att.scope_key=a.scope_key \

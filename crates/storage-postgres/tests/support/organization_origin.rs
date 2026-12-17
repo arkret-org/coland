@@ -581,14 +581,16 @@ fn signed_transaction(
         governance_generation: 0,
         authority_ref: authority_ref.clone(),
         committed_at: at,
-        signature: arkret_signatures::detached_object::sign_detached_object(
-            &json!({}),
-            DetachedSignatureContext::StreamCommit,
-            method.clone(),
-            at,
-            &key,
-        )
-        .unwrap(),
+        // The content address excludes the signature. Sign only after
+        // assigning the computed commit ID below.
+        signature: arkret_wire::DetachedObjectSignature {
+            verification_method: method.clone(),
+            created_at: at,
+            signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                [0; 64],
+            ))
+            .unwrap(),
+        },
     };
     let identity = arkret_canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
     commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(

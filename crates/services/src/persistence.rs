@@ -34,6 +34,43 @@ pub struct PersistenceHandle {
 }
 
 impl PersistenceHandle {
+    pub async fn locator_issue_or_replay(
+        &self,
+        issue: coland_storage::InviteLocatorIssue<'_>,
+    ) -> PersistenceResult<coland_storage::IssuedLocator> {
+        self.persistence
+            .invite_locators()
+            .issue_or_replay(issue)
+            .await
+    }
+
+    pub async fn locator_register_resolution(
+        &self,
+        original: &coland_storage::InviteLocatorRecord,
+        delivery_reference: &arkret_wire::Hash,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<bool> {
+        self.persistence
+            .invite_locators()
+            .register_resolution(original, delivery_reference, now)
+            .await
+    }
+
+    pub async fn locator_bind_delivery(
+        &self,
+        holder: &arkret_wire::AccountId,
+        reference: &arkret_wire::Hash,
+        intent: &arkret_wire::Hash,
+        attempt: coland_storage::InviteTransportAttempt<'_>,
+        invite_expires: chrono::DateTime<chrono::Utc>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<Option<chrono::DateTime<chrono::Utc>>> {
+        self.persistence
+            .invite_locators()
+            .bind_delivery(holder, reference, intent, attempt, invite_expires, now)
+            .await
+    }
+
     pub async fn register_endpoint_reconfirmation(
         &self,
         candidate: &arkret_wire::EndpointCapabilityProposal,
@@ -1311,15 +1348,15 @@ impl PersistenceHandle {
             .await
     }
 
-    pub async fn consume_applet_managed_device_nonce(
+    pub async fn recheck_applet_managed_device(
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
         metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
-        retain_until: chrono::DateTime<chrono::Utc>,
+        signature_expires_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         self.persistence
             .device_revocations()
-            .consume_applet_managed_device_nonce(expected, metadata, retain_until)
+            .recheck_applet_managed_device(expected, metadata, signature_expires_at)
             .await
     }
 
@@ -2316,15 +2353,15 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
             .await
     }
 
-    async fn consume_native_backup_put_device_nonce(
+    async fn recheck_native_backup_put_device(
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
         metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
-        retain_until: chrono::DateTime<chrono::Utc>,
+        signature_expires_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         self.persistence
             .device_revocations()
-            .consume_native_backup_put_device_nonce(expected, metadata, retain_until)
+            .recheck_native_backup_put_device(expected, metadata, signature_expires_at)
             .await
     }
 
@@ -2339,15 +2376,15 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
             .await
     }
 
-    async fn consume_applet_managed_device_nonce(
+    async fn recheck_applet_managed_device(
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
         metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
-        retain_until: chrono::DateTime<chrono::Utc>,
+        signature_expires_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         self.persistence
             .device_revocations()
-            .consume_applet_managed_device_nonce(expected, metadata, retain_until)
+            .recheck_applet_managed_device(expected, metadata, signature_expires_at)
             .await
     }
 

@@ -206,6 +206,56 @@ fn validate_stored_event(event: &Event, label: &str) -> Result<(), String> {
         .map_err(|error| format!("stored {label} Event proof binding is invalid: {error}"))
 }
 
+// The approval request is not a stored original. Check the invariants of its
+// signed projection without inventing approvals or re-resolving live authority.
+#[derive(Default)]
+struct InstallGrantProjection {
+    common: Option<(chrono::DateTime<chrono::Utc>, IssuerAuthorityRef)>,
+    payloads: BTreeSet<Vec<u8>>,
+    actions: BTreeSet<String>,
+}
+
+impl InstallGrantProjection {
+    fn observe(
+        &mut self,
+        realm: &RealmId,
+        sources: &[IssuerAuthorityRef],
+        issued_at: chrono::DateTime<chrono::Utc>,
+        actions: &[String],
+        payload: Vec<u8>,
+    ) -> Result<(), String> {
+        let [source] = sources else {
+            return Err("stored grant requires one installation authority".into());
+        };
+        let requires_admin = actions.iter().any(|a| {
+            a == arkret_wire::CapabilityActionId::REALM_GHOST_CREATE
+                || a == arkret_wire::CapabilityActionId::REALM_GHOST_RESOLVE
+        });
+        match source {
+            IssuerAuthorityRef::Grant { .. } => (),
+            IssuerAuthorityRef::RealmRoot { realm_id, .. }
+                if !requires_admin && realm_id == realm =>
+            {
+                ()
+            }
+            _ => return Err("invalid installation authority for stored grant".into()),
+        }
+        let pair = (issued_at, source.clone());
+        if self.common.as_ref().is_some_and(|prior| prior != &pair) {
+            return Err("inconsistent stored installation authority or timestamp".into());
+        }
+        if !(1..=64).contains(&actions.len())
+            || actions.windows(2).any(|a| a[0] >= a[1])
+            || !self.payloads.insert(payload)
+        {
+            return Err("duplicate or non-normalized stored installation grant".into());
+        }
+        self.common = Some(pair);
+        self.actions.extend(actions.iter().cloned());
+        Ok(())
+    }
+}
+
 impl AppletRecord {
     pub(crate) fn validate_stored_bindings(&self) -> Result<(), String> {
         let original_status = match self.install_response.effective_status {
@@ -338,11 +388,11 @@ impl AppletRecord {
             .iter()
             .cloned()
             .collect::<BTreeSet<_>>();
-        let mut projected_actions = BTreeSet::new();
+        let mut projection = InstallGrantProjection::default();
         let mut grant_event_ids = BTreeSet::new();
         let mut accepted_grants = Vec::with_capacity(self.capability_grant_events.len());
-        if self.capability_grant_events.is_empty() {
-            return Err("stored Applet has no accepted capability grant Event".to_owned());
+        if !(1..=256).contains(&self.capability_grant_events.len()) {
+            return Err("invalid stored Applet capability grant count".to_owned());
         }
         for event in &self.capability_grant_events {
             validate_stored_event(event, "capability grant")?;
@@ -400,30 +450,12 @@ impl AppletRecord {
                 .actions
                 .iter()
                 .any(|action| action == arkret_wire::CapabilityActionId::REALM_GHOST_RESOLVE);
-            let authority_source_is_valid = if creates_ghost || resolves_ghost {
-                // The accepting Grant unit checks the explicit Realm admin
-                // source. The retained record must preserve that signed edge.
-                grant
-                    .issuer_authority_refs
-                    .iter()
-                    .any(|source| matches!(source, IssuerAuthorityRef::Grant { .. }))
-                    && grant
-                        .issuer_authority_refs
-                        .iter()
-                        .all(|source| match source {
-                            IssuerAuthorityRef::Grant { .. } => true,
-                            IssuerAuthorityRef::RealmRoot { realm_id, .. } => {
-                                realm_id == &self.portal_realm_id
-                            }
-                            _ => false,
-                        })
-            } else {
-                matches!(
-                    grant.issuer_authority_refs.as_slice(),
-                    [IssuerAuthorityRef::RealmRoot { realm_id, .. }]
-                        if realm_id == &self.portal_realm_id
-                )
-            };
+            let constraints = grant
+                .constraints
+                .iter()
+                .map(arkret_wire::canonical::canonical_json_bytes)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
             if grant.schema != arkret_wire::SchemaId::CAPABILITY_V1
                 || grant.issuer_id != self.owner_actor_id
                 || grant.realm_id.as_ref() != Some(&self.portal_realm_id)
@@ -431,26 +463,31 @@ impl AppletRecord {
                 if subject == &ActorId::service(self.package.service_id.clone()))
                 || grant.resources.as_slice() != [expected_resource.clone()]
                 || applet_authority_constraints.as_slice() != [&expected_binding]
-                || grant.actions.is_empty()
-                || !authority_source_is_valid
+                || constraints.windows(2).any(|c| c[0] >= c[1])
+                || resolves_ghost != expected_binding.ghost_lookup_namespaces.is_some()
+                || (resolves_ghost && grant.actions.len() != 1)
+                || grant
+                    .actions
+                    .iter()
+                    .any(|action| !requested_actions.contains(action))
             {
                 return Err(
                     "stored capability grant authority, resource, or constraint is invalid"
                         .to_owned(),
                 );
             }
-            for action in grant.actions {
-                if !requested_actions.contains(&action) || !projected_actions.insert(action) {
-                    return Err(
-                        "stored capability grant actions are duplicated or were not requested"
-                            .to_owned(),
-                    );
-                }
-            }
+            projection.observe(
+                &self.portal_realm_id,
+                &grant.issuer_authority_refs,
+                grant.issued_at,
+                &grant.actions,
+                arkret_wire::canonical::canonical_json_bytes(&event.payload)
+                    .map_err(|e| e.to_string())?,
+            )?;
             accepted_grants.push(GrantId::from_event_id(&event.event_id));
         }
         if accepted_grants != self.install_response.capability_grant_refs
-            || self.capabilities != projected_actions.into_iter().collect::<Vec<_>>()
+            || self.capabilities != projection.actions.into_iter().collect::<Vec<_>>()
             || self.ghost_actors_allowed
                 != self
                     .capabilities
@@ -492,6 +529,126 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn install_source_tests_require_one_accepted_origin_and_time() {
+        let event = |n| EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [n; 32]);
+        let realm = RealmId::from_event_id(&event(1));
+        let root = IssuerAuthorityRef::RealmRoot {
+            realm_id: realm.clone(),
+            authority_event_ref: realm.event_id(),
+            authority_generation: 0,
+        };
+        let admin = |n| IssuerAuthorityRef::Grant {
+            grant_id: GrantId::from_event_id(&event(n)),
+        };
+        let now = chrono::Utc::now();
+        let plain = ["ak.realm.read".to_owned()];
+        let mut projection = InstallGrantProjection::default();
+        projection
+            .observe(&realm, std::slice::from_ref(&root), now, &plain, vec![1])
+            .unwrap();
+        assert!(
+            projection
+                .observe(&realm, &[], now, &plain, vec![2])
+                .is_err()
+        );
+        assert!(
+            projection
+                .observe(&realm, &[root.clone(), admin(2)], now, &plain, vec![2])
+                .is_err()
+        );
+        assert!(
+            projection
+                .observe(&realm, &[admin(2)], now, &plain, vec![2])
+                .is_err()
+        );
+        assert!(
+            projection
+                .observe(
+                    &realm,
+                    std::slice::from_ref(&root),
+                    now + chrono::Duration::seconds(1),
+                    &plain,
+                    vec![2]
+                )
+                .is_err()
+        );
+        assert!(
+            InstallGrantProjection::default()
+                .observe(
+                    &RealmId::from_event_id(&event(4)),
+                    std::slice::from_ref(&root),
+                    now,
+                    &plain,
+                    vec![2]
+                )
+                .is_err()
+        );
+        for action in [
+            arkret_wire::CapabilityActionId::REALM_GHOST_CREATE,
+            arkret_wire::CapabilityActionId::REALM_GHOST_RESOLVE,
+        ] {
+            let mut projection = InstallGrantProjection::default();
+            let ghost = [action.to_owned()];
+            assert!(
+                projection
+                    .observe(&realm, std::slice::from_ref(&root), now, &ghost, vec![2])
+                    .is_err()
+            );
+            projection
+                .observe(&realm, &[admin(2)], now, &ghost, vec![2])
+                .unwrap();
+            projection
+                .observe(&realm, &[admin(2)], now, &plain, vec![3])
+                .unwrap();
+            assert!(
+                projection
+                    .observe(&realm, &[admin(3)], now, &plain, vec![4])
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn install_source_tests_deduplicate_full_grants_not_shared_actions() {
+        let id = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [1; 32]);
+        let realm = RealmId::from_event_id(&id);
+        let admin = [IssuerAuthorityRef::Grant {
+            grant_id: GrantId::from_event_id(&id),
+        }];
+        let now = chrono::Utc::now();
+        let actions = ["ak.realm.read".to_owned()];
+        let mut projection = InstallGrantProjection::default();
+        let payload = |n| {
+            arkret_wire::canonical::canonical_json_bytes(
+                &json!({"grant":{"actions":actions,"constraints":[{"quota":n}]}}),
+            )
+            .unwrap()
+        };
+        for n in [2, 1] {
+            projection
+                .observe(&realm, &admin, now, &actions, payload(n))
+                .unwrap();
+        }
+        assert_eq!(projection.actions.len(), 1);
+        assert_eq!(projection.payloads.len(), 2);
+        assert!(
+            projection
+                .observe(&realm, &admin, now, &actions, payload(2))
+                .is_err()
+        );
+        assert!(
+            projection
+                .observe(
+                    &realm,
+                    &admin,
+                    now,
+                    &[actions[0].clone(), actions[0].clone()],
+                    payload(3)
+                )
+                .is_err()
+        );
+    }
     fn structural_only_fixture_event() -> Event {
         let realm_id = RealmId::from_event_id(&EventId::from_digest(
             arkret_canonical::DigestSuite::Sha256,

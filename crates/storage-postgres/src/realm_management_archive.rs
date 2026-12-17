@@ -98,14 +98,6 @@ const TABLES: &[(&str, &str)] = &[
         "realm_actor_blob_uploads",
         "t.effective_scope->>'realm_id'=$1",
     ),
-    (
-        "realm_actor_control_nonces",
-        "t.actor_id#>>'{realm_actor_id,realm_id}'=$1",
-    ),
-    (
-        "applet_managed_device_nonces",
-        "t.actor_id#>>'{realm_actor_id,realm_id}'=$1",
-    ),
     ("applet_registration_instances", "t.realm_id=$1"),
     ("applet_registration_current_states", "t.realm_id=$1"),
     ("applet_grant_registration_sources", "t.realm_id=$1"),

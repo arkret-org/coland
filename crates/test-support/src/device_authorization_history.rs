@@ -23,19 +23,34 @@ use ed25519_dalek::{Signer, SigningKey};
 
 fn founding_recovery_policy(
     account: &AccountId,
+    did: &Did,
     method: &DidUrl,
     seed: [u8; 32],
     issued_at: DateTime<Utc>,
 ) -> arkret_models_crypto::RecoveryPolicy {
     let id = arkret_canonical::sha256_hex(account.principal_id.as_str());
+    let start = arkret_canonical::format_timestamp_canonical(issued_at);
+    let expires_at =
+        arkret_canonical::format_timestamp_canonical(issued_at + chrono::Duration::days(3650));
+    // Bind the controller's actual history recipient before signing generation one.
+    let material =
+        arkret::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
     let mut policy:arkret_models_crypto::RecoveryPolicy=serde_json::from_value(serde_json::json!({
         "schema":"ak.schema.recovery_policy.v1",
         "policy_id": format!("ak:policy:01904100-0000-7000-8000-{}", &id[..12]),
         "account_id": account,"policy_revision":1,"supersedes_id":null,
-        "trust_domain":"ak:trust_domain:fixture.example",
+        "trust_domain":"ak:trust_domain:example.net",
         "issued_at":arkret_canonical::format_timestamp_canonical(issued_at),
         "signature_proof":{"verification_method":method,"signature_algorithm":"Ed25519","signature":"AA"},
-        "methods":[{"kind":"did_root"}]
+        "methods":[{"kind":"did_root"},{"kind":"recovery_unlock","keys":[{
+                "verification_method":format!("{did}#recovery-proof-0"),
+                "public_key_multibase":material.recovery_proof_public_key_multikey,
+                "signature_algorithm":"Ed25519","not_before":start,"expires_at":expires_at,
+                "backup_hpke":{"key_agreement_ref":format!("{did}#backup-hpke-0"),
+                    "key_agreement_algorithm":"X25519","public_key_multibase":material.backup_hpke_public_key_multikey,
+                    "hpke_suites":["ak.hpke_x25519_aead_chacha20poly1305.v1"],"use":"backup_hpke",
+                    "not_before":start,"expires_at":expires_at}
+            }]}]
     })).unwrap();
     policy.signature_proof.signature = arkret_signatures::endpoint_auth::sign_endpoint_input(
         &arkret_models_crypto::recovery_policy_signature_transcript_bytes(&policy).unwrap(),
@@ -379,11 +394,14 @@ impl DeviceHistoryFixture {
         };
         let initial_policy = founding_recovery_policy(
             &account,
+            &did,
             &device_verification_method,
             options.founding_device_signing_seed,
             options.founding_not_before,
         );
         let cert = payload.account_generation_cert.as_mut().unwrap();
+        initial_policy.validate_shape().unwrap();
+        cert.initial_recovery_policy.methods = initial_policy.methods.clone();
         cert.initial_recovery_policy.policy_digest =
             Hash::new(arkret_canonical::canonical_sha256(&initial_policy).unwrap()).unwrap();
         sign_generation_anchor_pop(cert, &options.founding_device_signing_seed).unwrap();

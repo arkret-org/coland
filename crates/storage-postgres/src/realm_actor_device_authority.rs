@@ -6,7 +6,7 @@ use arkret_models_integration::{
 };
 use arkret_wire::{ActorId, CommittedEventRef, DeviceId, Event, StreamCommit};
 use coland_storage::{AppletManagedDeviceAuthority, PersistenceError, PersistenceResult};
-use diesel::sql_types::{Jsonb, Text, Timestamptz};
+use diesel::sql_types::{Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncConnection;
 use horme::{OptionalExtension, RunQueryDsl};
@@ -357,68 +357,95 @@ async fn current_with_gate_in_connection(
     }))
 }
 
-pub(crate) async fn consume_nonce(
+pub(crate) async fn recheck_current(
     pool: &PgPool,
     expected: &AppletManagedDeviceAuthority,
     metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
-    retain_until: chrono::DateTime<chrono::Utc>,
+    signature_expires_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<AppletManagedDeviceAuthority> {
-    consume_nonce_with_gate(
+    recheck_with_gate(
         pool,
         expected,
         metadata,
-        retain_until,
+        signature_expires_at,
         DeviceCredentialGate::ActiveBusiness,
     )
     .await
 }
 
-pub(crate) async fn consume_backup_put_nonce(
+pub(crate) async fn recheck_backup_put(
     pool: &PgPool,
     expected: &AppletManagedDeviceAuthority,
     metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
-    retain_until: chrono::DateTime<chrono::Utc>,
+    signature_expires_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<AppletManagedDeviceAuthority> {
-    consume_nonce_with_gate(
+    recheck_with_gate(
         pool,
         expected,
         metadata,
-        retain_until,
+        signature_expires_at,
         DeviceCredentialGate::NativeBackupPutOutcome,
     )
     .await
 }
 
-async fn consume_nonce_with_gate(
+async fn recheck_with_gate(
     pool: &PgPool,
     expected: &AppletManagedDeviceAuthority,
     metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
-    retain_until: chrono::DateTime<chrono::Utc>,
+    signature_expires_at: chrono::DateTime<chrono::Utc>,
     gate: DeviceCredentialGate,
 ) -> PersistenceResult<AppletManagedDeviceAuthority> {
     metadata
         .validate()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
     let mut conn = pg_conn(pool).await?;
-    conn.transaction::<_,PgTransactionError,_>(async |conn| {
-  // Nonce uniqueness is serialized by its primary key. Holding the shared
-  // authority cut excludes revocation/handoff without excluding other readers.
-  let locked=sql_query("SELECT to_jsonb(a) AS value FROM realm_authorities a WHERE realm_id=$1 FOR SHARE")
-   .bind::<Text,_>(expected.realm_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional()?;
-  if locked.is_none() {return Err(denied("Realm authority unavailable"));}
-  let now=chrono::Utc::now();
-  if retain_until<=now || retain_until>now+chrono::Duration::seconds(arkret_signatures::http_signature::HTTP_SIGNATURE_MAX_LIFETIME_SECONDS+arkret_signatures::http_signature::HTTP_SIGNATURE_CREATED_SKEW_SECONDS) {return Err(denied("Device signature window is not current"));}
-  let current=current_with_gate_in_connection(conn,&expected.actor_id,&expected.device_id,now,gate).await?.ok_or_else(||denied("Realm Device disappeared"))?;
-  if &current!=expected || metadata.actor_id!=current.actor_id || metadata.device_id!=current.device_id
-    || metadata.authorization_event_id!=current.authorization_ref.event_id || metadata.applet_id!=current.applet_id
-    || !current.scopes.contains_scope(&metadata.effective_scope) {return Err(denied("Realm Device current differs from signed metadata"));}
-  sql_query("DELETE FROM applet_managed_device_nonces WHERE actor_id=$1 AND device_id=$2 AND retain_until<=$3")
-   .bind::<Jsonb,_>(json!(current.actor_id)).bind::<Text,_>(current.device_id.as_str()).bind::<Timestamptz,_>(now).execute(&mut *conn).await?;
-  let inserted=sql_query("INSERT INTO applet_managed_device_nonces(actor_id,device_id,nonce,consumed_at,retain_until) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
-   .bind::<Jsonb,_>(json!(current.actor_id)).bind::<Text,_>(current.device_id.as_str()).bind::<Text,_>(&metadata.nonce).bind::<Timestamptz,_>(now).bind::<Timestamptz,_>(retain_until).execute(&mut *conn).await?;
-  if inserted!=1 {return Err(denied("Realm Device nonce already consumed"));}
-  Ok(current)
- }).await.map_err(PgTransactionError::into_persistence)
+    conn.transaction::<_, PgTransactionError, _>(async |conn| {
+        // The RFC 9421 nonce was claimed after verification. Hold the
+        // authority cut to exclude revocation or handoff during the recheck.
+        let locked = sql_query(
+            "SELECT to_jsonb(a) AS value FROM realm_authorities a WHERE realm_id=$1 FOR SHARE",
+        )
+        .bind::<Text, _>(expected.realm_id.as_str())
+        .get_result::<JsonRow>(&mut *conn)
+        .await
+        .optional()?;
+        if locked.is_none() {
+            return Err(denied("Realm authority unavailable"));
+        }
+        let now = chrono::Utc::now();
+        let maximum = arkret_signatures::http_signature::HTTP_SIGNATURE_MAX_LIFETIME_SECONDS
+            + arkret_signatures::http_signature::HTTP_SIGNATURE_CREATED_SKEW_SECONDS;
+        if signature_expires_at <= now
+            || signature_expires_at > now + chrono::Duration::seconds(maximum)
+        {
+            return Err(denied("Device signature window is not current"));
+        }
+        let current = current_with_gate_in_connection(
+            conn,
+            &expected.actor_id,
+            &expected.device_id,
+            now,
+            gate,
+        )
+        .await?
+        .ok_or_else(|| denied("Realm Device disappeared"))?;
+        if &current != expected
+            || metadata.actor_id != current.actor_id
+            || metadata.device_id != current.device_id
+            || metadata.authorization_event_id != current.authorization_ref.event_id
+            || metadata.applet_id != current.applet_id
+            || !current.scopes.contains_scope(&metadata.effective_scope)
+        {
+            return Err(denied("Realm Device current differs from signed metadata"));
+        }
+        if signature_expires_at <= chrono::Utc::now() {
+            return Err(denied("Device signature expired during recheck"));
+        }
+        Ok(current)
+    })
+    .await
+    .map_err(PgTransactionError::into_persistence)
 }
 
 /// Freeze the actual accepted Device key and generation for this original Event.

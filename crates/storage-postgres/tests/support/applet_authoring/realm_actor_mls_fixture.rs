@@ -446,7 +446,6 @@ async fn device_post(
         effective_scope: ScopeRef::Realm {
             realm_id: fixture.realm.clone(),
         },
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     let key = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
     super::realm_native_fixture::managed_device_post(
@@ -1897,9 +1896,13 @@ async fn account_request(
             let claim: KeyPackagesClaimRequestBody = serde_json::from_value(body.clone()).unwrap();
             request = request.header("idempotency-key", claim.claim_request_id.as_str());
         }
+        let (bytes, key) = super::submission_http_parts(operation.as_str(), &body, None);
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
+        }
         request = request
             .header("content-type", "application/json")
-            .body(arkret_canonical::canonical_json_bytes(&body).unwrap());
+            .body(bytes);
     }
     let response = request.send().await.unwrap();
     let status = StatusCode::from_u16(response.status().as_u16()).unwrap();

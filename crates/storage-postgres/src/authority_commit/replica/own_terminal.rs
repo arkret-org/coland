@@ -148,7 +148,7 @@ pub(super) async fn receive(
           JOIN canonical_events e ON e.pk=f.event_pk WHERE e.realm_id=$5 AND f.terminal_outcome_json->'commit'->'stream_ref'=$1::text::jsonb)
         SELECT EXISTS (SELECT 1 FROM known WHERE CASE (c->>'stream_position')::bigint-$2
           WHEN 0 THEN c<>$3 WHEN -1 THEN c->>'commit_id' IS DISTINCT FROM $4
-          WHEN 1 THEN c->>'previous_commit_ref' IS DISTINCT FROM ($3::jsonb->>'commit_id') ELSE false END) AS present")
+          WHEN 1 THEN c->>'previous_commit_id' IS DISTINCT FROM ($3::jsonb->>'commit_id') ELSE false END) AS present")
         .bind::<Text,_>(&key).bind::<BigInt,_>(position).bind::<Jsonb,_>(&commit_json)
         .bind::<Nullable<Text>,_>(commit.previous_commit_ref.as_ref().map(|id|id.as_str()))
         .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<Flag>(conn).await?.present;

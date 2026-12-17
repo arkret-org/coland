@@ -3950,8 +3950,6 @@ async fn assert_direct_governance_fixed(
             "realm_actor_device_revoke_results",
             "realm_actor_device_revoke_cleanup",
             "realm_actor_blob_uploads",
-            "realm_actor_control_nonces",
-            "applet_managed_device_nonces",
             "applet_registration_instances",
             "applet_registration_current_states",
             "applet_grant_registration_sources",

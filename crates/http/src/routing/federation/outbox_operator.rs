@@ -288,7 +288,25 @@ pub async fn requeue_dead_letter(
 
     // (3) The stored request must still satisfy the transport contract, which
     // is what binds the service binding ref and the Event dependency closure.
-    revalidate_transport(&original.delivery)?;
+    let private = if original.delivery.endpoint == "/_arkret/peer/invites" {
+        super::super::invites::private_retry::delivery(
+            state,
+            original.delivery.peer_id.as_str(),
+            &original.delivery.idempotency_key,
+            &original.delivery.payload_json,
+        )
+        .map_err(|_| "private Invite retry expired or unavailable")?
+    } else {
+        None
+    };
+    if let Some((_, bytes)) = &private {
+        let mut opened = original.delivery.clone();
+        opened.payload_json =
+            String::from_utf8(bytes.to_vec()).map_err(|_| "invalid private retry")?;
+        revalidate_transport(&opened)?;
+    } else {
+        revalidate_transport(&original.delivery)?;
+    }
 
     let request_digest = arkret_canonical::sha256_digest(original.delivery.payload_json.as_bytes());
     // Derived from the dead-letter id, so a retried CLI invocation recomputes
@@ -309,7 +327,17 @@ pub async fn requeue_dead_letter(
                 peer_url: Some(peer_url),
                 endpoint: original.delivery.endpoint.clone(),
                 idempotency_key: idempotency_key.clone(),
-                payload_json: original.delivery.payload_json.clone(),
+                payload_json: match private {
+                    Some((until, bytes)) => super::super::invites::private_retry::seal(
+                        state,
+                        original.delivery.peer_id.as_str(),
+                        &idempotency_key,
+                        until,
+                        bytes.as_slice(),
+                    )
+                    .map_err(|_| "private Invite retry unavailable")?,
+                    None => original.delivery.payload_json.clone(),
+                },
                 coalescing_key: original.delivery.coalescing_key.clone(),
                 coalescing_position: original.delivery.coalescing_position,
                 realm_fanout: None,

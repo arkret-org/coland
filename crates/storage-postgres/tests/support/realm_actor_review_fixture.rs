@@ -1092,7 +1092,6 @@ async fn realm_review_device_submit(
         authorization_event_id: authority.authorization_ref.event_id,
         applet_id: candidate.applet_id.clone(),
         effective_scope: event.scope_ref.clone(),
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     managed_device_post(
         fixture,

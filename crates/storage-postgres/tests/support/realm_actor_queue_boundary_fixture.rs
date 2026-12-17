@@ -366,7 +366,6 @@ pub(super) async fn native_boundary_response(
         authorization_event_id: authority.authorization_ref.event_id.clone(),
         applet_id: authority.applet_id.clone(),
         effective_scope: scope.clone(),
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     let uri = format!(
         "{}{path}",

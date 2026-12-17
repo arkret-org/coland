@@ -328,7 +328,7 @@ pub(crate) async fn plaintext_floor(
         JOIN stream_commits original ON original.event_pk=a.pk AND original.stream_ref=c.stream_ref AND original.stream_position<c.stream_position
         WHERE c.stream_ref=$1 AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'endpoint'=$3
         AND e.envelope->'payload'->>'authorization_event_id'=$4 AND e.envelope->'payload'->>'admission_generation'=$5
-        AND a.envelope->'payload'->'participant_authority'->>'controller_join_event_ref'=$6
+        AND a.envelope->'payload'->'participant_authority'->>'controller_join_event_id'=$6
         AND a.envelope->'payload'->'participant_authority'->'desired_agents' @> $7
         ORDER BY c.stream_position LIMIT 1")
         .bind::<Jsonb,_>(serde_json::json!(ScopeRef::Realm { realm_id: cut.realm_id.clone() }))

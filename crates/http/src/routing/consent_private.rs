@@ -344,6 +344,18 @@ pub(super) async fn execute_with_retry(
     key: Option<&str>,
     retry: Option<(&IdempotencyRecord, &IdempotencyRecord)>,
 ) -> Result<ConsentPrivateCommandResponseBody, AppError> {
+    execute_until(state, holder, context, command, key, retry, None).await
+}
+
+pub(super) async fn execute_until(
+    state: &AppState,
+    holder: &AccountId,
+    context: ConsentPrivateContext,
+    command: ConsentPrivateCommand,
+    key: Option<&str>,
+    retry: Option<(&IdempotencyRecord, &IdempotencyRecord)>,
+    deadline: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<ConsentPrivateCommandResponseBody, AppError> {
     if holder.station_id != state.service_core_id() {
         return Err(invalid(
             "only the holder hosting Station may originate a private proxy",
@@ -379,13 +391,14 @@ pub(super) async fn execute_with_retry(
     let (realm, service) = super::call_admission::holder_location(state, holder).await?;
     let located =
         super::realm_join::resolve_verified_authority_of_service(state, &realm, &service).await?;
+    let expires = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+        + chrono::Duration::seconds(30);
     let request = ConsentPrivateProxyRequestBody {
         holder_account_id: holder.clone(),
         realm_id: realm.clone(),
         governance_generation: located.authority.current_generation(),
         nonce: super::call_admission::nonce(),
-        expires_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
-            + chrono::Duration::seconds(30),
+        expires_at: deadline.map_or(expires, |limit| expires.min(limit)),
         context,
         command,
     };

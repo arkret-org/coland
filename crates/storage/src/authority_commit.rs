@@ -2575,15 +2575,15 @@ pub trait AuthorityCommitStore: Send + Sync {
         ))
     }
 
-    async fn consume_realm_actor_control_nonce(
+    async fn recheck_realm_actor_control(
         &self,
         expected: &AppletControlCarrier,
         metadata: &arkret_models_integration::RealmActorControlHttpMetadata,
-        retain_until: DateTime<Utc>,
+        signature_expires_at: DateTime<Utc>,
     ) -> PersistenceResult<()> {
-        let _ = (expected, metadata, retain_until);
+        let _ = (expected, metadata, signature_expires_at);
         Err(crate::PersistenceError::Conflict(
-            "dependency_missing: Realm control nonce store unavailable".into(),
+            "dependency_missing: Realm control authority provider unavailable".into(),
         ))
     }
 

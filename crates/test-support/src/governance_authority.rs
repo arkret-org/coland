@@ -156,6 +156,18 @@ fn seal_handoff(
     key_b: &SigningKey,
     at: DateTime<Utc>,
 ) -> RealmAuthorityHandoff {
+    let core = canonical::unsigned_value(
+        &handoff,
+        &[
+            "handoff_id",
+            "old_authority_signature",
+            "new_authority_acceptance_signature",
+        ],
+    )
+    .unwrap();
+    handoff.handoff_id = RealmAuthorityHandoffId::from_digest(arkret_canonical::sha256_bytes(
+        arkret_canonical::canonical_json_bytes(&core).unwrap(),
+    ));
     let unsigned = canonical::unsigned_value(
         &handoff,
         &[
@@ -318,6 +330,7 @@ impl GovernanceChain {
             &key_b,
             at,
         );
+        let handoff_id = handoff.handoff_id.clone();
         let head_event = arkret_wire::test_support::raw_event_at(
             EventKind::MessageCreate.as_str(),
             ScopeRef::Realm {

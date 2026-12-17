@@ -50,13 +50,7 @@ impl Fixture {
             .unwrap();
         ingest_applet_service_id_document(&self.state, &package).await;
         let evidence = applet_registration_epoch_evidence(&package);
-        let registration = self.admin_event(
-            EventKind::AppletRegistration,
-            ScopeRef::Realm {
-                realm_id: self.realm.clone(),
-            },
-            serde_json::to_value(package.to_registration(&evidence, None).unwrap()).unwrap(),
-        );
+        let registration = json!(package.to_registration(&evidence, None).unwrap());
         let actions = if ghost {
             vec![
                 "ak.message.create",
@@ -66,77 +60,45 @@ impl Fixture {
         } else {
             vec!["ak.message.create", "ak.applet.bot.provision"]
         };
-        let grants = actions
-            .iter()
-            .map(|action| {
-                let grant = CapabilityGrantCreateBody {
-                    schema: arkret_wire::SchemaId::CAPABILITY_V1.to_owned(),
-                    realm_id: Some(self.realm.clone()),
-                    issuer_id: ActorId::account(self.pcr.history.account.clone()),
-                    subject: CapabilitySubject::Actor(ActorId::service(package.service_id.clone())),
-                    actions: vec![(*action).to_owned()],
-                    resources: vec![
-                        serde_json::from_value(json!({"kind":"realm","realm_id":self.realm}))
-                            .unwrap(),
-                    ],
-                    constraints: vec![{
-                        let mut binding=GrantConstraint::applet_authority(
-                            package.applet_id.clone(),
-                            ActorId::service(package.service_id.clone()),
-                            package.registration_epoch.clone(),
-                        );
-                        if *action==arkret_wire::CapabilityActionId::REALM_GHOST_CREATE {
-                            binding.ghost_external_namespace=Some(arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace{
-                                protocol:"fixture".into(), instance_id:"bridge-native".into(),
-                            });
-                        }
-                        binding
-                    }],
-                    issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
-                        realm_id: self.realm.clone(),
-                        authority_event_ref: self
-                            .authority_event_ref
-                            .as_ref()
-                            .expect("accepted Realm genesis authority")
-                            .clone(),
-                        authority_generation: 0,
-                    }],
-                    issued_at: chrono::Utc::now(),
-                };
-                self.admin_event(
-                    EventKind::CapabilityGrant,
-                    ScopeRef::Realm {
-                        realm_id: self.realm.clone(),
-                    },
-                    serde_json::to_value(CapabilityGrantPayload { grant }).unwrap(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let basis:AppletInstallAuthoringRequestBasis=serde_json::from_value(json!({
-            "schema":AppletInstallAuthoringRequestBasis::SCHEMA,"purpose":"install_applet","target_station_id":self.state.service_core_id(),
-            "install_actor_id":registration.actor_id,"applet_id":package.applet_id,"service_id":package.service_id,"package_digest":package.package_digest,
+        let authority_ref = self
+            .authority_event_ref
+            .clone()
+            .expect("accepted Realm genesis authority");
+        let source = IssuerAuthorityRef::RealmRoot {
+            realm_id: self.realm.clone(),
+            authority_event_ref: authority_ref.clone(),
+            authority_generation: 0,
+        };
+        let grants = actions.iter().map(|action| {
+            let mut binding = GrantConstraint::applet_authority(
+                package.applet_id.clone(), ActorId::service(package.service_id.clone()),
+                package.registration_epoch.clone(),
+            );
+            if *action == arkret_wire::CapabilityActionId::REALM_GHOST_CREATE {
+                binding.ghost_external_namespace = Some(arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace {
+                    protocol:"fixture".into(), instance_id:"bridge-native".into(),
+                });
+            }
+            InstallCapabilityGrantIntent {
+                actions: vec![(*action).to_owned()],
+                constraints: vec![binding],
+            }
+        }).collect::<Vec<_>>();
+        let intent: AppletInstallIntent = serde_json::from_value(json!({
+            "schema": arkret_wire::SchemaId::APPLET_INSTALL_INTENT_V1,
+            "target_station_id": self.state.service_core_id(),
+            "install_actor_id": ActorId::account(self.pcr.history.account.clone()),
+            "applet_id":package.applet_id,"service_id":package.service_id,"package_digest":package.package_digest,
+            "expected_commit_id": null, "expected_registration_epoch": package.registration_epoch,
+            "issued_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+            "authority_ref":authority_ref,"capability_grants":grants,
             "effective_scope":{"kind":"realm","realm_id":self.realm},"approval_request":{"approve_actions":actions,
                 "ghost_actor_mode":if ghost {"policy_declared"} else {"disallowed"},"delegated_native_actors_allowed":false,"e2ee_join_allowed":false,"widget_allowed":true},
-            "actor_policy":{"ghost_actor_mode":"policy_declared"},"e2ee_policy":{"mls_join_allowed":false},"widget_policy":{"widget_allowed":true},
-            "registration_event":registration,"capability_grant_events":grants,
+            "actor_policy":{"ghost_actor_mode":"policy_declared"},"e2ee_policy":{"mls_join_allowed":false},"widget_policy":{"widget_allowed":true}
         })).unwrap();
-        let preview_body = serde_json::to_value(AppletInstallPrepareRequestBody {
-            applet_package: package.clone(),
-            install_intent: basis
-                .install_intent()
-                .expect("valid signed installation basis"),
-        })
-        .unwrap();
-        let (status, preview) = self
-            .admin_post(
-                "/_arkret/self/applets/install/preview",
-                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_READ_PREVIEW_V1,
-                &preview_body,
-                None,
-            )
+        let (basis, plan) = self
+            .preview_install(&package, intent, source, registration)
             .await;
-        assert_eq!(status, StatusCode::OK, "install preview: {preview}");
-        let plan: AppletInstallPlan = serde_json::from_value(preview["plan"].clone()).unwrap();
         let body = serde_json::to_value(AppletInstallRequestBody {
             applet_package: package.clone(),
             authoring_request_basis: basis,

@@ -592,3 +592,189 @@ async fn private_command_replay_revalidates_accepted_origin_and_approval_consump
     );
     assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
 }
+
+/// G's storage boundary receives the authenticated H tuple. Drop the first
+/// response, reopen the database, then retry across both nonce scopes.
+#[tokio::test]
+async fn locator_governance_receipt_loss_does_not_repeat_private_acceptance() {
+    Box::pin(locator_governance_receipt_loss()).await;
+}
+
+async fn locator_governance_receipt_loss() {
+    use arkret_models_collaboration::consent_private::*;
+    use arkret_models_collaboration::governance::invite_addressing::{
+        InviteAddress, InviteDeliveryEvidence, InviteDeliveryOutcomeStatus,
+        InviteDeliveryRequestBody,
+    };
+    use arkret_models_collaboration::governance::realm_join_intake::{
+        AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
+    };
+    use coland_storage::{
+        AccountPk, AccountRecord, AccountStore, ConsentCurrentStore, PreparedPrivateInviteDelivery,
+    };
+    use coland_storage_postgres::{PgAccountStore, PgConsentCurrentStore};
+    use coland_test_support::governance_authority::{GovernanceChain, GovernanceSigner};
+    let lease = coland_storage_postgres::test_database::TestDatabase::lease().await;
+    let pool = lease.pool();
+    let org = OrganizationFixture::new(false, true);
+    native_create(&pool, &org).await;
+    let holder = org
+        .write
+        .transaction
+        .event
+        .actor_id
+        .as_account_id()
+        .unwrap();
+    let acceptor = &org.write.transaction.expected_authority.service_id;
+    PgAccountStore { pool: pool.clone() }
+        .put(&AccountRecord {
+            pk: AccountPk(0),
+            principal_id: holder.principal_id.clone(),
+            station_id: holder.station_id.clone(),
+            localpart: String::new(),
+            display_name: None,
+            biography: None,
+            avatar_blob_ref: None,
+            created_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+
+    // A real admitted controller Device signs an Invite and the independent
+    // Realm governor seals the immutable signer fact in the original Commit.
+    let sender = coland_storage_postgres::test_database::TestDatabase::lease().await;
+    let human = Box::pin(coland_test_support::historical_human::HumanFixture::new(
+        &sender.pool(),
+        Did::new("did:web:invite-source.example").unwrap(),
+    ))
+    .await;
+    let history = &human.pcr.history;
+    let source = &history.account.station_id;
+    let chain = GovernanceChain::new();
+    let evidence = InviteDeliveryEvidence::LocatorRef {
+        principal_locator_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(
+            b"issued locator held by H",
+        ))
+        .unwrap(),
+    };
+    let event=coland_test_support::device_authorization_history::sign_event(
+        arkret_wire::test_support::raw_event_at(EventKind::InviteCreate.as_str(),
+           ScopeRef::Realm{realm_id:chain.realm_id.clone()},history.account.principal_id.clone(),source.clone(),
+           json!({"invitee_account_id":holder,"introduction_evidence_digest":arkret_canonical::canonical_sha256(&evidence).unwrap(),
+             "expires_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()+Duration::minutes(10))}),
+           chain.head.committed_at).unwrap(),
+        history.device_verification_method.clone(),history.founding_device_signing_seed);
+    let mut commit = chain.commit_next(&event, GovernanceSigner::CurrentStation);
+    let fact = PgAuthorityCommitStore {
+        pool: sender.pool(),
+    }
+    .prepare_account_device_signer_fact(&event, commit.committed_at)
+    .await
+    .unwrap()
+    .unwrap();
+    commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
+    let commit = chain.seal(commit, GovernanceSigner::CurrentStation);
+    let verified=arkret_identity::account_device_signer_evidence::verify_historical_account_device_committed_event(
+        &CommittedEventFullView{event:event.clone(),commit:commit.clone()},&fact,&chain.authority,&chain.keys,chain.realm_id.digest_suite_code().digest_suite()).unwrap();
+    let delivery = InviteDeliveryRequestBody::new(
+        event,
+        commit,
+        Some(fact),
+        vec![RealmJoinCandidate {
+            service_kind: RealmJoinCandidateServiceKind::Station,
+            service_id: DidCoreId::new("ak:did_core:web:governance-b.example").unwrap(),
+            endpoint_url: None,
+            source: AuthorityLocatorSource::Invite,
+        }],
+        InviteAddress::station(holder.principal_id.clone(), holder.station_id.clone()),
+        evidence,
+    )
+    .unwrap();
+    let intent = coland_storage::invite_delivery_intent(source, &delivery).unwrap();
+    let command = ConsentPrivateCommand::InviteDelivery(ConsentPrivateInviteDeliveryCommand {
+        kind: ConsentPrivateInviteDeliveryCommandKind::InviteDelivery,
+        body: ConsentPrivateInviteDeliveryBody {
+            notification_source_service_id: source.clone(),
+            delivery,
+        },
+    });
+    let prepared = PreparedPrivateInviteDelivery::from_verified_native_receipt(
+        intent.as_str(),
+        holder,
+        &command,
+        &verified,
+        true,
+        None,
+    )
+    .unwrap();
+    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let original = ConsentPrivateProxyRequestBody {
+        holder_account_id: holder.clone(),
+        realm_id: org.write.transaction.event.require_realm_id().unwrap(),
+        governance_generation: 0,
+        nonce: arkret_canonical::base64url_encode([1; 32]),
+        expires_at: now + Duration::seconds(25),
+        context: ConsentPrivateContext::Station(ConsentPrivateStationContext {
+            kind: ConsentPrivateStationContextKind::Station,
+            actor_id: ActorId::service(holder.station_id.clone()),
+        }),
+        command,
+    };
+    let quota = Default::default();
+    let execute = async |store: &PgConsentCurrentStore,
+                         request: &ConsentPrivateProxyRequestBody| {
+        let bound = prepared.clone().bind_proxy(request).unwrap();
+        store
+            .private_command_prepared(request, &holder.station_id, acceptor, &quota, Some(&bound))
+            .await
+    };
+    let store = PgConsentCurrentStore { pool: pool.clone() };
+    let mut stale = original.clone();
+    stale.governance_generation = 1;
+    assert!(execute(&store, &stale).await.is_err());
+    drop(execute(&store, &original).await.unwrap());
+    drop(store);
+    let reopened = coland_storage_postgres::Db::connect(Some(lease.url()), Default::default())
+        .await
+        .unwrap()
+        .pool
+        .unwrap();
+    let store = PgConsentCurrentStore {
+        pool: reopened.clone(),
+    };
+    assert!(
+        store
+            .private_command_prepared(&original, &holder.station_id, acceptor, &quota, None)
+            .await
+            .is_err()
+    );
+    let first = execute(&store, &original).await.unwrap();
+    let ConsentPrivateCommandResponseBody::InviteDelivery(held) = first.response_body else {
+        panic!("wrong outcome")
+    };
+    assert_eq!(held.body.status, InviteDeliveryOutcomeStatus::Accepted);
+    let mut retry = original.clone();
+    retry.nonce = arkret_canonical::base64url_encode([2; 32]);
+    let resumed = execute(&store, &retry).await.unwrap();
+    let ConsentPrivateCommandResponseBody::InviteDelivery(result) = resumed.response_body else {
+        panic!("wrong resumed outcome")
+    };
+    assert_eq!(result.body.status, InviteDeliveryOutcomeStatus::Duplicate);
+    retry.expires_at = now;
+    assert!(execute(&store, &retry).await.is_err());
+    #[derive(diesel::QueryableByName)]
+    struct Observed {
+        #[diesel(sql_type=diesel::sql_types::BigInt)]
+        writes: i64,
+        #[diesel(sql_type=diesel::sql_types::BigInt)]
+        decisions: i64,
+        #[diesel(sql_type=diesel::sql_types::BigInt)]
+        fences: i64,
+    }
+    let mut conn = reopened.get().await.unwrap();
+    let rows=diesel::sql_query("SELECT (SELECT revision FROM account_datas WHERE account_data_key='ak.account.invite_delivery') AS writes,
+        (SELECT count(*) FROM invite_delivery_decisions WHERE notified) AS decisions,
+        (SELECT count(*) FROM consent_private_proxy_fences) AS fences")
+        .get_result::<Observed>(&mut *conn).await.unwrap();
+    assert_eq!((rows.writes, rows.decisions, rows.fences), (1, 1, 2));
+}

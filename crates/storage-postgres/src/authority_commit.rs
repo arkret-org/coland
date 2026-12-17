@@ -3921,19 +3921,19 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
-    async fn consume_realm_actor_control_nonce(
+    async fn recheck_realm_actor_control(
         &self,
         expected: &coland_storage::AppletControlCarrier,
         metadata: &arkret_models_integration::RealmActorControlHttpMetadata,
-        retain_until: chrono::DateTime<Utc>,
+        signature_expires_at: chrono::DateTime<Utc>,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            crate::realm_actor_control_transport::consume_nonce(
+            crate::realm_actor_control_transport::recheck_current(
                 conn,
                 expected,
                 metadata,
-                retain_until,
+                signature_expires_at,
             )
             .await
             .map_err(Into::into)
@@ -5032,12 +5032,12 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 SELECT stream_position, commit_id, previous_commit_ref FROM stream_commits
                 WHERE stream_key=$1 AND stream_position BETWEEN $2-1 AND LEAST($2::numeric+1,9223372036854775807)::bigint
                 UNION ALL
-                SELECT stream_position,commit_id,commit_json->>'previous_commit_ref'
+                SELECT stream_position,commit_id,commit_json->>'previous_commit_id'
                 FROM own_membership_terminal_originals WHERE stream_key=$1 AND stream_position BETWEEN $2-1 AND LEAST($2::numeric+1,9223372036854775807)::bigint
                 UNION ALL
                 SELECT (f.terminal_outcome_json->'commit'->>'stream_position')::bigint,
                        f.terminal_outcome_json->'commit'->>'commit_id',
-                       f.terminal_outcome_json->'commit'->>'previous_commit_ref'
+                       f.terminal_outcome_json->'commit'->>'previous_commit_id'
                 FROM authority_forward_attempts f JOIN canonical_events e ON e.pk=f.event_pk
                 WHERE e.realm_id=$8 AND f.terminal_outcome_json->'commit'->'stream_ref'=$1::text::jsonb)
              SELECT EXISTS (SELECT 1 FROM held c WHERE

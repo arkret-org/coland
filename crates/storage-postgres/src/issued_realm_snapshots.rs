@@ -299,7 +299,7 @@ pub(crate) async fn retained_project_history_candidate(
         JOIN realm_authorities a ON a.realm_id=s.realm_id
         WHERE s.realm_id=$1 AND i.account_id=$2 AND s.snapshot_id=$3
         AND current_device_inventory_station()=$4 AND a.service_id<>$4
-        AND s.snapshot_json->>'purpose'='stream_history'
+        AND s.snapshot_json->>'snapshot_kind'='stream_history'
         AND s.snapshot_json#>>'{history_basis,stream_ref,kind}' = 'realm'",
     )
     .bind::<Text, _>(realm.as_str())
@@ -515,7 +515,7 @@ pub(crate) async fn issue_actor_head_in_connection(
            FROM realm_state_snapshot_issuances issued \
            JOIN realm_state_snapshots snapshot ON snapshot.snapshot_id = issued.snapshot_id \
            WHERE issued.account_id=$1 AND snapshot.realm_id=$2 AND issued.snapshot_id <> $3 \
-             AND snapshot.snapshot_json->>'purpose'=$5 \
+             AND snapshot.snapshot_json->>'snapshot_kind'=$5 \
              AND snapshot.snapshot_json->'history_basis'->'stream_ref' IS NOT DISTINCT FROM $6 \
              AND NOT EXISTS (SELECT 1 FROM realm_state_snapshot_window_reservations reserved \
                              WHERE reserved.snapshot_id = issued.snapshot_id \
@@ -695,7 +695,7 @@ async fn guard_account_pin_originals(
          jsonb_path_query_array(s.snapshot_json, '$.current_state_entries[*] ? (@.selector.kind == \"pin\")') AS pins \
          FROM realm_state_snapshot_issuances i JOIN realm_state_snapshots s ON s.snapshot_id=i.snapshot_id \
          WHERE i.account_id=$1 AND s.realm_id=$2 AND s.governance_generation=$3 \
-         AND s.snapshot_json->>'purpose'='full_recovery' AND s.snapshot_json->'current_state_entries' @> '[{\"selector\":{\"kind\":\"pin\"}}]'::jsonb"
+         AND s.snapshot_json->>'snapshot_kind'='full_recovery' AND s.snapshot_json->'current_state_entries' @> '[{\"selector\":{\"kind\":\"pin\"}}]'::jsonb"
     ).bind::<Text,_>(account_key(account)?).bind::<Text,_>(snapshot.realm_id.as_ref().ok_or_else(|| coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into()))?.as_str())
      .bind::<super::BigInt,_>(i64::try_from(snapshot.governance_generation).map_err(PersistenceError::database)?)
      .load::<PriorPins>(conn).await.map_err(PersistenceError::database)?;
@@ -2312,7 +2312,7 @@ pub(crate) async fn freeze_window(
                    ON issued.snapshot_id = snapshot.snapshot_id \
                  WHERE snapshot.realm_id=$1 AND snapshot.governance_generation=$2 \
                    AND issued.account_id=$3 \
-                   AND (snapshot.snapshot_json->>'purpose'='full_recovery' OR snapshot.snapshot_json->'history_basis'->'stream_ref'=$6) \
+                   AND (snapshot.snapshot_json->>'snapshot_kind'='full_recovery' OR snapshot.snapshot_json->'history_basis'->'stream_ref'=$6) \
                    AND snapshot.snapshot_json->'visible_stream_heads' @> $4 \
                  ORDER BY issued.issued_at DESC, snapshot.snapshot_id \
                  LIMIT $5 FOR KEY SHARE OF issued",
@@ -2498,7 +2498,7 @@ pub(crate) async fn freeze_window(
                    ON issued.snapshot_id = snapshot.snapshot_id \
                  WHERE snapshot.realm_id=$1 AND snapshot.governance_generation=$2 \
                    AND issued.account_id=$3 \
-                   AND (snapshot.snapshot_json->>'purpose'='full_recovery' OR snapshot.snapshot_json->'history_basis'->'stream_ref'=$6) \
+                   AND (snapshot.snapshot_json->>'snapshot_kind'='full_recovery' OR snapshot.snapshot_json->'history_basis'->'stream_ref'=$6) \
                    AND snapshot.snapshot_json->'visible_stream_heads' @> $4 \
                  ORDER BY issued.issued_at DESC, snapshot.snapshot_id \
                  LIMIT $5 FOR KEY SHARE OF issued",

@@ -441,6 +441,20 @@ impl IdempotencyStore for PgIdempotencyStore {
     }
     async fn prune_expired(&self, now: chrono::DateTime<Utc>) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
+        // Strip expired replay bytes even when no second request arrives.
+        for statement in [
+            "UPDATE invite_locator_issues i SET token_ciphertext=NULL FROM invite_locators l WHERE l.locator_id=i.locator_id AND l.expires_at<=$1 AND i.token_ciphertext IS NOT NULL",
+            "DELETE FROM invite_locator_issues WHERE forget_after<=$1",
+            "DELETE FROM invite_locator_issuances WHERE expires_at<=$1",
+            "DELETE FROM invite_delivery_decisions WHERE expires_at<=$1",
+            "UPDATE federation_outbox SET payload_json='{}' WHERE endpoint='/_arkret/peer/invites' AND (payload_json::jsonb->>'invite_retry_until_ms')::bigint<=EXTRACT(EPOCH FROM $1::timestamptz)*1000",
+        ] {
+            sql_query(statement)
+                .bind::<Timestamptz, _>(now)
+                .execute(&mut conn)
+                .await
+                .map_err(PersistenceError::database)?;
+        }
         sql_query("DELETE FROM idempotency_keys WHERE expires_at <= $1 AND source_event_pk IS NULL")
             .bind::<Timestamptz, _>(now)
             .execute(&mut conn)

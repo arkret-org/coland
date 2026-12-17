@@ -343,6 +343,9 @@ impl PreparedPrivateInviteDelivery {
             .as_ref()
             .is_some_and(|(h, c)| h == holder && c == command)
     }
+    pub fn matches_local_locator(&self) -> bool {
+        self.native_command.is_some() && self.request_digest.is_none()
+    }
     pub fn locator_verified(&self) -> bool {
         self.locator_verified
     }

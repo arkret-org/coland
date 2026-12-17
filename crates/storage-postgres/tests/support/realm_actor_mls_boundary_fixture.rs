@@ -55,7 +55,6 @@ async fn boundary_native_response(
         effective_scope: ScopeRef::Realm {
             realm_id: fixture.realm.clone(),
         },
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     let uri = format!(
         "{}{path}",
@@ -898,7 +897,6 @@ async fn boundary_publish_first_root(
         authorization_event_id: authority.authorization_ref.event_id.clone(),
         applet_id: authority.applet_id.clone(),
         effective_scope: scope.clone(),
-        nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
     let base: url::Url = fixture.state.config().public_base_url.parse().unwrap();

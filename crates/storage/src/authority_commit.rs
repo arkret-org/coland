@@ -3286,6 +3286,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         unit: &DirectConversationFoundingCommitUnit,
         evidence: &arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence,
+        bundles: &[arkret_wire::EndpointAuthBundleEntry],
         local_station: &arkret_wire::DidCoreId,
         received_at: DateTime<Utc>,
     ) -> PersistenceResult<arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus>;

@@ -281,26 +281,8 @@ pub(crate) async fn realm_purpose(
     .transpose()
 }
 
-/// The genesis readable floor of the Realm stream this governing Station
-/// holds from position 0.
-async fn genesis_floor_in_connection(
-    conn: &mut AsyncPgConnection,
-    realm_id: &arkret_wire::RealmId,
-) -> PersistenceResult<Option<ReadableFloor>> {
-    Ok(crate::authority_commit::stream_page_in_connection(
-        conn,
-        &StreamScanRequestBody {
-            stream_ref: StreamRef::Realm {
-                realm_id: realm_id.clone(),
-            },
-            direction: arkret_wire::StreamScanDirection::After(None),
-            limit: 1,
-        },
-    )
-    .await?
-    .readable_floor)
-}
-
+/// Determine the floor from the exact position-zero Commit, without building
+/// a disclosure page for an Event the member may not be entitled to read.
 /// A replica may legitimately hold only a since-join suffix. Probe its exact
 /// position zero without requiring that suffix to be a complete physical stream.
 async fn held_genesis_floor_in_connection(
@@ -606,7 +588,7 @@ pub(crate) async fn member_realm_floor_in_connection(
     realm_id: &arkret_wire::RealmId,
     caller: &ActorId,
 ) -> PersistenceResult<Option<ReadableFloor>> {
-    let Some(genesis_floor) = genesis_floor_in_connection(conn, realm_id).await? else {
+    let Some(genesis_floor) = held_genesis_floor_in_connection(conn, realm_id).await? else {
         return Ok(None);
     };
     let Some(join) = current_join(conn, realm_id, caller).await? else {

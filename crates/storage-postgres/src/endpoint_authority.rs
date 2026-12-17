@@ -1358,19 +1358,30 @@ pub(crate) async fn verify_replica(
     conn: &mut AsyncPgConnection,
     replica: &coland_storage::CommittedReplica,
 ) -> Result<(), crate::PgTransactionError> {
+    verify_replica_endpoint(
+        conn,
+        replica.producer_signer_fact.as_ref(),
+        replica.endpoint_auth_bundle.as_ref(),
+        replica.commit.committed_at,
+    )
+    .await
+}
+
+pub(crate) async fn verify_replica_endpoint(
+    conn: &mut AsyncPgConnection,
+    fact: Option<&arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+    bundle: Option<&EndpointAuthBundleEntry>,
+    at: DateTime<Utc>,
+) -> Result<(), crate::PgTransactionError> {
     use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
-    let Some((fact, id)) = replica
-        .producer_signer_fact
-        .as_ref()
-        .and_then(|f| Some((f, f.user_bundle_id()?)))
-    else {
-        if replica.endpoint_auth_bundle.is_some() {
+    let Some((fact, id)) = fact.and_then(|f| Some((f, f.user_bundle_id()?))) else {
+        if bundle.is_some() {
             return Err(invalid("unrelated replica endpoint evidence").into());
         }
         return Ok(());
     };
     let cached;
-    let entry = if let Some(entry) = &replica.endpoint_auth_bundle {
+    let entry = if let Some(entry) = bundle {
         entry
     } else {
         cached = by_id_in_connection(conn, id).await?;
@@ -1429,7 +1440,6 @@ pub(crate) async fn verify_replica(
             }
             _ => return Err(invalid("replica signer and user certificate differ").into()),
         };
-    let at = replica.commit.committed_at;
     let key = arkret_canonical::canonical_json_string(account).map_err(invalid)?;
     sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,2159))")
         .bind::<Text, _>(&key)

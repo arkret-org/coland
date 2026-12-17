@@ -4658,6 +4658,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         unit: &coland_storage::DirectConversationFoundingCommitUnit,
         evidence: &arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence,
+        bundles: &[arkret_wire::EndpointAuthBundleEntry],
         local_station: &arkret_wire::DidCoreId,
         received_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus>
@@ -4666,6 +4667,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             &self.pool,
             unit,
             evidence,
+            bundles,
             local_station,
             received_at,
         )

@@ -898,6 +898,7 @@ pub(crate) async fn plan_realm_fanout_in_connection(
                 PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(
                     PeerRegisteredAtomicUnitRequestBody {
                         branch: RegisteredAtomicUnitBranch::RegisteredAtomicUnit,
+                        endpoint_auth_bundles: Vec::new(),
                         unit: PeerRegisteredAtomicUnit::MembershipCompensation(
                             MembershipCompensationFederationSubmission {
                                 unit_kind: MembershipCompensationUnitKind::MembershipCompensation,

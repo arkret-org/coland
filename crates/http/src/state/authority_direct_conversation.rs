@@ -312,6 +312,7 @@ pub(super) async fn submit_peer_direct_conversation_founding(
     state: &AppState,
     peer: &coland_services::authority_commit::AuthenticatedPeerContext,
     request: DirectConversationFoundingFederationSubmission,
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
 ) -> ServiceResult<DirectConversationFoundingAcceptanceOutcome> {
     request
         .validate()
@@ -498,6 +499,7 @@ pub(super) async fn submit_peer_direct_conversation_founding(
         .materialize_peer_direct_conversation_founding_unit(
             &unit,
             &request.founding_authority_evidence,
+            bundles,
             &state.service_core_id(),
             crate::wire::now(),
         )

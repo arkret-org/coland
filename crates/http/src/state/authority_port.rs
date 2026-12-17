@@ -1050,9 +1050,10 @@ impl AuthorityProtocolPort for AppState {
         &self,
         peer: &coland_services::authority_commit::AuthenticatedPeerContext,
         request: arkret_models_collaboration::authority_commit::DirectConversationFoundingFederationSubmission,
+        bundles: &[arkret_wire::EndpointAuthBundleEntry],
     ) -> ServiceResult<DirectConversationFoundingAcceptanceOutcome> {
         super::authority_direct_conversation::submit_peer_direct_conversation_founding(
-            self, peer, request,
+            self, peer, request, bundles,
         )
         .await
     }

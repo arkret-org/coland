@@ -1526,6 +1526,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
         peer_store.materialize_peer_direct_conversation_founding_unit(
             &unit,
             &delivered.founding_authority_evidence,
+            &request.endpoint_auth_bundles,
             &peer_station,
             at,
         )
@@ -1600,6 +1601,11 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
     assert_eq!(footprint(&peer_pool, &realm_id).await, [1, 4, 4, 1, 2]);
 
     let peer_genesis = exact_genesis_scan(&peer_store, &realm_id, &pair.peer, &peer_station).await;
+    assert!(!request.endpoint_auth_bundles.is_empty());
+    assert_eq!(
+        peer_genesis.endpoint_auth_bundles,
+        request.endpoint_auth_bundles
+    );
     assert_eq!(
         peer_genesis
             .readable_floor
@@ -3779,7 +3785,19 @@ async fn assert_direct_replica_governance_fixed(
         realm.digest_suite_code().digest_suite(),
     ).unwrap();
     let replica = coland_storage::CommittedReplica {
-        endpoint_auth_bundle: None,
+        endpoint_auth_bundle: Some(
+            coland_storage::PersistenceStore::endpoint_auth_bundle_by_id(
+                &PgPersistenceStore::new(pair.pool.clone()),
+                transaction
+                    .producer_signer_fact
+                    .as_ref()
+                    .unwrap()
+                    .user_bundle_id()
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        ),
         join_admission_receipt_digest: None,
         local_service_id: member_station.clone(),
         authority,

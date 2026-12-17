@@ -982,7 +982,10 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            sql_query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            // The private Account fence must recheck lifecycle after a lock
+            // wait. The provision key, policy and PCR rows are locked by the
+            // admission transaction through both commits and the projection.
+            sql_query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                 .execute(&mut *conn)
                 .await?;
             crate::agents::admit_owned_agent_in_connection(conn, write).await

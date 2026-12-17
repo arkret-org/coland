@@ -994,6 +994,12 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
             let request = PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(
                 PeerRegisteredAtomicUnitRequestBody {
                     branch: RegisteredAtomicUnitBranch::RegisteredAtomicUnit,
+                    endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(
+                        conn,
+                        &unit.transactions.each_ref().map(|tx| arkret_wire::CommittedEventView::Full(
+                            arkret_wire::CommittedEventFullView { event: tx.event.clone(), commit: tx.commit.clone() }
+                        )),
+                    ).await?,
                     unit: PeerRegisteredAtomicUnit::DirectConversationFounding(
                         DirectConversationFoundingFederationSubmission {
                             unit_kind: unit.submission.unit_kind,
@@ -1149,6 +1155,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
     pool: &PgPool,
     unit: &DirectConversationFoundingCommitUnit,
     evidence: &DirectConversationFoundingAuthorityEvidence,
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
     local_station: &arkret_wire::DidCoreId,
     received_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<AggregateAcceptanceStatus> {
@@ -1210,6 +1217,18 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
                 "the peer already holds another founding unit for this pair",
             )
             .into());
+        }
+        // Keep the exact historical certificates in the same transaction as
+        // the founding commits. A rejected unit must leave no evidence behind.
+        arkret_wire::validate_endpoint_auth_dictionary(
+            bundles,
+            unit.transactions.iter().filter_map(|tx| tx.producer_signer_fact.as_ref()?.user_bundle_id()),
+        ).map_err(PersistenceError::wire_validation)?;
+        for tx in &unit.transactions {
+            let fact = tx.producer_signer_fact.as_ref();
+            let entry = fact.and_then(|f| f.user_bundle_id())
+                .and_then(|id| bundles.iter().find(|entry| &entry.endpoint_auth_bundle_id == id));
+            crate::endpoint_authority::verify_replica_endpoint(conn, fact, entry, tx.commit.committed_at).await?;
         }
         let basis = match &facts.authority_ref {
             DirectConversationFoundingAuthorityRef::ContactRound(round_id) => {

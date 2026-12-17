@@ -1215,6 +1215,7 @@ impl AuthorityCommitApplication {
         &self,
         unit: &coland_storage::DirectConversationFoundingCommitUnit,
         evidence: &arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence,
+        bundles: &[arkret_wire::EndpointAuthBundleEntry],
         local_station: &arkret_wire::DidCoreId,
         received_at: DateTime<Utc>,
     ) -> ServiceResult<arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus>
@@ -1224,6 +1225,7 @@ impl AuthorityCommitApplication {
             .materialize_peer_direct_conversation_founding_unit(
                 unit,
                 evidence,
+                bundles,
                 local_station,
                 received_at,
             )
@@ -4549,6 +4551,7 @@ pub trait AuthorityProtocolPort: Send + Sync {
         &self,
         _peer: &AuthenticatedPeerContext,
         _request: DirectConversationFoundingFederationSubmission,
+        _bundles: &[arkret_wire::EndpointAuthBundleEntry],
     ) -> ServiceResult<DirectConversationFoundingAcceptanceOutcome> {
         Err(crate::ServiceError::internal(
             "peer Direct Conversation founding is not connected to atomic materialization",
@@ -4641,8 +4644,12 @@ pub trait AuthorityProtocolPort: Send + Sync {
                 let unit = match value.unit {
                     PeerRegisteredAtomicUnit::DirectConversationFounding(unit) => {
                         RegisteredAtomicUnitAdmissionOutcome::DirectConversationFounding(
-                            self.submit_peer_direct_conversation_founding(peer, unit)
-                                .await?,
+                            self.submit_peer_direct_conversation_founding(
+                                peer,
+                                unit,
+                                &value.endpoint_auth_bundles,
+                            )
+                            .await?,
                         )
                     }
 

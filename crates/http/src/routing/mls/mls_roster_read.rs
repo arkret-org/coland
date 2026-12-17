@@ -93,7 +93,27 @@ impl RosterCursor {
     }
 }
 
-fn internal_read_error(_: coland_services::ServiceError) -> AppError {
+fn internal_read_error(_error: coland_services::ServiceError, _stage: &'static str) -> AppError {
+    #[cfg(feature = "conformance-harness")]
+    {
+        let cause = match &_error {
+            coland_services::ServiceError::Database(detail)
+                if detail.contains("Record not found") =>
+            {
+                "missing_row"
+            }
+            coland_services::ServiceError::Database(detail)
+                if detail.contains("does not exist") =>
+            {
+                "missing_relation_or_column"
+            }
+            coland_services::ServiceError::Internal(detail) if detail.starts_with("stored MLS") => {
+                "stored_mls"
+            }
+            _ => "other",
+        };
+        tracing::warn!(target: "conformance_harness", stage = _stage, kind = ?_error.kind(), cause, "MLS roster read failed");
+    }
     AppError::internal("MLS roster authority read unavailable")
 }
 
@@ -119,7 +139,7 @@ async fn governance_page(
         .authority_commits()
         .mls_roster_authority_attestors(request, &issuer, source_peer)
         .await
-        .map_err(internal_read_error)?
+        .map_err(|error| internal_read_error(error, "mls_roster_authority_attestors"))?
     {
         Preflight::NotFound => return Err(not_found()),
         Preflight::RevisionUnavailable | Preflight::ForwardRequired => return Err(unavailable()),
@@ -153,7 +173,7 @@ async fn governance_page(
             chrono::Utc::now(),
         )
         .await
-        .map_err(internal_read_error)?;
+        .map_err(|error| internal_read_error(error, "mls_roster_authority_read"))?;
     let mut page = read_page(outcome)?;
     cursor.issue(state, &mut page.next_cursor).await?;
     Ok(page)
@@ -286,7 +306,7 @@ async fn recheck_self_cut(
         .authority_commits()
         .mls_member_roster_selector(member, &state.service_core_id())
         .await
-        .map_err(internal_read_error)?;
+        .map_err(|error| internal_read_error(error, "mls_member_roster_selector"))?;
     match cut {
         coland_storage::MlsMemberRosterSelectorRead::NotFound => return Err(not_found()),
         coland_storage::MlsMemberRosterSelectorRead::Authorized {
@@ -304,7 +324,7 @@ async fn recheck_self_cut(
                 .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
         )
         .await
-        .map_err(internal_read_error)?
+        .map_err(|error| internal_read_error(error, "current_authority"))?
         .as_ref()
         != Some(authority)
     {
@@ -420,7 +440,7 @@ async fn member_page(
         .authority_commits()
         .mls_member_roster_selector(member_request, &local)
         .await
-        .map_err(internal_read_error)?
+        .map_err(|error| internal_read_error(error, "mls_member_roster_selector"))?
     {
         coland_storage::MlsMemberRosterSelectorRead::NotFound => return Err(not_found()),
         coland_storage::MlsMemberRosterSelectorRead::RevisionUnavailable => {
@@ -435,7 +455,7 @@ async fn member_page(
         .authority_commits()
         .mls_roster_authority_attestors(&request, &local, None)
         .await
-        .map_err(internal_read_error)?;
+        .map_err(|error| internal_read_error(error, "mls_roster_authority_attestors"))?;
     match authorized {
         Preflight::NotFound => return Err(not_found()),
         Preflight::RevisionUnavailable => return Err(unavailable()),
@@ -445,7 +465,7 @@ async fn member_page(
         .authority_commits()
         .sidecar_private_realm_id(&request.effective_scope)
         .await
-        .map_err(internal_read_error)?
+        .map_err(|error| internal_read_error(error, "sidecar_private_realm_id"))?
         .is_some()
     {
         if selected_governance != local || !matches!(authorized, Preflight::Authorized { .. }) {
@@ -462,7 +482,7 @@ async fn member_page(
             .authority_commits()
             .mls_member_roster_selector(member_request, &local)
             .await
-            .map_err(internal_read_error)?;
+            .map_err(|error| internal_read_error(error, "mls_member_roster_selector"))?;
         if !matches!(current,coland_storage::MlsMemberRosterSelectorRead::Authorized{request:ref selected,governance_station_id:ref station}
             if selected==&request && station==&local)
         {
@@ -474,7 +494,7 @@ async fn member_page(
         .authority_commits()
         .current_authority(request.effective_scope.realm_id().ok_or_else(not_found)?)
         .await
-        .map_err(internal_read_error)?
+        .map_err(|error| internal_read_error(error, "current_authority"))?
         .ok_or_else(not_found)?;
     if authority.service_id != selected_governance {
         return Err(unavailable());
@@ -647,7 +667,7 @@ async fn verified_installation_page(
             .authority_commits()
             .verify_roster_projection(&peer, &full, &excerpt)
             .await
-            .map_err(internal_read_error)?
+            .map_err(|error| internal_read_error(error, "verify_roster_projection"))?
     {
         return Err(unavailable());
     }
@@ -660,7 +680,7 @@ async fn verified_installation_page(
                 .ok_or_else(not_found)?,
         )
         .await
-        .map_err(internal_read_error)?
+        .map_err(|error| internal_read_error(error, "current_authority"))?
         .ok_or_else(not_found)?;
     if authority.generation != manifest.governance_generation
         || authority.service_id != excerpt[0].roster.manifest.governance_station_id
@@ -724,7 +744,7 @@ pub(super) async fn reservation_roster(
         .authority_commits()
         .current_authority(&reservation.realm_id)
         .await
-        .map_err(internal_read_error)?
+        .map_err(|error| internal_read_error(error, "current_authority"))?
         .ok_or_else(unavailable)?;
     if authority.generation != reservation.governance_generation {
         return Err(unavailable());
@@ -736,7 +756,7 @@ pub(super) async fn reservation_roster(
         .mls_groups()
         .held_current_value(&reservation.effective_scope)
         .await
-        .map_err(internal_read_error)?
+        .map_err(|error| internal_read_error(error, "current_authority"))?
         .ok_or_else(unavailable)?;
     if cut.current_mls_commit_event_ref != reservation.base_group_state_ref
         || cut.epoch != reservation.previous_epoch
@@ -763,7 +783,7 @@ pub(super) async fn reservation_roster(
         .authority_commits()
         .committed_event(&cut.current_mls_commit_event_ref)
         .await
-        .map_err(internal_read_error)?
+        .map_err(|error| internal_read_error(error, "committed_event"))?
         .ok_or_else(unavailable)?;
     let original = arkret_wire::CommittedEventFullView {
         event: stored.event,

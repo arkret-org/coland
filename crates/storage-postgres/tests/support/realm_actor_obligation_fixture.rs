@@ -1022,12 +1022,7 @@ async fn realm_device_prepared_claim_guard_crosses_actual_deadline(
         realms: vec![fixture.realm.clone()],
         keypackage_claims: vec![coland_storage::MlsKeyPackageClaimDelivery {
             operation: ServiceOperationId::SelfKeysKeypackagesCommandClaimV1,
-            outcome: KeyPackagesClaimResponseBody {
-                endpoint_auth_bundles: Vec::new(),
-                claim_request_id: outcome.claim_request_id.clone(),
-                claims: outcome.claims.clone(),
-                claim_receipt: outcome.claim_receipt.clone(),
-            },
+            outcome: outcome.clone(),
             endpoints: vec![endpoint.clone()],
             command: Some(original),
             remote_devices: vec![],

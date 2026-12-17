@@ -213,6 +213,12 @@ async fn revision_integrity_guard_stays_bounded_with_unrelated_realms_and_hot_cu
         ))
         .bind::<Text, _>(realm.as_str())
         .bind::<Jsonb, _>(serde_json::to_value([&current]).unwrap())
+        .bind::<Jsonb, _>(
+            serde_json::to_value(arkret_wire::StreamRef::Realm {
+                realm_id: realm.clone(),
+            })
+            .unwrap(),
+        )
         .get_result::<Plan>(&mut *conn)
         .await
         .unwrap()

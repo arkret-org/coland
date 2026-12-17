@@ -28,7 +28,7 @@ pub(crate) const CURRENT_REVISION_GUARD_SQL: &str = "SELECT EXISTS(SELECT 1 FROM
        LIMIT 1) stored ON TRUE \
      WHERE stored.current_commit_id=incoming->'revision'->>'commit_id' \
        AND stored.current_stream_position::text=incoming->'revision'->>'stream_position' \
-       AND (stored.source_stream_ref IS DISTINCT FROM incoming->'source_stream_ref' \
+       AND (stored.source_stream_ref IS DISTINCT FROM $3::jsonb \
          OR stored.value IS DISTINCT FROM incoming->'value')) AS present";
 
 /// Compare the complete incoming cut before a snapshot retires old rows.
@@ -46,6 +46,12 @@ pub(crate) async fn guard_current_rows(
     let conflict = diesel::sql_query(CURRENT_REVISION_GUARD_SQL)
         .bind::<Text, _>(realm.as_str())
         .bind::<Jsonb, _>(serde_json::to_value(entries).map_err(invalid)?)
+        .bind::<Jsonb, _>(
+            serde_json::to_value(arkret_wire::StreamRef::Realm {
+                realm_id: realm.clone(),
+            })
+            .map_err(invalid)?,
+        )
         .get_result::<Conflict>(conn)
         .await
         .map_err(PersistenceError::database)?;

@@ -853,11 +853,14 @@ async fn open_discussion_unit_inner(
         &strand.authority_commit,
         arkret_wire::EventKind::RealmSetDefaultStrand,
         creator.signing_principal_id(),
-        serde_json::json!({
-            "realm_id": realm_id,
-            "strand_id": strand_id,
-            "expected_default_strand_id": null,
-        }),
+        serde_json::to_value(
+            arkret_models_collaboration::events_payloads::strand::RealmSetDefaultStrandPayload {
+                strand_id: Some(strand_id.clone()),
+                expected_default_strand_id: Some(None),
+                reason: None,
+            },
+        )
+        .unwrap(),
         at,
     );
     let default = Box::pin(source_request(pool, default)).await;

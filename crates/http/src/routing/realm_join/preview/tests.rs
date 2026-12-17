@@ -456,7 +456,7 @@ async fn set_preview_policy(
     policy: Option<serde_json::Value>,
 ) {
     let value = policy.unwrap_or_else(
-        || serde_json::json!({"mode":"none","audiences":["anonymous"],"fields":["title"]}),
+        || serde_json::json!({"preview_kind":"none","audiences":["anonymous"],"fields":["title"]}),
     );
     let event = fixture_event(
         EventKind::RealmPreviewPolicy,
@@ -552,7 +552,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
     assert_not_found(&state, &request(&unknown, &bob, None)).await;
     assert_not_found(&state, &request(&realm.realm_id, &bob, None)).await;
     // An unconfirmed metadata cache cannot create a preview entitlement.
-    set_preview_metadata(store.as_ref(), &realm.realm_id, Some(serde_json::json!({"mode":"directory_card","audiences":["anonymous"],"fields":["title"]}))).await;
+    set_preview_metadata(store.as_ref(), &realm.realm_id, Some(serde_json::json!({"preview_kind":"directory_card","audiences":["anonymous"],"fields":["title"]}))).await;
     assert_not_found(&state, &request(&realm.realm_id, &bob, None)).await;
 
     // An invited-only policy discloses nothing to a requester without a
@@ -561,7 +561,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
         store.as_ref(),
         &mut realm,
         Some(serde_json::json!({
-            "mode":"directory_card",
+            "preview_kind":"directory_card",
             "audiences":["invited"],
             "fields":["title","join_rule","history_access"]
         })),
@@ -632,7 +632,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
         store.as_ref(),
         &mut realm,
         Some(serde_json::json!({
-            "mode":"directory_card",
+            "preview_kind":"directory_card",
             "audiences":["authenticated"],
             "fields":["member_count_bucket"]
         })),
@@ -649,7 +649,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
         store.as_ref(),
         &mut realm,
         Some(serde_json::json!({
-            "mode":"directory_card",
+            "preview_kind":"directory_card",
             "audiences":["realm_member"],
             "fields":["title"]
         })),
@@ -695,7 +695,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
         store.as_ref(),
         &mut realm,
         Some(serde_json::json!({
-            "mode":"none",
+            "preview_kind":"none",
             "audiences":["anonymous"],
             "fields":["title"]
         })),
@@ -724,7 +724,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
         foreign_store.as_ref(),
         &mut foreign,
         Some(serde_json::json!({
-            "mode":"directory_card",
+            "preview_kind":"directory_card",
             "audiences":["anonymous"],
             "fields":["title"]
         })),
@@ -756,7 +756,7 @@ async fn governance_preview_discloses_only_policy_fields_to_an_admitted_audience
         store.as_ref(),
         &foreign.realm_id,
         Some(serde_json::json!({
-            "mode":"directory_card", "audiences":["anonymous"], "fields":["title"]
+            "preview_kind":"directory_card", "audiences":["anonymous"], "fields":["title"]
         })),
     )
     .await;
@@ -770,7 +770,7 @@ fn disclose_requires_the_committed_required_members() {
         [0x33; 32],
     ));
     let policy: PreviewPolicyPayloadValue = serde_json::from_value(serde_json::json!({
-        "mode":"directory_card",
+        "preview_kind":"directory_card",
         "audiences":["anonymous"],
         "fields":["title"]
     }))

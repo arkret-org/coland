@@ -335,7 +335,7 @@ fn disclose(
     governance_generation: u64,
     entries: &[CurrentState],
 ) -> Option<RealmPublicPreview> {
-    if policy.mode == "none" || !audience.admitted_by(&policy.audiences) {
+    if policy.preview_kind == "none" || !audience.admitted_by(&policy.audiences) {
         return None;
     }
     let join_rule = singleton_value(entries, &CurrentSelector::RealmJoinRule)

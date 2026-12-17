@@ -962,8 +962,8 @@ mod tests {
         let uow = crate::PgEventCommitUnitOfWork::new(pool.clone());
         let mut first = None;
         for value in [
-            serde_json::json!({"mode":"directory_card","audiences":["invited"],"fields":["title"]}),
-            serde_json::json!({"mode":"none","audiences":["anonymous"],"fields":["title"]}),
+            serde_json::json!({"preview_kind":"directory_card","audiences":["invited"],"fields":["title"]}),
+            serde_json::json!({"preview_kind":"none","audiences":["anonymous"],"fields":["title"]}),
         ] {
             let request = ordinary_realm::next_request(
                 &previous,
@@ -1017,6 +1017,36 @@ mod tests {
             previous = request.authority_commit;
         }
         uow.commit_event(first.unwrap()).await.unwrap();
+        let legacy = ordinary_realm::next_request(
+            &previous,
+            arkret_wire::EventKind::RealmPreviewPolicy,
+            founder,
+            serde_json::json!({
+                "value": {
+                    "mode": "directory_card",
+                    "audiences": ["anonymous"],
+                    "fields": ["title"]
+                }
+            }),
+            chrono::Utc::now(),
+        );
+        let legacy_error = uow.commit_event(legacy.clone()).await.unwrap_err();
+        assert!(
+            matches!(
+                &legacy_error,
+                PersistenceError::SchemaViolation(detail)
+                    if detail.contains("unknown field ") && detail.contains("mode")
+            ),
+            "retired preview discriminator must fail its closed schema: {legacy_error:?}"
+        );
+        assert!(
+            crate::PgEventStore { pool: pool.clone() }
+                .get(legacy.authority_commit.event.event_id.as_str())
+                .await
+                .unwrap()
+                .is_none()
+        );
+
         let outsider = Box::pin(ordinary_realm::human_profile::admit(
             &pool,
             &ordinary_realm::station(),
@@ -1027,7 +1057,7 @@ mod tests {
             &previous,
             arkret_wire::EventKind::RealmPreviewPolicy,
             &outsider.principal_id,
-            serde_json::json!({"value":{"mode":"directory_card","audiences":["anonymous"],"fields":["title"]}}),
+            serde_json::json!({"value":{"preview_kind":"directory_card","audiences":["anonymous"],"fields":["title"]}}),
             chrono::Utc::now(),
         );
         let denied = Box::pin(ordinary_realm::source_request(&pool, denied)).await;
@@ -1049,7 +1079,7 @@ mod tests {
             &previous,
             arkret_wire::EventKind::RealmPreviewPolicy,
             founder,
-            serde_json::json!({"value":{"mode":"directory_card","audiences":["invited"],"fields":["join_rule"]}}),
+            serde_json::json!({"value":{"preview_kind":"directory_card","audiences":["invited"],"fields":["join_rule"]}}),
             chrono::Utc::now(),
         );
         let mut conn = pool.get().await.unwrap();
@@ -1079,7 +1109,7 @@ mod tests {
         );
         assert_eq!(
             current.value,
-            serde_json::json!({"mode":"none","audiences":["anonymous"],"fields":["title"]})
+            serde_json::json!({"preview_kind":"none","audiences":["anonymous"],"fields":["title"]})
         );
         drop(conn);
         assert!(

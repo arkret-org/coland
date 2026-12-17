@@ -967,85 +967,31 @@ pub(super) async fn publish_human_root(
     use arkret_event_draft::EventPayloadExt as _;
     use ed25519_dalek::Signer as _;
 
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let expires = at + chrono::Duration::days(1);
-    let archive = arkret_crypto::hpke::generate_x25519_keypair().unwrap();
-    let archive_key = arkret_crypto::identity_root::x25519_public_multikey(archive.public_key());
-    let recipient = format!("did:key:{archive_key}#{archive_key}");
-    let proof_key = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-        SigningKey::from_bytes(&[92; 32]).verifying_key().as_bytes(),
-    );
-    let policy_id =
-        arkret_wire::PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
-    let mut policy: RecoveryPolicy = serde_json::from_value(json!({
-        "schema":"ak.schema.recovery_policy.v1","policy_id":policy_id,
-        "account_id":fixture.pcr.history.account,"policy_revision":1,"supersedes_id":null,
-        "trust_domain":fixture.state.config().trust_domain,
-        "issued_at":arkret_canonical::format_timestamp_canonical(at),
-        "signature_proof":{"verification_method":fixture.pcr.history.device_verification_method,
-            "signature_algorithm":"Ed25519","signature":"AA"},
-        "methods":[{"kind":"recovery_unlock","keys":[{
-            "verification_method":format!("did:key:{proof_key}#{proof_key}"),
-            "public_key_multibase":proof_key,"signature_algorithm":"Ed25519",
-            "not_before":arkret_canonical::format_timestamp_canonical(at),
-            "expires_at":arkret_canonical::format_timestamp_canonical(expires),
-            "backup_hpke":{"key_agreement_ref":recipient,"public_key_multibase":archive_key,
-                "key_agreement_algorithm":"X25519","hpke_suites":["ak.hpke_x25519_aead_chacha20poly1305.v1"],
-                "use":"backup_hpke","not_before":arkret_canonical::format_timestamp_canonical(at),
-                "expires_at":arkret_canonical::format_timestamp_canonical(expires)}
-        }]}]
-    })).unwrap();
-    let signer = SigningKey::from_bytes(&fixture.pcr.history.founding_device_signing_seed);
-    policy.signature_proof.signature =
-        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-            signer
-                .sign(&recovery_policy_signature_transcript_bytes(&policy).unwrap())
-                .to_bytes(),
-        ))
-        .unwrap();
-    let pcr = fixture.pcr.history.events[0]
-        .require_realm_id()
-        .expect("Realm event")
-        .clone();
-    let event = fixture.admin_event(
-        EventKind::PolicySet,
-        ScopeRef::Realm {
-            realm_id: pcr.clone(),
-        },
-        json!({"policy_id":policy_id,"value":policy}),
-    );
-    let transaction = completion_application(&fixture.state)
-        .prepare_self_event_transaction(
-            &event,
-            &fixture.state.service_core_id(),
-            fixture
-                .state
-                .service_verification_method("station-signing")
-                .unwrap(),
-            fixture.state.station_signing_key().as_ref(),
-            at,
-        )
-        .await
-        .unwrap();
-    fixture
+    let expires = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+        + chrono::Duration::days(1);
+    let station_method = fixture
         .state
-        .test_persistence()
-        .recovery_policies()
-        .commit_publication(coland_storage::RecoveryPolicyPublicationWrite {
-            queued_at: transaction.commit.committed_at,
-            commit: transaction,
-            approval: None,
-        })
-        .await
+        .service_verification_method("station-signing")
         .unwrap();
+    let station_key = fixture.state.station_signing_key();
+    let (head, custody) = Box::pin(coland_test_support::agent_origin::admit_controller_history_custody(
+        &fixture.pool,
+        &fixture.pcr,
+        &station_method,
+        station_key.as_ref(),
+    ))
+    .await;
+    let recovery =
+        arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
+    assert!(fixture.pcr.history.initial_policy.methods.iter().any(|method| {
+        matches!(method, RecoveryMethod::RecoveryUnlock { keys } if keys.iter().any(|key|
+            key.backup_hpke.key_agreement_ref == custody.recipient_key_ref
+                && key.backup_hpke.public_key_multibase == recovery.backup_hpke_public_key_multikey))
+    }));
+    let signer = SigningKey::from_bytes(&fixture.pcr.history.founding_device_signing_seed);
     let store = PgAuthorityCommitStore {
         pool: fixture.pool.clone(),
     };
-    let head = store
-        .stream_head(&arkret_wire::StreamRef::Realm { realm_id: pcr })
-        .await
-        .unwrap()
-        .unwrap();
     let generation = fixture
         .state
         .test_persistence()
@@ -1091,7 +1037,7 @@ pub(super) async fn publish_human_root(
         backup_id: arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
             .unwrap(),
         actor_id: ActorId::account(fixture.pcr.history.account.clone()),
-        created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now().max(head.committed_at)),
         expires_at: Some(expires),
         author: arkret_crypto::content_history::ContentRootBackupAuthor::Device {
             binding: arkret_crypto::backup::KeyBackupAuthorizationBinding {
@@ -1105,11 +1051,8 @@ pub(super) async fn publish_human_root(
                 device_generation_ref: generation.current_device_generation_ref,
             },
         },
-        recipient_key_ref: recipient,
-        recovery_policy_ref: RecoveryPolicyRef {
-            policy_id,
-            policy_revision: 1,
-        },
+        recipient_key_ref: custody.recipient_key_ref.to_string(),
+        recovery_policy_ref: custody.recovery_policy_ref,
         domain_separation: KeyBackupDomainSeparation {
             subdomain: "key_backup".into(),
             aead_aad_extensions: Default::default(),
@@ -1130,7 +1073,7 @@ pub(super) async fn publish_human_root(
             root_context: context,
             root_base64url: root,
         }],
-        archive.public_key(),
+        &recovery.backup_hpke_public_key,
         |bytes| Ok(signer.sign(bytes).to_bytes().to_vec()),
     )
     .unwrap();

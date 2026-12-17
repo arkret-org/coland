@@ -875,8 +875,8 @@ CREATE TABLE public.blobs (
         jsonb_typeof(payload) = 'object' AND payload ? 'encryption' AND
         (payload->'encryption' = 'null'::jsonb OR
          (jsonb_typeof(payload->'encryption') = 'object' AND
-          (payload->'encryption') - 'scheme' = '{}'::jsonb AND
-          payload->'encryption'->>'scheme' IN ('ak.blob.whole_file_aead.v1', 'ak.blob.stream_aead.v1') AND
+          (payload->'encryption') - 'encryption_profile' = '{}'::jsonb AND
+          payload->'encryption'->>'encryption_profile' IN ('ak.blob.whole_file_aead.v1', 'ak.blob.stream_aead.v1') AND
           media_type = 'application/octet-stream')), false))
 );
 

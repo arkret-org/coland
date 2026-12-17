@@ -293,7 +293,7 @@ pub(crate) async fn head_for_action(
 
     let preparation = super::prepare_input_in_connection(conn, &current, scope).await?;
     let record = &preparation.record;
-    let row=sql_query("SELECT b.id,a.source,key_backup_list_metadata(b.payload) AS metadata FROM key_backups b JOIN realm_actor_backup_admissions a ON a.backup_id=b.id WHERE a.realm_id=$1 AND a.actor_id=$2 AND a.effective_scope=$3 AND b.payload->>'series_id'=$4 ORDER BY (b.payload->>'series_sequence')::bigint DESC LIMIT 1 FOR SHARE OF b,a")
+    let row=sql_query("SELECT b.id,a.source,b.metadata FROM key_backups b JOIN realm_actor_backup_admissions a ON a.backup_id=b.id WHERE a.realm_id=$1 AND a.actor_id=$2 AND a.effective_scope=$3 AND b.payload->>'series_id'=$4 ORDER BY (b.payload->>'series_sequence')::bigint DESC LIMIT 1 FOR SHARE OF b,a")
         .bind::<Text,_>(current.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(scope))
         .bind::<Text,_>(record.active_series_id.as_str()).get_result::<PacketRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let mut items = Vec::new();

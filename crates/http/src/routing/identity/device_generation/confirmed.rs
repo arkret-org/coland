@@ -109,11 +109,14 @@ async fn verify_registered_genesis(
     }
     let operation: BTreeMap<String, serde_json::Value> =
         serde_json::from_value(entry.operation.clone()).map_err(invalid)?;
-    let normalized_did_document = operation
+    let inception: arkret_wire::W3cDidDocument = operation
         .get("state")
         .cloned()
         .ok_or_else(|| invalid("registered DID inception has no state"))
         .and_then(|state| serde_json::from_value(state).map_err(invalid))?;
+    // The signed WebVH state is a W3C document. Only the anchor carries its projection.
+    let normalized_did_document =
+        arkret_wire::NormalizedDidDocument::try_from(inception).map_err(invalid)?;
     let anchor = arkret_models_identity::PrincipalRegistrationAnchor::WebvhRegistration {
         registration_did_operation: Box::new(
             arkret_models_identity::DidOperationSubmitRequestBody {

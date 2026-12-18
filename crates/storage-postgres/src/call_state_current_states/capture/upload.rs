@@ -744,7 +744,7 @@ pub(crate) async fn recording_lease(
     governor: &arkret_wire::DidCoreId,
     service: &arkret_wire::DidCoreId,
     focus: &str,
-    issue: &(dyn Fn(String, DateTime<Utc>) -> Vec<u8> + Send + Sync),
+    issue: &(dyn Fn(String, Timestamp) -> Vec<u8> + Send + Sync),
 ) -> PersistenceResult<Vec<u8>> {
     let mut conn = pg_conn(&store.pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async |conn| {
@@ -819,7 +819,7 @@ pub(crate) async fn recording_lease(
                 realm,
                 &scope,
                 service,
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
                 super::super::MediaDecryptionMlsContext::RecordingStart,
             ),
         )
@@ -848,12 +848,12 @@ pub(crate) async fn recording_lease(
             conn,
             start,
             &cited,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ))
         .await?;
         let policy = &opening.capture_metadata.retention;
-        retention(policy, policy, Utc::now())?;
-        let mut until = accepted.commit.committed_at + chrono::Duration::seconds(30);
+        retention(policy, policy, arkret_canonical::Timestamp::now())?;
+        let mut until = accepted.commit.committed_at + jiff::SignedDuration::from_secs(30);
         if let Some(bound) = policy.retention_expires_at {
             until = until.min(bound);
         }
@@ -867,11 +867,11 @@ pub(crate) async fn recording_lease(
             if let Some(ms) = constraint.max_duration_ms {
                 until = until.min(
                     accepted.commit.committed_at
-                        + chrono::Duration::milliseconds(ms.min(30_000) as i64),
+                        + jiff::SignedDuration::from_millis(ms.min(30_000) as i64),
                 );
             }
         }
-        if Utc::now() >= until {
+        if arkret_canonical::Timestamp::now() >= until {
             return Err(denied().into());
         }
         let room = coland_storage::livekit_room_name(realm.as_str(), call.as_str(), focus);

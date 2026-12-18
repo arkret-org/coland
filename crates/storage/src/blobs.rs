@@ -31,7 +31,7 @@ pub trait BlobStore: Send + Sync {
         governor: &DidCoreId,
         service: &DidCoreId,
         focus: &str,
-        issue: &(dyn Fn(String, chrono::DateTime<chrono::Utc>) -> Vec<u8> + Send + Sync),
+        issue: &(dyn Fn(String, arkret_canonical::Timestamp) -> Vec<u8> + Send + Sync),
     ) -> PersistenceResult<Vec<u8>>;
     async fn reserve_capture(
         &self,

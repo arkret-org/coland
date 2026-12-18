@@ -289,7 +289,7 @@ impl BlobStore for PgBlobStore {
         governor: &arkret_wire::DidCoreId,
         service: &arkret_wire::DidCoreId,
         focus: &str,
-        issue: &(dyn Fn(String, chrono::DateTime<chrono::Utc>) -> Vec<u8> + Send + Sync),
+        issue: &(dyn Fn(String, arkret_canonical::Timestamp) -> Vec<u8> + Send + Sync),
     ) -> PersistenceResult<Vec<u8>> {
         crate::call_state_current_states::capture::upload::recording_lease(
             self, start, cut, governor, service, focus, issue,

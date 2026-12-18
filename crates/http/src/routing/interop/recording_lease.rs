@@ -2,7 +2,7 @@
 //! to the issuer and supervisor. No bearer credential is placed on disk.
 use std::time::Duration;
 
-use chrono::Utc;
+
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -78,9 +78,9 @@ async fn serve(state: &AppState, job: Request) -> anyhow::Result<()> {
         .as_deref()
         .filter(|v| v.len() >= 32)
         .ok_or_else(|| anyhow::anyhow!("secret absent"))?;
-    let issue = |room: String, until: chrono::DateTime<Utc>| {
-        let now = Utc::now().timestamp();
-        let expiry = until.timestamp();
+    let issue = |room: String, until: arkret_canonical::Timestamp| {
+        let now = arkret_canonical::Timestamp::now().as_second();
+        let expiry = until.as_second();
         if expiry <= now || expiry > now + 30 {
             return Vec::new();
         }

@@ -408,10 +408,7 @@ async fn current_read_inputs(
         }
         WebSocketOpenParameters::Signal(_) => Ok(()),
     };
-    result.map_err(|error| {
-        ErrorCode::from_wire(super::cursor::cursor_revoke_error(error).wire_code())
-            .unwrap_or(ErrorCode::TemporarilyUnavailable)
-    })
+    result.map_err(cursor_channel_error_code)
 }
 
 /// Queuing is not delivery authorization. A revoke after enqueue must still
@@ -606,10 +603,7 @@ async fn current_delivery(
                         false,
                     )
                     .await
-                    .map_err(|error| {
-                        ErrorCode::from_wire(super::cursor::cursor_revoke_error(error).wire_code())
-                            .unwrap_or(ErrorCode::TemporarilyUnavailable)
-                    })?,
+                    .map_err(cursor_channel_error_code)?,
                 )
             } else {
                 None
@@ -878,12 +872,27 @@ async fn response_for(
     response
 }
 
+fn channel_problem_code(code: ErrorCode, reason: Option<&str>) -> ErrorCode {
+    if code == ErrorCode::ParamInvalid && reason == Some(arkret_wire::ReasonCode::INVALID_CURSOR) {
+        ErrorCode::CursorInvalid
+    } else {
+        code
+    }
+}
+
+fn cursor_channel_error_code(error: super::cursor::SyncCursorError) -> ErrorCode {
+    let error = super::cursor::cursor_revoke_error(error);
+    let code = ErrorCode::from_wire(error.wire_code()).unwrap_or(ErrorCode::TemporarilyUnavailable);
+    channel_problem_code(code, error.reason_code.as_deref())
+}
+
 fn problem_code(response: &Response) -> ErrorCode {
     if let salvo::http::ResBody::Once(bytes) = &response.body
         && let Ok(problem) = serde_json::from_slice::<arkret_wire::Problem>(bytes)
         && let Some(code) = ErrorCode::from_wire(problem.code())
     {
-        return code;
+        let reason = problem.extensions.get("reason_code").and_then(serde_json::Value::as_str);
+        return channel_problem_code(code, reason);
     }
     match response
         .status_code
@@ -1585,6 +1594,16 @@ pub(crate) async fn upgrade(depot: &mut Depot, req: &mut Request, res: &mut Resp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_cursor_channel_failure_keeps_its_structured_code() {
+        assert_eq!(
+            cursor_channel_error_code(super::super::cursor::SyncCursorError::Invalid("bad cursor")),
+            ErrorCode::CursorInvalid
+        );
+        assert_eq!(channel_problem_code(ErrorCode::ParamInvalid, None), ErrorCode::ParamInvalid);
+        assert_eq!(channel_problem_code(ErrorCode::CursorExpired, None), ErrorCode::CursorExpired);
+    }
 
     #[test]
     fn tls_termination_requires_the_exact_peer_and_one_https_attestation() {

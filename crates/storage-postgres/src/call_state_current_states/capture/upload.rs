@@ -394,7 +394,7 @@ pub(crate) async fn commit(
 }
 
 #[cfg(test)]
-fn test_intent<'a>(
+pub(super) fn test_intent<'a>(
     artifact: &'a CaptureBlobArtifact,
     stop: &'a arkret_wire::StreamCommitId,
     source: &'a arkret_wire::DidCoreId,
@@ -413,7 +413,7 @@ fn test_intent<'a>(
 }
 
 #[cfg(test)]
-async fn install_test_policy(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) {
+pub(super) async fn install_test_policy(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) {
     use arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload;
     let realm = coordinates(i).1.require_realm_id().unwrap();
     let mut bundle = RealmPolicyBundlePayload::new(1);

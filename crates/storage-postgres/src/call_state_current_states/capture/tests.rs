@@ -465,8 +465,27 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
     crate::blobs::put_blob_if_absent_in_connection(&mut conn, artifact.blob_ref.as_str(), &record)
         .await
         .unwrap();
-    let (stop, _) = row(&fixture, 1);
+    let (stop, stopped) = row(&fixture, 1);
     let frozen = CaptureBlobArtifact::Recording(Box::new(artifact.clone()));
+    let CaptureProducer::MediaService { service_id } = &artifact.produced_by else {
+        panic!()
+    };
+    let governor = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
+    let intent = upload::test_intent(
+        &frozen,
+        &stopped.commit_id,
+        service_id,
+        &governor,
+        "metadata-only",
+    );
+    assert!(
+        require_capture_upload(&mut conn, &commit, &start.event_id, &stop.event_id, &frozen)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("media_permission_denied")
+    );
+    upload::install_test_policy(&mut conn, &intent).await;
     assert!(
         require_capture_upload(&mut conn, &commit, &start.event_id, &stop.event_id, &frozen)
             .await

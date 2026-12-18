@@ -139,7 +139,7 @@ fn possession_with_authority(
                 .verifying_key()
                 .as_bytes(),
         );
-        let mut cert = arkret_test_kit::endpoint_auth::generation_cert_with_hpke(
+        let mut cert = arkret_crypto::test_support::generation_cert_with_hpke(
             account.clone(),
             spec.device_id.clone(),
             DidUrl::new(format!("did:key:{root}#{root}")).unwrap(),

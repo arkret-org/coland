@@ -14,7 +14,7 @@ publish = false
 arkret-models-kernel = { workspace = true }
 diesel = { workspace = true, features = ["postgres", "serde_json"] }
 diesel-async = { workspace = true, features = ["postgres", "deadpool"] }
-arkret-crypto = { workspace = true, features = ["identity-root", "content-history"] }
+arkret-crypto = { workspace = true, features = ["identity-root", "content-history", "test-support"] }
 arkret-mls = { workspace = true, features = ["test-utils", "roster-authority"] }
 anyhow.workspace = true
 arkret-canonical.workspace = true

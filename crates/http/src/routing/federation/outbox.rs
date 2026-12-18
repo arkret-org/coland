@@ -924,10 +924,10 @@ fn lease_covers_request(expiry: Option<i64>, now: i64) -> bool {
 fn peer_requested_retry_at(
     headers: &reqwest::header::HeaderMap,
     body: &str,
-    received: chrono::DateTime<chrono::Utc>,
+    received: arkret_canonical::Timestamp,
 ) -> Option<i64> {
-    let now = received.timestamp();
-    let nanos = u64::from(received.timestamp_subsec_nanos());
+    let now = received.as_second();
+    let nanos = u64::from(received.subsec_nanosecond());
     if let Some(value) = headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
@@ -1578,8 +1578,8 @@ impl FederationDispatcher {
             .await;
 
         let attempts = row.attempts.saturating_add(1);
-        let received = chrono::Utc::now();
-        let now = received.timestamp();
+        let received = arkret_canonical::Timestamp::now();
+        let now = received.as_second();
         let command = match response {
             Ok(resp) => {
                 let status = resp.status().as_u16() as i32;
@@ -2045,10 +2045,10 @@ impl FederationDispatcher {
         status: i32,
         headers: &reqwest::header::HeaderMap,
         body_text: &str,
-        received: chrono::DateTime<chrono::Utc>,
+        received: arkret_canonical::Timestamp,
         account_status_resubmission: Option<SemanticResubmission>,
     ) -> RecordFederationAttemptCommand {
-        let now = received.timestamp();
+        let now = received.as_second();
         let response_excerpt = excerpt(body_text);
         let transport_succeeded = (200..300).contains(&status);
         // The typed outcome only classifies a *successful* transport. On a
@@ -2516,7 +2516,7 @@ mod tests {
         // A present-day `now`, so the fixed HTTP-date below is genuinely in the
         // past and exercises the clamp rather than the ordering.
         let now = 1_800_000_000;
-        let received = chrono::DateTime::from_timestamp(now, 0).unwrap();
+        let received = arkret_canonical::Timestamp::from_second(now).unwrap();
         assert!(!lease_covers_request(None, now));
         assert!(!lease_covers_request(Some(now + 30), now));
         assert!(lease_covers_request(Some(now + 31), now));
@@ -2548,7 +2548,7 @@ mod tests {
             peer_requested_retry_at(&reqwest::header::HeaderMap::new(), &body, received),
             Some(now + 5)
         );
-        let late = received + chrono::Duration::milliseconds(999);
+        let late = received + jiff::SignedDuration::from_millis(999);
         assert_eq!(
             peer_requested_retry_at(&headers, &body, late),
             Some(now + 121)

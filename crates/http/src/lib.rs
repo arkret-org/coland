@@ -152,7 +152,7 @@ pub async fn test_review_current(
 pub async fn test_review_methods(
     state: &AppState,
     signatures: &[arkret_wire::ApprovalSignature],
-    at: chrono::DateTime<chrono::Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> coland_services::ServiceResult<Vec<coland_storage::ApprovalHistoricalMethod>> {
     approval_admission::prepare_approval_methods(state, signatures, at).await
 }

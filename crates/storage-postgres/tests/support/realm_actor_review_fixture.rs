@@ -82,7 +82,7 @@ async fn realm_review_open_and_approve(
     ).await.unwrap();
     let store = fixture.state.test_persistence();
     let pending = store.agents().management_review_request(
-        &request.requester_actor_id, &request, None, &current, chrono::Utc::now(),
+        &request.requester_actor_id, &request, None, &current, arkret_canonical::Timestamp::now(),
     ).await.unwrap();
     assert_eq!(pending.status, coland_storage::management_review::ManagementReviewStatus::Pending);
     let material = fixture
@@ -121,7 +121,7 @@ async fn realm_review_open_and_approve(
         decision: ManagementReviewDecision::Approve,
         approval_signatures: vec![vote.clone()],
     };
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let methods = coland_http::test_review_methods(&fixture.state, &decision.approval_signatures, at)
         .await.unwrap();
     let mut accounts = material.accounts.into_iter().collect::<std::collections::BTreeSet<_>>();

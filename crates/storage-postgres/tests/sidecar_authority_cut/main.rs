@@ -7221,14 +7221,14 @@ async fn management_review_atomic_join_scenario(
         }
     }
     let pending = reviews.management_review_request(
-        &body.requester_actor_id, &body, Some(&producer), &current, chrono::Utc::now(),
+        &body.requester_actor_id, &body, Some(&producer), &current, arkret_canonical::Timestamp::now(),
     ).await.unwrap();
     assert_eq!(pending.status, ManagementReviewStatus::Pending);
     if use_http {
         for actor in [&body.requester_actor_id, &administrator] {
             let status = reviews.management_review_status(
                 actor, &ManagementReviewLookupRequestBody { request_id: body.request_id.clone() },
-                &current, chrono::Utc::now(),
+                &current, arkret_canonical::Timestamp::now(),
             ).await.unwrap();
             assert_eq!(serde_json::json!(status), serde_json::json!(pending));
         }
@@ -7408,7 +7408,7 @@ async fn management_review_atomic_join_scenario(
             .status,
         ManagementReviewStatus::Pending
     );
-    let at = chrono::Utc::now();
+    let at = arkret_canonical::Timestamp::now();
     let methods = if let Some(http) = &http {
         coland_http::test_review_methods(&http.state, std::slice::from_ref(&vote.signature), at)
             .await.unwrap()
@@ -7856,7 +7856,7 @@ async fn management_review_atomic_join_scenario(
     assert_eq!(agent_mode_footprint(&pool, realm).await, accepted);
     assert_eq!(management_review_consumed_vote_count(&pool, realm).await, 1);
     let consumed = reviews.management_review_status(
-        &body.requester_actor_id, &lookup, &current, chrono::Utc::now(),
+        &body.requester_actor_id, &lookup, &current, arkret_canonical::Timestamp::now(),
     ).await.unwrap();
     assert_eq!(consumed.status, ManagementReviewStatus::Consumed);
     let consumed_retry = reviews

@@ -2731,7 +2731,45 @@ fn disclose_proved_rows(
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
             }
             CurrentSelector::MlsGroup { scope_ref } => {
-                if !matches!(scope_ref, arkret_wire::ScopeRef::Realm { realm_id }
+                if let arkret_wire::ScopeRef::Call {
+                    parent_scope,
+                    call_id,
+                } = scope_ref
+                {
+                    // Only a joined Account on the exact ordinary Realm call.
+                    // Public MLS current never confers private key access.
+                    let group: arkret_wire::MlsGroupValue = serde_json::from_value(value.clone())
+                        .map_err(PersistenceError::database)?;
+                    let mut rows = material.current_state_entries.iter().filter_map(|row| {
+                        let CurrentState::Value { selector, value, .. } = row;
+                        matches!(selector, CurrentSelector::CallRoster { call_id: id } if id == call_id)
+                            .then_some(value)
+                    });
+                    let roster: arkret_models_collaboration::events_payloads::call::CallRosterCurrentValue =
+                        serde_json::from_value(rows.next().ok_or_else(|| rejected("missing Call MLS roster"))?.clone())
+                            .map_err(PersistenceError::database)?;
+                    if rows.next().is_some()
+                        || actor.as_account_id().is_none()
+                        || group.effective_scope != *scope_ref
+                        || parent_scope.as_ref() != &realm_stream.scope_ref()
+                        || source_stream_ref != &realm_stream
+                        || facts
+                            .call_creations
+                            .get(call_id)
+                            .is_none_or(|fact| fact.stream != realm_stream)
+                        || !roster
+                            .active_participants()
+                            .map_err(PersistenceError::database)?
+                            .into_iter()
+                            .any(|(participant, join)| {
+                                participant.actor_id == caller
+                                    && join.stream_ref == realm_stream
+                                    && join.stream_position >= realm_floor.oldest_position
+                            })
+                    {
+                        return Err(rejected("the Call MLS roster does not prove visibility"));
+                    }
+                } else if !matches!(scope_ref, arkret_wire::ScopeRef::Realm { realm_id }
                     if realm_id == &material.realm_id
                         || facts.sidecar_floors.contains_key(realm_id)
                         || facts.sidecar_public_floors.contains_key(realm_id))

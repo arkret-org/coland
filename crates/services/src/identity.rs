@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use arkret_identifiers::{BlobRef, Did, DidCoreId, Hash};
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
-use arkret_models_collaboration::objects::account_status::AccountStatus;
 use arkret_models_identity::service_identity::{
     ServiceRegistrationKey, ServiceRegistrationResponseBody,
 };
 use arkret_models_identity::{DeviceSummaryVerificationSource, DeviceSummaryVerificationState};
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, DidUrl, OpaqueLocalId, TrustDomainId};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -287,14 +287,14 @@ pub trait InviteReceivePolicyPort: Send + Sync {
     async fn save_policy(
         &self,
         account_id: &AccountId,
-        policy: arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+        policy: arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
     ) -> ServiceResult<()>;
     async fn policies(
         &self,
     ) -> ServiceResult<
         Vec<(
             AccountId,
-            arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+            arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
         )>,
     >;
 }
@@ -307,7 +307,7 @@ pub struct ContactService {
         Mutex<
             BTreeMap<
                 arkret_wire::AccountId,
-                arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+                arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
             >,
         >,
     >,
@@ -403,7 +403,7 @@ impl ContactService {
         policies: impl IntoIterator<
             Item = (
                 AccountId,
-                arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+                arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
             ),
         >,
     ) {
@@ -413,8 +413,7 @@ impl ContactService {
     pub fn invite_policy(
         &self,
         account_id: &arkret_wire::AccountId,
-    ) -> Option<arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy>
-    {
+    ) -> Option<arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy> {
         self.runtime_invite_policies.lock().get(account_id).cloned()
     }
 }
@@ -1624,7 +1623,7 @@ pub struct AgentSessionState {
 /// The immutable issuer fields retain their single SDK owner. This native
 /// request context adds no second wire schema or independently editable claims.
 pub type SessionGrantAuthorizationState =
-    arkret_models_collaboration::session_grants::SessionGrantValidationMetadata;
+    arkret_models_kernel::session_grants::SessionGrantValidationMetadata;
 
 #[derive(Clone, Debug)]
 pub struct SessionIdentityState {

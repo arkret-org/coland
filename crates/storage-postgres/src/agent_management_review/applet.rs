@@ -468,7 +468,7 @@ pub(super) async fn select_current_creation(
     Vec<Policy>,
     arkret_policy::applet_management::AppletManagementDecision,
 )> {
-    use arkret_models_collaboration::governance::operation_wire::{
+    use arkret_models_kernel::governance::operation_wire::{
         AppletPolicyOperation, PolicyResourceKind, PolicyResourceSelector,
     };
     let candidate = crate::realm_actor_control::creation(event)?;
@@ -543,10 +543,13 @@ async fn grant_chain(
         let row = sql_query("SELECT realm_id, grant_id, status, current_event_id, current_commit_id, current_stream_ref, current_stream_position, value FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=$2 FOR SHARE")
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(&id).get_result::<CapabilityGrantCurrentStateReadRow>(&mut *conn)
             .await.optional().map_err(PersistenceError::database)?.ok_or_else(hidden)?;
-        let grant: arkret_models_collaboration::governance::grant_constraint::CapabilityGrant =
+        let grant: arkret_models_kernel::governance::grant_constraint::CapabilityGrant =
             serde_json::from_value(row.value.clone()).map_err(invalid)?;
         for source in grant.issuer_authority_refs {
-            if let arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::Grant { grant_id } = source {
+            if let arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::Grant {
+                grant_id,
+            } = source
+            {
                 pending.insert(grant_id.to_string());
             }
         }

@@ -1,4 +1,4 @@
-pub use arkret_models_collaboration::governance::agent_membership_cascade::{
+pub use arkret_models_kernel::governance::agent_membership_cascade::{
     AgentCleanupRecord, MAX_AGENT_MEMBERSHIP_CASCADE_TRANSITIONS,
 };
 use arkret_wire::{EventId, Hash};

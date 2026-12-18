@@ -3,10 +3,10 @@ use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::events_payloads::mimi::{
     MimiLocalProviderRole, MimiRoomBindingStatus,
 };
-use arkret_models_collaboration::governance::realm_lifecycle::{
+use arkret_models_collaboration::objects::blob::BlobVisibility;
+use arkret_models_kernel::governance::realm_lifecycle::{
     AssetDownloadMode, RealmAssetPrivacyPolicyValue,
 };
-use arkret_models_collaboration::objects::blob::BlobVisibility;
 use arkret_wire::{
     BlobRef, CommittedEventView, DidCoreId, EventKind, MimiRoomUri, ScopeRef, StrandId,
 };

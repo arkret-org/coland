@@ -1331,7 +1331,7 @@ async fn obligation_install_native_roster(
     accepted: &arkret_wire::CommittedEventFullView,
     group: &mut arkret_mls::ArkretMlsGroup,
 ) {
-    use arkret_models_collaboration::mls_roster_authority::{
+    use arkret_models_kernel::mls_roster_authority::{
         MlsMemberRosterAuthorityReadRequestBody, MlsSelfRosterAuthorityReadResponseBody,
     };
     let request = MlsMemberRosterAuthorityReadRequestBody {

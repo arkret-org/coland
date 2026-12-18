@@ -1,6 +1,6 @@
 //! Member-authorized signed MLS roster reads through Account and governance Stations.
 
-use arkret_models_collaboration::mls_roster_authority::{
+use arkret_models_kernel::mls_roster_authority::{
     MlsMemberRosterAuthorityReadRequestBody, MlsRosterAuthorityReadRequestBody,
     MlsRosterAuthorityReadResponseBody,
 };
@@ -265,11 +265,11 @@ fn project_member_page(
     resolution: &arkret_models_identity::AuthenticatedServiceResolution,
     recoveries: &[arkret::VerifiedMlsRosterRecoveryRecord],
 ) -> Result<
-    arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody,
+    arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody,
     AppError,
 > {
     for record in &page.records {
-        if let arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Add {
+        if let arkret_models_kernel::mls_roster_authority::MlsRosterRecord::Add {
             proposal_wire_base64url,
             claim_attestation: attestation,
             ..
@@ -432,7 +432,7 @@ async fn member_page(
     state: &AppState,
     member_request: &MlsMemberRosterAuthorityReadRequestBody,
 ) -> Result<
-    arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody,
+    arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody,
     AppError,
 > {
     let local = state.service_core_id();
@@ -625,7 +625,7 @@ async fn verified_installation_page(
     selector: &MlsMemberRosterAuthorityReadRequestBody,
     cursor: Option<&str>,
 ) -> Result<
-    arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody,
+    arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody,
     AppError,
 > {
     let position: Option<InstallationContinuation> = cursor
@@ -714,12 +714,18 @@ async fn verified_installation_page(
 async fn complete_member_pages(
     state: &AppState,
     selector: &MlsMemberRosterAuthorityReadRequestBody,
-) -> Result<(MlsRosterAuthorityReadRequestBody, Vec<arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody>), AppError>{
+) -> Result<
+    (
+        MlsRosterAuthorityReadRequestBody,
+        Vec<arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody>,
+    ),
+    AppError,
+> {
     let mut request = selector.clone();
     let mut pages = Vec::new();
     loop {
         let page = member_page(state, &request).await?;
-        if page.roster.page_index!=pages.len() as u64 || pages.first().is_some_and(|p:&arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody|
+        if page.roster.page_index!=pages.len() as u64 || pages.first().is_some_and(|p:&arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody|
             p.roster.manifest.signature!=page.roster.manifest.signature) {return Err(unavailable())}
         request.cursor = page.roster.next_cursor.clone();
         pages.push(page);
@@ -879,7 +885,7 @@ pub(super) async fn leaf_creation_history(
     state: &AppState,
     grant: &arkret_wire::MlsLeafAllocation,
 ) -> Result<Option<coland_storage::VerifiedLeafCreationHistory>, AppError> {
-    use arkret_models_collaboration::mls_roster_authority::MlsRosterRecord;
+    use arkret_models_kernel::mls_roster_authority::MlsRosterRecord;
     let cut = state
         .mls_groups()
         .held_current_value(&grant.effective_scope)

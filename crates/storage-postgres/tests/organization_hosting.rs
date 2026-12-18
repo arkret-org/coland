@@ -18,10 +18,10 @@ mod pcr_genesis;
 #[path = "support/sql_fault_matrix.rs"]
 mod sql_fault_matrix;
 
-use arkret_models_collaboration::account_status::{
+use arkret_models_kernel::account_status::{
     UnsignedAccountStatusReceipt, UnsignedAccountStatusRecord,
 };
-use arkret_models_collaboration::objects::account_status::AccountStatus;
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::*;
 use coland_storage::{
     AccountStatusReplicaAppend, ActorProfileStore as _, ConflictCode, PersistenceStore as _,
@@ -936,7 +936,7 @@ async fn wrong_host_extra_siblings_or_duplicate_status_cannot_install_an_origina
 }
 
 use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
-use arkret_models_collaboration::governance::erasure::*;
+use arkret_models_kernel::governance::erasure::*;
 use coland_storage::{
     AccountErasureExecution, AccountErasureExecutionState, PersistenceError, PersistenceResult,
 };
@@ -948,7 +948,7 @@ fn device_erasure_package(
     method: &arkret_wire::DidUrl,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<ErasureReceiptPackage> {
-    let receipt_id = arkret_models_collaboration::governance::erasure::account_erasure_receipt_id(
+    let receipt_id = arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
         &pending.triggering_status_record_id,
         pending.storage_boundary,
     );

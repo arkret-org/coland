@@ -482,7 +482,7 @@ impl crate::identity::InviteReceivePolicyPort for PersistenceInviteReceivePolici
     async fn save_policy(
         &self,
         account_id: &arkret_wire::AccountId,
-        policy: arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+        policy: arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
     ) -> crate::ServiceResult<()> {
         self.0
             .invite_receive_policies()
@@ -496,7 +496,7 @@ impl crate::identity::InviteReceivePolicyPort for PersistenceInviteReceivePolici
     ) -> crate::ServiceResult<
         Vec<(
             arkret_wire::AccountId,
-            arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+            arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
         )>,
     > {
         Ok(self.0.invite_receive_policies().snapshot_all().await?)

@@ -1,7 +1,7 @@
 //! A read cursor is a monotone projection (read-receipts §6.5–6.6).
 //! Coalesce only updates that have not acquired a durable queue position.
 //! The immutable first acceptance outcome remains the sole payload source.
-use arkret_models_collaboration::device_messages::{DeviceMessageEnvelope, DeviceMessageSender};
+use arkret_models_kernel::device_messages::{DeviceMessageEnvelope, DeviceMessageSender};
 use arkret_wire::{AccountId, DeviceId, ReadCursorMarker};
 
 use super::*;

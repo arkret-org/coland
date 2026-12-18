@@ -39,6 +39,7 @@ test-support = [
 ]
 
 [dependencies]
+arkret-models-kernel = { workspace = true }
 arkret-push.workspace = true
 anyhow.workspace = true
 arc-swap.workspace = true

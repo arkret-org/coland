@@ -24,7 +24,7 @@
 use std::collections::BTreeMap;
 
 use arkret_identifiers::DidCoreId;
-use arkret_models_collaboration::objects::account_status::AccountStatus;
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

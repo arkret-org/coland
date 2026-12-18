@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use arkret_models_collaboration::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
+use arkret_models_kernel::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
 use coland_services::ServiceError;
 use coland_services::identity::SessionIdentityState;
 use coland_storage::session_budget::SessionBudgetAdmission;

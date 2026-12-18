@@ -150,13 +150,13 @@ pub(crate) async fn in_connection(
 /// This gate governs membership of the project-wide audience. It grants no
 /// right to read a private original or an endpoint's Welcome.
 pub(crate) fn project_management_allows(
-    policies: &[arkret_models_collaboration::governance::operation_wire::Policy],
+    policies: &[arkret_models_kernel::governance::operation_wire::Policy],
     realm: &RealmId,
     controller: &AccountId,
     agent: &AccountId,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<bool> {
-    use arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation;
+    use arkret_models_kernel::governance::operation_wire::AgentPolicyOperation;
     use arkret_policy::agent_management::{AgentManagementContext, evaluate_agent_management};
     let resources = crate::agent_management_admission::selector_content_resources(
         realm,

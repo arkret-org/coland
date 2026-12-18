@@ -3,7 +3,7 @@ pub(crate) mod hosted_project;
 mod personal_sidecar;
 mod remote_exact;
 
-use arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation;
+use arkret_models_kernel::governance::operation_wire::AgentPolicyOperation;
 use arkret_wire::{AccountId, ActorId, CapabilityActionId, CommittedEventView, DidCoreId};
 use coland_storage::{AccountContentDeliveryGuard, PersistenceError, PersistenceResult};
 use diesel::sql_types::Text;
@@ -64,7 +64,7 @@ pub(crate) struct DeliveryClockProof {
     )>,
     accountability:
         Vec<Vec<arkret_models_collaboration::governance::accountability::AccountabilityProjection>>,
-    policies: Vec<arkret_models_collaboration::governance::operation_wire::Policy>,
+    policies: Vec<arkret_models_kernel::governance::operation_wire::Policy>,
     positive_actions: Vec<(
         crate::realm_authorization_cut::RealmAuthorizationCut,
         arkret_wire::WireResourceSelector,
@@ -76,7 +76,7 @@ pub(crate) struct DeliveryClockProof {
 
 type ContentReadTimeProof = (
     crate::realm_authorization_cut::RealmAuthorizationCut,
-    Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
+    Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>,
     Vec<arkret_wire::Event>,
     Vec<(arkret_wire::Event, CapabilityActionId)>,
 );
@@ -87,12 +87,12 @@ struct NativeReplyTimeProof {
     controller: AccountId,
     agent_cut: crate::realm_authorization_cut::RealmAuthorizationCut,
     controller_cut: crate::realm_authorization_cut::RealmAuthorizationCut,
-    source: arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef,
+    source: arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef,
     target: arkret_wire::WireResourceSelector,
     facts: coland_storage::OperationFacts,
-    policies: Vec<arkret_models_collaboration::governance::operation_wire::Policy>,
+    policies: Vec<arkret_models_kernel::governance::operation_wire::Policy>,
     input_resources: Vec<(
-        Vec<arkret_models_collaboration::governance::operation_wire::PolicyResourceSelector>,
+        Vec<arkret_models_kernel::governance::operation_wire::PolicyResourceSelector>,
         CapabilityActionId,
     )>,
     body_events: Vec<arkret_wire::Event>,
@@ -169,7 +169,7 @@ struct NativeReplyContext<'a> {
     caller: &'a AccountId,
     source: &'a arkret_wire::CommittedEventFullView,
     strand: &'a arkret_wire::StrandId,
-    deployment: arkret_models_collaboration::governance::agent_participation::ParticipationBits,
+    deployment: arkret_models_kernel::governance::agent_participation::ParticipationBits,
 }
 
 impl DeliveryClockProof {
@@ -229,8 +229,7 @@ impl DeliveryClockProof {
         {
             return false;
         }
-        let active = |policy: &arkret_models_collaboration::governance::operation_wire::Policy,
-                      at| {
+        let active = |policy: &arkret_models_kernel::governance::operation_wire::Policy, at| {
             policy.not_before.is_none_or(|start| at >= start)
                 && policy.expires_at.is_none_or(|end| at < end)
         };
@@ -751,9 +750,8 @@ async fn delivery_source_in_connection(
     actor: &ActorId,
     at: chrono::DateTime<chrono::Utc>,
     lock: bool,
-) -> PersistenceResult<
-    Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
-> {
+) -> PersistenceResult<Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>>
+{
     if direct_delivery_in_connection(conn, realm).await? {
         return Ok(None);
     }
@@ -762,10 +760,14 @@ async fn delivery_source_in_connection(
             crate::realm_authorization_cut::foreign_project_read_pair(conn, realm, actor, at)
                 .await?
     {
-        return Ok(Some(arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent {
-            realm_id: realm.clone(), controller_account_id: pair.controller,
-            controller_join_event_id: pair.controller_commit.event_ref, agent_join_event_id: pair.agent_commit.event_ref,
-        }));
+        return Ok(Some(
+            arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent {
+                realm_id: realm.clone(),
+                controller_account_id: pair.controller,
+                controller_join_event_id: pair.controller_commit.event_ref,
+                agent_join_event_id: pair.agent_commit.event_ref,
+            },
+        ));
     }
     crate::realm_authorization_cut::owned_source_in_connection(conn, realm, actor, at, lock).await
 }
@@ -781,7 +783,7 @@ async fn require_delivery_policy_in_connection(
     agent: &AccountId,
     operation: AgentPolicyOperation,
     action: CapabilityActionId,
-    resources: &[arkret_models_collaboration::governance::operation_wire::PolicyResourceSelector],
+    resources: &[arkret_models_kernel::governance::operation_wire::PolicyResourceSelector],
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     if direct_delivery_in_connection(conn, realm).await? {
@@ -2019,7 +2021,14 @@ async fn revalidate_projection_inputs_in_connection(
             let owner = controller
                 .as_account_id()
                 .ok_or_else(|| unavailable("Realm read controller is not an Account"))?;
-            let resources = [arkret_models_collaboration::governance::operation_wire::PolicyResourceSelector { kind: arkret_models_collaboration::governance::operation_wire::PolicyResourceKind::Realm, realm_id: Some(realm.clone()), resource_ref: Some(realm.to_string()) }];
+            let resources = [
+                arkret_models_kernel::governance::operation_wire::PolicyResourceSelector {
+                    kind:
+                        arkret_models_kernel::governance::operation_wire::PolicyResourceKind::Realm,
+                    realm_id: Some(realm.clone()),
+                    resource_ref: Some(realm.to_string()),
+                },
+            ];
             for operation in [AgentPolicyOperation::Read, AgentPolicyOperation::Deliver] {
                 Box::pin(require_delivery_policy_in_connection(
                     conn,
@@ -2466,8 +2475,8 @@ async fn revalidate_content_inputs_in_connection(
             let authorized: PersistenceResult<()> = async {
         let mut resources =
             crate::agent_management_admission::event_content_resources(&full.event)?;
-        let resource = arkret_models_collaboration::governance::operation_wire::PolicyResourceSelector {
-            kind: arkret_models_collaboration::governance::operation_wire::PolicyResourceKind::Object,
+        let resource = arkret_models_kernel::governance::operation_wire::PolicyResourceSelector {
+            kind: arkret_models_kernel::governance::operation_wire::PolicyResourceKind::Object,
             realm_id: Some(realm.clone()),
             resource_ref: Some(blob_ref.as_str().to_owned()),
         };
@@ -3348,7 +3357,11 @@ async fn acquire_owned_delivery_guard(
         ))
         .await?
         .ok_or_else(|| unavailable("current owned Agent source is unavailable"))?;
-        let arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent { controller_account_id, .. } = &source else {
+        let arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent {
+            controller_account_id,
+            ..
+        } = &source
+        else {
             return Err(unavailable("delivery source is not owned Agent authority"));
         };
         let controller_account_id = controller_account_id.clone();
@@ -3375,7 +3388,7 @@ async fn acquire_owned_delivery_guard(
         let policies = sql_query("SELECT value FROM policy_current_states WHERE value->>'policy_kind'='agent' AND value->>'realm_id'=$1 ORDER BY policy_id")
             .bind::<Text,_>(realm.as_str()).load::<ValueRow>(guard.connection()).await.map_err(PersistenceError::database)?;
         for row in policies {
-            let policy: arkret_models_collaboration::governance::operation_wire::Policy =
+            let policy: arkret_models_kernel::governance::operation_wire::Policy =
                 serde_json::from_value(row.value).map_err(PersistenceError::database)?;
             policy.validate().map_err(PersistenceError::database)?;
             clock.policies.push(policy);

@@ -253,8 +253,9 @@ pub struct ContentBackupSourcePublicEvidence {
     pub expected_authority: CurrentRealmAuthority,
     pub group: arkret_wire::MlsGroupValue,
     pub realm_declaration: Event,
-    pub request: arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
-    pub material: arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody,
+    pub request:
+        arkret_models_kernel::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
+    pub material: arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialResponseBody,
 }
 
 /// The accepted lifecycle roster of one Realm held by this Station
@@ -478,7 +479,7 @@ pub fn signed_snapshot_matches_material(
 /// Retain the original source and the exact evidence dictionary bound to its index.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BoundContentBackupSource {
-    pub source: arkret_models_collaboration::content_history::ContentBackupSource,
+    pub source: arkret_models_kernel::content_history::ContentBackupSource,
     pub service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
 }
 
@@ -858,10 +859,10 @@ impl DirectConversationFoundingCommitUnit {
     pub fn submission_facts(
         submission: &arkret_models_collaboration::authority_commit::DirectConversationFoundingUnitSubmission,
     ) -> arkret_wire::Result<DirectConversationFoundingFacts> {
-        use arkret_models_collaboration::governance::membership_invite::MembershipPayload;
         use arkret_models_collaboration::objects::direct_conversation::{
             DirectConversationPairKeyParticipant, direct_conversation_pair_key,
         };
+        use arkret_models_kernel::governance::membership_invite::MembershipPayload;
 
         submission.validate().map_err(founding_unit_invalid)?;
         let events = submission.events.each_ref().map(|item| &item.event);
@@ -1067,15 +1068,15 @@ impl DirectConversationFoundingCommitUnit {
 /// authenticating the Account Authority relay and both producer proofs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PcrGenesisCommitUnit {
-    pub submission: arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput,
+    pub submission: arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput,
     pub exact_request_body: Vec<u8>,
     pub transactions: [AuthorityCommitTransaction; 2],
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PcrGenesisCommitOutcome {
-    Committed(arkret_models_collaboration::principal_operations::PcrGenesisAdmissionResponseBody),
-    Duplicate(arkret_models_collaboration::principal_operations::PcrGenesisAdmissionResponseBody),
+    Committed(arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody),
+    Duplicate(arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody),
 }
 
 impl PcrGenesisCommitUnit {
@@ -1083,7 +1084,7 @@ impl PcrGenesisCommitUnit {
         self.submission.validate()?;
         if self.exact_request_body.is_empty()
             || serde_json::from_slice::<
-                arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput,
+                arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput,
             >(&self.exact_request_body)
             .ok()
             .as_ref()
@@ -1216,8 +1217,7 @@ impl OrdinaryRealmBootstrapCommitUnit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MlsStateInstallation {
     /// Native signed source for a recovery by the replacement Device or Agent Runtime.
-    pub recovery_source:
-        Option<arkret_models_collaboration::content_history::ContentRecoverySource>,
+    pub recovery_source: Option<arkret_models_kernel::content_history::ContentRecoverySource>,
     pub effective_scope: arkret_wire::ScopeRef,
     /// `None` for Genesis; otherwise the exact current group the Commit was
     /// verified against.
@@ -1312,8 +1312,7 @@ pub struct VerifiedMlsWelcome {
 pub struct MlsRosterProjection {
     pub governance_generation: u64,
     pub target_ratchet_tree_ref: arkret_wire::BlobRef,
-    pub sources:
-        Vec<arkret_models_collaboration::mls_roster_authority::MlsRosterInstallationSource>,
+    pub sources: Vec<arkret_models_kernel::mls_roster_authority::MlsRosterInstallationSource>,
 }
 
 #[derive(Clone, Debug)]
@@ -1322,7 +1321,7 @@ pub struct MlsRosterAuthorityFacts {
     pub group_info_ref: arkret_wire::BlobRef,
     pub ratchet_tree_ref: arkret_wire::BlobRef,
     pub authority_head_commit_event_ref: EventId,
-    pub records: Vec<arkret_models_collaboration::mls_roster_authority::MlsRosterRecord>,
+    pub records: Vec<arkret_models_kernel::mls_roster_authority::MlsRosterRecord>,
 }
 
 #[derive(Clone, Debug)]
@@ -1330,9 +1329,7 @@ pub enum MlsMemberRosterSelectorRead {
     NotFound,
     RevisionUnavailable,
     Authorized {
-        request: Box<
-            arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
-        >,
+        request: Box<arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody>,
         governance_station_id: arkret_wire::DidCoreId,
     },
 }
@@ -1846,7 +1843,7 @@ pub enum MlsMemberGroupStateMaterialRead {
 /// not turn record signing or receipt acceptance time into a freshness TTL.
 #[derive(Clone, Debug)]
 pub struct AccountStatusCurrentObservation {
-    record: arkret_models_collaboration::account_status::AccountStatusRecord,
+    record: arkret_models_kernel::account_status::AccountStatusRecord,
     completed_at: std::time::Instant,
 }
 
@@ -1854,7 +1851,7 @@ impl AccountStatusCurrentObservation {
     /// Called only after the original signed resolve reaches its final page
     /// and every returned original record is verified and monotonically stored.
     pub fn after_authenticated_resolve(
-        record: arkret_models_collaboration::account_status::AccountStatusRecord,
+        record: arkret_models_kernel::account_status::AccountStatusRecord,
     ) -> Self {
         Self {
             record,
@@ -1862,7 +1859,7 @@ impl AccountStatusCurrentObservation {
         }
     }
 
-    pub fn record(&self) -> &arkret_models_collaboration::account_status::AccountStatusRecord {
+    pub fn record(&self) -> &arkret_models_kernel::account_status::AccountStatusRecord {
         &self.record
     }
 
@@ -1956,9 +1953,11 @@ pub enum HumanPcrHistoryRead<T> {
 #[derive(Clone, Debug, Default)]
 pub struct AccountContentDeliveryInput {
     /// H-only admission hints to revalidate before dispatch.
-    pub sidecar_admissions: Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
+    pub sidecar_admissions:
+        Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
     /// Exact minimal membership rows for an Agent account-stream handoff.
-    pub agent_membership_list: Option<Vec<arkret_models_collaboration::sync_frames::demand_sync::AccountRealmView>>,
+    pub agent_membership_list:
+        Option<Vec<arkret_models_collaboration::sync_frames::demand_sync::AccountRealmView>>,
     /// New Blob bytes at an exact Realm upload boundary; never a read grant.
     pub native_blob_upload: Option<arkret_wire::RealmId>,
     pub realms: Vec<arkret_wire::RealmId>,
@@ -1970,11 +1969,10 @@ pub struct AccountContentDeliveryInput {
     pub keypackage_claims: Vec<crate::MlsKeyPackageClaimDelivery>,
     /// Exact member selectors for public MLS material at the native handoff cut.
     pub mls_group_material_reads: Vec<
-        arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
+        arkret_models_kernel::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
     >,
-    pub mls_roster_reads: Vec<
-        arkret_models_collaboration::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
-    >,
+    pub mls_roster_reads:
+        Vec<arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody>,
     /// Exact prepared scan and original SDK response, re-read on the held cut.
     pub stream_scans: Vec<(
         arkret_wire::StreamScanRequestBody,
@@ -1989,7 +1987,10 @@ pub struct AccountContentDeliveryInput {
         arkret_models_collaboration::objects::query_projection::StrandPage,
     )>,
     pub account_status_observations: Vec<AccountStatusCurrentObservation>,
-    pub realm_link_reads: Vec<(arkret_models_collaboration::governance::realm_governance::RealmLinkList, Option<Vec<String>>)>,
+    pub realm_link_reads: Vec<(
+        arkret_models_kernel::governance::realm_governance::RealmLinkList,
+        Option<Vec<String>>,
+    )>,
     pub snapshots: Vec<arkret_wire::RealmStateSnapshot>,
     /// Set only for an Agent recipient queue page consisting entirely of MLS Welcomes.
     pub agent_welcome_queue_page: bool,
@@ -2006,10 +2007,7 @@ pub struct AccountContentDeliveryInput {
         arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
         CurrentRealmAuthority,
     )>,
-    pub watch_reads: Vec<(
-        crate::WatchCellKey,
-        crate::WatchCellRead,
-    )>,
+    pub watch_reads: Vec<(crate::WatchCellKey, crate::WatchCellRead)>,
     /// Trusted in-process witness from a fresh authenticated governing peer.
     /// It is only consumed by this one response's local delivery guard.
     pub remote_watch_read: Option<(
@@ -2020,11 +2018,13 @@ pub struct AccountContentDeliveryInput {
 
     pub watch_delivery_device: Option<crate::DeviceRevocationGateSelector>,
     /// Authenticated exact private material, verified before entering delivery.
-    pub realm_actor_material: Option<Box<(
-        arkret_models_integration::AccountRealmMaterialRequest,
-        arkret_models_integration::AccountRealmMaterialResponseBody,
-        CurrentRealmAuthority,
-    )>>,
+    pub realm_actor_material: Option<
+        Box<(
+            arkret_models_integration::AccountRealmMaterialRequest,
+            arkret_models_integration::AccountRealmMaterialResponseBody,
+            CurrentRealmAuthority,
+        )>,
+    >,
     /// Local bearer sessions retain their exact stored Account through handoff.
     /// Request-scoped signed grants are freshly introspected at the HTTP cut.
     pub watch_local_session: Option<(String, crate::AccountPk)>,
@@ -2092,8 +2092,13 @@ impl AccountContentDeliveryInput {
         }
         if let Some(deliveries) = &frame.to_device {
             for delivery in &deliveries.deliveries {
-                if let arkret_models_collaboration::device_messages::RecipientDelivery::MlsWelcome { mls_welcome } = delivery {
-                    input.realms.extend(mls_welcome.effective_scope.realm_id().cloned());
+                if let arkret_models_kernel::device_messages::RecipientDelivery::MlsWelcome {
+                    mls_welcome,
+                } = delivery
+                {
+                    input
+                        .realms
+                        .extend(mls_welcome.effective_scope.realm_id().cloned());
                     input.future_materials.push(mls_welcome.clone());
                 }
             }
@@ -2190,7 +2195,7 @@ pub struct NativeMessageReplyPreparation<'a> {
     pub source: &'a arkret_wire::CommittedEventFullView,
     pub strand: &'a arkret_wire::StrandId,
     pub input: &'a AccountContentDeliveryInput,
-    pub deployment: arkret_models_collaboration::governance::agent_participation::ParticipationBits,
+    pub deployment: arkret_models_kernel::governance::agent_participation::ParticipationBits,
 }
 
 /// Admission material for one signed position in a private stream.
@@ -2635,7 +2640,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// one current/target authorized cut, without disclosing a prejoin Event.
     async fn mls_member_roster_selector(
         &self,
-        request: &arkret_models_collaboration::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
+        request: &arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
         issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<MlsMemberRosterSelectorRead> {
         let _ = (request, issuer);
@@ -2648,7 +2653,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// winning tree baseline for an authorized caller endpoint (0332).
     async fn read_mls_removal_targets(
         &self,
-        request: &arkret_models_collaboration::mls_roster_authority::MlsRemovalTargetsReadRequestBody,
+        request: &arkret_models_kernel::mls_roster_authority::MlsRemovalTargetsReadRequestBody,
         issuer: &arkret_wire::DidCoreId,
         source_peer: Option<&arkret_wire::DidCoreId>,
     ) -> PersistenceResult<MlsRemovalTargetsRead> {
@@ -2686,7 +2691,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// complete, internally consistent historical roster.
     async fn mls_roster_authority_read(
         &self,
-        request: &arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
+        request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
         issuer: &arkret_wire::DidCoreId,
         source_peer: Option<&arkret_wire::DidCoreId>,
     ) -> PersistenceResult<MlsRosterAuthorityRead> {
@@ -2699,20 +2704,18 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// transitions. Caller authorization is repeated by the enclosing read.
     async fn mls_roster_projection(
         &self,
-        request:&arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
-        records: &[arkret_models_collaboration::mls_roster_authority::MlsRosterRecord],
+        request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
+        records: &[arkret_models_kernel::mls_roster_authority::MlsRosterRecord],
     ) -> PersistenceResult<Option<MlsRosterProjection>> {
         let _ = (request, records);
         Ok(None)
     }
     async fn mls_roster_frozen_manifest(
         &self,
-        request:&arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
-        issue: Option<
-            &arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest,
-        >,
+        request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
+        issue: Option<&arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest>,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest>,
+        Option<arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest>,
     > {
         let _ = (request, issue);
         Ok(None)
@@ -2724,7 +2727,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// never be authorized from independent point reads.
     async fn mls_member_group_state_material_read(
         &self,
-        request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
+        request: &arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody,
         issuer: &arkret_wire::DidCoreId,
         source_peer: Option<&arkret_wire::DidCoreId>,
     ) -> PersistenceResult<MlsMemberGroupStateMaterialRead> {
@@ -3068,7 +3071,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm_id: &arkret_wire::RealmId,
     ) -> PersistenceResult<
         Option<
-            arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
+            arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
         >,
     >;
 
@@ -3476,10 +3479,10 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// request bytes is a conflict, never a duplicate acceptance.
     async fn pcr_genesis_replay(
         &self,
-        submission: &arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput,
+        submission: &arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput,
         exact_request_body: &[u8],
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::principal_operations::PcrGenesisAdmissionResponseBody>,
+        Option<arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody>,
     >;
 
     /// Atomically checks current authority, appends the per-stream commit,
@@ -3699,11 +3702,10 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm: &arkret_wire::RealmId,
         actor: &arkret_wire::ActorId,
         station: &arkret_wire::DidCoreId,
-        direction: arkret_models_collaboration::governance::realm_governance::RealmLinkDirection,
+        direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
         allow: Option<&[String]>,
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::governance::realm_governance::RealmLinkList>,
-    > {
+    ) -> PersistenceResult<Option<arkret_models_kernel::governance::realm_governance::RealmLinkList>>
+    {
         let _ = (realm, actor, station, direction, allow);
         Err(crate::PersistenceError::Internal(
             "accepted Realm link read is unavailable".into(),
@@ -3711,9 +3713,15 @@ pub trait AuthorityCommitStore: Send + Sync {
     }
 
     async fn accepted_realm_organization_read(
-        &self, realm: &arkret_wire::RealmId, caller: &arkret_wire::ActorId,
+        &self,
+        realm: &arkret_wire::RealmId,
+        caller: &arkret_wire::ActorId,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::governance::realm_governance::RealmOrganizationRelationshipList>>{
+    ) -> PersistenceResult<
+        Option<
+            arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList,
+        >,
+    > {
         let _ = (realm, caller, at);
         Err(crate::PersistenceError::Internal(
             "accepted Realm organization read is unavailable".into(),

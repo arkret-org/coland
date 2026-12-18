@@ -431,7 +431,7 @@ pub(crate) async fn media_plaintext_service_authorized_in_connection(
     else {
         return Ok(false);
     };
-    let payload: arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
+    let payload: arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
         serde_json::from_value(row.value).map_err(PersistenceError::database)?;
     Ok(payload.services.iter().any(|svc| {
         service_id.is_none_or(|expected| &svc.service_id == expected)
@@ -1833,6 +1833,18 @@ pub(crate) async fn release_in_connection(
     {
         return Ok(false);
     };
+    if let arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(intent) =
+        &request.join_context
+        && (request.validate_join_context_at(cut_time).is_err()
+            || intent.proof.is_some()
+                != request.requires_voluntary_proof(
+                    issuer,
+                    cut.participants.iter().map(|(participant, _)| participant),
+                    cut_time,
+                ))
+    {
+        return Ok(false);
+    }
     if let arkret_models_collaboration::call_invitation::CallMediaJoinContext::Refresh(context) =
         &request.join_context
     {

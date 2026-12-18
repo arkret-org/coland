@@ -45,10 +45,10 @@ async fn consumption_count(pool: &PgPool, grant: &arkret_wire::GrantId) -> i64 {
 }
 
 async fn deactivate_actor_checkpoint(factory: &AppletAuthoringFactory) {
-    use arkret_models_collaboration::account_status::{
+    use arkret_models_kernel::account_status::{
         UnsignedAccountStatusReceipt, UnsignedAccountStatusRecord,
     };
-    use arkret_models_collaboration::objects::account_status::AccountStatus;
+    use arkret_models_kernel::objects::account_status::AccountStatus;
     let state = &factory.fixture.state;
     let account = &factory.fixture.pcr.history.account;
     let persistence = state.test_persistence();

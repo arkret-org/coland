@@ -117,7 +117,7 @@ fn possession_with_authority(
     root_seed: [u8; 32],
     issuer_seed: [u8; 32],
 ) -> DeviceAuthorizePayload {
-    use arkret_models_collaboration::device_pairing::{DevicePairingNonce, PairingProofContext};
+    use arkret_models_kernel::device_pairing::{DevicePairingNonce, PairingProofContext};
     use arkret_signatures::endpoint_auth::{
         capability_candidate_pop_input, countersign_endpoint_capability,
         generation_certificate_input, sign_endpoint_input, sign_generation_anchor_pop,

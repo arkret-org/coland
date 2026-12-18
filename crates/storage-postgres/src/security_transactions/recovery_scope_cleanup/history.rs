@@ -1,8 +1,8 @@
 //! Governor-local archival originals and current RFC state; none leave G.
-use arkret_models_collaboration::mls_roster_authority::{
+use arkret_models_crypto::{ContentEndpoint, ContentRecoveryInventoryEntry};
+use arkret_models_kernel::mls_roster_authority::{
     MlsRosterAuthorityReadRequestBody, MlsRosterRecord,
 };
-use arkret_models_crypto::{ContentEndpoint, ContentRecoveryInventoryEntry};
 use arkret_wire::{CommittedEventRef, EventId, StreamCommit};
 use coland_storage::{MlsGroupCurrentRecord, MlsRosterAuthorityRead, PersistenceResult};
 use diesel::sql_query;

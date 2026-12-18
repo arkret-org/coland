@@ -921,8 +921,8 @@ async fn verify_mimi_consent_correlation(
     use arkret_models_collaboration::call_invitation::{
         ConsentCurrentReadRequestBody, ConsentCurrentReadState,
     };
-    use arkret_models_collaboration::events_payloads::consent::ConsentReplacePayload;
     use arkret_models_collaboration::mimi_operations::MimiConsentDecision;
+    use arkret_models_kernel::events_payloads::consent::ConsentReplacePayload;
     let peer = mimi_correlation_peer(&correlation.requester_actor_id)
         .ok_or_else(mimi_consent_correlation_unavailable)?;
     let replacement: ConsentReplacePayload = serde_json::from_value(

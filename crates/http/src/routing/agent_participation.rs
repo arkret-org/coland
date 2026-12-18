@@ -1,4 +1,4 @@
-use arkret_models_collaboration::governance::agent_participation::{
+use arkret_models_kernel::governance::agent_participation::{
     ParticipationBits, effective_participation,
 };
 use serde_json::Value;

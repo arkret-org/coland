@@ -5,7 +5,7 @@ use arkret_identity::{
     RealmAuthorityFreshness, RealmAuthorityKeyMap, VerifiedRealmAuthority,
     converge_verified_realm_authorities, verify_realm_authority_bundle,
 };
-use arkret_models_collaboration::governance::realm_join_intake::{
+use arkret_models_kernel::governance::realm_join_intake::{
     RealmJoinCandidate, RealmJoinTarget, validate_authority_locator_hints,
 };
 use arkret_signatures::PublicKeyMaterial;

@@ -7,10 +7,10 @@ mod device_authorization_history;
 #[expect(dead_code, reason = "Shared accepted PCR fixture subset.")]
 mod pcr_genesis;
 
-use arkret_models_collaboration::governance::holder_quarantine::{
+use arkret_models_kernel::governance::holder_quarantine::{
     HolderQuarantine, HolderQuarantineSurfaceKind,
 };
-use arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy;
+use arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy;
 use arkret_wire::{
     AccountDataKey, AccountId, ConsentProfile, ConsentRequestScope, DidCoreId,
     NewSourceQuotaConstraints,

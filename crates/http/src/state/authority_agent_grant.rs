@@ -28,7 +28,7 @@ async fn prepare_scope(
     accepted_at: DateTime<Utc>,
     owned_forward: bool,
 ) -> ServiceResult<Option<coland_storage::VerifiedAgentScopeEvidence>> {
-    use arkret_models_collaboration::governance::grant_constraint::CapabilitySubject;
+    use arkret_models_kernel::governance::grant_constraint::CapabilitySubject;
     if event.kind != EventKind::CapabilityGrant {
         return Ok(None);
     }
@@ -41,8 +41,10 @@ async fn prepare_scope(
     let CapabilitySubject::Actor(subject) = &payload.grant.subject else {
         return Ok(None);
     };
-    if owned_forward && !matches!(payload.grant.issuer_authority_refs.as_slice(),
-        [arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent { .. }]) {
+    if owned_forward
+        && !matches!(payload.grant.issuer_authority_refs.as_slice(),
+        [arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent { .. }])
+    {
         return Ok(None);
     }
     let invalid = || {

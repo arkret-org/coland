@@ -14,7 +14,7 @@ pub(crate) async fn advance_key_access_revision_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    use arkret_models_collaboration::governance::membership_invite::MembershipPayloadState;
+    use arkret_models_kernel::governance::membership_invite::MembershipPayloadState;
     if event.kind != EventKind::MemberState {
         return Ok(());
     }

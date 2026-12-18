@@ -3,13 +3,13 @@
 //! tests do not claim browser authentication, HTTP federation, or Gateway I/O.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use arkret_models_collaboration::account_status::{
+use arkret_models_kernel::account_status::{
     UnsignedAccountStatusReceipt, UnsignedAccountStatusRecord,
 };
-use arkret_models_collaboration::governance::erasure::{
+use arkret_models_kernel::governance::erasure::{
     ErasureReceipt, ErasureReceiptPackage, ErasureReceiptProof, ErasureScope, ErasureSubject,
 };
-use arkret_models_collaboration::objects::account_status::AccountStatus;
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, ActorId, DidCoreId};
 use coland_storage::{
     AccountDataRecord, AccountPk, AccountRecord, AccountStatusReplicaAppend,
@@ -216,7 +216,7 @@ fn completion(
     fixture: &OriginFixture,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<ErasureReceiptPackage> {
-    let receipt_id = arkret_models_collaboration::governance::erasure::account_erasure_receipt_id(
+    let receipt_id = arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
         &pending.triggering_status_record_id,
         pending.storage_boundary,
     );
@@ -488,9 +488,7 @@ fn queue_batch(
     recipient: &AccountId,
     recipient_device: &coland_storage::DeviceRevocationGateSelector,
 ) -> coland_storage::DeviceMessageBatchRecord {
-    use arkret_models_collaboration::device_messages::{
-        DeviceMessageEnvelope, DeviceMessageSender,
-    };
+    use arkret_models_kernel::device_messages::{DeviceMessageEnvelope, DeviceMessageSender};
     let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let key = uuid::Uuid::now_v7().to_string();
     let message = coland_storage::DeviceMessageRecord {

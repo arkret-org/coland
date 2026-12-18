@@ -1,8 +1,5 @@
 //! HTTP endpoint handlers and router assembly for the applet bridge.
 
-use arkret_models_collaboration::governance::grant_constraint::{
-    CapabilityGrantStatus, CapabilitySubject,
-};
 use arkret_models_discovery::ServiceDescribe;
 use arkret_models_integration::{
     AppletCapabilityRevokeIntent, AppletInstallPrepareRequestBody,
@@ -15,6 +12,9 @@ use arkret_models_integration::{
     AppletRevokePreviewResponseBody, AppletRevokeRequestBody, AppletRevokeResponseBody,
     AppletRevokeSagaStatus, AppletRevokeStep, AppletRevokeSubmittedEventStatus,
     AppletRevokeSubmittedEventStep, AppletTransactionRequestBody, AppletTransactionResponseBody,
+};
+use arkret_models_kernel::governance::grant_constraint::{
+    CapabilityGrantStatus, CapabilitySubject,
 };
 use arkret_wire::{AppletRevokeMode, CommittedEventRef, EventId, EventKind, ProtocolOperationId};
 use coland_http::error::AppError;

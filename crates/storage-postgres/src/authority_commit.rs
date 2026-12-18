@@ -4069,7 +4069,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn mls_member_roster_selector(
         &self,
-        request: &arkret_models_collaboration::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
+        request: &arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
         issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<coland_storage::MlsMemberRosterSelectorRead> {
         crate::mls_roster_authority_read::member_selector(&self.pool, request, issuer).await
@@ -4077,7 +4077,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn read_mls_removal_targets(
         &self,
-        request: &arkret_models_collaboration::mls_roster_authority::MlsRemovalTargetsReadRequestBody,
+        request: &arkret_models_kernel::mls_roster_authority::MlsRemovalTargetsReadRequestBody,
         issuer: &arkret_wire::DidCoreId,
         source_peer: Option<&arkret_wire::DidCoreId>,
     ) -> PersistenceResult<coland_storage::MlsRemovalTargetsRead> {
@@ -4086,7 +4086,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn mls_roster_authority_read(
         &self,
-        request: &arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
+        request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
         issuer: &arkret_wire::DidCoreId,
         source_peer: Option<&arkret_wire::DidCoreId>,
     ) -> PersistenceResult<coland_storage::MlsRosterAuthorityRead> {
@@ -4094,27 +4094,25 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     }
     async fn mls_roster_projection(
         &self,
-        request:&arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
-        records: &[arkret_models_collaboration::mls_roster_authority::MlsRosterRecord],
+        request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
+        records: &[arkret_models_kernel::mls_roster_authority::MlsRosterRecord],
     ) -> PersistenceResult<Option<coland_storage::MlsRosterProjection>> {
         crate::mls_roster_authority_read::installation::projection(&self.pool, request, records)
             .await
     }
     async fn mls_roster_frozen_manifest(
         &self,
-        request:&arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
-        issue: Option<
-            &arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest,
-        >,
+        request: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
+        issue: Option<&arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest>,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest>,
+        Option<arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest>,
     > {
         crate::mls_roster_authority_read::installation::frozen(&self.pool, request, issue).await
     }
 
     async fn mls_member_group_state_material_read(
         &self,
-        request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
+        request: &arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody,
         issuer: &arkret_wire::DidCoreId,
         source_peer: Option<&arkret_wire::DidCoreId>,
     ) -> PersistenceResult<coland_storage::MlsMemberGroupStateMaterialRead> {
@@ -4353,12 +4351,12 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn pcr_genesis_replay(
         &self,
-        submission: &arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput,
+        submission: &arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput,
         exact_request_body: &[u8],
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::principal_operations::PcrGenesisAdmissionResponseBody>,
+        Option<arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody>,
     > {
-        use arkret_models_collaboration::principal_operations::PcrGenesisAdmissionResponseBody;
+        use arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody;
 
         let mut conn = pg_conn(&self.pool).await?;
         let key = submission.idempotency_key.to_string();
@@ -4394,7 +4392,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         queued_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<PcrGenesisCommitOutcome> {
         use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
-        use arkret_models_collaboration::principal_operations::PcrGenesisAdmissionResponseBody;
+        use arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody;
 
         unit.validate().map_err(invalid)?;
         let submission = &unit.submission;
@@ -5093,7 +5091,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         use arkret_models_collaboration::authority_commit::{
             AccountDeviceHistoricalSignerFact, SelfAuthoritySubmitRequestBody,
         };
-        use arkret_models_collaboration::governance::membership_invite::{
+        use arkret_models_kernel::governance::membership_invite::{
             MembershipPayload, MembershipPayloadState,
         };
         let actor = arkret_wire::ActorId::account(account.clone());
@@ -5574,9 +5572,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         realm_id: &arkret_wire::RealmId,
     ) -> PersistenceResult<
         Option<
-            arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
+            arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
         >,
-    >{
+    > {
         #[derive(QueryableByName)]
         struct ValueRow {
             #[diesel(sql_type = Jsonb)]
@@ -6593,11 +6591,10 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         realm: &arkret_wire::RealmId,
         actor: &arkret_wire::ActorId,
         station: &arkret_wire::DidCoreId,
-        direction: arkret_models_collaboration::governance::realm_governance::RealmLinkDirection,
+        direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
         allow: Option<&[String]>,
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::governance::realm_governance::RealmLinkList>,
-    > {
+    ) -> PersistenceResult<Option<arkret_models_kernel::governance::realm_governance::RealmLinkList>>
+    {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             if !accepted_realm_reader_in_connection(conn, realm, actor).await? {
@@ -6617,9 +6614,15 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     }
 
     async fn accepted_realm_organization_read(
-        &self, realm: &arkret_wire::RealmId, caller: &arkret_wire::ActorId,
+        &self,
+        realm: &arkret_wire::RealmId,
+        caller: &arkret_wire::ActorId,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::governance::realm_governance::RealmOrganizationRelationshipList>>{
+    ) -> PersistenceResult<
+        Option<
+            arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList,
+        >,
+    > {
         crate::object_projection_reads::realm_organization_read(&self.pool, realm, caller, at).await
     }
 

@@ -1,10 +1,10 @@
 //! Preflight for the closed ordinary Realm bootstrap authority unit.
 
 use arkret_models_collaboration::authority_commit::OrdinaryRealmBootstrapUnitSubmission;
-use arkret_models_collaboration::events_payloads::join_policy::JoinPolicyGate;
 use arkret_models_collaboration::events_payloads::realm::{
     RealmCreatePayload, RealmPolicyBundlePayload, RealmPurpose,
 };
+use arkret_models_kernel::events_payloads::join_policy::JoinPolicyGate;
 use arkret_wire::{EventKind, OperationKind};
 use coland_services::identity::SessionIdentityState;
 use coland_services::projection::StagedRealmBootstrap;

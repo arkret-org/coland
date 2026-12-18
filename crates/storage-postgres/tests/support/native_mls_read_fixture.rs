@@ -4,7 +4,7 @@ pub(super) async fn peer_mls_reads(
     accepted: &arkret_wire::CommittedEventFullView,
     group: &mut arkret_mls::ArkretMlsGroup,
 ) {
-    use arkret_models_collaboration::mls_roster_authority::{
+    use arkret_models_kernel::mls_roster_authority::{
         MlsMemberRosterAuthorityReadRequestBody, MlsRosterAuthorityReadResponseBody,
         MlsSelfRosterAuthorityReadResponseBody,
     };
@@ -56,7 +56,7 @@ pub(super) async fn peer_mls_reads(
             .iter()
             .any(|page| page.records.iter().any(|record| matches!(
                 record,
-                arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Add { .. }
+                arkret_models_kernel::mls_roster_authority::MlsRosterRecord::Add { .. }
             ))),
         "real accepted Add closure required"
     );
@@ -92,7 +92,7 @@ pub(super) async fn peer_mls_reads(
         &json!(material_request),
     )
     .await;
-    let material: arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody = serde_json::from_value(value.clone()).unwrap();
+    let material: arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialResponseBody = serde_json::from_value(value.clone()).unwrap();
     material.validate_for_request(&material_request).unwrap();
     arkret::install_verified_mls_roster_bindings(
         group,

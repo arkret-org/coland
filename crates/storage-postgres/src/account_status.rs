@@ -1,6 +1,6 @@
 mod erasure;
 
-use arkret_models_collaboration::account_status::{AccountStatusReceipt, AccountStatusRecord};
+use arkret_models_kernel::account_status::{AccountStatusReceipt, AccountStatusRecord};
 use coland_storage::{
     AccountStatusAffectedServiceObservation, AccountStatusPropagationProjection,
     AccountStatusPropagationProjectionState, AccountStatusPropagationProjectionTransition,
@@ -250,9 +250,14 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
             .execute(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
-            Box::pin(crate::member_disposition::apply_account_status(conn,&record)).await?;
-            if record.status == arkret_models_collaboration::objects::account_status::AccountStatus::ErasurePending {
-                erasure::retain_reject_only_account_projection(conn,&record,&receipt).await?;
+            Box::pin(crate::member_disposition::apply_account_status(
+                conn, &record,
+            ))
+            .await?;
+            if record.status
+                == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+            {
+                erasure::retain_reject_only_account_projection(conn, &record, &receipt).await?;
             }
             Ok(AccountStatusReplicaAppend::Accepted(receipt))
         })
@@ -797,8 +802,8 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
 
 #[cfg(test)]
 mod tests {
-    use arkret_models_collaboration::account_status::UnsignedAccountStatusRecord;
-    use arkret_models_collaboration::objects::account_status::AccountStatus;
+    use arkret_models_kernel::account_status::UnsignedAccountStatusRecord;
+    use arkret_models_kernel::objects::account_status::AccountStatus;
     use arkret_wire::{DidUrl, PayloadProof, RealmId, SchemaId};
     use coland_storage::AccountStatusAffectedServiceSource;
     use coland_storage::contract_tests::assert_account_status_replica_decision_table_contract;

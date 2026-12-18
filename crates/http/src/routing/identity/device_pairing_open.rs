@@ -14,7 +14,7 @@
 //! bearer is not a fallback. The resolve token is accepted only in the JSON
 //! body, never the URL.
 
-use arkret_models_collaboration::device_pairing::{
+use arkret_models_kernel::device_pairing::{
     DevicePairingBootstrap, DevicePairingResolveRequestBody, DevicePairingStatusRequestBody,
     DevicePairingStatusResponseBody,
 };

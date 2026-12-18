@@ -6,9 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use arkret_models_collaboration::governance::membership_invite::{
-    JoinGateProof, JoinGateProofKind,
-};
+use arkret_models_kernel::governance::membership_invite::{JoinGateProof, JoinGateProofKind};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 

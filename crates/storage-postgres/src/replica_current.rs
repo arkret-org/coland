@@ -1009,7 +1009,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                         "asset privacy policy requires the exact Realm source stream",
                     ));
                 }
-                let _: arkret_models_collaboration::governance::realm_lifecycle::RealmAssetPrivacyPolicyValue = serde_json::from_value(value.clone()).map_err(malformed)?;
+                let _: arkret_models_kernel::governance::realm_lifecycle::RealmAssetPrivacyPolicyValue = serde_json::from_value(value.clone()).map_err(malformed)?;
                 Some("realm_asset_privacy_policy")
             }
             S::RealmJoinRule => Some("realm_join_rule"),
@@ -1080,7 +1080,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                         "realm_schema requires the exact Realm source stream",
                     ));
                 }
-                let schema_val: arkret_models_collaboration::governance::realm_lifecycle::RealmSchemaValue =
+                let schema_val: arkret_models_kernel::governance::realm_lifecycle::RealmSchemaValue =
                     serde_json::from_value(value.clone()).map_err(malformed)?;
                 if !schema_val
                     .schema_refs
@@ -1137,7 +1137,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                         "realm_link requires the exact Realm source stream",
                     ));
                 }
-                let link: arkret_models_collaboration::governance::realm_governance::RealmLinkPayload =
+                let link: arkret_models_kernel::governance::realm_governance::RealmLinkPayload =
                     serde_json::from_value(value.clone()).map_err(malformed)?;
                 if &link.target_realm_id != target_realm_id || &link.link_kind != link_kind {
                     return Err(malformed("realm_link selector differs from value"));
@@ -1694,7 +1694,7 @@ pub(crate) async fn advance_in_connection(
             return Err(malformed("private Sidecar events have no peer projection"));
         }
         arkret_wire::EventKind::PolicySet => {
-            use arkret_models_collaboration::governance::operation_wire::{
+            use arkret_models_kernel::governance::operation_wire::{
                 PolicySetStatePayload, PolicySetValue,
             };
             let body: PolicySetStatePayload =
@@ -2119,7 +2119,8 @@ pub(crate) async fn advance_in_connection(
             | arkret_wire::EventKind::RealmInviteLinkAccept
     ) {
         let member = if event.kind == arkret_wire::EventKind::MemberState {
-            let body: arkret_models_collaboration::governance::membership_invite::MembershipPayload = serde_json::from_value(payload()?).map_err(malformed)?;
+            let body: arkret_models_kernel::governance::membership_invite::MembershipPayload =
+                serde_json::from_value(payload()?).map_err(malformed)?;
             body.member_id
         } else {
             event.actor_id.clone()

@@ -300,7 +300,7 @@ async fn owned_agent_exact_current_is_issuer_only_even_after_membership_ends() {
     assert_eq!(row.revision.commit_id, head.commit_id);
     assert_eq!(
         row.value.status,
-        arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Active
+        arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Active
     );
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let stale = realm_event_request_as(
@@ -337,7 +337,7 @@ async fn owned_agent_exact_current_is_issuer_only_even_after_membership_ends() {
     };
     assert_eq!(
         terminal.value.status,
-        arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Revoked
+        arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Revoked
     );
     assert_eq!(
         terminal.revision.commit_id,
@@ -1334,7 +1334,7 @@ fn strand_create_request(unit: &OrdinaryRealmBootstrapCommitUnit) -> EventCommit
         forwarded_producer_evidence: None,
         forwarded_agent_producer: None,
         agent_deployment_ceiling:
-            arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+            arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
         event: record,
         verified_join_proofs: None,
         parent_membership_admission: None,
@@ -1733,7 +1733,8 @@ async fn governor_hydration_rejects_genesis_without_confirmed_facets() {
     assert!(hidden > 0);
     drop(connection);
 
-    let restarted = ProjectionService::new("incomplete-governor-bootstrap-restart", &[1; 32]).unwrap();
+    let restarted =
+        ProjectionService::new("incomplete-governor-bootstrap-restart", &[1; 32]).unwrap();
     let error = restarted
         .hydrate_from_persistence(
             &coland_storage_postgres::PgPersistenceStore::new(pool),
@@ -2031,7 +2032,8 @@ async fn default_strand_writes_exact_current_at_commit_and_rejects_dangling_and_
             && value == &serde_json::json!({"default_strand_id": strand_id}))
     }));
     assert_eq!(source_outbox_count(&pool, realm_id).await, 0);
-    let restarted = ProjectionService::new("default-strand-current-restart-test", &[1; 32]).unwrap();
+    let restarted =
+        ProjectionService::new("default-strand-current-restart-test", &[1; 32]).unwrap();
     restarted
         .hydrate_from_persistence(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
@@ -2083,7 +2085,8 @@ async fn default_strand_writes_exact_current_at_commit_and_rejects_dangling_and_
     .unwrap();
     drop(conn);
     assert!(store.realm_state_snapshot_material(realm_id).await.is_err());
-    let restarted = ProjectionService::new("default-strand-isolated-current-restart-test", &[1; 32]).unwrap();
+    let restarted =
+        ProjectionService::new("default-strand-isolated-current-restart-test", &[1; 32]).unwrap();
     restarted
         .hydrate_from_persistence(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),

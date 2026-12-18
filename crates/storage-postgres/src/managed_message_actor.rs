@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use arkret_models_collaboration::governance::grant_constraint::{
+use arkret_models_integration::AppletRegistrationPayload;
+use arkret_models_kernel::governance::grant_constraint::{
     CapabilitySubject, GrantConstraintKind, GrantConstraintSubkind,
 };
-use arkret_models_integration::AppletRegistrationPayload;
 use arkret_wire::{ActorId, Event, EventKind, GrantId};
 use coland_storage::{AppletEventProducerGuard, PersistenceError, PersistenceResult};
 use diesel::sql_query;
@@ -162,7 +162,7 @@ pub(crate) async fn load_current_grants(
     realm: &arkret_wire::RealmId,
     locking: bool,
 ) -> PersistenceResult<
-    BTreeMap<GrantId, arkret_models_collaboration::governance::grant_constraint::CapabilityGrant>,
+    BTreeMap<GrantId, arkret_models_kernel::governance::grant_constraint::CapabilityGrant>,
 > {
     let query = if locking {
         "SELECT realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value FROM capability_grant_current_states WHERE realm_id=$1 ORDER BY grant_id FOR SHARE"
@@ -448,10 +448,7 @@ async fn require_applet_producer_inner(
         &arkret_wire::StreamCommit,
         Option<&coland_storage::EventApprovalCommit>,
     )>,
-    grants: &BTreeMap<
-        GrantId,
-        arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
-    >,
+    grants: &BTreeMap<GrantId, arkret_models_kernel::governance::grant_constraint::CapabilityGrant>,
 ) -> PersistenceResult<(
     arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact,
     Vec<crate::approval_admission::QualifiedApproval>,
@@ -853,7 +850,7 @@ async fn require_applet_producer_inner(
     // approvals are rechecked independently by the registered unit's cut.
     if !native_service && delegated_capture.is_none() {
         let [
-            arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::Grant {
+            arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::Grant {
                 grant_id: parent_id,
             },
         ] = grant.issuer_authority_refs.as_slice()
@@ -958,7 +955,7 @@ pub(crate) async fn require_producer_grant(
     event: &Event,
     commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
-    grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+    grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     actor: &ActorId,
     actions: &[&str],
     target: &arkret_wire::WireResourceSelector,
@@ -970,9 +967,15 @@ pub(crate) async fn require_producer_grant(
         )
     })
     .await?;
-    if !reservations.is_empty() && grant.issuer_authority_refs.iter().any(|source|
-        !matches!(source,arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::RealmRoot { .. })) {
-        return Err(denied("source quota needs its complete ancestor authority consumer"));
+    if !reservations.is_empty() && grant.issuer_authority_refs.iter().any(|source| {
+        !matches!(
+            source,
+            arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::RealmRoot { .. }
+        )
+    }) {
+        return Err(denied(
+            "source quota needs its complete ancestor authority consumer",
+        ));
     }
     if !crate::capability_quota::try_reserve_in_connection(
         conn,
@@ -997,7 +1000,7 @@ pub(crate) async fn evaluate_producer_grant(
     event: &Event,
     commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
-    grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+    grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     actor: &ActorId,
     actions: &[&str],
     target: &arkret_wire::WireResourceSelector,
@@ -1057,7 +1060,7 @@ async fn prepare_producer_grant_approvals(
     event: &Event,
     commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
-    grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+    grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     actions: &[&str],
     target: &arkret_wire::WireResourceSelector,
     facts: &coland_storage::OperationFacts,
@@ -1108,7 +1111,7 @@ pub(crate) async fn require_source_global_refusals(
     event: &Event,
     commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
-    grants: &[&arkret_models_collaboration::governance::grant_constraint::CapabilityGrant],
+    grants: &[&arkret_models_kernel::governance::grant_constraint::CapabilityGrant],
     actor: &ActorId,
     actions: &[&str],
     target: &arkret_wire::WireResourceSelector,

@@ -1,5 +1,5 @@
-use arkret_models_collaboration::account_status::{AccountStatusReceipt, AccountStatusRecord};
-use arkret_models_collaboration::objects::account_status::AccountStatus;
+use arkret_models_kernel::account_status::{AccountStatusReceipt, AccountStatusRecord};
+use arkret_models_kernel::objects::account_status::AccountStatus;
 
 use crate::{PersistenceResult, async_trait};
 
@@ -117,10 +117,10 @@ pub struct AccountErasureExecution {
     pub account_id: arkret_wire::AccountId,
     pub principal_id: arkret_wire::DidCoreId,
     pub triggering_status_record_id: arkret_wire::AccountStatusRecordId,
-    pub storage_boundary: arkret_models_collaboration::governance::erasure::ErasureStorageBoundary,
+    pub storage_boundary: arkret_models_kernel::governance::erasure::ErasureStorageBoundary,
     pub state: AccountErasureExecutionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub package: Option<arkret_models_collaboration::governance::erasure::ErasureReceiptPackage>,
+    pub package: Option<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>,
 }
 
 impl AccountErasureExecution {
@@ -148,8 +148,7 @@ impl AccountErasureExecution {
             account_id: &'a arkret_wire::AccountId,
             principal_id: &'a arkret_wire::DidCoreId,
             triggering_status_record_id: &'a arkret_wire::AccountStatusRecordId,
-            storage_boundary:
-                arkret_models_collaboration::governance::erasure::ErasureStorageBoundary,
+            storage_boundary: arkret_models_kernel::governance::erasure::ErasureStorageBoundary,
         }
         arkret_canonical::canonical_sha256(&Coordinates {
             receiver_id: &self.receiver_id,
@@ -169,7 +168,7 @@ pub type AccountErasureCompletionSigner<'a> = &'a (
         dyn Fn(
     chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<
-    arkret_models_collaboration::governance::erasure::ErasureReceiptPackage,
+    arkret_models_kernel::governance::erasure::ErasureReceiptPackage,
 > + Send
             + Sync
     );

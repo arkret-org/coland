@@ -339,7 +339,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
         &source.state,
         &departing.authority_commit,
         EventKind::RealmTombstone,
-        arkret_models_collaboration::governance::realm_lifecycle::RealmTombstonePayload::new(
+        arkret_models_kernel::governance::realm_lifecycle::RealmTombstonePayload::new(
             "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
                 .parse()
                 .unwrap(),

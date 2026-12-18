@@ -19,7 +19,7 @@
 //! evaluator in [`crate::realm_authorization_cut`]; the in-process reducer
 //! projection and the retired `realm_invites` mirror are never read.
 
-use arkret_models_collaboration::governance::membership_invite::{
+use arkret_models_kernel::governance::membership_invite::{
     InviteAcceptPayload, InviteCancelPayload, InviteCancelTargetState, InviteCreatePayload,
     InviteDirectedInviteeValue, InviteExpectedState, InviteLiveTargetOccupant,
     InviteLiveTargetValue, InviteRevokePayload, InviteRevokeTargetState,
@@ -360,9 +360,14 @@ async fn commit_invite_create(
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if event.actual_signer() != &event.actor_id
-        || event.account_device_producer().map_err(PersistenceError::wire_validation)?.is_none()
+        || event
+            .account_device_producer()
+            .map_err(PersistenceError::wire_validation)?
+            .is_none()
     {
-        return Err(PersistenceError::Conflict("capability_denied: directed Invite requires a Human Account Device producer".into()));
+        return Err(PersistenceError::Conflict(
+            "capability_denied: directed Invite requires a Human Account Device producer".into(),
+        ));
     }
     authorize_capability_gated_event_with_approvals(conn, event, commit, prepared).await?;
     let wire = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
@@ -766,7 +771,7 @@ impl coland_storage::InviteCurrentStateStore for PgInviteCurrentStateStore {
 
     async fn check_realm_invite_link_preview(
         &self,
-        request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
+        request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
         at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<()> {
         use diesel_async::AsyncConnection as _;

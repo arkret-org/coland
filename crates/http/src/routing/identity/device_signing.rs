@@ -1,8 +1,8 @@
 //! Device possession, directory, and recovery-policy verification helpers.
 
 use arkret_identifiers::EventId;
-use arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_models_crypto::DeviceStatus;
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use coland_services::identity::{DeviceIdentity, FindDeviceQuery, RecoveryPolicyState};
 use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
 
@@ -97,11 +97,11 @@ pub(crate) async fn current_device_authorization(
         .await?
         == coland_storage::DeviceRevocationGateStatus::Active;
     let authorization_binding_kind = match authorization.authorization_binding_kind {
-        arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::RegistrationAnchor => "registration_anchor",
-        arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::AcceptedDevice => "accepted_device",
-        arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::Reconfirmation => "reconfirmation",
-        arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::PcrRecovery => "pcr_recovery",
-        arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::RealmManagedDelegation => "realm_managed_delegation",
+        arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::RegistrationAnchor => "registration_anchor",
+        arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::AcceptedDevice => "accepted_device",
+        arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::Reconfirmation => "reconfirmation",
+        arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::PcrRecovery => "pcr_recovery",
+        arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::RealmManagedDelegation => "realm_managed_delegation",
     };
     let (verification_state, verification_source) =
         coland_services::identity::fold_device_verification_checkpoint(

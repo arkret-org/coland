@@ -12,7 +12,7 @@ fn identity_creation_control_proof_rejects_retired_challenge_members() {
             serde_json::json!("2026-12-01T00:00:00.000Z");
         assert!(
             serde_json::from_value::<
-                arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput,
+                arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput,
             >(altered)
             .is_err()
         );

@@ -5,7 +5,7 @@
 //! `/_arkret/peer/account-status`.
 
 use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
-use arkret_models_collaboration::governance::erasure::{
+use arkret_models_kernel::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureReceipt, ErasureReceiptPackage, ErasureReceiptProof,
     ErasureScope, ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,
 };
@@ -466,7 +466,7 @@ fn deterministic_erasure_receipt_id(
     triggering_status_record_id: &arkret_wire::AccountStatusRecordId,
     storage_boundary: ErasureStorageBoundary,
 ) -> String {
-    arkret_models_collaboration::governance::erasure::account_erasure_receipt_id(
+    arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
         triggering_status_record_id,
         storage_boundary,
     )

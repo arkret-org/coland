@@ -8,7 +8,7 @@ use super::*;
 /// A different joined member on the same Station preserves replication authority.
 #[tokio::test]
 async fn terminal_replication_respects_last_member_departure_after_restart() {
-    use arkret_models_collaboration::governance::realm_lifecycle::RealmTombstonePayload;
+    use arkret_models_kernel::governance::realm_lifecycle::RealmTombstonePayload;
     for another_member_remains in [false, true] {
         let database = TestDatabase::lease().await;
         let pool = database.pool();
@@ -135,13 +135,13 @@ fn signed_audit_source(
 ) -> EventCommitRequest {
     let actor = arkret_wire::ActorId::service(previous.expected_authority.service_id.clone());
     if kind == arkret_wire::EventKind::AuditAccessed {
-        let typed: arkret_models_collaboration::events_payloads::audit::AuditAccessedPayload =
+        let typed: arkret_models_kernel::events_payloads::audit::AuditAccessedPayload =
             serde_json::from_value(payload.clone()).unwrap();
         assert!(payload.get("writer_actor_id").is_none());
         assert_eq!(typed.target_ref, previous.event.event_id.as_str());
         assert_eq!(typed.accessed_at, previous.commit.committed_at);
     } else if kind == arkret_wire::EventKind::AuditErasureReceipt {
-        let typed: arkret_models_collaboration::governance::erasure::ErasureReceipt =
+        let typed: arkret_models_kernel::governance::erasure::ErasureReceipt =
             serde_json::from_value(payload.clone()).unwrap();
         typed.validate_minimal().unwrap();
         assert_eq!(typed.issuer_id, previous.expected_authority.service_id);
@@ -230,7 +230,7 @@ fn signed_audit_source(
 
 fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json::Value {
     use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
-    use arkret_models_collaboration::governance::erasure::{
+    use arkret_models_kernel::governance::erasure::{
         ErasureAttemptOutcome, ErasureReceipt, ErasureReceiptProof, ErasureScope,
         ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,
     };
@@ -339,7 +339,7 @@ async fn retained_terminal_rows(pool: &PgPool, realm: &arkret_wire::RealmId) -> 
 /// including the held head and rollback, rather than just the lifecycle gate.
 #[tokio::test]
 async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
-    use arkret_models_collaboration::governance::realm_lifecycle::RealmTombstonePayload;
+    use arkret_models_kernel::governance::realm_lifecycle::RealmTombstonePayload;
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let store = PgAuthorityCommitStore { pool: pool.clone() };
@@ -499,16 +499,14 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
     // These source-trusted audit announcements have real SDK-verified producer,
     // Commit and receipt signatures. They do not exercise the source author's
     // audit-read/erasure operation or claim physical deletion by this replica.
-    let access_payload =
-        arkret_models_collaboration::events_payloads::audit::AuditAccessedPayload {
-            access_kind:
-                arkret_models_collaboration::events_payloads::audit::AuditAccessedKind::Other,
-            target_actor_id: None,
-            target_ref: terminal.authority_commit.event.event_id.to_string(),
-            late_recovery_original_event_id: None,
-            purpose: arkret_wire::NonEmptyString::new("retained terminal history audit").unwrap(),
-            accessed_at: terminal.authority_commit.commit.committed_at,
-        };
+    let access_payload = arkret_models_kernel::events_payloads::audit::AuditAccessedPayload {
+        access_kind: arkret_models_kernel::events_payloads::audit::AuditAccessedKind::Other,
+        target_actor_id: None,
+        target_ref: terminal.authority_commit.event.event_id.to_string(),
+        late_recovery_original_event_id: None,
+        purpose: arkret_wire::NonEmptyString::new("retained terminal history audit").unwrap(),
+        accessed_at: terminal.authority_commit.commit.committed_at,
+    };
     assert_eq!(
         access_payload.target_ref,
         terminal.authority_commit.event.event_id.as_str()

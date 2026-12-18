@@ -18,8 +18,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
-use arkret_models_collaboration::governance::realm_join_bootstrap::RealmJoinBootstrapAssembly;
-use arkret_models_collaboration::governance::realm_join_intake::{
+use arkret_models_kernel::governance::realm_join_bootstrap::RealmJoinBootstrapAssembly;
+use arkret_models_kernel::governance::realm_join_intake::{
     PeerRealmJoinBootstrapRequestBody, PeerRealmJoinBootstrapResponseBody,
 };
 use arkret_wire::{
@@ -1178,7 +1178,7 @@ pub(crate) async fn foreign_content_ceiling(
     issue: &coland_storage::AgentSessionAuthorityRequest,
     home: &coland_storage::HomeContentQueries,
 ) -> Result<coland_storage::AgentSessionAuthorityView, String> {
-    use arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody;
+    use arkret_models_kernel::governance::realm_join_intake::OwnedAgentContentResponseBody;
     // An H-only write has no project intent. It is bounded by the source
     // project verified at H, never sent to G as a project capability query.
     if !home.intents.is_empty() {

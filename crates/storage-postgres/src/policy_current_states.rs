@@ -2,9 +2,7 @@
 mod welcome_coverage;
 
 use arkret_models_collaboration::events_payloads::{PolicyActionStatePayload, PolicyActionSubject};
-use arkret_models_collaboration::governance::operation_wire::{
-    PolicySetStatePayload, PolicySetValue,
-};
+use arkret_models_kernel::governance::operation_wire::{PolicySetStatePayload, PolicySetValue};
 use arkret_wire::{
     CapabilityActionId, CurrentRevision, Event, EventKind, PolicyKind, StreamCommit, StreamRef,
     WireResourceSelector,
@@ -88,7 +86,7 @@ struct ManagementPolicyHistory {
 async fn read_agent_management_policies_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
+) -> PersistenceResult<Vec<arkret_models_kernel::governance::operation_wire::Policy>> {
     read_scoped_agent_management_policies_in_connection(conn, realm).await
 }
 
@@ -97,7 +95,7 @@ async fn read_agent_management_policies_in_connection(
 pub(crate) async fn read_scoped_agent_management_policies_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
+) -> PersistenceResult<Vec<arkret_models_kernel::governance::operation_wire::Policy>> {
     Box::pin(read_scoped_agent_management_policies_at_cut(
         conn, realm, true,
     ))
@@ -109,7 +107,7 @@ pub(crate) async fn read_scoped_agent_management_policies_in_connection(
 pub(crate) async fn read_scoped_agent_management_policy_snapshot_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
+) -> PersistenceResult<Vec<arkret_models_kernel::governance::operation_wire::Policy>> {
     read_scoped_agent_management_policies_at_cut(conn, realm, false).await
 }
 
@@ -306,7 +304,7 @@ async fn read_scoped_agent_management_policies_at_cut(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     lock: bool,
-) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
+) -> PersistenceResult<Vec<arkret_models_kernel::governance::operation_wire::Policy>> {
     Ok(
         read_management_policy_domains_at_cut(conn, realm, lock, &PolicyKind::Agent, None, None)
             .await?
@@ -324,7 +322,7 @@ pub(crate) async fn read_agent_management_authorization_domains_in_connection(
     realm: &arkret_wire::RealmId,
 ) -> PersistenceResult<
     Vec<(
-        arkret_models_collaboration::governance::operation_wire::Policy,
+        arkret_models_kernel::governance::operation_wire::Policy,
         StreamRef,
     )>,
 > {
@@ -334,7 +332,7 @@ pub(crate) async fn read_agent_management_authorization_domains_in_connection(
 pub(crate) async fn read_scoped_applet_management_policies_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
+) -> PersistenceResult<Vec<arkret_models_kernel::governance::operation_wire::Policy>> {
     read_scoped_applet_management_policies_at_cut(conn, realm, true).await
 }
 
@@ -343,7 +341,7 @@ pub(crate) async fn read_scoped_applet_management_policies_in_connection(
 pub(crate) async fn read_scoped_applet_management_policies_for_delivery(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
+) -> PersistenceResult<Vec<arkret_models_kernel::governance::operation_wire::Policy>> {
     sql_query("SELECT true AS present FROM realm_authorities WHERE realm_id=$1 FOR SHARE")
         .bind::<Text, _>(realm.as_str())
         .get_result::<Present>(&mut *conn)
@@ -358,7 +356,7 @@ async fn read_scoped_applet_management_policies_at_cut(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     lock: bool,
-) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
+) -> PersistenceResult<Vec<arkret_models_kernel::governance::operation_wire::Policy>> {
     Ok(
         read_management_policy_domains_at_cut(conn, realm, lock, &PolicyKind::Applet, None, None)
             .await
@@ -429,7 +427,7 @@ pub(crate) async fn read_replicated_mls_management_policies(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     controller: &arkret_wire::AccountId,
-) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
+) -> PersistenceResult<Vec<arkret_models_kernel::governance::operation_wire::Policy>> {
     Ok(read_management_policy_domains_at_cut(
         conn,
         realm,
@@ -447,7 +445,7 @@ pub(crate) async fn read_replicated_mls_management_policies(
 pub(crate) struct ProjectPolicyRevision {
     pub position: i64,
     pub committed_at: chrono::DateTime<chrono::Utc>,
-    pub policy: arkret_models_collaboration::governance::operation_wire::Policy,
+    pub policy: arkret_models_kernel::governance::operation_wire::Policy,
 }
 
 /// Current decisions and their verified predecessors must come from one cut.
@@ -456,7 +454,7 @@ pub(crate) async fn sidecar_policy_history(
     realm: &arkret_wire::RealmId,
     controller: &arkret_wire::AccountId,
 ) -> PersistenceResult<(
-    Vec<arkret_models_collaboration::governance::operation_wire::Policy>,
+    Vec<arkret_models_kernel::governance::operation_wire::Policy>,
     Vec<ProjectPolicyRevision>,
 )> {
     let mut history = Vec::new();
@@ -485,7 +483,7 @@ async fn read_management_policy_domains_at_cut(
     mut history_out: Option<&mut Vec<ProjectPolicyRevision>>,
 ) -> PersistenceResult<
     Vec<(
-        arkret_models_collaboration::governance::operation_wire::Policy,
+        arkret_models_kernel::governance::operation_wire::Policy,
         StreamRef,
     )>,
 > {
@@ -1033,16 +1031,14 @@ fn refused(e: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("failed_precondition: {e}"))
 }
 fn require_supported_policy(
-    document: &arkret_models_collaboration::governance::operation_wire::Policy,
+    document: &arkret_models_kernel::governance::operation_wire::Policy,
     scope: &arkret_wire::ScopeRef,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::governance::operation_wire::{
-        PolicyResourceKind, PolicyRuleKind,
-    };
+    use arkret_models_kernel::governance::operation_wire::{PolicyResourceKind, PolicyRuleKind};
     use arkret_wire::PolicyEffect;
 
     if document.policy_kind == PolicyKind::Applet {
-        use arkret_models_collaboration::governance::operation_wire::AppletPolicyOperation;
+        use arkret_models_kernel::governance::operation_wire::AppletPolicyOperation;
         document.validate().map_err(schema)?;
         if !matches!(scope,arkret_wire::ScopeRef::Realm {realm_id} if document.realm_id.as_ref()==Some(realm_id))
             || document.default_effect != PolicyEffect::Allow
@@ -1064,11 +1060,11 @@ fn require_supported_policy(
                                 op,
                                 AppletPolicyOperation::CreateBot | AppletPolicyOperation::MapGhost
                             ) && !(matches!(op,AppletPolicyOperation::Join | AppletPolicyOperation::Publish | AppletPolicyOperation::Execute)
-                                && matches!(&rule.applet_target,Some(arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget::Installation {effective_scope,..}) if matches!(effective_scope,arkret_wire::ScopeRef::Realm{realm_id} if document.realm_id.as_ref()==Some(realm_id))))
+                                && matches!(&rule.applet_target,Some(arkret_models_kernel::governance::operation_wire::AppletPolicyTarget::Installation {effective_scope,..}) if matches!(effective_scope,arkret_wire::ScopeRef::Realm{realm_id} if document.realm_id.as_ref()==Some(realm_id))))
                                 && !(matches!(op,AppletPolicyOperation::Install)
                                     && match &rule.applet_target {
-                                        Some(arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget::All {} | arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget::Requester { .. }) => true,
-                                        Some(arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget::Installation { effective_scope, .. }) => document.realm_id.as_ref() == effective_scope.realm_id(),
+                                        Some(arkret_models_kernel::governance::operation_wire::AppletPolicyTarget::All {} | arkret_models_kernel::governance::operation_wire::AppletPolicyTarget::Requester { .. }) => true,
+                                        Some(arkret_models_kernel::governance::operation_wire::AppletPolicyTarget::Installation { effective_scope, .. }) => document.realm_id.as_ref() == effective_scope.realm_id(),
                                         _ => false,
                                     })
                         })
@@ -1138,7 +1134,7 @@ mod admission_tests {
         );
     }
 
-    fn join_policy() -> arkret_models_collaboration::governance::operation_wire::Policy {
+    fn join_policy() -> arkret_models_kernel::governance::operation_wire::Policy {
         serde_json::from_value(serde_json::json!({
             "schema":"ak.schema.policy.v1",
             "id":"ak:policy:0198ff00-0000-7000-8000-000000000001",
@@ -1179,7 +1175,7 @@ mod admission_tests {
 
     #[test]
     fn join_only_ban_leaves_continuous_operations_allowed_and_binds_realm_resources() {
-        use arkret_models_collaboration::governance::operation_wire::{
+        use arkret_models_kernel::governance::operation_wire::{
             AgentPolicyOperation, PolicyResourceKind, PolicyResourceSelector,
         };
         use arkret_policy::agent_management::{AgentManagementContext, evaluate_agent_management};
@@ -1235,7 +1231,7 @@ mod admission_tests {
 
     #[test]
     fn applet_join_configuration_stays_within_established_native_scope_consumers() {
-        use arkret_models_collaboration::governance::operation_wire::{
+        use arkret_models_kernel::governance::operation_wire::{
             AppletPolicyOperation, AppletPolicyTarget, PolicyRuleKind,
         };
         let mut policy = join_policy();
@@ -1274,11 +1270,13 @@ mod admission_tests {
             "ak:did_core:web:another-applet-service.example"
                 .parse()
                 .unwrap();
-        let resources = [arkret_models_collaboration::governance::operation_wire::PolicyResourceSelector {
-            kind: arkret_models_collaboration::governance::operation_wire::PolicyResourceKind::Realm,
-            realm_id: Some(realm.clone()),
-            resource_ref: Some(realm.to_string()),
-        }];
+        let resources = [
+            arkret_models_kernel::governance::operation_wire::PolicyResourceSelector {
+                kind: arkret_models_kernel::governance::operation_wire::PolicyResourceKind::Realm,
+                realm_id: Some(realm.clone()),
+                resource_ref: Some(realm.to_string()),
+            },
+        ];
         for (actual_service, expected) in [
             (service_id, arkret_wire::PolicyEffect::Deny),
             (&other_service, arkret_wire::PolicyEffect::Allow),
@@ -1305,7 +1303,7 @@ mod admission_tests {
         let mut review = policy.clone();
         review.rules[0].effect = arkret_wire::PolicyEffect::RequireReview;
         review.rules[0].review_requirement = Some(
-            arkret_models_collaboration::governance::operation_wire::ManagementReviewRequirement {
+            arkret_models_kernel::governance::operation_wire::ManagementReviewRequirement {
                 approver_actor_ids: vec![policy.created_by.clone()],
                 min_approver_count: 1,
                 max_age_ms: 60_000,

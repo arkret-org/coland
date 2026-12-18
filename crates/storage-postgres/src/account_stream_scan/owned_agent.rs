@@ -1,10 +1,10 @@
 //! Governance-side account disclosure on a live request from the owning Station.
 use arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody;
-use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
-use arkret_models_collaboration::governance::operation_wire::{
+use arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef;
+use arkret_models_kernel::governance::operation_wire::{
     AgentPolicyOperation, Policy, PolicyResourceKind, PolicyResourceSelector,
 };
-use arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentAction;
+use arkret_models_kernel::governance::realm_join_intake::OwnedAgentContentAction;
 use arkret_wire::{ActorId, CapabilityActionId, DidCoreId, StreamRef, StreamScanResponseBody};
 use coland_storage::{AccountContentDeliveryGuard, PersistenceError, PersistenceResult};
 use diesel::sql_types::Text;

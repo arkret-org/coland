@@ -76,6 +76,7 @@ arkret-identity = { version = "0.3.0", path = "../arkret-rust-sdk/crates/identit
 arkret-keystore = { version = "0.3.0", path = "../arkret-rust-sdk/crates/keystore", default-features = false }
 arkret-mls = { version = "0.3.0", path = "../arkret-rust-sdk/crates/mls", default-features = false }
 arkret-models-collaboration = { version = "0.3.0", path = "../arkret-rust-sdk/crates/models-collaboration", default-features = false }
+arkret-models-kernel = { version = "0.3.0", path = "../arkret-rust-sdk/crates/models-kernel", default-features = false }
 arkret-models-crypto = { version = "0.3.0", path = "../arkret-rust-sdk/crates/models-crypto", default-features = false }
 arkret-models-discovery = { version = "0.3.0", path = "../arkret-rust-sdk/crates/models-discovery", default-features = false }
 arkret-models-identity = { version = "0.3.0", path = "../arkret-rust-sdk/crates/models-identity", default-features = false }

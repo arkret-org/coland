@@ -242,15 +242,17 @@ async fn full_event_for_member(
         policy_snapshot
             .and_then(|policies| {
                 crate::agent_management_admission::require_content_policy(
-            &policies,
-            &row.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?,
-            owner,
-            agent,
-            arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation::Read,
-            arkret_wire::CapabilityActionId::EventRead,
-            &resources,
-            at,
-        )
+                    &policies,
+                    &row.event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?,
+                    owner,
+                    agent,
+                    arkret_models_kernel::governance::operation_wire::AgentPolicyOperation::Read,
+                    arkret_wire::CapabilityActionId::EventRead,
+                    &resources,
+                    at,
+                )
             })
             .inspect_err(|_| {
                 tracing::warn!(
@@ -384,9 +386,9 @@ fn governing_mls_source(
     agent: &arkret_wire::AccountId,
     target: &arkret_wire::StreamCommit,
     pair: Option<&crate::agent_interaction_current_states::GovernedJoinPair>,
-) -> Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef> {
+) -> Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef> {
     let target_realm_id = target.require_realm_id().ok()?.clone();
-    use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
+    use arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef;
     let pair = pair?;
     if target.stream_ref
         != (arkret_wire::StreamRef::Realm {

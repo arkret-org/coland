@@ -662,7 +662,7 @@ async fn pending_agent_handshake_reads(
                 ));
             }
             let material =
-                arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody {
+                arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody {
                      effective_scope: scope,
                     epoch: 0,
                     group_state_event_id: genesis.authority_commit.event.event_id.clone(),
@@ -2451,7 +2451,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
                 .await.unwrap().unwrap();
             let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
                 serde_json::from_value(serde_json::to_value(&original_genesis.event.payload).unwrap()).unwrap();
-            let material = arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody {
+            let material = arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody {
                  effective_scope: scope.clone(),
                 epoch: 0,
                 group_state_event_id: original_genesis.event.event_id.clone(),
@@ -3506,7 +3506,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         let coland_storage::SidecarHistoryHolder::Controller(device)=&reader.holder else {unreachable!()};
         let next_status=management_signed_status(
             &historical_station, controller, &realm, device.account_status_observation.as_ref().map(|o|o.record()),
-            arkret_models_collaboration::objects::account_status::AccountStatus::Deactivated);
+            arkret_models_kernel::objects::account_status::AccountStatus::Deactivated);
         management_append_status(&PgPersistenceStore::new(pool.clone()),&historical_station,&next_status).await;
         assert!(store.guard_owner_sidecar_frame(publication,&reader,&realm,&station,&detail).await.is_err());
         assert!(store.owner_sidecar_audience(&reader, &stream, &station).await.is_err());
@@ -4992,9 +4992,9 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         verification_method: arkret_wire::DidUrl::new(format!("{agent_did}#runtime-1")).unwrap(),
     });
     private_write.agent_deployment_ceiling =
-        arkret_models_collaboration::governance::agent_participation::ParticipationBits {
+        arkret_models_kernel::governance::agent_participation::ParticipationBits {
             message_creation_allowed: true,
-            ..arkret_models_collaboration::governance::agent_participation::ParticipationBits::NONE
+            ..arkret_models_kernel::governance::agent_participation::ParticipationBits::NONE
         };
     assert_eq!(
         key_event.payload["public_key"]["key"],
@@ -6451,7 +6451,7 @@ async fn import_agent_management_policy(
 ) -> coland_storage::AuthorityCommitTransaction {
     use diesel::sql_types::{BigInt, Binary, Jsonb, Nullable, Text, Timestamptz};
     use diesel_async::{AsyncConnection, RunQueryDsl};
-    let mut payload: arkret_models_collaboration::governance::operation_wire::PolicySetStatePayload =
+    let mut payload: arkret_models_kernel::governance::operation_wire::PolicySetStatePayload =
         serde_json::from_value(serde_json::json!({
             "policy_id":"ak:policy:0198ff00-0000-7000-8000-000000000001",
             "expected_commit_id":expected.as_ref().map(|value| &value.commit_id),
@@ -6467,14 +6467,13 @@ async fn import_agent_management_policy(
             }
         })).unwrap();
     if effect == "require_review" {
-        let arkret_models_collaboration::governance::operation_wire::PolicySetValue::Governance(
-            document,
-        ) = &mut payload.value
+        let arkret_models_kernel::governance::operation_wire::PolicySetValue::Governance(document) =
+            &mut payload.value
         else {
             unreachable!()
         };
         document.rules[0].review_requirement = Some(
-            arkret_models_collaboration::governance::operation_wire::ManagementReviewRequirement {
+            arkret_models_kernel::governance::operation_wire::ManagementReviewRequirement {
                 approver_actor_ids: vec![arkret_wire::ActorId::account(controller.clone())],
                 min_approver_count: 1,
                 max_age_ms: 60_000,
@@ -6799,7 +6798,7 @@ async fn management_current_for_accounts(
                 &account,
                 &pcr.realm.parse().unwrap(),
                 None,
-                arkret_models_collaboration::objects::account_status::AccountStatus::Active,
+                arkret_models_kernel::objects::account_status::AccountStatus::Active,
             );
             management_append_status(&persistence, station, &record).await;
             record
@@ -6853,10 +6852,10 @@ fn management_signed_status(
     station: &historical_control_source::HistoricalControlStation,
     account: &AccountId,
     pcr: &arkret_wire::RealmId,
-    previous: Option<&arkret_models_collaboration::account_status::AccountStatusRecord>,
-    status: arkret_models_collaboration::objects::account_status::AccountStatus,
-) -> arkret_models_collaboration::account_status::AccountStatusRecord {
-    use arkret_models_collaboration::account_status::UnsignedAccountStatusRecord;
+    previous: Option<&arkret_models_kernel::account_status::AccountStatusRecord>,
+    status: arkret_models_kernel::objects::account_status::AccountStatus,
+) -> arkret_models_kernel::account_status::AccountStatusRecord {
+    use arkret_models_kernel::account_status::UnsignedAccountStatusRecord;
     assert_eq!(account.station_id, station.core);
     let method = arkret_wire::DidUrl::new(format!("{}#authority", station.did)).unwrap();
     let record = arkret_signatures::account_status::sign_account_status_record(
@@ -6903,12 +6902,12 @@ fn management_signed_status(
 async fn management_append_status(
     persistence: &PgPersistenceStore,
     station: &historical_control_source::HistoricalControlStation,
-    record: &arkret_models_collaboration::account_status::AccountStatusRecord,
+    record: &arkret_models_kernel::account_status::AccountStatusRecord,
 ) {
     use coland_storage::SyncStoreRegistry as _;
     let method = arkret_wire::DidUrl::new(format!("{}#authority", station.did)).unwrap();
     let receipt = arkret_signatures::account_status::sign_account_status_receipt(
-        arkret_models_collaboration::account_status::UnsignedAccountStatusReceipt {
+        arkret_models_kernel::account_status::UnsignedAccountStatusReceipt {
             receipt_id: format!("ak:receipt:{}", uuid::Uuid::now_v7())
                 .parse()
                 .unwrap(),
@@ -7144,9 +7143,9 @@ async fn management_review_atomic_join_scenario(
                 }
                 ManagementAaCase::StaleObservation | ManagementAaCase::CallerTerminal => {
                     let status = if case == ManagementAaCase::CallerTerminal {
-                        arkret_models_collaboration::objects::account_status::AccountStatus::Deactivated
+                        arkret_models_kernel::objects::account_status::AccountStatus::Deactivated
                     } else {
-                        arkret_models_collaboration::objects::account_status::AccountStatus::Active
+                        arkret_models_kernel::objects::account_status::AccountStatus::Active
                     };
                     let fresh = Box::pin(management_advance_current(
                         &pool, &station, &current, controller, status,
@@ -7583,7 +7582,7 @@ async fn management_review_atomic_join_scenario(
                 &station,
                 &current,
                 changed,
-                arkret_models_collaboration::objects::account_status::AccountStatus::Deactivated,
+                arkret_models_kernel::objects::account_status::AccountStatus::Deactivated,
             ))
             .await;
             ManagementReviewStatus::Superseded
@@ -7874,7 +7873,7 @@ async fn management_review_atomic_join_scenario(
             &station,
             &current,
             controller,
-            arkret_models_collaboration::objects::account_status::AccountStatus::Deactivated,
+            arkret_models_kernel::objects::account_status::AccountStatus::Deactivated,
         ))
         .await;
         // Both exact durable receipts bypass new current qualification. This
@@ -8173,7 +8172,7 @@ struct ManagementReviewHttpFixture {
         std::sync::Mutex<
             std::collections::BTreeMap<
                 AccountId,
-                Vec<arkret_models_collaboration::account_status::AccountStatusRecord>,
+                Vec<arkret_models_kernel::account_status::AccountStatusRecord>,
             >,
         >,
     >,
@@ -8190,8 +8189,8 @@ async fn management_review_http_fixture(
     approver: &pcr_genesis::PcrGenesisFixture,
     current: &coland_storage::ManagementReviewCurrent,
 ) -> ManagementReviewHttpFixture {
-    use arkret_models_collaboration::session_grants::*;
     use arkret_models_identity::session_credential::*;
+    use arkret_models_kernel::session_grants::*;
     use sha2::{Digest, Sha256};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -8321,7 +8320,7 @@ async fn management_review_http_fixture(
             let headers = String::from_utf8_lossy(&request[..header_end]);
             if headers.lines().next() == Some("POST /_arkret/peer/account-status/resolve HTTP/1.1")
             {
-                use arkret_models_collaboration::account_lifecycle::{
+                use arkret_models_kernel::account_lifecycle::{
                     AccountStatusResolveRequestBody, AccountStatusResolveResponseBody,
                 };
                 let body = &request[header_end..header_end + length];
@@ -8701,7 +8700,7 @@ async fn management_unstored_current_for_accounts(
             &account,
             &pcr.realm.parse().unwrap(),
             None,
-            arkret_models_collaboration::objects::account_status::AccountStatus::Active,
+            arkret_models_kernel::objects::account_status::AccountStatus::Active,
         );
         observations.push(
             coland_storage::AccountStatusCurrentObservation::after_authenticated_resolve(record),
@@ -8720,7 +8719,7 @@ async fn management_advance_current(
     station: &historical_control_source::HistoricalControlStation,
     previous: &coland_storage::ManagementReviewCurrent,
     account: &AccountId,
-    status: arkret_models_collaboration::objects::account_status::AccountStatus,
+    status: arkret_models_kernel::objects::account_status::AccountStatus,
 ) -> coland_storage::ManagementReviewCurrent {
     let mut fresh = previous.clone();
     let observation = fresh
@@ -8818,7 +8817,7 @@ async fn management_review_writer_held_cut(
             &writer_station,
             &writer_current,
             &writer_account,
-            arkret_models_collaboration::objects::account_status::AccountStatus::Deactivated,
+            arkret_models_kernel::objects::account_status::AccountStatus::Deactivated,
         ))
         .await
     });
@@ -9611,12 +9610,13 @@ async fn owned_consumer_quota_scenario() {
     let mut head = quota.authority_commit.clone();
     for agent in &fixture.agents {
         let issued = head.commit.committed_at + chrono::TimeDelta::milliseconds(1);
-        let source = arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent {
-            realm_id: realm.clone(),
-            controller_account_id: fixture.controller.history.account.clone(),
-            controller_join_event_id: fixture.controller_join.event.event_id.clone(),
-            agent_join_event_id: agent.join.event.event_id.clone(),
-        };
+        let source =
+            arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent {
+                realm_id: realm.clone(),
+                controller_account_id: fixture.controller.history.account.clone(),
+                controller_join_event_id: fixture.controller_join.event.event_id.clone(),
+                agent_join_event_id: agent.join.event.event_id.clone(),
+            };
         let grant = ordinary_realm::next_request_for_actor(
             &head,
             EventKind::CapabilityGrant,
@@ -9833,8 +9833,8 @@ async fn owned_consumer_http_for_endpoint_with_storage(
         endpoint,
         vault,
     } = fixture;
-    use arkret_models_collaboration::session_grants::*;
     use arkret_models_identity::session_credential::*;
+    use arkret_models_kernel::session_grants::*;
     use sha2::{Digest, Sha256};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -9927,8 +9927,10 @@ async fn owned_consumer_http_for_endpoint_with_storage(
                     std::sync::Arc::new(PgPersistenceStore::new(receiver_pool.clone())),
                 ),
                 projections: coland_services::projection::ProjectionService::new(
-                    &state.service_id().to_string(), &[1; 32],
-                ).unwrap(),
+                    &state.service_id().to_string(),
+                    &[1; 32],
+                )
+                .unwrap(),
                 realm_directory: coland_http::state::build_realm_directory(
                     state.config(),
                     &serving.did,
@@ -11283,9 +11285,7 @@ async fn owned_consumer_device_messages_scenario(input: &OwnedConsumerDeviceFlow
         delivery: welcome,
         ..
     } = input;
-    use arkret_models_collaboration::device_messages::{
-        DeviceMessagesGetResponseBody, RecipientDelivery,
-    };
+    use arkret_models_kernel::device_messages::{DeviceMessagesGetResponseBody, RecipientDelivery};
     let realm = &input.realm;
     assert!(matches!(
         welcome.effective_scope,
@@ -12903,9 +12903,7 @@ async fn owned_consumer_exact_welcome_cursor(
     path: &str,
     welcome: &arkret_wire::MlsWelcomeDelivery,
 ) -> String {
-    use arkret_models_collaboration::device_messages::{
-        DeviceMessagesGetResponseBody, RecipientDelivery,
-    };
+    use arkret_models_kernel::device_messages::{DeviceMessagesGetResponseBody, RecipientDelivery};
     let mut response = Box::pin(owned_consumer_http_get(
         http,
         path,
@@ -13693,7 +13691,7 @@ async fn build_native_reply_preparation_fixture(
 fn native_reply_preparation_step(
     fixture: &NativeReplyPreparationFixture,
     input: &coland_storage::AccountContentDeliveryInput,
-    deployment: arkret_models_collaboration::governance::agent_participation::ParticipationBits,
+    deployment: arkret_models_kernel::governance::agent_participation::ParticipationBits,
 ) -> FixtureStoreFuture<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
     let pool = fixture.original.pool.clone();
     let agent = fixture.original.agents[0].account.clone();
@@ -13727,7 +13725,7 @@ fn native_reply_preparation_step(
 async fn native_reply_refused_unchanged(
     fixture: &NativeReplyPreparationFixture,
     input: &coland_storage::AccountContentDeliveryInput,
-    deployment: arkret_models_collaboration::governance::agent_participation::ParticipationBits,
+    deployment: arkret_models_kernel::governance::agent_participation::ParticipationBits,
 ) {
     let realm = &fixture
         .source
@@ -13766,7 +13764,7 @@ async fn native_reply_policy_deny(fixture: &NativeReplyPreparationFixture, opera
 
 #[tokio::test]
 async fn native_public_reply_unreserved_guard_uses_exact_accepted_source() {
-    use arkret_models_collaboration::governance::agent_participation::ParticipationBits;
+    use arkret_models_kernel::governance::agent_participation::ParticipationBits;
     fixture_step(fixture_future(|| async {
         let fixture = Box::pin(native_reply_preparation_fixture(
             None,
@@ -13822,7 +13820,7 @@ async fn native_public_reply_unreserved_guard_uses_exact_accepted_source() {
 
 #[tokio::test]
 async fn native_public_reply_quota_or_unknown_future_fields_never_consume() {
-    use arkret_models_collaboration::governance::agent_participation::ParticipationBits;
+    use arkret_models_kernel::governance::agent_participation::ParticipationBits;
     fixture_step(fixture_future(|| async {
         for constraints in [
             serde_json::json!([{"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow",
@@ -13850,7 +13848,7 @@ async fn native_public_reply_quota_or_unknown_future_fields_never_consume() {
 
 #[tokio::test]
 async fn native_public_reply_execute_serve_and_public_participation_are_independent() {
-    use arkret_models_collaboration::governance::agent_participation::ParticipationBits;
+    use arkret_models_kernel::governance::agent_participation::ParticipationBits;
     use coland_storage::AgentParticipationStore;
     fixture_step(fixture_future(|| async {
         for operation in ["execute", "serve"] {
@@ -13894,7 +13892,7 @@ async fn native_public_reply_execute_serve_and_public_participation_are_independ
 
 #[tokio::test]
 async fn native_public_reply_caller_membership_and_controller_upper_bound_are_required() {
-    use arkret_models_collaboration::governance::agent_participation::ParticipationBits;
+    use arkret_models_kernel::governance::agent_participation::ParticipationBits;
     fixture_step(fixture_future(|| async {
         let no_body = Box::pin(native_reply_preparation_fixture_with_body(
             None, true, chrono::TimeDelta::hours(1), false,
@@ -13919,7 +13917,7 @@ async fn native_public_reply_caller_membership_and_controller_upper_bound_are_re
 
 #[tokio::test]
 async fn native_public_reply_real_session_expiry_and_accepted_key_revoke_close_handoff() {
-    use arkret_models_collaboration::governance::agent_participation::ParticipationBits;
+    use arkret_models_kernel::governance::agent_participation::ParticipationBits;
     fixture_step(fixture_future(|| async {
         let fixture = Box::pin(native_reply_preparation_fixture(
             None,
@@ -13963,7 +13961,7 @@ async fn native_public_reply_real_session_expiry_and_accepted_key_revoke_close_h
 
 #[tokio::test]
 async fn native_public_reply_guard_holds_actual_writer_until_finish_or_cancel() {
-    use arkret_models_collaboration::governance::agent_participation::ParticipationBits;
+    use arkret_models_kernel::governance::agent_participation::ParticipationBits;
     use diesel::sql_types::BigInt;
     use diesel_async::RunQueryDsl;
     #[derive(diesel::QueryableByName)]
@@ -14387,7 +14385,7 @@ async fn agent_content_session_owned_grant_requires_current_source_and_never_rev
         request.requested_scope = vec!["ak.message.create".to_owned()];
         assert!(content_session_source(pool, &request).await.unwrap().granted_scope.is_empty());
         at = parent.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1);
-        let source = arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent {
+        let source = arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::OwnedAgent {
             realm_id: realm.clone(), controller_account_id: fixture.controller.history.account.clone(),
             controller_join_event_id: fixture.controller_join.event.event_id.clone(), agent_join_event_id: agent.join.event.event_id.clone(),
         };
@@ -14437,7 +14435,7 @@ async fn owned_agent_signed_current_source_is_terminal_and_issuer_can_revoke_aft
 }
 
 async fn owned_agent_signed_current_source_journey() {
-    use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
+    use arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef;
     use arkret_wire::{ActorId, CapabilityActionId};
     use coland_storage::{CapabilityGrantCurrentStateStore, CapabilityGrantCurrentStatus};
     use coland_storage_postgres::PgCapabilityGrantCurrentStateStore;

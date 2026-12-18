@@ -352,7 +352,7 @@ pub(crate) async fn commit_strand_transition_in_connection(
             serde_json::from_value(payload).map_err(PersistenceError::database)?;
         (body.strand_id.clone(), Some(body))
     } else {
-        let body: arkret_models_collaboration::governance::realm_lifecycle::ObjectLifecyclePayload =
+        let body: arkret_models_kernel::governance::realm_lifecycle::ObjectLifecyclePayload =
             serde_json::from_value(payload).map_err(PersistenceError::database)?;
         let target = arkret_wire::StrandId::new(body.target_ref.as_str())
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;

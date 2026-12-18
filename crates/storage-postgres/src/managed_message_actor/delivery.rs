@@ -1,6 +1,6 @@
 //! One authenticated delivery, one historical installation source tuple.
 //! No writes or locks: actual accepting UOWs recheck the same facts under R.
-use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
+use arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef;
 use arkret_wire::{AppletId, DidCoreId, EventId, ScopeRef};
 use diesel::sql_types::Nullable;
 

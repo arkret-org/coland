@@ -1,6 +1,6 @@
 //! Realm invite link admission and immutable use facts at the accepting Realm cut.
 
-use arkret_models_collaboration::governance::realm_invite_link::{
+use arkret_models_kernel::governance::realm_invite_link::{
     RealmInviteLinkAcceptPayload, RealmInviteLinkCreatePayload, RealmInviteLinkDefinitionValue,
     RealmInviteLinkLimits, RealmInviteLinkProof, RealmInviteLinkRevokePayload,
     RealmInviteLinkUseRecord,

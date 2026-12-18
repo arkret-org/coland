@@ -242,10 +242,10 @@ impl PersistenceHandle {
 
     pub async fn erasure_receipt_feedback(
         &self,
-        receipt: &arkret_models_collaboration::governance::erasure::ErasureReceipt,
+        receipt: &arkret_models_kernel::governance::erasure::ErasureReceipt,
     ) -> PersistenceResult<
         Vec<(
-            arkret_models_collaboration::governance::erasure::ErasureReceiptPackage,
+            arkret_models_kernel::governance::erasure::ErasureReceiptPackage,
             chrono::DateTime<chrono::Utc>,
         )>,
     > {
@@ -297,11 +297,10 @@ impl PersistenceHandle {
         realm: &arkret_wire::RealmId,
         actor: &arkret_wire::ActorId,
         station: &arkret_wire::DidCoreId,
-        direction: arkret_models_collaboration::governance::realm_governance::RealmLinkDirection,
+        direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
         allow: Option<&[String]>,
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::governance::realm_governance::RealmLinkList>,
-    > {
+    ) -> PersistenceResult<Option<arkret_models_kernel::governance::realm_governance::RealmLinkList>>
+    {
         self.persistence
             .authority_commits()
             .accepted_realm_links(realm, actor, station, direction, allow)
@@ -310,8 +309,15 @@ impl PersistenceHandle {
 
     /// Full-Actor current membership and the disclosed organization rows share a cut.
     pub async fn accepted_realm_organization_read(
-        &self, realm: &arkret_wire::RealmId, caller: &arkret_wire::ActorId, at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::governance::realm_governance::RealmOrganizationRelationshipList>>{
+        &self,
+        realm: &arkret_wire::RealmId,
+        caller: &arkret_wire::ActorId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<
+        Option<
+            arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList,
+        >,
+    > {
         self.persistence
             .authority_commits()
             .accepted_realm_organization_read(realm, caller, at)
@@ -459,7 +465,7 @@ impl PersistenceHandle {
     pub async fn consent_current_cut(
         &self,
         holder: &arkret_wire::AccountId,
-        peer: &arkret_models_collaboration::events_payloads::consent::ConsentPeer,
+        peer: &arkret_models_kernel::events_payloads::consent::ConsentPeer,
         device: Option<&arkret_wire::DeviceId>,
     ) -> PersistenceResult<coland_storage::ConsentCurrentCut> {
         self.persistence
@@ -635,9 +641,8 @@ impl PersistenceHandle {
         &self,
         submission: &arkret_wire::MlsCommitSubmission,
         public: &arkret_models_collaboration::authority_commit::MlsGroupStateMaterial,
-        candidate: &arkret_models_collaboration::content_history::ContentRecoverySource,
-    ) -> PersistenceResult<arkret_models_collaboration::content_history::ContentRecoverySource>
-    {
+        candidate: &arkret_models_kernel::content_history::ContentRecoverySource,
+    ) -> PersistenceResult<arkret_models_kernel::content_history::ContentRecoverySource> {
         self.persistence
             .account_device_signer_evidence()
             .freeze_human_recovery_forward(submission, public, candidate)
@@ -1010,7 +1015,7 @@ impl PersistenceHandle {
 
     pub async fn check_realm_invite_link_preview(
         &self,
-        request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
+        request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
         at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<()> {
         self.persistence
@@ -1041,10 +1046,10 @@ impl PersistenceHandle {
 
     pub async fn governed_agent_content_intent(
         &self,
-        request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
+        request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
         governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
-        arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody,
+        arkret_models_kernel::governance::realm_join_intake::OwnedAgentContentResponseBody,
     > {
         self.persistence
             .capability_grant_current_states()
@@ -1079,8 +1084,8 @@ impl PersistenceHandle {
 
     pub async fn append_account_status_record(
         &self,
-        record: &arkret_models_collaboration::account_status::AccountStatusRecord,
-        receipt: &arkret_models_collaboration::account_status::AccountStatusReceipt,
+        record: &arkret_models_kernel::account_status::AccountStatusRecord,
+        receipt: &arkret_models_kernel::account_status::AccountStatusReceipt,
     ) -> crate::ServiceResult<coland_storage::AccountStatusReplicaAppend> {
         Ok(self
             .persistence
@@ -1095,8 +1100,7 @@ impl PersistenceHandle {
         account_id: &arkret_wire::AccountId,
         from_status_sequence: u64,
         limit: u16,
-    ) -> crate::ServiceResult<Vec<arkret_models_collaboration::account_status::AccountStatusRecord>>
-    {
+    ) -> crate::ServiceResult<Vec<arkret_models_kernel::account_status::AccountStatusRecord>> {
         Ok(self
             .persistence
             .account_status_replicas()
@@ -1113,9 +1117,8 @@ impl PersistenceHandle {
         &self,
         account_authority_id: &str,
         account_id: &arkret_wire::AccountId,
-    ) -> crate::ServiceResult<
-        Option<arkret_models_collaboration::account_status::AccountStatusRecord>,
-    > {
+    ) -> crate::ServiceResult<Option<arkret_models_kernel::account_status::AccountStatusRecord>>
+    {
         Ok(self
             .persistence
             .account_status_replicas()
@@ -1126,8 +1129,7 @@ impl PersistenceHandle {
     pub async fn erasure_pending_account_status_records(
         &self,
         limit: u16,
-    ) -> crate::ServiceResult<Vec<arkret_models_collaboration::account_status::AccountStatusRecord>>
-    {
+    ) -> crate::ServiceResult<Vec<arkret_models_kernel::account_status::AccountStatusRecord>> {
         Ok(self
             .persistence
             .account_status_replicas()
@@ -1152,9 +1154,8 @@ impl PersistenceHandle {
         account_authority_id: &str,
         account_id: &arkret_wire::AccountId,
         status_sequence: u64,
-    ) -> crate::ServiceResult<
-        Option<arkret_models_collaboration::account_status::AccountStatusReceipt>,
-    > {
+    ) -> crate::ServiceResult<Option<arkret_models_kernel::account_status::AccountStatusReceipt>>
+    {
         Ok(self
             .persistence
             .account_status_replicas()
@@ -1201,7 +1202,7 @@ impl PersistenceHandle {
 
     pub async fn begin_account_status_propagation(
         &self,
-        record: &arkret_models_collaboration::account_status::AccountStatusRecord,
+        record: &arkret_models_kernel::account_status::AccountStatusRecord,
         destinations: &[arkret_wire::DidCoreId],
         deadline_at: chrono::DateTime<chrono::Utc>,
         now: chrono::DateTime<chrono::Utc>,

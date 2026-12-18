@@ -1,5 +1,5 @@
 //! Real SDK, DPoP, production router and accepted PostgreSQL Realm reads.
-use arkret_models_collaboration::governance::realm_governance::RealmLinkDirection;
+use arkret_models_kernel::governance::realm_governance::RealmLinkDirection;
 use arkret_wire::ActorId;
 
 use super::*;
@@ -117,7 +117,7 @@ async fn next(
     request
 }
 async fn publish_fixture_status(session: &GrantSession, fixture: &PcrGenesisFixture) {
-    use arkret_models_collaboration::account_status::{
+    use arkret_models_kernel::account_status::{
         UnsignedAccountStatusReceipt, UnsignedAccountStatusRecord,
     };
     use arkret_signatures::account_status::{
@@ -144,7 +144,7 @@ async fn publish_fixture_status(session: &GrantSession, fixture: &PcrGenesisFixt
             binding_version: 1,
             status_sequence: 1,
             previous_account_status_record_id: None,
-            status: arkret_models_collaboration::objects::account_status::AccountStatus::Active,
+            status: arkret_models_kernel::objects::account_status::AccountStatus::Active,
             reason_code: None,
             reason: None,
             issued_at: at,
@@ -244,7 +244,10 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
             let result = client.realm_links_list(inaccessible, RealmLinkDirection::Both, None).await;
             assert!(matches!(result, Err(arkret_http_client::Error::Api { status: 404, .. })), "{result:?}");
         }
-        use arkret_models_collaboration::governance::membership_invite::{MembershipPayload, MembershipPayloadState};
+        use arkret_models_kernel::governance::membership_invite::{
+            MembershipPayload,
+            MembershipPayloadState,
+        };
         let reader = ActorId::account(fixture.history.account.clone());
         let joined = Box::pin(next(&session,&fixture,&inbound.authority_commit,EventKind::MemberState,MembershipPayload::join(hidden.clone(),reader.clone(),"explicit reader join").to_value().unwrap())).await;
         assert!(client.realm_links_list(&realm, RealmLinkDirection::Inbound, None).await.unwrap().links.is_empty(), "join must not reveal a link Event before its history floor");
@@ -300,7 +303,7 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
             &session, &fixture, &mirror.authority_commit, EventKind::RealmLink,
             json!({"target_realm_id":hidden,"link_kind":"split_from","status":"active"}),
         )).await;
-        let mut query = arkret_models_collaboration::governance::realm_governance::RealmLinkListQuery {
+        let mut query = arkret_models_kernel::governance::realm_governance::RealmLinkListQuery {
             direction: RealmLinkDirection::Outbound,
             limit: Some(1),
             ..Default::default()

@@ -1,7 +1,5 @@
 //! Resolve only signers selected by the current governance policy.
-use arkret_models_collaboration::governance::membership_invite::{
-    JoinGateProof, JoinGateProofKind,
-};
+use arkret_models_kernel::governance::membership_invite::{JoinGateProof, JoinGateProofKind};
 use arkret_wire::{Event, EventKind};
 use coland_domain::reducer;
 use coland_services::{ServiceError, ServiceResult};

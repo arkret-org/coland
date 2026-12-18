@@ -8,10 +8,10 @@ use arkret_models_collaboration::exact_current_state::{
     CapabilityGrantExactCurrentSelector, CapabilityGrantExactCurrentSelectorKind,
     CurrentCapabilityGrant, ExactCurrentState, ExactCurrentStateReadResponseBody,
 };
-use arkret_models_collaboration::governance::grant_constraint::{
+use arkret_models_integration::AppletRegistrationPayload;
+use arkret_models_kernel::governance::grant_constraint::{
     CapabilitySubject, GrantConstraintKind, GrantConstraintSubkind,
 };
-use arkret_models_integration::AppletRegistrationPayload;
 use arkret_wire::{
     ActorId, AppletId, CommitStreamHead, CommittedEventFullView, DidCoreId, EventId, EventKind,
     GrantId, StreamRef,

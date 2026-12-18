@@ -2,8 +2,8 @@
 //! Root packages and their immutable first-PUT indexes exist only at the issuer.
 //! This does not claim HTTP federation or end-user recovery acceptance.
 
-use arkret_models_collaboration::content_history::ContentBackupSource;
 use arkret_models_crypto::{ContentBackupSourceDraft, ContentRootContext, KeyOperationSignature};
+use arkret_models_kernel::content_history::ContentBackupSource;
 use coland_storage::RecoveryPolicyPublicationWrite;
 use coland_storage_postgres::PgPersistenceStore;
 
@@ -63,7 +63,7 @@ async fn source_from_public_replica(
     governor: &arkret_wire::DidCoreId,
     method: &arkret_wire::DidUrl,
 ) {
-    use arkret_models_collaboration::mls_group_state_material::{
+    use arkret_models_kernel::mls_group_state_material::{
         MlsGroupStateMaterialResponseBody, MlsMemberGroupStateMaterialReadRequestBody,
     };
     let scope = &event.scope_ref;

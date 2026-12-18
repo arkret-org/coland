@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_identifiers::{BlobRef, Hash};
-use arkret_models_collaboration::governance::plaintext_visibility::{
-    PlaintextServiceVisibility, PlaintextVisibleService,
-};
 use arkret_models_collaboration::objects::blob::{BlobStorageEncryption, BlobVisibility};
 use arkret_models_crypto::RecoveryIdentityModel;
+use arkret_models_kernel::governance::plaintext_visibility::{
+    PlaintextServiceVisibility, PlaintextVisibleService,
+};
 use arkret_wire::{
     CommitStreamHead, DidCoreId, EventId, FreshnessState, PlaintextDataClassKind, RealmId,
     StreamCommitAuthorityRef,
@@ -512,7 +512,7 @@ pub struct DeviceMessageRecord {
     /// The queue persists exactly this shape; its `sent_at` is the queue's
     /// materialized enqueue time and `recipient_*` must equal the row's
     /// recipient endpoint (see [`DeviceMessageRecord::validate_binding`]).
-    pub envelope: arkret_models_collaboration::device_messages::DeviceMessageEnvelope,
+    pub envelope: arkret_models_kernel::device_messages::DeviceMessageEnvelope,
 }
 
 impl DeviceMessageRecord {
@@ -558,7 +558,7 @@ pub enum RecipientQueueSelector {
 #[derive(Clone, Debug)]
 pub struct RecipientDeliveryRecord {
     pub position: i64,
-    pub delivery: arkret_models_collaboration::device_messages::RecipientDelivery,
+    pub delivery: arkret_models_kernel::device_messages::RecipientDelivery,
 }
 
 #[derive(Clone, Debug)]

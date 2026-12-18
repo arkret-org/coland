@@ -3,7 +3,7 @@
 //! Positions are compared within one MLS group's source stream.
 
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
-use arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody;
+use arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody;
 use arkret_wire::{
     ActorId, CommittedEventFullView, CommittedEventView, DidCoreId, EventId, EventKind, MlsGroupId,
     MlsGroupValue, ScopeRef, StreamRef,

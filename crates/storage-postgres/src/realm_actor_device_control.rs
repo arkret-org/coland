@@ -270,18 +270,30 @@ pub(crate) async fn admit(
                     .map_err(coland_storage::PersistenceError::wire_validation)?,
             )
             .await?;
-        let resources =
-            vec![arkret_models_collaboration::governance::operation_wire::PolicyResourceSelector {
-            kind:arkret_models_collaboration::governance::operation_wire::PolicyResourceKind::Realm,
-            realm_id:Some(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.clone()),resource_ref:Some(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.to_string()),
-        }];
+        let resources = vec![
+            arkret_models_kernel::governance::operation_wire::PolicyResourceSelector {
+                kind: arkret_models_kernel::governance::operation_wire::PolicyResourceKind::Realm,
+                realm_id: Some(
+                    event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
+                        .clone(),
+                ),
+                resource_ref: Some(
+                    event
+                        .require_realm_id()
+                        .map_err(coland_storage::PersistenceError::wire_validation)?
+                        .to_string(),
+                ),
+            },
+        ];
         let requester = ActorId::service(registration.service_id.clone());
         for action in &entry.actions {
             let decision=arkret_policy::applet_management::select_applet_management(Some(&policies),&arkret_policy::applet_management::AppletManagementContext {
                 device_control:None,realm_id:&event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?,requester_actor_id:&requester,applet_id:&value.applet_id,
                 service_id: &registration.service_id,
             effective_scope:scope,managed_actor_id:Some(actor),
-                operation:arkret_models_collaboration::governance::operation_wire::AppletPolicyOperation::Authorize,
+                operation:arkret_models_kernel::governance::operation_wire::AppletPolicyOperation::Authorize,
                 content_action:Some(*action),resources:Some(&resources),at:commit.committed_at,
             }).map_err(invalid)?;
             if matches!(

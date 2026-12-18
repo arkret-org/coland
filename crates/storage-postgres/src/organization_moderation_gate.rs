@@ -184,11 +184,9 @@ pub(crate) async fn accepted_relationships_in_connection(
     realm: &arkret_wire::RealmId,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<
-    Vec<
-        arkret_models_collaboration::governance::realm_governance::RealmOrganizationRelationshipView,
-    >,
->{
-    use arkret_models_collaboration::governance::realm_governance::{
+    Vec<arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipView>,
+> {
+    use arkret_models_kernel::governance::realm_governance::{
         RealmOrganizationLifecyclePhase, RealmOrganizationRelationshipView,
     };
     let mut result = Vec::new();

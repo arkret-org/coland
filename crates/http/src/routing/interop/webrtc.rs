@@ -1111,7 +1111,29 @@ async fn validate_token_join_context(
             {
                 return Err(invalid("voluntary join intent is stale"));
             }
-            let method = DidUrl::new(intent.proof.verification_method.clone())
+            let requires_proof = body.requires_voluntary_proof(
+                &state.service_core_id(),
+                current
+                    .participants
+                    .iter()
+                    .map(|(participant, _)| participant),
+                now,
+            );
+            let Some(proof) = intent.proof.as_ref() else {
+                return if requires_proof {
+                    Err(invalid(
+                        "cross-service voluntary intent requires an independent proof",
+                    ))
+                } else {
+                    Ok(None)
+                };
+            };
+            if !requires_proof {
+                return Err(invalid(
+                    "voluntary intent proof must be omitted for an authenticated home issuer or unchanged active leg",
+                ));
+            }
+            let method = DidUrl::new(proof.verification_method.clone())
                 .map_err(|e| AppError::param_invalid(e.to_string()))?;
             let did = arkret_identity::verification_method_did(method.as_str())
                 .map_err(|e| AppError::param_invalid(e.to_string()))?;
@@ -1134,11 +1156,8 @@ async fn validate_token_join_context(
             );
             let bytes = voluntary_join_signing_input_from_value(&value)
                 .map_err(|e| AppError::param_invalid(e.to_string()))?;
-            if !arkret_signatures::verify_detached_ed25519_signature(
-                &key,
-                &bytes,
-                &intent.proof.signature,
-            ) {
+            if !arkret_signatures::verify_detached_ed25519_signature(&key, &bytes, &proof.signature)
+            {
                 return Err(invalid("voluntary intent signature is invalid"));
             }
             Ok(None)

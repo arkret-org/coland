@@ -1,21 +1,21 @@
 use std::collections::BTreeMap;
 
 use arkret_identifiers::DidCoreId;
-use arkret_models_collaboration::account_lifecycle::{
-    AccountStatusPropagationState, AccountStatusPublicationRequestBody,
-    AccountStatusPublicationResponseBody, AccountStatusPublicationStatus,
-    AccountStatusResolveRequestBody, AccountStatusResolveResponseBody,
-};
-use arkret_models_collaboration::account_status::UnsignedAccountStatusReceipt;
 use arkret_models_collaboration::authority_commit::{
     DirectConversationFoundingMissingDependency, DirectConversationFoundingMissingDependencyList,
     PeerAuthoritySubmitRequestBody, PeerRegisteredAtomicUnit,
 };
 use arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence;
-use arkret_models_collaboration::principal_operations::{
+use arkret_models_identity::service_identity::CanonicalServiceUrl;
+use arkret_models_kernel::account_lifecycle::{
+    AccountStatusPropagationState, AccountStatusPublicationRequestBody,
+    AccountStatusPublicationResponseBody, AccountStatusPublicationStatus,
+    AccountStatusResolveRequestBody, AccountStatusResolveResponseBody,
+};
+use arkret_models_kernel::account_status::UnsignedAccountStatusReceipt;
+use arkret_models_kernel::principal_operations::{
     PcrGenesisAdmissionInput, PcrGenesisAdmissionResponseBody,
 };
-use arkret_models_identity::service_identity::CanonicalServiceUrl;
 use arkret_wire::SignalRelayRequestBody;
 #[cfg(test)]
 use chrono::DateTime;
@@ -325,7 +325,7 @@ async fn peer_account_status_submit(
     };
     if status == AccountStatusPublicationStatus::Accepted
         && record.status
-            == arkret_models_collaboration::objects::account_status::AccountStatus::ErasurePending
+            == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
     {
         crate::account_erasure_worker::ensure_intent(
             state,
@@ -393,7 +393,7 @@ async fn peer_account_status_submit(
 // replica path. Duplicate results retain the receiver's original receipt.
 async fn append_validated_account_status_record(
     state: &AppState,
-    record: &arkret_models_collaboration::account_status::AccountStatusRecord,
+    record: &arkret_models_kernel::account_status::AccountStatusRecord,
 ) -> Result<coland_storage::AccountStatusReplicaAppend, AppError> {
     let candidate_receipt = sign_account_status_receipt(state, record)?;
     state
@@ -541,9 +541,18 @@ async fn refresh_current_account_status_inner(
                     ));
                 }
             };
-            if accepted && record.status == arkret_models_collaboration::objects::account_status::AccountStatus::ErasurePending {
-                crate::account_erasure_worker::ensure_intent(state, authority.as_str(), account,
-                    &account.principal_id, &record.account_status_record_id).await?;
+            if accepted
+                && record.status
+                    == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+            {
+                crate::account_erasure_worker::ensure_intent(
+                    state,
+                    authority.as_str(),
+                    account,
+                    &account.principal_id,
+                    &record.account_status_record_id,
+                )
+                .await?;
             }
             enqueue_account_status_fanout(state, record).await?;
             expected = Some(record.clone());
@@ -701,7 +710,7 @@ fn account_status_resolve_source_authorized(
 
 async fn enqueue_account_status_fanout(
     state: &AppState,
-    record: &arkret_models_collaboration::account_status::AccountStatusRecord,
+    record: &arkret_models_kernel::account_status::AccountStatusRecord,
 ) -> Result<(AccountStatusPropagationState, Option<u64>), AppError> {
     if record.account_id.station_id.as_str() != state.service_id() {
         return Ok((AccountStatusPropagationState::NotRequired, None));
@@ -812,11 +821,11 @@ fn account_status_propagation_state(
 }
 
 fn publication_outcome(
-    record: &arkret_models_collaboration::account_status::AccountStatusRecord,
+    record: &arkret_models_kernel::account_status::AccountStatusRecord,
     status: AccountStatusPublicationStatus,
-    current: Option<&arkret_models_collaboration::account_status::AccountStatusRecord>,
+    current: Option<&arkret_models_kernel::account_status::AccountStatusRecord>,
     required_status_sequence: Option<u64>,
-    receipt: Option<arkret_models_collaboration::account_status::AccountStatusReceipt>,
+    receipt: Option<arkret_models_kernel::account_status::AccountStatusReceipt>,
 ) -> AccountStatusPublicationResponseBody {
     AccountStatusPublicationResponseBody {
         status,
@@ -836,8 +845,8 @@ fn publication_outcome(
 
 fn sign_account_status_receipt(
     state: &AppState,
-    record: &arkret_models_collaboration::account_status::AccountStatusRecord,
-) -> Result<arkret_models_collaboration::account_status::AccountStatusReceipt, AppError> {
+    record: &arkret_models_kernel::account_status::AccountStatusRecord,
+) -> Result<arkret_models_kernel::account_status::AccountStatusReceipt, AppError> {
     let accepted_at = Utc::now();
     let unsigned = UnsignedAccountStatusReceipt {
         receipt_id: arkret_wire::ReceiptId::new(crate::ids::generate("receipt"))
@@ -2124,10 +2133,10 @@ mod account_status_resolution_tests {
 
 #[cfg(test)]
 mod account_status_refresh_http_pg_tests {
-    use arkret_models_collaboration::account_status::{
+    use arkret_models_kernel::account_status::{
         AccountStatusReceipt, AccountStatusRecord, UnsignedAccountStatusRecord,
     };
-    use arkret_models_collaboration::objects::account_status::AccountStatus;
+    use arkret_models_kernel::objects::account_status::AccountStatus;
     use arkret_wire::{DidUrl, SchemaId, StreamCommit};
     use coland_storage_postgres::{Db, PgPersistenceStore};
     use coland_test_support::pcr_genesis::PcrGenesisFixture;

@@ -5,10 +5,10 @@ pub(crate) mod installation;
 mod recovery;
 
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
-use arkret_models_collaboration::mls_roster_authority::{
+use arkret_models_crypto::MlsCommitPayload;
+use arkret_models_kernel::mls_roster_authority::{
     MlsRosterAuthorityReadRequestBody, MlsRosterRecord,
 };
-use arkret_models_crypto::MlsCommitPayload;
 use arkret_wire::{
     ActorId, Base64UrlString, DidCoreId, EventId, EventKind, MlsGroupValue, StreamRef,
 };
@@ -48,7 +48,7 @@ struct AuthorityRow {
 
 pub(crate) async fn member_selector(
     pool: &PgPool,
-    request: &arkret_models_collaboration::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
+    request: &arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
     issuer: &DidCoreId,
 ) -> PersistenceResult<coland_storage::MlsMemberRosterSelectorRead> {
     request
@@ -69,7 +69,7 @@ pub(crate) async fn member_selector(
 
 pub(crate) async fn member_selector_in_connection(
     conn: &mut AsyncPgConnection,
-    request: &arkret_models_collaboration::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
+    request: &arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
     issuer: &DidCoreId,
 ) -> PersistenceResult<coland_storage::MlsMemberRosterSelectorRead> {
     let request_realm_id = request.effective_scope.realm_id();

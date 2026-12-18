@@ -1,7 +1,7 @@
 //! Request-scoped issuer evidence for a local, authenticated Event submission.
 use std::sync::Arc;
 
-use arkret_models_collaboration::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
+use arkret_models_kernel::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
 
 #[derive(Clone)]
 pub struct SessionBudgetAdmission {

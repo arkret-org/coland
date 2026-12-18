@@ -14,11 +14,11 @@
 use arkret_models_collaboration::events_payloads::{
     DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, device_authorize_payload_digest,
 };
-use arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput;
 use arkret_models_identity::{
     IdentityBindingPurpose, IdentityCreationControlProofKind, PCR_GENESIS_UNIT_KINDS,
     UnsignedIdentityCreationControlProof, UnsignedIdentityCreationControlProofBody,
 };
+use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_wire::{
     CommittedEventRef, DeviceId, DidUrl, EventKind, Hash, IdempotencyKey, PcrGenesisUnit,
     StreamCommit, StreamCommitAuthorityRef, TrustDomainId, WebOrigin,

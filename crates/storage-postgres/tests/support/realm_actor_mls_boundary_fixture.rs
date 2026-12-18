@@ -1320,9 +1320,15 @@ async fn boundary_finite_read_parent(
         .unwrap();
     for row in rows {
         if matches!(&row.value.subject,CapabilitySubject::Actor(actor) if actor==&service)
-            && row.value.actions.iter().any(|action|action=="ak.event.read")
-            && row.value.status==arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Active {
-            boxed_step(||obligation_close_grant(fixture,&row.grant_id)).await;
+            && row
+                .value
+                .actions
+                .iter()
+                .any(|action| action == "ak.event.read")
+            && row.value.status
+                == arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Active
+        {
+            boxed_step(|| obligation_close_grant(fixture, &row.grant_id)).await;
         }
     }
     let deadline = arkret_canonical::normalize_timestamp_canonical(
@@ -1750,11 +1756,15 @@ async fn boundary_human_pcr_handoff(
     // recording a "remote" authority at its own Station would be invalid.
     let join = human.admin_event(
         EventKind::MemberState,
-        ScopeRef::Realm { realm_id: fixture.realm.clone() },
-        json!(arkret_models_collaboration::governance::membership_invite::MembershipPayload::join_realm(
-            fixture.realm.clone(),
-            ActorId::account(human.pcr.history.account.clone()),
-        )),
+        ScopeRef::Realm {
+            realm_id: fixture.realm.clone(),
+        },
+        json!(
+            arkret_models_kernel::governance::membership_invite::MembershipPayload::join_realm(
+                fixture.realm.clone(),
+                ActorId::account(human.pcr.history.account.clone()),
+            )
+        ),
     );
     let join_body = json!(SelfAuthoritySubmitRequestBody::Event(
         arkret_wire::EventAdmissionSubmission::new(join)

@@ -5,7 +5,7 @@
 //!   allowed_link_kinds=... ` — list the typed cross-Realm links projected from `ak.realm.link`
 //!   events. Powered by the exact durable accepted current rows and their original Events/Commits.
 use arkret_identifiers::RealmId;
-use arkret_models_collaboration::governance::realm_governance::{
+use arkret_models_kernel::governance::realm_governance::{
     RealmLinkList, RealmLinkListQuery, RealmLinkListQueryError, RealmLinkPage,
 };
 use coland_http::error::AppError;
@@ -147,7 +147,7 @@ async fn read_links(
     state: &AppState,
     realm: &RealmId,
     actor: &arkret_wire::ActorId,
-    direction: arkret_models_collaboration::governance::realm_governance::RealmLinkDirection,
+    direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
     allow: Option<&[String]>,
 ) -> Result<RealmLinkList, AppError> {
     state
@@ -176,9 +176,7 @@ async fn link_guard(
 
 #[cfg(test)]
 mod tests {
-    use arkret_models_collaboration::governance::realm_governance::{
-        RealmLinkDirection, RealmLinkKind,
-    };
+    use arkret_models_kernel::governance::realm_governance::{RealmLinkDirection, RealmLinkKind};
     use coland_http::result::{JsonResult, json_ok};
     use salvo::test::{ResponseExt, TestClient};
 

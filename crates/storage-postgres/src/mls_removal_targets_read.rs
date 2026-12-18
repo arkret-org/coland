@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use arkret_models_collaboration::mls_roster_authority::MlsRemovalTargetsReadRequestBody;
+use arkret_models_kernel::mls_roster_authority::MlsRemovalTargetsReadRequestBody;
 use arkret_wire::{DidCoreId, MlsGroupValue, ScopeRef};
 use coland_storage::{MlsRemovalTargetsProjection, MlsRemovalTargetsRead};
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text};

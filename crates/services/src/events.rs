@@ -273,7 +273,7 @@ pub fn replacement_authorize_payload_digest(
     let payload = authorize_envelope
         .get("payload")
         .ok_or_else(|| "authorize envelope carries no payload".to_owned())?;
-    arkret_models_collaboration::events_payloads::device_identity::device_authorize_payload_digest(
+    arkret_models_kernel::events_payloads::device_identity::device_authorize_payload_digest(
         payload, suite,
     )
     .map_err(|error| format!("replacement authorize payload digest failed: {error}"))
@@ -437,9 +437,7 @@ pub trait AppletPort: Send + Sync {
     async fn applet_install_authority(
         &self,
         intent: &arkret_models_integration::AppletInstallIntent,
-    ) -> ServiceResult<
-        Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
-    >;
+    ) -> ServiceResult<Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>>;
     async fn applet_identity(
         &self,
         applet_id: &str,
@@ -547,7 +545,7 @@ pub struct CommitAcceptedEventCommand {
     pub forwarded_agent_producer:
         Option<arkret_identity::agent_authority_evidence::VerifiedAgentProducer>,
     pub agent_deployment_ceiling:
-        arkret_models_collaboration::governance::agent_participation::ParticipationBits,
+        arkret_models_kernel::governance::agent_participation::ParticipationBits,
     pub event: AcceptedEvent,
     pub verified_join_proofs: Option<coland_storage::VerifiedJoinProofs>,
     pub parent_membership_admission: Option<coland_storage::ParentMembershipAdmissionCheck>,
@@ -904,9 +902,8 @@ impl EventQueryService {
     pub async fn applet_install_authority(
         &self,
         intent: &arkret_models_integration::AppletInstallIntent,
-    ) -> ServiceResult<
-        Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
-    > {
+    ) -> ServiceResult<Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>>
+    {
         self.applets.applet_install_authority(intent).await
     }
     pub async fn applet_identity(
@@ -1992,7 +1989,8 @@ mod tests {
                 agent_grant_scope_evidence: None,
                 forwarded_producer_evidence: None,
                 forwarded_agent_producer: None,
-                agent_deployment_ceiling: arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+                agent_deployment_ceiling:
+                    arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
                 verified_join_proofs: None,
                 parent_membership_admission: None,
                 contact_projection: None,

@@ -1350,18 +1350,22 @@ async fn validate_plain_exchange(
             .request_context
             .as_ref()
             .ok_or_else(|| invalid("missing private request context"))?;
-        let track = &request.source_track_ref;
         let effective =
             crate::sidecar_effective_access::effective_agents_in_connection(conn, cut).await?;
-        if track.realm_id != cut.source_realm_id
-            || !request
-                .addressed_agent_ids
-                .iter()
-                .all(|agent| effective.contains(agent))
+        if !request
+            .addressed_agent_ids
+            .iter()
+            .all(|agent| effective.contains(agent))
         {
             return Err(denied(
                 "private request targets unavailable participants or project",
             ));
+        }
+        let Some(track) = &request.source_track_ref else {
+            return Ok(());
+        };
+        if track.realm_id != cut.source_realm_id {
+            return Err(denied("private request targets an unavailable project"));
         }
         let attached=sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_context_current_states WHERE sidecar_id=$1 AND context_ref=$2) AS present")
             .bind::<Text,_>(cut.realm_id.as_str())

@@ -1,5 +1,5 @@
 //! Backend result adapter for the shared SDK Agent ceiling.
-use arkret_models_collaboration::governance::operation_wire::{AgentPolicyOperation, Policy};
+use arkret_models_kernel::governance::operation_wire::{AgentPolicyOperation, Policy};
 use arkret_wire::{AccountId, RealmId};
 
 use crate::{AuthorizationOperation, PersistenceError, PersistenceResult};

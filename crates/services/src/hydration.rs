@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_identifiers::{DidCoreId, RealmId};
 use arkret_models_collaboration::events_payloads::RealmPurpose;
-use arkret_models_collaboration::governance::plaintext_visibility::{
+use arkret_models_kernel::governance::plaintext_visibility::{
     PlaintextServiceVisibility, PlaintextVisibleService, PlaintextVisibleServicesPayload,
 };
 use arkret_wire::{Event, PlaintextDataClassKind, StreamRef};
@@ -1966,7 +1966,7 @@ pub fn normalize_persisted_realm_id(id: &str) -> String {
 
 #[cfg(test)]
 mod agent_membership_reconcile_tests {
-    use arkret_models_collaboration::governance::agent_membership_cascade::AgentControllerMembershipBinding;
+    use arkret_models_kernel::governance::agent_membership_cascade::AgentControllerMembershipBinding;
     use arkret_wire::AccountId;
 
     use super::*;

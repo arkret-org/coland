@@ -56,7 +56,7 @@ pub(crate) async fn asset_privacy_policy_at_snapshot(
             ));
         }
         serde_json::from_value::<
-            arkret_models_collaboration::governance::realm_lifecycle::RealmAssetPrivacyPolicyValue,
+            arkret_models_kernel::governance::realm_lifecycle::RealmAssetPrivacyPolicyValue,
         >(row.value.clone())
         .map_err(PersistenceError::database)?;
         Ok(arkret_wire::CurrentState::Value {

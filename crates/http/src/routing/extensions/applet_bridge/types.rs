@@ -3,11 +3,11 @@
 use std::collections::BTreeSet;
 use std::ops::Deref;
 
-use arkret_models_collaboration::governance::grant_constraint::{
-    CapabilitySubject, GrantConstraint, GrantConstraintSubkind, IssuerAuthorityRef,
-};
 use arkret_models_integration::{
     AppletInstallEffectiveStatus, AppletInstallResponseBody, AppletPackage,
+};
+use arkret_models_kernel::governance::grant_constraint::{
+    CapabilitySubject, GrantConstraint, GrantConstraintSubkind, IssuerAuthorityRef,
 };
 use arkret_wire::{
     ActorId, AppletId, DidCoreId, Event, GrantId, Hash, RealmId, ScopeRef, WireResourceSelector,

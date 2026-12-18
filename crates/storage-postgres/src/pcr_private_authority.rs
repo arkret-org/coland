@@ -89,14 +89,14 @@ pub(crate) async fn accepted_governance(
     }
     let governance = arkret_wire::GenesisGovernance::from_genesis(&event).map_err(refused)?;
     if let arkret_wire::GenesisGovernance::Human(account) = &governance {
-        let input: arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput =
+        let input: arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput =
             serde_json::from_slice(
                 row.exact_request_body
                     .as_deref()
                     .ok_or_else(|| refused("Human ordered genesis unit is missing"))?,
             )
             .map_err(refused)?;
-        let outcome: arkret_models_collaboration::principal_operations::PcrGenesisAdmissionResponseBody =
+        let outcome: arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody =
             serde_json::from_value(
                 row.result_json
                     .ok_or_else(|| refused("Human accepted receipt is missing"))?,

@@ -941,7 +941,7 @@ async fn freeze_add_claims(
             .await
             .map_err(crate::PgTransactionError::into_persistence)?;
         }
-        let record = arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Add {
+        let record = arkret_models_kernel::mls_roster_authority::MlsRosterRecord::Add {
             committed_at: commit.committed_at,
             commit_event_ref: event.event_id.clone(),
             commit_stream_position: commit.stream_position,
@@ -976,7 +976,7 @@ async fn freeze_add_claims(
 
 /// All reserved JSON values are represented by a single zero byte before substitution.
 fn require_add_page_budget(
-    record: &arkret_models_collaboration::mls_roster_authority::MlsRosterRecord,
+    record: &arkret_models_kernel::mls_roster_authority::MlsRosterRecord,
     claim: &arkret_wire::KeyPackageClaimAttestation,
 ) -> PersistenceResult<()> {
     use serde_json::json;

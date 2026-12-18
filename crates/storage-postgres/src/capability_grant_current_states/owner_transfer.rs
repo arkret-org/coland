@@ -1,7 +1,7 @@
 //! Native root eligibility and the immutable finite successor source.
 
 use arkret_models_collaboration::events_payloads::realm::RealmOwnerTransferPayload;
-use arkret_models_collaboration::objects::account_status::AccountStatus;
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, ActorId, Event, EventKind, RealmId, StreamCommit};
 use coland_storage::{
     AuthorityCommitTransaction, OwnerTransferSuccessorSource, PersistenceError, PersistenceResult,
@@ -81,7 +81,7 @@ async fn known_account_denials(
         .bind::<Jsonb,_>(serde_json::to_value(account).map_err(PersistenceError::database)?)
         .get_results::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for row in rows {
-        let record: arkret_models_collaboration::account_status::AccountStatusRecord =
+        let record: arkret_models_kernel::account_status::AccountStatusRecord =
             serde_json::from_value(row.value).map_err(PersistenceError::database)?;
         record.validate_shape().map_err(denied)?;
         if record.account_id != *account

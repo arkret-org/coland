@@ -372,7 +372,7 @@ async fn canonical_viewer_binds_dpop_to_method_url_token_and_holder_key() {
     let correct = session.headers("GET", VIEWER_PATH);
     let (status, body) = session.get(VIEWER_PATH, Some(&correct)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let viewer: arkret_models_collaboration::account_operations::AccountView =
+    let viewer: arkret_models_kernel::account_operations::AccountView =
         serde_json::from_value(body).expect("SDK AccountView");
     assert_eq!(viewer.principal_id, session.principal_id);
 
@@ -451,7 +451,7 @@ async fn canonical_viewer_binds_dpop_to_method_url_token_and_holder_key() {
     let fresh = session.headers("GET", VIEWER_PATH);
     let (status, body) = session.get(VIEWER_PATH, Some(&fresh)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let viewer: arkret_models_collaboration::account_operations::AccountView =
+    let viewer: arkret_models_kernel::account_operations::AccountView =
         serde_json::from_value(body).expect("SDK AccountView after mismatches");
     assert_eq!(viewer.principal_id, session.principal_id);
 }

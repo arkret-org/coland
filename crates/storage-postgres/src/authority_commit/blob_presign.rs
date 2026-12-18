@@ -3,10 +3,10 @@
 use arkret_models_collaboration::exact_current_state::{
     ModerationAssertionValue, ModerationStateValue,
 };
-use arkret_models_collaboration::governance::erasure::{
+use arkret_models_kernel::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureReceipt, ErasureStorageBoundary, ErasureSubjectKind,
 };
-use arkret_models_collaboration::governance::realm_lifecycle::RealmAssetPrivacyPolicyValue;
+use arkret_models_kernel::governance::realm_lifecycle::RealmAssetPrivacyPolicyValue;
 use arkret_wire::{ActorId, BlobRef, CurrentState, DidCoreId, RealmId};
 use coland_storage::{BlobPresignDenial as Denial, BlobRecord};
 use diesel::sql_types::{Bool, Nullable};

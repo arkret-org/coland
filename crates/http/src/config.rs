@@ -389,7 +389,7 @@ pub struct AppConfig {
     pub internal_authority_channel: Option<InternalAuthorityChannelConfig>,
     /// Target-local participation ceiling, independent of controller selection.
     pub agent_participation_ceiling:
-        arkret_models_collaboration::governance::agent_participation::ParticipationBits,
+        arkret_models_kernel::governance::agent_participation::ParticipationBits,
     pub did_resolver_allow_methods: Vec<String>,
     /// Enable coland's built-in `did:webvh` provider. This is intended for
     /// ordinary self-hosted deployments and tests: coauth can discover it via
@@ -998,7 +998,7 @@ impl AppConfig {
             internal_authority_shared_secret: None,
             internal_authority_channel: None,
             agent_participation_ceiling:
-                arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+                arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
             // Test fixtures intentionally allow bare `did:web` — the spec
             // conformance vectors use it. The production default
             // (`default_did_resolver_allow_methods`) is webvh-only.
@@ -1557,8 +1557,12 @@ impl AppConfig {
             object_storage,
             ice,
             livekit,
-            capture_host_policy: values.get("COLAND_CAPTURE_HOST_POLICY").map(std::path::PathBuf::from),
-            capture_host_inbox: values.get("COLAND_CAPTURE_HOST_INBOX").map(std::path::PathBuf::from),
+            capture_host_policy: values
+                .get("COLAND_CAPTURE_HOST_POLICY")
+                .map(std::path::PathBuf::from),
+            capture_host_inbox: values
+                .get("COLAND_CAPTURE_HOST_INBOX")
+                .map(std::path::PathBuf::from),
             capture_blob_upload: env_bool(values, "COLAND_CAPTURE_BLOB_UPLOAD")?.unwrap_or(false),
             media,
             cors_allow_origin,
@@ -1573,7 +1577,15 @@ impl AppConfig {
             auth_session_logout_url,
             internal_authority_shared_secret,
             internal_authority_channel,
-            agent_participation_ceiling: env_non_empty(values, "COLAND_AGENT_PARTICIPATION_CEILING").map(|value| serde_json::from_str(&value)).transpose()?.unwrap_or(arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL),
+            agent_participation_ceiling: env_non_empty(
+                values,
+                "COLAND_AGENT_PARTICIPATION_CEILING",
+            )
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?
+            .unwrap_or(
+                arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
+            ),
             did_resolver_allow_methods,
             embedded_webvh_provider_enabled,
             embedded_webvh_registration_bearer,

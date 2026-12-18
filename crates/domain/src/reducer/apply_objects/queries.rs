@@ -3,7 +3,7 @@
 //! Inherent-impl block on `ProjectionState`; methods resolve by type, so
 //! cross-family `self.apply_*` / `self.check_*` calls are unaffected.
 
-use arkret_models_collaboration::governance::membership_invite::JoinGateProof;
+use arkret_models_kernel::governance::membership_invite::JoinGateProof;
 
 use super::*;
 
@@ -204,7 +204,7 @@ impl ProjectionState {
         realm_id: &str,
         agent_id: &str,
     ) -> Option<
-        &arkret_models_collaboration::governance::agent_membership_cascade::AgentControllerMembershipBinding,
+        &arkret_models_kernel::governance::agent_membership_cascade::AgentControllerMembershipBinding,
     >{
         self.agent_membership_bindings
             .get(&(realm_id.to_owned(), agent_id.to_owned()))
@@ -386,7 +386,7 @@ impl ProjectionState {
             .typed_payload::<arkret_wire::event_spec::MemberState>()
             .map_err(|_| "gate_check_failed")?;
         if payload.membership
-            != arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join
+            != arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Join
             || self
                 .member(operation_realm.as_str(), &payload.member_id.to_string())
                 .is_some_and(|membership| membership.state == "join")
@@ -444,7 +444,7 @@ impl ProjectionState {
                     .typed_payload::<arkret_wire::event_spec::MemberState>()
                     .map_err(|_| "gate_check_failed")?;
                 if payload.membership
-                    != arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join
+                    != arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Join
                 {
                     return Ok(());
                 }
@@ -788,10 +788,10 @@ impl ProjectionState {
     pub fn realm_links_query(
         &self,
         realm_id: &str,
-        direction: arkret_models_collaboration::governance::realm_governance::RealmLinkDirection,
+        direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
         allowed_link_kinds: Option<&[String]>,
     ) -> Vec<RealmLinkState> {
-        use arkret_models_collaboration::governance::realm_governance::RealmLinkDirection;
+        use arkret_models_kernel::governance::realm_governance::RealmLinkDirection;
         let filter = |row: &&RealmLinkState| {
             allowed_link_kinds
                 .map(|allow| allow.iter().any(|k| k == &row.link_kind))

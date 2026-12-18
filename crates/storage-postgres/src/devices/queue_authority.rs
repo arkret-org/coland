@@ -1,6 +1,6 @@
 //! Queue reads, acknowledgements and writes retain the recipient's original
 //! authorization. No artifact can be relabelled by a later same-device login.
-use arkret_models_collaboration::device_messages::{DeviceMessageEnvelope, RecipientDelivery};
+use arkret_models_kernel::device_messages::{DeviceMessageEnvelope, RecipientDelivery};
 use arkret_wire::{EndpointId, MlsWelcomeDelivery};
 
 use super::*;

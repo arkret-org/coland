@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use arkret_models_collaboration::events_payloads::call::{
     CallRecordingStartPayload, RecordingCaptureKind,
 };
-use arkret_models_collaboration::governance::grant_constraint::{CapabilityGrant, GrantConstraint};
+use arkret_models_kernel::governance::grant_constraint::{CapabilityGrant, GrantConstraint};
 use arkret_wire::{
     ApprovalContext, ApprovalSignature, CapabilityActionId, Event, EventKind, GrantId, StreamCommit,
 };

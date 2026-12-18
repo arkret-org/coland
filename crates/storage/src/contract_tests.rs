@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use arkret_models_collaboration::account_status::{
-    AccountStatusReceipt, AccountStatusRecord, UnsignedAccountStatusReceipt,
-    UnsignedAccountStatusRecord,
-};
-use arkret_models_collaboration::objects::account_status::AccountStatus;
 use arkret_models_identity::{
     OrganizationControlProofKind, OrganizationRegistrationChallenge,
     OrganizationRegistrationReceipt, OrganizationRegistrationResponseBody,
     OrganizationRegistrationScope, OrganizationRegistrationStatus,
 };
+use arkret_models_kernel::account_status::{
+    AccountStatusReceipt, AccountStatusRecord, UnsignedAccountStatusReceipt,
+    UnsignedAccountStatusRecord,
+};
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{
     AccountStatusRecordId, Did, DidCoreId, DidUrl, Hash, PayloadProof, ProofContextId, RealmId,
     ReceiptId, SchemaId, project_did_to_core_id,
@@ -302,10 +302,8 @@ pub fn test_device_message_envelope(
     sender: &DeviceRevocationGateSelector,
     recipient: &DeviceRevocationGateSelector,
     sent_at: chrono::DateTime<Utc>,
-) -> arkret_models_collaboration::device_messages::DeviceMessageEnvelope {
-    use arkret_models_collaboration::device_messages::{
-        DeviceMessageEnvelope, DeviceMessageSender,
-    };
+) -> arkret_models_kernel::device_messages::DeviceMessageEnvelope {
+    use arkret_models_kernel::device_messages::{DeviceMessageEnvelope, DeviceMessageSender};
     let sent_at = arkret_canonical::normalize_timestamp_canonical(sent_at);
     DeviceMessageEnvelope {
         device_message_id: arkret_wire::DeviceMessageId::new(crate::ids::generate(
@@ -1540,22 +1538,55 @@ pub async fn assert_applet_formal_commit_transaction_contract(
             owner_transfer_successor: None,
             verified_media_participant: None,
             verified_livekit_stop: None,
-            event: CanonicalEventRecord { event_id: event.event_id.to_string(), actor_id: event.actor_id.to_string(),
-                realm_id: Some(event.require_realm_id().expect("Realm fixture").to_string()), kind: event.kind.as_str().to_owned(),
-                schema_id: event.kind.descriptor().and_then(|descriptor| descriptor.payload_schema_ref).unwrap_or(arkret_wire::SchemaId::EVENT_PAYLOAD_V1).to_owned(),
+            event: CanonicalEventRecord {
+                event_id: event.event_id.to_string(),
+                actor_id: event.actor_id.to_string(),
+                realm_id: Some(event.require_realm_id().expect("Realm fixture").to_string()),
+                kind: event.kind.as_str().to_owned(),
+                schema_id: event
+                    .kind
+                    .descriptor()
+                    .and_then(|descriptor| descriptor.payload_schema_ref)
+                    .unwrap_or(arkret_wire::SchemaId::EVENT_PAYLOAD_V1)
+                    .to_owned(),
                 digest_suite: arkret_canonical::DigestSuite::Sha256,
-                canonical_digest: event.event_digest_with_digest_suite(arkret_canonical::DigestSuite::Sha256).unwrap(),
-                canonical_bytes: arkret_canonical::canonical_json_bytes(&event.digest_payload().unwrap()).unwrap(),
-                envelope: serde_json::to_value(&event).unwrap(), received_at: install.input.accepted_at },
-            authority_commit: AuthorityCommitTransaction { expected_authority: current.clone(), event: event.clone(), commit,
-                producer_signer_fact: fact,     content_backup_source: None,
-mls_state: None, welcomes: vec![], recipient_queue_capacity: 0 },
-            self_producer_guard: None, applet_producer_guard: None, widget_token_gate: None, agent_grant_scope_evidence: None,
-            forwarded_producer_evidence: None, forwarded_agent_producer: None,
-            agent_deployment_ceiling: arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+                canonical_digest: event
+                    .event_digest_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
+                    .unwrap(),
+                canonical_bytes: arkret_canonical::canonical_json_bytes(
+                    &event.digest_payload().unwrap(),
+                )
+                .unwrap(),
+                envelope: serde_json::to_value(&event).unwrap(),
+                received_at: install.input.accepted_at,
+            },
+            authority_commit: AuthorityCommitTransaction {
+                expected_authority: current.clone(),
+                event: event.clone(),
+                commit,
+                producer_signer_fact: fact,
+                content_backup_source: None,
+                mls_state: None,
+                welcomes: vec![],
+                recipient_queue_capacity: 0,
+            },
+            self_producer_guard: None,
+            applet_producer_guard: None,
+            widget_token_gate: None,
+            agent_grant_scope_evidence: None,
+            forwarded_producer_evidence: None,
+            forwarded_agent_producer: None,
+            agent_deployment_ceiling:
+                arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
             verified_join_proofs: None,
-            parent_membership_admission: None, contact_projection: None, device_revocation_transition: None,
-            device_revocation_gate: None, projections: vec![], idempotency: None, outbox: vec![], realm_fanout_source: None,
+            parent_membership_admission: None,
+            contact_projection: None,
+            device_revocation_transition: None,
+            device_revocation_gate: None,
+            projections: vec![],
+            idempotency: None,
+            outbox: vec![],
+            realm_fanout_source: None,
         });
     }
     let error = stores
@@ -2162,7 +2193,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
         forwarded_producer_evidence: None,
         forwarded_agent_producer: None,
         agent_deployment_ceiling:
-            arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+            arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
         verified_join_proofs: None,
         parent_membership_admission: None,
         contact_projection: Some(ContactProjectionCommit {
@@ -2266,7 +2297,8 @@ pub async fn assert_event_commit_unit_of_work_contract(
             agent_grant_scope_evidence: None,
             forwarded_producer_evidence: None,
             forwarded_agent_producer: None,
-            agent_deployment_ceiling: arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+            agent_deployment_ceiling:
+                arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
             verified_join_proofs: None,
             parent_membership_admission: None,
             contact_projection: Some(ContactProjectionCommit {

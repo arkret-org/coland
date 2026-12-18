@@ -7,9 +7,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use arkret_models_collaboration::governance::grant_constraint::{
-    AuthorityRootRef, IssuerAuthorityRef,
-};
+use arkret_models_kernel::governance::grant_constraint::{AuthorityRootRef, IssuerAuthorityRef};
 use arkret_wire::{ActorId, EventKind, GrantId, RealmAuthorityRootValue, RealmId, StrandId};
 use coland_storage::{
     AuthorityCommitStore, AuthorityCommitTransaction, CapabilityGrantCurrentStateRecord,

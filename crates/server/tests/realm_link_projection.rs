@@ -7,7 +7,7 @@
 //! - schema validation rejects bad kinds / self-references / bad status
 
 use arkret_event_draft::ProjectedEventOperation as Operation;
-use arkret_models_collaboration::governance::realm_governance::RealmLinkDirection;
+use arkret_models_kernel::governance::realm_governance::RealmLinkDirection;
 use coland_domain::hlc::ServerHlc;
 use coland_domain::reducer::{ProjectionEffect, ProjectionState};
 use serde_json::{Value, json};

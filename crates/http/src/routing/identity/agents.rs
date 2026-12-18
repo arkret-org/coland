@@ -33,12 +33,12 @@ use arkret_models_collaboration::agent_operations::{
     KeyState,
 };
 use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
-use arkret_models_collaboration::governance::agent_artifacts::AgentGrantView;
-use arkret_models_collaboration::governance::agent_participation::{
+use arkret_models_identity::{AgentRuntimePublicKey as PublicKey, validate_agent_slug};
+use arkret_models_kernel::governance::agent_artifacts::AgentGrantView;
+use arkret_models_kernel::governance::agent_participation::{
     AgentParticipationResponseBody, AgentParticipationView, ParticipationBits,
     ParticipationNextReplaceInput, ParticipationScope,
 };
-use arkret_models_identity::{AgentRuntimePublicKey as PublicKey, validate_agent_slug};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coland_http::error::AppError;

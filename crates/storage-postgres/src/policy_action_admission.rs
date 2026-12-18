@@ -153,7 +153,7 @@ pub(crate) async fn current_operation_quorum(
                 // must still establish a complete current authorization cut.
                 continue;
             };
-            let policy: arkret_models_collaboration::governance::operation_wire::PolicySetValue =
+            let policy: arkret_models_kernel::governance::operation_wire::PolicySetValue =
                 serde_json::from_value(policy.value).map_err(|_| {
                     PersistenceError::Conflict(
                         "failed_precondition: applicable governance Policy is invalid".to_owned(),
@@ -164,7 +164,7 @@ pub(crate) async fn current_operation_quorum(
                     "failed_precondition: applicable governance Policy is invalid".to_owned(),
                 )
             })?;
-            let arkret_models_collaboration::governance::operation_wire::PolicySetValue::Governance(
+            let arkret_models_kernel::governance::operation_wire::PolicySetValue::Governance(
                 policy,
             ) = policy
             else {

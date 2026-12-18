@@ -28,7 +28,7 @@
 
 use std::collections::BTreeMap;
 
-use arkret_models_collaboration::objects::account_status::AccountStatus;
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use coland_contracts::admin::{
     AdminActor, AdminActorList, AdminAuditEntry, AdminAuditList, AdminCapabilityList, AdminDevice,
     AdminDeviceList, CapabilityGrantState, CapabilitySummary,
@@ -504,7 +504,7 @@ fn capability_summary(
 
 fn capability_subject_matches(row: &CapabilitySummary, actor: &arkret_wire::ActorId) -> bool {
     matches!(&row.value.subject,
-        arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(subject)
+        arkret_models_kernel::governance::grant_constraint::CapabilitySubject::Actor(subject)
         if subject == actor)
 }
 
@@ -590,9 +590,9 @@ pub(super) async fn admin_list_capabilities(
         rows.retain(|summary| capability_subject_matches(summary, subject));
     }
     match state_filter {
-        CapabilityGrantState::Active => rows.retain(|summary| summary.value.status == arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Active),
-        CapabilityGrantState::Revoked => rows.retain(|summary| summary.value.status == arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Revoked),
-        CapabilityGrantState::Relinquished => rows.retain(|summary| summary.value.status == arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Relinquished),
+        CapabilityGrantState::Active => rows.retain(|summary| summary.value.status == arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Active),
+        CapabilityGrantState::Revoked => rows.retain(|summary| summary.value.status == arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Revoked),
+        CapabilityGrantState::Relinquished => rows.retain(|summary| summary.value.status == arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Relinquished),
         CapabilityGrantState::All => {}
         // `CapabilityGrantState` is #[non_exhaustive]; fail closed on any
         // future variant instead of silently widening visibility.

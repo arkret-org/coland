@@ -2078,7 +2078,7 @@ async fn cascade_membership_prestate(
         if event.kind != arkret_wire::EventKind::MemberState {
             continue;
         }
-        let payload: arkret_models_collaboration::governance::membership_invite::MembershipPayload =
+        let payload: arkret_models_kernel::governance::membership_invite::MembershipPayload =
             serde_json::from_value(serde_json::to_value(&event.payload).map_err(|error| {
                 PersistenceError::Internal(format!(
                     "current membership payload is invalid: {error}"
@@ -3832,8 +3832,9 @@ pub(crate) async fn commit_schema_definition_in_connection(
     let value = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
     arkret_schema::validate_schema_definition_payload(&value)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let payload: arkret_models_collaboration::events_payloads::registry_state::SchemaDefineStatePayload =
-        serde_json::from_value(value).map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    let payload: arkret_models_kernel::events_payloads::registry_state::SchemaDefineStatePayload =
+        serde_json::from_value(value)
+            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let subject = payload
         .schema_id()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;

@@ -471,7 +471,7 @@ async fn exact_governor(
     state: &AppState,
     realm: &arkret_wire::RealmId,
 ) -> Result<coland_storage::CurrentRealmAuthority, String> {
-    use arkret_models_collaboration::governance::realm_join_intake::{
+    use arkret_models_kernel::governance::realm_join_intake::{
         AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
     };
     let observed = state

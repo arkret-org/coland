@@ -18,7 +18,7 @@ use arkret_models_collaboration::authority_commit::{
 use arkret_models_collaboration::exact_current_state::{
     ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
 };
-use arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput;
+use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_wire::{
     AuthoritySubmitResponseBody, CommitStreamHead, DetachedSignatureContext, DidCoreId, DidUrl,
     Event, EventAdmissionSubmission, MlsCommitSubmission, RealmAuthorityBundle,
@@ -778,7 +778,7 @@ impl AuthorityCommitApplication {
 
     pub async fn read_mls_removal_targets(
         &self,
-        request: &arkret_models_collaboration::mls_roster_authority::MlsRemovalTargetsReadRequestBody,
+        request: &arkret_models_kernel::mls_roster_authority::MlsRemovalTargetsReadRequestBody,
         issuer: &DidCoreId,
         source_peer: Option<&DidCoreId>,
     ) -> ServiceResult<coland_storage::MlsRemovalTargetsRead> {
@@ -889,9 +889,9 @@ impl AuthorityCommitApplication {
         realm_id: &arkret_wire::RealmId,
     ) -> ServiceResult<
         Option<
-            arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
+            arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
         >,
-    >{
+    > {
         Ok(self
             .store()
             .accepted_plaintext_visible_services(realm_id)
@@ -1272,7 +1272,7 @@ impl AuthorityCommitApplication {
         submission: &PcrGenesisAdmissionInput,
         exact_request_body: &[u8],
     ) -> ServiceResult<
-        Option<arkret_models_collaboration::principal_operations::PcrGenesisAdmissionResponseBody>,
+        Option<arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody>,
     > {
         submission
             .validate()
@@ -3678,7 +3678,7 @@ impl AuthorityCommitApplication {
     /// checked by the self route before this storage read.
     pub async fn mls_member_group_state_material_read(
         &self,
-        request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
+        request: &arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody,
         issuer: &DidCoreId,
         source_peer: Option<&DidCoreId>,
     ) -> ServiceResult<coland_storage::MlsMemberGroupStateMaterialRead> {

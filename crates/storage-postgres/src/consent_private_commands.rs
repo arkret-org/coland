@@ -56,11 +56,27 @@ async fn policy_cell(
 pub(crate) async fn policy_in_connection(
     conn: &mut AsyncPgConnection,
     holder: &AccountId,
-) -> PersistenceResult<
-    arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
-> {
-    let policy=policy_cell(conn,holder).await?.map(|cell|serde_json::from_value::<arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy>(cell.content).map_err(invalid)).transpose()?.unwrap_or_else(||arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy::spec_default(holder.clone()));
-    if policy.account_id!=*holder || policy.schema!=arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy::SCHEMA {return Err(invalid("private receive policy schema or owner is invalid"));}
+) -> PersistenceResult<arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy> {
+    let policy = policy_cell(conn, holder)
+        .await?
+        .map(|cell| {
+            serde_json::from_value::<
+                arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
+            >(cell.content)
+            .map_err(invalid)
+        })
+        .transpose()?
+        .unwrap_or_else(|| {
+            arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy::spec_default(
+                holder.clone(),
+            )
+        });
+    if policy.account_id != *holder
+        || policy.schema
+            != arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy::SCHEMA
+    {
+        return Err(invalid("private receive policy schema or owner is invalid"));
+    }
     Ok(policy)
 }
 fn revision(value: i64) -> PersistenceResult<u64> {
@@ -256,7 +272,10 @@ async fn apply_command(
         }
         ConsentPrivateCommand::InvitePolicy(command) => {
             let policy = &command.body;
-            if policy.schema!=arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy::SCHEMA || policy.account_id!=*holder {
+            if policy.schema
+                != arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy::SCHEMA
+                || policy.account_id != *holder
+            {
                 return Err(invalid("private receive policy schema or holder mismatch").into());
             }
             quota

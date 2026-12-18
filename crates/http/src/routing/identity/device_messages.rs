@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 mod native;
 
-use arkret_models_collaboration::device_messages::{
+use arkret_models_kernel::device_messages::{
     DeviceMessageDeliveredEntry, DeviceMessageDeliveredStatus, DeviceMessageTarget,
     DeviceMessageUnknownEntry, DeviceMessageUnknownStatus,
 };
@@ -936,7 +936,7 @@ async fn get_device_messages(
     let future_materials = page
         .iter()
         .filter_map(|record| match &record.delivery {
-            arkret_models_collaboration::device_messages::RecipientDelivery::MlsWelcome {
+            arkret_models_kernel::device_messages::RecipientDelivery::MlsWelcome {
                 mls_welcome,
             } => Some(mls_welcome.clone()),
             _ => None,

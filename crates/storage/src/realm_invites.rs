@@ -23,7 +23,7 @@ pub trait InviteCurrentStateStore: Send + Sync {
 
     async fn check_realm_invite_link_preview(
         &self,
-        request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
+        request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,
         at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<()>;
 

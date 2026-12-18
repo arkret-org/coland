@@ -136,7 +136,7 @@ async fn bridge_epoch_deliveries(fixture: &Fixture, package: &AppletPackage) -> 
 
 pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
     use arkret_models_collaboration::events_payloads::CapabilityRevokePayload;
-    use arkret_models_collaboration::governance::grant_constraint::{
+    use arkret_models_kernel::governance::grant_constraint::{
         GrantConstraintKind, GrantConstraintSubkind,
     };
     let (fixture, _governor) = boxed_step(|| network_fixture(pool.clone())).await;

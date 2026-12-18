@@ -845,14 +845,11 @@ impl InviteReceivePolicyRow {
         self,
     ) -> PersistenceResult<(
         arkret_wire::AccountId,
-        arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+        arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
     )> {
-        let policy: arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy =
-            serde_json::from_value(self.policy_payload)
-            .map_err(|error| {
-                PersistenceError::Internal(format!(
-                    "invite_receive_policy payload decode: {error}"
-                ))
+        let policy: arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy =
+            serde_json::from_value(self.policy_payload).map_err(|error| {
+                PersistenceError::Internal(format!("invite_receive_policy payload decode: {error}"))
             })?;
         let account_id = arkret_wire::AccountId::new(self.principal_id, self.station_id);
         coland_storage::validate_invite_policy_account(&account_id, &policy)?;
@@ -863,7 +860,7 @@ impl InviteReceivePolicyRow {
 pub(crate) async fn put_invite_receive_policy(
     conn: &mut diesel_async::AsyncPgConnection,
     account_id: &arkret_wire::AccountId,
-    policy: &arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+    policy: &arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
 ) -> PersistenceResult<()> {
     coland_storage::validate_invite_policy_account(account_id, policy)?;
     let payload = serde_json::to_value(policy).map_err(|error| {
@@ -898,7 +895,7 @@ impl InviteReceivePolicyStore for PgInviteReceivePolicyStore {
         &self,
         account_id: &arkret_wire::AccountId,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy>,
+        Option<arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy>,
     > {
         let mut conn = crate::pg_db(&self.pool);
         let row = sql_query(
@@ -920,7 +917,7 @@ impl InviteReceivePolicyStore for PgInviteReceivePolicyStore {
     async fn put(
         &self,
         account_id: &arkret_wire::AccountId,
-        policy: &arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+        policy: &arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -933,7 +930,7 @@ impl InviteReceivePolicyStore for PgInviteReceivePolicyStore {
     ) -> PersistenceResult<
         Vec<(
             arkret_wire::AccountId,
-            arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+            arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
         )>,
     > {
         let mut conn = crate::pg_db(&self.pool);
@@ -955,7 +952,7 @@ mod invite_policy_tests {
 
     #[test]
     fn stored_policy_payload_must_match_normalized_account_owner() {
-        use arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy;
+        use arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy;
         let principal_id = DidCoreId::new("ak:did_core:web:holder.example".to_owned()).unwrap();
         let station_id = DidCoreId::new("ak:did_core:web:station.example".to_owned()).unwrap();
         let account_id = arkret_wire::AccountId::new(principal_id.clone(), station_id.clone());

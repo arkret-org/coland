@@ -2,14 +2,12 @@
 //! Device authority, membership and per-operation Policy remain separate gates.
 use std::collections::BTreeMap;
 
-use arkret_models_collaboration::governance::grant_constraint::{
-    CapabilityGrant, CapabilitySubject,
-};
-use arkret_models_collaboration::governance::operation_wire::{
-    AppletPolicyOperation, PolicyResourceKind, PolicyResourceSelector,
-};
 use arkret_models_integration::{
     AppletInstallRequestBody, AppletInstallResponseBody, AppletRegistrationPayload,
+};
+use arkret_models_kernel::governance::grant_constraint::{CapabilityGrant, CapabilitySubject};
+use arkret_models_kernel::governance::operation_wire::{
+    AppletPolicyOperation, PolicyResourceKind, PolicyResourceSelector,
 };
 use arkret_wire::{ActorId, Event, EventKind, GrantId, PolicyEffect, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult};

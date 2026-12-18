@@ -1356,15 +1356,15 @@ pub(crate) async fn realm_link_list_in_connection(
     realm: &RealmId,
     actor: &ActorId,
     station: &arkret_wire::DidCoreId,
-    direction: arkret_models_collaboration::governance::realm_governance::RealmLinkDirection,
+    direction: arkret_models_kernel::governance::realm_governance::RealmLinkDirection,
     allow: Option<&[String]>,
 ) -> PersistenceResult<
     Option<(
-        arkret_models_collaboration::governance::realm_governance::RealmLinkList,
+        arkret_models_kernel::governance::realm_governance::RealmLinkList,
         Vec<arkret_wire::CommittedEventFullView>,
     )>,
 > {
-    use arkret_models_collaboration::governance::realm_governance::{
+    use arkret_models_kernel::governance::realm_governance::{
         RealmLinkDirection, RealmLinkList, RealmLinkPayload, RealmLinkView,
     };
     if !crate::authority_commit::accepted_realm_reader_in_connection(conn, realm, actor).await? {
@@ -1515,8 +1515,10 @@ pub(crate) async fn realm_organization_read(
     realm: &RealmId,
     caller: &ActorId,
     at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<Option<arkret_models_collaboration::governance::realm_governance::RealmOrganizationRelationshipList>>{
-    use arkret_models_collaboration::governance::realm_governance::{
+) -> PersistenceResult<
+    Option<arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList>,
+> {
+    use arkret_models_kernel::governance::realm_governance::{
         RealmOrganizationLifecyclePhase, RealmOrganizationRelationshipList,
     };
     #[derive(diesel::QueryableByName)]

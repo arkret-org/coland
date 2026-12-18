@@ -1010,7 +1010,7 @@ async fn management_join_rechecks_current_ban_and_explicit_lifting_without_membe
         unreachable!()
     };
     document.rules[0].agent_operations = Some(vec![
-        arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation::Join,
+        arkret_models_kernel::governance::operation_wire::AgentPolicyOperation::Join,
     ]);
     let accepted = event(EventKind::PolicySet, json!(payload), 1);
     let basis = commit(&accepted, 1);
@@ -1104,7 +1104,7 @@ async fn management_member_event_read_uses_current_and_never_assumes_missing_pro
         unreachable!()
     };
     document.rules[0].agent_operations = Some(vec![
-        arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation::Read,
+        arkret_models_kernel::governance::operation_wire::AgentPolicyOperation::Read,
     ]);
     let accepted = event(EventKind::PolicySet, json!(payload), 1);
     let basis = commit(&accepted, 1);
@@ -1154,7 +1154,7 @@ async fn management_member_event_read_checks_accepted_policy_in_a_read_only_snap
         unreachable!()
     };
     document.rules[0].agent_operations = Some(vec![
-        arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation::Read,
+        arkret_models_kernel::governance::operation_wire::AgentPolicyOperation::Read,
     ]);
     let accepted = event(EventKind::PolicySet, json!(payload), 1);
     let basis = commit(&accepted, 1);
@@ -1195,7 +1195,7 @@ async fn management_member_event_read_checks_accepted_policy_in_a_read_only_snap
 /// and materializer hooks. Producer signatures/full HTTP are a separate suite.
 #[tokio::test]
 async fn management_writer_round_trips_all_operations_in_the_realm() {
-    use arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation;
+    use arkret_models_kernel::governance::operation_wire::AgentPolicyOperation;
     use arkret_policy::agent_management::{AgentManagementContext, evaluate_agent_management};
     let database = TestDatabase::lease().await;
     let mut conn = database.pool().get().await.unwrap();
@@ -1249,7 +1249,13 @@ async fn management_writer_round_trips_all_operations_in_the_realm() {
         let policies = read_scoped_agent_management_policies_in_connection(&mut conn, &realm())
             .await
             .unwrap();
-        let resources=[arkret_models_collaboration::governance::operation_wire::PolicyResourceSelector{kind:arkret_models_collaboration::governance::operation_wire::PolicyResourceKind::Realm,realm_id:Some(realm()),resource_ref:Some(realm().to_string())}];
+        let resources = [
+            arkret_models_kernel::governance::operation_wire::PolicyResourceSelector {
+                kind: arkret_models_kernel::governance::operation_wire::PolicyResourceKind::Realm,
+                realm_id: Some(realm()),
+                resource_ref: Some(realm().to_string()),
+            },
+        ];
         let realm = realm();
         assert_eq!(
             evaluate_agent_management(

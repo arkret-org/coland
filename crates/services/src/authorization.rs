@@ -108,7 +108,7 @@ pub fn evaluate_check(
 
 #[cfg(test)]
 mod tests {
-    use arkret_models_collaboration::governance::grant_constraint::CapabilityGrant;
+    use arkret_models_kernel::governance::grant_constraint::CapabilityGrant;
 
     use super::*;
 

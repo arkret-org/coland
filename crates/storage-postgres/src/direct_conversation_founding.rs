@@ -146,7 +146,7 @@ fn verify_agent_founding_join_binding(
     unit: &DirectConversationFoundingCommitUnit,
     facts: &DirectConversationFoundingFacts,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::governance::membership_invite::MembershipPayload;
+    use arkret_models_kernel::governance::membership_invite::MembershipPayload;
 
     let invalid =
         |detail: &str| conflict(ConflictCode::DirectConversationFoundingUnitInvalid, detail);

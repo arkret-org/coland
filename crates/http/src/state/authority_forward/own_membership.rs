@@ -1,6 +1,6 @@
 //! Exact own submission results do not install a stream checkpoint.
 use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody;
-use arkret_models_collaboration::governance::membership_invite::{
+use arkret_models_kernel::governance::membership_invite::{
     MembershipPayload, MembershipPayloadState,
 };
 use arkret_wire::{Event, EventKind, GenesisGovernance, ScopeRef, StreamCommit};

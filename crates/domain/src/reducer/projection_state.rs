@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::ProjectedEventOperation as Operation;
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
-use arkret_models_collaboration::governance::agent_membership_cascade::AgentControllerMembershipBinding;
+use arkret_models_kernel::governance::agent_membership_cascade::AgentControllerMembershipBinding;
 use arkret_wire::{AppletId, ProfileId};
 use serde_json::Value;
 
@@ -76,7 +76,7 @@ pub struct ProjectionState {
     /// active adds and does not carry our local decision_id augmentation.
     pub moderation_decisions: BTreeMap<
         String,
-        arkret_models_collaboration::events_payloads::moderation::ModerationDecisionPayload,
+        arkret_models_kernel::events_payloads::moderation::ModerationDecisionPayload,
     >,
     /// Realm lifecycle state keyed by realm_id.
     pub realm_states: BTreeMap<String, ColandRealmState>,

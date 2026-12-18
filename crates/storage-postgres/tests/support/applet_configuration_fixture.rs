@@ -1544,7 +1544,7 @@ async fn cross_station_configuration(
         .await
         .unwrap();
     let accept = account_station.admin_event(EventKind::InviteAccept, realm_scope.clone(), {
-        use arkret_models_collaboration::governance::membership_invite::{
+        use arkret_models_kernel::governance::membership_invite::{
             InviteAcceptPayload, InviteExpectedState,
         };
         InviteAcceptPayload::directed(

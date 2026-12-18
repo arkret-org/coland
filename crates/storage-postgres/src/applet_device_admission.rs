@@ -1,11 +1,11 @@
 //! Native managed Device business gates at the accepting, locked Realm cut.
-use arkret_models_collaboration::governance::grant_constraint::{
+use arkret_models_kernel::governance::grant_constraint::{
     CapabilitySubject, GrantConstraintEffect, GrantConstraintKind, GrantConstraintSubkind,
 };
-use arkret_models_collaboration::governance::membership_invite::{
+use arkret_models_kernel::governance::membership_invite::{
     MembershipPayload, MembershipPayloadState,
 };
-use arkret_models_collaboration::governance::operation_wire::AppletPolicyOperation;
+use arkret_models_kernel::governance::operation_wire::AppletPolicyOperation;
 use arkret_wire::{ActorId, CapabilityActionId, Event, EventKind, GrantId, PolicyEffect, ScopeRef};
 use coland_storage::{AppletManagedDeviceScopeGuard, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text};
@@ -401,7 +401,7 @@ pub(crate) async fn select_management(
     registration: &arkret_models_integration::AppletRegistrationPayload,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<(
-    Vec<arkret_models_collaboration::governance::operation_wire::Policy>,
+    Vec<arkret_models_kernel::governance::operation_wire::Policy>,
     arkret_policy::applet_management::AppletManagementDecision,
 )> {
     let event_realm_id = event
@@ -476,10 +476,10 @@ struct BusinessBasis {
     facts: coland_storage::OperationFacts,
     grants: std::collections::BTreeMap<
         GrantId,
-        arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+        arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     >,
     root: crate::capability_grant_current_states::RealmAuthorityRootCurrent,
-    sources: Vec<arkret_models_collaboration::governance::grant_constraint::CapabilityGrant>,
+    sources: Vec<arkret_models_kernel::governance::grant_constraint::CapabilityGrant>,
 }
 
 async fn business_basis_source(
@@ -495,7 +495,7 @@ async fn business_basis_source(
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody;
-    use arkret_models_collaboration::governance::grant_constraint::{
+    use arkret_models_kernel::governance::grant_constraint::{
         IssuerAuthorityRef, ManagedActorRole,
     };
     let action = business_action(event)?;
@@ -536,7 +536,8 @@ async fn business_basis_source(
         .ok_or_else(|| denied("native terminal grant has no current"))?;
     if child.issuer_id != service
         || !matches!(&child.subject,CapabilitySubject::Actor(actor) if actor==&event.actor_id)
-        || child.status != arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Active
+        || child.status
+            != arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Active
     {
         return Err(denied(
             "native terminal grant differs from its real subject or Service source",
@@ -613,7 +614,7 @@ pub(crate) async fn require_business_source(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
+    use arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef;
     let at = commit.committed_at;
     let BusinessBasis {
         service,
@@ -723,7 +724,7 @@ pub(crate) async fn require_mls_permission_source(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
+    use arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef;
     if !matches!(event.kind, EventKind::MlsGenesis | EventKind::MlsCommit) {
         return Err(denied("native MLS permission requires an actual MLS Event"));
     }

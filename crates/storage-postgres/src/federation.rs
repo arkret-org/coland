@@ -212,10 +212,10 @@ impl FederationOutboxStore for PgFederationOutboxStore {
 
     async fn erasure_receipt_feedback(
         &self,
-        receipt: &arkret_models_collaboration::governance::erasure::ErasureReceipt,
+        receipt: &arkret_models_kernel::governance::erasure::ErasureReceipt,
     ) -> PersistenceResult<
         Vec<(
-            arkret_models_collaboration::governance::erasure::ErasureReceiptPackage,
+            arkret_models_kernel::governance::erasure::ErasureReceiptPackage,
             chrono::DateTime<chrono::Utc>,
         )>,
     > {

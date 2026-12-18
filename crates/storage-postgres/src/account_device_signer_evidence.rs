@@ -161,9 +161,8 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         &self,
         submission: &arkret_wire::MlsCommitSubmission,
         public: &arkret_models_collaboration::authority_commit::MlsGroupStateMaterial,
-        candidate: &arkret_models_collaboration::content_history::ContentRecoverySource,
-    ) -> PersistenceResult<arkret_models_collaboration::content_history::ContentRecoverySource>
-    {
+        candidate: &arkret_models_kernel::content_history::ContentRecoverySource,
+    ) -> PersistenceResult<arkret_models_kernel::content_history::ContentRecoverySource> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             crate::security_transactions::federated_rekey::freeze_source(

@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use arkret_models_collaboration::events_payloads::{
     CapabilityGrantCreateBody, CapabilityGrantPayload, CapabilityRevokePayload,
 };
-use arkret_models_collaboration::governance::grant_constraint::{
+use arkret_models_integration::{AppletRegistrationPayload, RealmActorCreatePayloadActorRole};
+use arkret_models_kernel::governance::grant_constraint::{
     CapabilityGrant, CapabilitySubject, GrantConstraintKind, GrantConstraintSubkind,
     IssuerAuthorityRef, ManagedActorRole,
 };
-use arkret_models_integration::{AppletRegistrationPayload, RealmActorCreatePayloadActorRole};
 use arkret_wire::{ActorId, CommittedEventFullView, Event, EventId, EventKind, GrantId, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;

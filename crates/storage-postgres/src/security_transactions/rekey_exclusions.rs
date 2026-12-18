@@ -422,7 +422,7 @@ pub(crate) async fn record_isolation(
        WHERE scope_key=$1 AND step='external' AND isolation_commit_id IS NULL FOR UPDATE")
        .bind::<Text,_>(key).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for row in rows {
-        let source: arkret_models_collaboration::content_history::ContentRecoverySource =
+        let source: arkret_models_kernel::content_history::ContentRecoverySource =
             serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
         let a = &source.attestation;
         if !super::recovery_scope_cleanup::governor::scope_admissions_closed(

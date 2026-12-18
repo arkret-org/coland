@@ -157,7 +157,7 @@ async fn locate(
     if cached.service_id == state.service_core_id() {
         return resolve_verified_authority_of_service(state, realm, &cached.service_id).await;
     }
-    use arkret_models_collaboration::governance::realm_join_intake::{
+    use arkret_models_kernel::governance::realm_join_intake::{
         AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
     };
     let hint = RealmJoinCandidate {

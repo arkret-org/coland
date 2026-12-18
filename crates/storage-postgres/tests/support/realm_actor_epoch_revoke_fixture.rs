@@ -268,7 +268,7 @@ async fn epoch_b_package(
 pub(super) async fn service_epoch_revoke_and_original_recovery(pool: PgPool) {
     use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
     use arkret_models_collaboration::events_payloads::CapabilityRevokePayload;
-    use arkret_models_collaboration::governance::grant_constraint::{
+    use arkret_models_kernel::governance::grant_constraint::{
         GrantConstraintKind, GrantConstraintSubkind,
     };
     let (fixture, _governor) = boxed_step(|| network_fixture(pool.clone())).await;

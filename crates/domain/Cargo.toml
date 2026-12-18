@@ -10,6 +10,7 @@ authors.workspace = true
 description = "Pure deterministic domain rules and projections for Coland."
 
 [dependencies]
+arkret-models-kernel = { workspace = true }
 arkret-canonical = { workspace = true }
 arkret-event-draft = { workspace = true }
 arkret-keystore = { workspace = true }

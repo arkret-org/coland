@@ -602,11 +602,11 @@ async fn locator_governance_receipt_loss_does_not_repeat_private_acceptance() {
 
 async fn locator_governance_receipt_loss() {
     use arkret_models_collaboration::consent_private::*;
-    use arkret_models_collaboration::governance::invite_addressing::{
+    use arkret_models_kernel::governance::invite_addressing::{
         InviteAddress, InviteDeliveryEvidence, InviteDeliveryOutcomeStatus,
         InviteDeliveryRequestBody,
     };
-    use arkret_models_collaboration::governance::realm_join_intake::{
+    use arkret_models_kernel::governance::realm_join_intake::{
         AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
     };
     use coland_storage::{

@@ -51,11 +51,13 @@ fn publish_uses_exact_controller_exceptions_and_is_independent_of_serve() {
     for effect in ["require_review", "quarantine"] {
         let mut restriction = policy(None, vec!["publish"], effect);
         if effect == "require_review" {
-            restriction.rules[0].review_requirement = Some(arkret_models_collaboration::governance::operation_wire::ManagementReviewRequirement {
-                approver_actor_ids: vec![ActorId::account(account("controller"))],
-                min_approver_count: 1,
-                max_age_ms: 60_000,
-            });
+            restriction.rules[0].review_requirement = Some(
+                arkret_models_kernel::governance::operation_wire::ManagementReviewRequirement {
+                    approver_actor_ids: vec![ActorId::account(account("controller"))],
+                    min_approver_count: 1,
+                    max_age_ms: 60_000,
+                },
+            );
         }
         restriction.validate().unwrap();
         assert!(publish(&[restriction], &account("controller"), &account("agent")).is_err());
@@ -933,7 +935,7 @@ fn unrelated_object_rule_does_not_deny_join_or_publish() {
         .is_err()
     );
     unrelated.rules[0].agent_target = Some(
-        arkret_models_collaboration::governance::operation_wire::AgentPolicyTarget::Agent {
+        arkret_models_kernel::governance::operation_wire::AgentPolicyTarget::Agent {
             agent_account_id: account("different-agent"),
         },
     );

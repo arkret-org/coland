@@ -1,4 +1,4 @@
-use arkret_models_collaboration::governance::erasure::{
+use arkret_models_kernel::governance::erasure::{
     ErasureReceiptAcceptance, ErasureReceiptAcceptanceStatus, ErasureReceiptPackage,
     ErasureReceiptSubmitResponseBody,
 };

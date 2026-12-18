@@ -1,5 +1,5 @@
 //! Grant-local detached approvals; no governance configuration grants authority.
-use arkret_models_collaboration::governance::grant_constraint::{
+use arkret_models_kernel::governance::grant_constraint::{
     CapabilityGrant, GrantConstraint, GrantConstraintKind, GrantConstraintSubkind,
 };
 use arkret_policy::grant_authority::approval_not_before;

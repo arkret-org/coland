@@ -94,7 +94,7 @@ async fn ensure_keypackage_owner_account_active(
         .map_err(|error| AppError::internal(format!("owner account lookup failed: {error}")))?
         .ok_or_else(|| AppError::capability_denied("owner account is unavailable"))?;
     if state.account_lifecycle_status(&account.account_id)
-        != arkret_models_collaboration::objects::account_status::AccountStatus::Active
+        != arkret_models_kernel::objects::account_status::AccountStatus::Active
     {
         return Err(AppError::capability_denied("owner account is not active"));
     }
@@ -149,7 +149,7 @@ async fn local_keypackage_owner_account_id(
         ));
     }
     if state.account_lifecycle_status(&account.account_id)
-        != arkret_models_collaboration::objects::account_status::AccountStatus::Active
+        != arkret_models_kernel::objects::account_status::AccountStatus::Active
     {
         return Err(AppError::capability_denied("owner account is not active"));
     }
@@ -464,11 +464,13 @@ pub(crate) fn mls_group_state_material_revision_unavailable() -> AppError {
 )]
 async fn resolve_self_mls_group_state_material(
     aa: AuthArgs,
-    body: JsonBody<arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody>,
+    body: JsonBody<
+        arkret_models_kernel::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
+    >,
     depot: &mut Depot,
     req: &mut Request,
 ) -> GuardedJsonResult<
-    arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody,
+    arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialResponseBody,
 > {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let request = body.into_inner();
@@ -510,9 +512,9 @@ async fn resolve_self_mls_group_state_material(
 
 pub(crate) async fn read_member_group_state_material(
     state: &AppState,
-    request: &arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
+    request: &arkret_models_kernel::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
 ) -> Result<
-    arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody,
+    arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialResponseBody,
     AppError,
 > {
     use coland_storage::MlsMemberGroupStateMaterialRead as Read;
@@ -573,14 +575,17 @@ pub(crate) async fn read_member_group_state_material(
 pub(crate) async fn read_peer_group_state_material(
     state: &AppState,
     governor: &arkret_wire::DidCoreId,
-    peer_request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
+    peer_request: &arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody,
 ) -> Result<
-    arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody,
+    arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialResponseBody,
     AppError,
 > {
     let body = arkret_canonical::canonical_json_bytes(peer_request)
         .map_err(|error| AppError::internal(format!("MLS material peer body: {error}")))?;
-    let max_bytes = arkret_models_collaboration::mls_group_state_material::MLS_GROUP_STATE_MATERIAL_MAX_RESPONSE_BYTES as usize * 2;
+    let max_bytes =
+        arkret_models_kernel::mls_group_state_material::MLS_GROUP_STATE_MATERIAL_MAX_RESPONSE_BYTES
+            as usize
+            * 2;
     let response = crate::routing::federation::outbox::signed_peer_request(
         state,
         governor.as_str(),
@@ -596,7 +601,7 @@ pub(crate) async fn read_peer_group_state_material(
         200 => {}
         _ => return Err(mls_group_state_material_revision_unavailable()),
     }
-    let outcome: arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody =
+    let outcome: arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialResponseBody =
         serde_json::from_slice(&response.body)
             .map_err(|_| mls_group_state_material_revision_unavailable())?;
     outcome
@@ -610,7 +615,7 @@ pub(crate) async fn read_peer_group_state_material(
 // the generated document must still publish it.
 #[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
     operation_id = "ak.peer.mls.group_state_material.read.resolve",
-    request_body = arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
+    request_body = arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody,
     tags("governance")
 ))]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
@@ -621,10 +626,8 @@ pub(crate) async fn read_peer_group_state_material(
 async fn resolve_peer_mls_group_state_material(
     depot: &mut Depot,
     req: &mut Request,
-) -> JsonResult<
-    arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody,
-> {
-    use arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody;
+) -> JsonResult<arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialResponseBody> {
+    use arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody;
 
     let state = depot.get_typed::<AppState>().expect("state injected");
     super::events::peer::validate_peer_request(state, req, true).await?;
@@ -688,13 +691,13 @@ async fn resolve_peer_mls_group_state_material(
 /// for the original peer replication read and the member-authorized path.
 pub(crate) async fn serve_group_state_material(
     state: &AppState,
-    request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
+    request: &arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody,
     event: &arkret_wire::Event,
 ) -> Result<
-    arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody,
+    arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialResponseBody,
     AppError,
 > {
-    use arkret_models_collaboration::mls_group_state_material::{
+    use arkret_models_kernel::mls_group_state_material::{
         MLS_GROUP_STATE_MATERIAL_MAX_RESPONSE_BYTES, MlsGroupStateMaterialResponseBody,
     };
     let unavailable_material = || {

@@ -660,7 +660,7 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
     assert_eq!(page.total, Some(1));
     assert_eq!(
         page.capabilities[0].value.status,
-        arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Revoked
+        arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Revoked
     );
     let mut response = TestClient::get(format!("{base}&filter[state]=relinquished"))
         .add_header("authorization", format!("Bearer {token}"), true)
@@ -668,7 +668,10 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
         .await;
     let page: AdminCapabilityList = response.take_json().await.unwrap();
     assert_eq!(page.total, Some(1));
-    assert_eq!(page.capabilities[0].value.status,arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Relinquished);
+    assert_eq!(
+        page.capabilities[0].value.status,
+        arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Relinquished
+    );
     let mut response = TestClient::get(format!("{base}&filter[state]=active"))
         .add_header("authorization", format!("Bearer {token}"), true)
         .send(&app_from_state(state.clone()))

@@ -174,7 +174,7 @@ async fn accepted_organization_scope_refuses_real_member_and_invite_join_with_ze
         .unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].lifecycle_phase,
-        arkret_models_collaboration::governance::realm_governance::RealmOrganizationLifecyclePhase::VerifiedActive);
+        arkret_models_kernel::governance::realm_governance::RealmOrganizationLifecyclePhase::VerifiedActive);
     let accepted = events
         .committed_event(&relationship.authority_commit.event.event_id)
         .await
@@ -256,7 +256,7 @@ async fn accepted_organization_scope_refuses_real_member_and_invite_join_with_ze
             .unwrap()
     );
     assert_eq!(list[0].lifecycle_phase,
-        arkret_models_collaboration::governance::realm_governance::RealmOrganizationLifecyclePhase::RevokedOrExpired);
+        arkret_models_kernel::governance::realm_governance::RealmOrganizationLifecyclePhase::RevokedOrExpired);
     let resumed = ordinary_realm::next_request_for_actor(
         &revocation.authority_commit,
         arkret_wire::EventKind::InviteAccept,

@@ -6,7 +6,7 @@ struct MembershipGuard {
     expires_at: chrono::DateTime<chrono::Utc>,
     actor: ActorId,
     targets: Vec<arkret_wire::WireResourceSelector>,
-    constraints: Vec<arkret_models_collaboration::governance::grant_constraint::GrantConstraint>,
+    constraints: Vec<arkret_models_kernel::governance::grant_constraint::GrantConstraint>,
 }
 
 #[async_trait::async_trait]

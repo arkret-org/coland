@@ -238,7 +238,7 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
                     revision: 1,
                     payload: if key == "ak.account.invite_delivery" {
                         serde_json::to_value(
-                            arkret_models_collaboration::governance::invite_addressing::InviteDelivery::new(now, Vec::new()),
+                            arkret_models_kernel::governance::invite_addressing::InviteDelivery::new(now, Vec::new()),
                         ).unwrap()
                     } else { Value::Null },
                     tombstone,
@@ -339,7 +339,7 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
                 account_data_key: "ak.account.invite_delivery".into(),
                 revision: 1,
                 payload: serde_json::to_value(
-                    arkret_models_collaboration::governance::invite_addressing::InviteDelivery::new(
+                    arkret_models_kernel::governance::invite_addressing::InviteDelivery::new(
                         now,
                         Vec::new(),
                     ),

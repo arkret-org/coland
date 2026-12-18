@@ -1,6 +1,6 @@
 //! Restricted MLS removal-target query endpoints (0332).
 
-use arkret_models_collaboration::mls_roster_authority::{
+use arkret_models_kernel::mls_roster_authority::{
     MlsRemovalTargetsReadRequestBody, MlsRemovalTargetsReadResponseBody,
 };
 use arkret_wire::EndpointId;

@@ -319,7 +319,7 @@ async fn realm_review_voter_permission(fixture: &Fixture) -> arkret_wire::GrantI
 fn realm_review_installation_target(
     context: &RealmReviewFixture,
     candidate: &RealmActorCreatePayload,
-) -> arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget {
+) -> arkret_models_kernel::governance::operation_wire::AppletPolicyTarget {
     let effective_scope: ScopeRef =
         serde_json::from_value(context.installation["effective_scope"].clone()).unwrap();
     assert_eq!(effective_scope, candidate.creation_scope);
@@ -335,7 +335,7 @@ fn realm_review_installation_target(
         context.registration.payload["service_id"],
         json!(context.package.service_id)
     );
-    arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget::Installation {
+    arkret_models_kernel::governance::operation_wire::AppletPolicyTarget::Installation {
         applet_id: context.package.applet_id.clone(),
         service_id: context.package.service_id.clone(),
         effective_scope,
@@ -345,7 +345,7 @@ fn realm_review_installation_target(
 async fn realm_review_policy(
     fixture: &Fixture,
     operations: &[&str],
-    target: arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget,
+    target: arkret_models_kernel::governance::operation_wire::AppletPolicyTarget,
 ) {
     let id = format!("ak:policy:{}", uuid::Uuid::now_v7());
     let account = ActorId::account(fixture.pcr.history.account.clone());
@@ -624,7 +624,7 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
         realm_review_policy(
             fixture,
             &reviewed_operations,
-            arkret_models_collaboration::governance::operation_wire::AppletPolicyTarget::All {},
+            arkret_models_kernel::governance::operation_wire::AppletPolicyTarget::All {},
         )
     })
     .await;
@@ -1061,10 +1061,12 @@ fn realm_review_join_event(
         Some(device),
         EventKind::MemberState,
         candidate.creation_scope.clone(),
-        json!(arkret_models_collaboration::governance::membership_invite::MembershipPayload::join_realm(
-            context.factory.fixture.realm.clone(),
-            candidate.actor_id.clone(),
-        )),
+        json!(
+            arkret_models_kernel::governance::membership_invite::MembershipPayload::join_realm(
+                context.factory.fixture.realm.clone(),
+                candidate.actor_id.clone(),
+            )
+        ),
         Some(&grant),
     )
 }
@@ -1602,7 +1604,7 @@ async fn realm_review_message_grants(
     context: &RealmReviewFixture,
     candidate: &RealmActorCreatePayload,
 ) -> (arkret_wire::GrantId, arkret_wire::GrantId) {
-    use arkret_models_collaboration::governance::grant_constraint::{
+    use arkret_models_kernel::governance::grant_constraint::{
         GrantConstraintEffect, GrantConstraintKind, GrantConstraintSubkind, ManagedActorRole,
     };
     let fixture = &context.factory.fixture;

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use arkret_models_collaboration::events_payloads::preview::PreviewPolicyPayloadValue;
 use arkret_models_collaboration::events_payloads::realm::RealmProfile;
-use arkret_models_collaboration::governance::realm_join_intake::{
+use arkret_models_kernel::governance::realm_join_intake::{
     PUBLIC_PREVIEW_DISPLAY_NAME_MAX_CHARS, PeerRealmJoinPreviewRequestBody,
     PeerRealmJoinPreviewResponseBody, RealmPublicPreview, SelfRealmJoinPreviewRequestBody,
     SelfRealmJoinPreviewResponseBody,

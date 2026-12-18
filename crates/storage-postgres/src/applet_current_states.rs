@@ -158,7 +158,7 @@ pub(crate) async fn lock_existing_installation(
 }
 
 fn service_parent_binding(
-    grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+    grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
 ) -> PersistenceResult<
     Option<(
         &arkret_wire::DidCoreId,
@@ -166,7 +166,7 @@ fn service_parent_binding(
         &arkret_wire::Hash,
     )>,
 > {
-    use arkret_models_collaboration::governance::grant_constraint::{
+    use arkret_models_kernel::governance::grant_constraint::{
         CapabilitySubject, GrantConstraintKind, GrantConstraintSubkind,
     };
     let CapabilitySubject::Actor(arkret_wire::ActorId::Service { service_id }) = &grant.subject
@@ -204,7 +204,7 @@ fn service_parent_binding(
 /// never be used as this profile's frozen installation source.
 pub(super) fn exact_installation_scope(
     realm: &arkret_wire::RealmId,
-    grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+    grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
 ) -> Option<arkret_wire::ScopeRef> {
     let mut selected = None;
     for resource in &grant.resources {
@@ -228,7 +228,7 @@ pub(super) fn exact_installation_scope(
 async fn retain_service_source(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-    grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+    grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     installation_id: Option<&str>,
 ) -> PersistenceResult<()> {
     let Some((service, applet, epoch)) = service_parent_binding(grant)? else {
@@ -256,7 +256,7 @@ async fn retain_service_source(
 pub(crate) async fn retain_service_grant_source(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-    grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+    grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
 ) -> PersistenceResult<Option<String>> {
     let installation = current_service_grant_installation(conn, realm, grant).await?;
     retain_service_source(conn, realm, grant, installation.as_deref()).await?;
@@ -268,7 +268,7 @@ pub(crate) async fn retain_service_grant_source(
 async fn current_service_grant_installation(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-    grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+    grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
 ) -> PersistenceResult<Option<String>> {
     let Some((service, applet, epoch)) = service_parent_binding(grant)? else {
         return Ok(None);
@@ -331,7 +331,7 @@ async fn current_service_grant_installation(
 pub(crate) async fn retain_installation_grant_source(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-    grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+    grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     installation_id: &str,
 ) -> PersistenceResult<()> {
     if service_parent_binding(grant)?.is_none() || exact_installation_scope(realm, grant).is_none()

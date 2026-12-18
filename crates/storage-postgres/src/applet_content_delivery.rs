@@ -2,10 +2,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arkret_models_collaboration::governance::grant_constraint::{
+use arkret_models_kernel::governance::grant_constraint::{
     CapabilityGrant, CapabilitySubject, IssuerAuthorityRef, ManagedActorRole,
 };
-use arkret_models_collaboration::governance::operation_wire::{
+use arkret_models_kernel::governance::operation_wire::{
     AppletPolicyOperation, Policy, PolicyResourceKind, PolicyResourceSelector,
 };
 use arkret_wire::{

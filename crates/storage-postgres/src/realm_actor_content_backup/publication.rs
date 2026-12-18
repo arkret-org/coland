@@ -49,7 +49,7 @@ pub(crate) async fn put_native(
         let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(conn,&current.realm_id,actor).await?;
         cut.require_native_backup_subject()?;
 
-        require_publication_policy(conn,&registration,actor,scope,action,arkret_models_collaboration::governance::operation_wire::AppletPolicyOperation::Execute,accepted_at).await?;
+        require_publication_policy(conn,&registration,actor,scope,action,arkret_models_kernel::governance::operation_wire::AppletPolicyOperation::Execute,accepted_at).await?;
         let preparation = super::prepare_input_in_connection(conn,&current,scope).await?;
         backup.validate_native_recipient(&preparation.input.content_backup_recipient).map_err(|error|PersistenceError::SchemaViolation(error.to_string()))?;
         let binding=backup.authorization_binding.as_ref().ok_or_else(||super::unavailable("native packet binding absent"))?;
@@ -112,7 +112,7 @@ pub(crate) async fn put_native(
         let final_at=chrono::Utc::now();
         let (registration,installation)=crate::applet_device_admission::installation_for_device(conn,&current,scope,&endpoint.service_did_document,&[action],final_at,true).await?;
         crate::applet_e2ee::require_current_consent(conn,&registration,&installation,scope,final_at).await?;
-        require_publication_policy(conn,&registration,actor,scope,action,arkret_models_collaboration::governance::operation_wire::AppletPolicyOperation::Execute,final_at).await?;
+        require_publication_policy(conn,&registration,actor,scope,action,arkret_models_kernel::governance::operation_wire::AppletPolicyOperation::Execute,final_at).await?;
         if chrono::Utc::now()>=context.credential_expires_at || chrono::Utc::now()>=current.expires_at {
             return Err(super::unavailable("native publisher credential expired before durable admission").into());
         }
@@ -127,10 +127,10 @@ pub(super) async fn require_publication_policy(
     actor: &arkret_wire::ActorId,
     scope: &ScopeRef,
     action: arkret_wire::CapabilityActionId,
-    operation: arkret_models_collaboration::governance::operation_wire::AppletPolicyOperation,
+    operation: arkret_models_kernel::governance::operation_wire::AppletPolicyOperation,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::governance::operation_wire::{
+    use arkret_models_kernel::governance::operation_wire::{
         PolicyResourceKind, PolicyResourceSelector,
     };
     let policies =

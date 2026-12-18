@@ -1689,7 +1689,7 @@ async fn admission_read_material_and_snapshot_guards(
     authority: &coland_storage::AppletManagedDeviceAuthority,
     group: &mut arkret_mls::ArkretMlsGroup,
 ) -> GrantId {
-    use arkret_models_collaboration::mls_roster_authority::{
+    use arkret_models_kernel::mls_roster_authority::{
         MlsMemberRosterAuthorityReadRequestBody, MlsSelfRosterAuthorityReadResponseBody,
     };
     let rows = fixture
@@ -1700,7 +1700,7 @@ async fn admission_read_material_and_snapshot_guards(
         .await
         .unwrap();
     let parents:Vec<_>=rows.iter().filter(|r|matches!(&r.value.subject,CapabilitySubject::Actor(a) if a==&ActorId::service(package.service_id.clone()))
-        && r.value.status==arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Active
+        && r.value.status==arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Active
         && r.value.actions.iter().any(|a|a=="ak.event.read")
         && r.value.constraints.iter().any(|c|c.applet_id.as_ref()==Some(&package.applet_id))).collect();
     let original = parents

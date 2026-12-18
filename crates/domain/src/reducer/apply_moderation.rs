@@ -29,7 +29,7 @@ fn moderation_state(
 
 impl ProjectionState {
     pub(crate) fn apply_moderation_review(&mut self, operation: &Operation) -> ProjectionEffect {
-        use arkret_models_collaboration::events_payloads::moderation::ModerationReviewResolvePayload;
+        use arkret_models_kernel::events_payloads::moderation::ModerationReviewResolvePayload;
         let Ok(realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
                 reason: "realm_scope_required".into(),

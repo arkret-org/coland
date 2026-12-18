@@ -5,14 +5,14 @@ use std::collections::BTreeSet;
 
 use arkret_identifiers::{GrantId, Hash, RealmId};
 use arkret_identity::DidDocument;
-use arkret_models_collaboration::governance::grant_constraint::{
-    CapabilitySubject, GrantConstraintKind, GrantConstraintSubkind,
-};
 use arkret_models_integration::{
     AppletGhostActorMode, AppletInstallAuthoringRequestBasis, AppletInstallEffectiveStatus,
     AppletInstallPlan, AppletInstallRequestBody, AppletInstallResponseBody, AppletPackage,
     AppletRegistrationEpochEvidence, AppletScopeRejection, AppletWireNamespaces, DeniedScope,
     E2eeEffect, NamespaceConflict, ScopeGrant, WidgetEffect,
+};
+use arkret_models_kernel::governance::grant_constraint::{
+    CapabilitySubject, GrantConstraintKind, GrantConstraintSubkind,
 };
 use arkret_wire::{ActorId, CapabilityActionId, Event, ScopeRef, WireResourceSelector};
 use coland_http::error::AppError;

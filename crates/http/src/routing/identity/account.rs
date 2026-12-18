@@ -17,9 +17,8 @@ use arkret_deployment_contracts::admin::{
     AccountLocalpartsView,
 };
 use arkret_identifiers::{BlobRef, DeviceId, DidCoreId, EventId, Hash, RealmId, StrandId};
-use arkret_models_collaboration::account_operations::AccountView;
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
-// `arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy` also
+// `arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy` also
 // resolves at the crate root, but the invite-addressing strong type lives under `model`;
 // import it via the `model` path to avoid binding the wrong same-named re-export.
 use arkret_models_collaboration::contact_operations::{
@@ -34,8 +33,6 @@ use arkret_models_collaboration::direct_conversation::{
     DirectConversationResolveRequestBody, DirectConversationResolveResponseBody,
     DirectConversationSendBlocker,
 };
-use arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy;
-use arkret_models_collaboration::objects::account_status::AccountStatus;
 use arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence;
 use arkret_models_identity::account::{
     AccountDeviceSummary, AccountRegistrationAudit, AccountRegistrationAuditOutcome,
@@ -50,6 +47,9 @@ use arkret_models_identity::{
     DeviceSummaryStatus, DeviceSummaryVerificationState, PrincipalResolutionAuditEvidence,
     PrincipalResolutionAuditRequestBody,
 };
+use arkret_models_kernel::account_operations::AccountView;
+use arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy;
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::ActorId;
 use coland_http::error::AppError;
 use coland_services::identity::{

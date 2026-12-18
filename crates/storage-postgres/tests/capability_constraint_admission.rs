@@ -1009,7 +1009,7 @@ async fn unproved_parent_session_budget_cannot_authorize_an_unbounded_child() {
         ConflictCode::TemporarilyUnavailable,
     )
     .await;
-    use arkret_models_collaboration::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
+    use arkret_models_kernel::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
     use coland_storage::session_budget::SessionBudgetAdmission;
     let account = founder.as_account_id().unwrap();
     let start = child.authority_commit.commit.committed_at;
@@ -1071,7 +1071,7 @@ async fn unproved_parent_session_budget_cannot_authorize_an_unbounded_child() {
 
 #[tokio::test]
 async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome() {
-    use arkret_models_collaboration::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
+    use arkret_models_kernel::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
     use coland_storage::session_budget::SessionBudgetAdmission;
     let database = TestDatabase::lease().await;
     let pool = database.pool();
@@ -1730,7 +1730,7 @@ async fn strand_projection_masks_signed_source_fields_at_the_read_cut() {
 
 #[tokio::test]
 async fn realm_projection_resolves_the_actual_controller_from_the_accepted_root() {
-    use arkret_models_collaboration::governance::realm_governance::RealmLinkDirection;
+    use arkret_models_kernel::governance::realm_governance::RealmLinkDirection;
     use serde_json::json;
     let database = TestDatabase::lease().await;
     let pool = database.pool();

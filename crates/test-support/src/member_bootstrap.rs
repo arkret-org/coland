@@ -34,7 +34,7 @@ pub async fn genesis_original(
         event: source.event,
         commit: source.commit,
     };
-    arkret_models_collaboration::governance::realm_join_intake::validate_bootstrap_genesis_original(
+    arkret_models_kernel::governance::realm_join_intake::validate_bootstrap_genesis_original(
         &original,
         fact.as_ref(),
     )

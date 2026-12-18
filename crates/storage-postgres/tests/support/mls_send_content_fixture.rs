@@ -115,7 +115,7 @@ pub async fn enroll(
         let delivery = deliveries
             .into_iter()
             .filter_map(|row| match row.delivery {
-                arkret_models_collaboration::device_messages::RecipientDelivery::MlsWelcome {
+                arkret_models_kernel::device_messages::RecipientDelivery::MlsWelcome {
                     mls_welcome,
                 } if mls_welcome.commit_event_ref == accepted.event.event_id => Some(mls_welcome),
                 _ => None,

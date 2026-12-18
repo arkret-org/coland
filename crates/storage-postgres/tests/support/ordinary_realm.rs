@@ -554,7 +554,7 @@ pub fn request_for_event(
         forwarded_producer_evidence: None,
         forwarded_agent_producer: None,
         agent_deployment_ceiling:
-            arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+            arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
         event: record,
         verified_join_proofs: None,
         parent_membership_admission: None,

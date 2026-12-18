@@ -113,9 +113,9 @@ impl PrincipalResolutionStore for PgPrincipalResolutionStore {
         let realm = row.realm_id.parse().map_err(PersistenceError::database)?;
         let governance =
             crate::pcr_private_authority::accepted_governance(&mut conn, &realm).await?;
-        let input: arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput =
+        let input: arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput =
             serde_json::from_slice(&row.exact_request_body).map_err(PersistenceError::database)?;
-        let outcome: arkret_models_collaboration::principal_operations::PcrGenesisAdmissionResponseBody =
+        let outcome: arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody =
             serde_json::from_value(row.result_json).map_err(PersistenceError::database)?;
         outcome
             .validate_against(&input)

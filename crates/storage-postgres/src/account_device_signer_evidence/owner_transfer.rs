@@ -1,11 +1,11 @@
 //! Finite successor consent, sourced from the one native Human Device verifier.
-use arkret_models_collaboration::account_status::{AccountStatusReceipt, AccountStatusRecord};
-use arkret_models_collaboration::events_payloads::device_identity::{
-    DeviceAuthorizationBindingKind, DeviceAuthorizationScopes,
-};
 use arkret_models_crypto::realm_owner_transfer::RealmOwnerTransferAcceptance;
 use arkret_models_crypto::{
     DeviceAuthorizationWindow, DeviceProjectionAttestationCore, DeviceStatus,
+};
+use arkret_models_kernel::account_status::{AccountStatusReceipt, AccountStatusRecord};
+use arkret_models_kernel::events_payloads::device_identity::{
+    DeviceAuthorizationBindingKind, DeviceAuthorizationScopes,
 };
 use arkret_wire::{ActorId, DidKey};
 use chrono::{DateTime, Utc};
@@ -103,8 +103,8 @@ async fn lifecycle(
     }
     if !matches!(
         record.status,
-        arkret_models_collaboration::objects::account_status::AccountStatus::Active
-            | arkret_models_collaboration::objects::account_status::AccountStatus::SoftLoggedOut
+        arkret_models_kernel::objects::account_status::AccountStatus::Active
+            | arkret_models_kernel::objects::account_status::AccountStatus::SoftLoggedOut
     ) {
         return Err(denied("Account lifecycle does not admit new consent"));
     }

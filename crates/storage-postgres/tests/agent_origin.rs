@@ -92,8 +92,8 @@ impl BootstrapReaderFixture {
     }
 
     fn join_payload(&self) -> serde_json::Value {
-        use arkret_models_collaboration::governance::agent_membership_cascade::AgentControllerMembershipBinding;
-        use arkret_models_collaboration::governance::membership_invite::MembershipPayload;
+        use arkret_models_kernel::governance::agent_membership_cascade::AgentControllerMembershipBinding;
+        use arkret_models_kernel::governance::membership_invite::MembershipPayload;
         let mut membership = MembershipPayload::join(
             self.head.event.require_realm_id().expect("Realm fixture"),
             arkret_wire::ActorId::account(self.origin.agent.clone()),
@@ -177,7 +177,7 @@ async fn controller_authored_agent_join_is_an_exact_accepted_bootstrap_reader() 
 
 #[tokio::test]
 async fn wrong_terminal_and_stale_controller_bindings_cannot_create_a_bootstrap_reader() {
-    use arkret_models_collaboration::governance::membership_invite::{
+    use arkret_models_kernel::governance::membership_invite::{
         MembershipPayload, MembershipPayloadState,
     };
     let mut f = Box::pin(BootstrapReaderFixture::new()).await;

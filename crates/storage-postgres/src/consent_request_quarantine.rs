@@ -1,10 +1,10 @@
 //! One holder-private Consent request admission cut, shared by the independent
 //! entry and commands that already hold the exact holder authority transaction.
 
-use arkret_models_collaboration::governance::holder_quarantine::{
+use arkret_models_kernel::governance::holder_quarantine::{
     HolderQuarantine, HolderQuarantineEntry, HolderQuarantineSurface,
 };
-use arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy;
+use arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy;
 use arkret_wire::{AccountDataKey, ActorId, Hash};
 use chrono::Duration;
 use coland_storage::{

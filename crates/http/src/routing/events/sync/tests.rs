@@ -608,14 +608,20 @@ fn sync_cursor_decode_rejects_low_entropy_or_padded_handles() {
 
     // Positive control: a 22-char base64url handle decodes cleanly.
     assert!(
-        arkret_wire::cursor::Cursor::decode_at(&cursor_token_with_handle(&"a".repeat(22), now), now_ms)
-            .is_ok(),
+        arkret_wire::cursor::Cursor::decode_at(
+            &cursor_token_with_handle(&"a".repeat(22), now),
+            now_ms
+        )
+        .is_ok(),
         "22-char base64url handle passes the SDK decode chain"
     );
     // 21 chars < 128-bit entropy floor -> reject.
     assert!(
-        arkret_wire::cursor::Cursor::decode_at(&cursor_token_with_handle(&"a".repeat(21), now), now_ms)
-            .is_err(),
+        arkret_wire::cursor::Cursor::decode_at(
+            &cursor_token_with_handle(&"a".repeat(21), now),
+            now_ms
+        )
+        .is_err(),
         "21-char handle is below the 128-bit entropy floor"
     );
     // `=` padding is outside the unpadded base64url handle alphabet -> reject.
@@ -1345,7 +1351,8 @@ impl CommittedRealm {
                 agent_grant_scope_evidence: None,
                 forwarded_producer_evidence: None,
                 forwarded_agent_producer: None,
-                agent_deployment_ceiling: arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+                agent_deployment_ceiling:
+                    arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
                 event: record,
                 verified_join_proofs: None,
                 parent_membership_admission: None,
@@ -2144,7 +2151,12 @@ async fn revoked_cursor_returns_revoked_error() {
     state
         .sync()
         .record_cursor_revocation(&coland_services::sync::CursorRevocationState {
-            cursor_digest: sha256_hex(arkret_wire::cursor::Cursor::decode(&token).unwrap().h.as_bytes()),
+            cursor_digest: sha256_hex(
+                arkret_wire::cursor::Cursor::decode(&token)
+                    .unwrap()
+                    .h
+                    .as_bytes(),
+            ),
             account_id: arkret_wire::AccountId::new(
                 arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
                 state.service_core_id(),
@@ -2517,7 +2529,12 @@ async fn expired_revocation_entry_is_pruned_and_does_not_block() {
     state
         .sync()
         .record_cursor_revocation(&coland_services::sync::CursorRevocationState {
-            cursor_digest: sha256_hex(arkret_wire::cursor::Cursor::decode(&token).unwrap().h.as_bytes()),
+            cursor_digest: sha256_hex(
+                arkret_wire::cursor::Cursor::decode(&token)
+                    .unwrap()
+                    .h
+                    .as_bytes(),
+            ),
             account_id: arkret_wire::AccountId::new(
                 arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
                 state.service_core_id(),

@@ -1,7 +1,7 @@
 //! Transient per-holder invitation delivery and authoritative Consent cuts.
 
 use arkret_models_collaboration::call_invitation::*;
-use arkret_models_collaboration::events_payloads::consent::ConsentPeer;
+use arkret_models_kernel::events_payloads::consent::ConsentPeer;
 use arkret_signatures::proof::{PublicKeyMaterial, verify_detached_ed25519_signature};
 use arkret_wire::{AccountId, ActorId, DidUrl};
 use chrono::{Duration, Utc};
@@ -133,9 +133,9 @@ async fn verified_holder_location(
             .to_owned(),
         )
     };
-    let candidate=arkret_models_collaboration::governance::realm_join_intake::RealmJoinCandidate {
-        service_kind:arkret_models_collaboration::governance::realm_join_intake::RealmJoinCandidateServiceKind::Station,
-        service_id:holder.station_id.clone(),endpoint_url,source:arkret_models_collaboration::governance::realm_join_intake::AuthorityLocatorSource::Cache,
+    let candidate=arkret_models_kernel::governance::realm_join_intake::RealmJoinCandidate {
+        service_kind:arkret_models_kernel::governance::realm_join_intake::RealmJoinCandidateServiceKind::Station,
+        service_id:holder.station_id.clone(),endpoint_url,source:arkret_models_kernel::governance::realm_join_intake::AuthorityLocatorSource::Cache,
     };
     let located = super::realm_join::resolve_verified_authority(
         state,
@@ -735,9 +735,9 @@ pub(crate) async fn fresh_admission(
         )
         .await
         .map_err(unavailable)?;
-        let hint=arkret_models_collaboration::governance::realm_join_intake::RealmJoinCandidate {
-            service_kind: arkret_models_collaboration::governance::realm_join_intake::RealmJoinCandidateServiceKind::Station,
-            service_id:holder.station_id.clone(), endpoint_url:Some(route.base_url().to_owned()), source:arkret_models_collaboration::governance::realm_join_intake::AuthorityLocatorSource::Cache,
+        let hint=arkret_models_kernel::governance::realm_join_intake::RealmJoinCandidate {
+            service_kind: arkret_models_kernel::governance::realm_join_intake::RealmJoinCandidateServiceKind::Station,
+            service_id:holder.station_id.clone(), endpoint_url:Some(route.base_url().to_owned()), source:arkret_models_kernel::governance::realm_join_intake::AuthorityLocatorSource::Cache,
         };
         let located = super::realm_join::resolve_verified_authority(
             state,

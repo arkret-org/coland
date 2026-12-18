@@ -20,7 +20,6 @@ mod principal_resolution_update;
 use arkret_models_collaboration::events_payloads::{
     DeviceAuthorizePayload, device_authorize_payload_digest,
 };
-use arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput;
 use arkret_models_crypto::{
     AcceptedSecurityTransactionStep, BackupActiveSeriesPointer, BackupObjectRef,
     BackupRotationBinding, BackupRotationKind, BackupRotationPlan, PreparedEventUnit,
@@ -33,6 +32,7 @@ use arkret_models_identity::{
     IdentityBindingPurpose, IdentityCreationControlProofKind, PCR_GENESIS_UNIT_KINDS,
     UnsignedIdentityCreationControlProof, UnsignedIdentityCreationControlProofBody,
 };
+use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_wire::{
     BackupId, BackupSeriesId, DetachedSignatureContext, DeviceId, DidCoreId, DidUrl, EventKind,
     Hash, IdempotencyKey, PcrGenesisUnit, RealmId, StreamCommitAuthorityRef, StreamCommitId,

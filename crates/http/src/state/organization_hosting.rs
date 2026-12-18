@@ -3,7 +3,7 @@ use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::authority_commit::{
     PeerAuthorityForwardEventRequestBody, PeerAuthoritySubmitRequestBody,
 };
-use arkret_models_collaboration::governance::realm_join_intake::{
+use arkret_models_kernel::governance::realm_join_intake::{
     AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
 };
 use arkret_wire::{

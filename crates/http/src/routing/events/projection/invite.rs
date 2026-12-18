@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::ProjectedEventOperation as Operation;
-use arkret_models_collaboration::governance::plaintext_visibility::{
+use arkret_models_kernel::governance::plaintext_visibility::{
     PlaintextServiceVisibility, PlaintextVisibleService, PlaintextVisibleServicesPayload,
 };
 use arkret_wire::PlaintextDataClassKind;

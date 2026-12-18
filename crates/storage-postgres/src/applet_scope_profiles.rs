@@ -105,7 +105,7 @@ pub(crate) async fn publish_basis(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    use arkret_models_collaboration::governance::operation_wire::{
+    use arkret_models_kernel::governance::operation_wire::{
         AppletPolicyOperation, PolicyResourceKind, PolicyResourceSelector,
     };
     let scope = admission

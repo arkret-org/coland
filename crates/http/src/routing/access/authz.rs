@@ -6,7 +6,7 @@
 //! Read the visible grants from their durable typed current results at one cut.
 
 use arkret_identifiers::RealmId;
-use arkret_models_collaboration::governance::authorization::{
+use arkret_models_kernel::governance::authorization::{
     EffectiveCapabilityGrantView, EffectiveGrantSnapshot,
 };
 #[cfg(test)]

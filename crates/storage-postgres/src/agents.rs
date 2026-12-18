@@ -127,16 +127,13 @@ impl AgentParticipationStore for PgAgentParticipationStore {
                 ))
             })
         };
-        let bits =
-            arkret_models_collaboration::governance::agent_participation::ParticipationBits {
-                message_creation_allowed: get_bool("message_creation_allowed")?,
-                reaction_addition_allowed: get_bool("reaction_addition_allowed")?,
-                reaction_removal_allowed: get_bool("reaction_removal_allowed")?,
-                third_party_mention_delivery_allowed: get_bool(
-                    "third_party_mention_delivery_allowed",
-                )?,
-                acting_on_behalf_allowed: get_bool("acting_on_behalf_allowed")?,
-            };
+        let bits = arkret_models_kernel::governance::agent_participation::ParticipationBits {
+            message_creation_allowed: get_bool("message_creation_allowed")?,
+            reaction_addition_allowed: get_bool("reaction_addition_allowed")?,
+            reaction_removal_allowed: get_bool("reaction_removal_allowed")?,
+            third_party_mention_delivery_allowed: get_bool("third_party_mention_delivery_allowed")?,
+            acting_on_behalf_allowed: get_bool("acting_on_behalf_allowed")?,
+        };
         let accepted_version = expected_version.checked_add(1).ok_or_else(|| {
             PersistenceError::Internal("agent participation version overflow".to_owned())
         })?;
@@ -227,30 +224,32 @@ impl AgentParticipationStore for PgAgentParticipationStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-        let mut rows = Vec::with_capacity(scope_keys.len());
-        for scope in scope_keys {
-            let locator = scope
-                .split_once(':')
-                .ok_or_else(|| {
-                    PersistenceError::SchemaViolation("invalid participation scope key".into())
-                })?
-                .1;
-            let realm = locator
-                .split(":ak:strand:")
-                .next()
-                .unwrap_or(locator);
-            let component =
-                crate::agent_participation_admission::governance_component(conn, realm, scope)
-                    .await?;
-            let mut value = serde_json::to_value(component.unwrap_or(arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL)).map_err(PersistenceError::database)?;
-            value
-                .as_object_mut()
-                .expect("typed participation bits serialize to an object")
-                .insert("scope_key".into(), Value::String(scope.clone()));
-            rows.push(value);
-        }
-        Ok(rows)
-        }).await.map_err(PgTransactionError::into_persistence)
+            let mut rows = Vec::with_capacity(scope_keys.len());
+            for scope in scope_keys {
+                let locator = scope
+                    .split_once(':')
+                    .ok_or_else(|| {
+                        PersistenceError::SchemaViolation("invalid participation scope key".into())
+                    })?
+                    .1;
+                let realm = locator.split(":ak:strand:").next().unwrap_or(locator);
+                let component =
+                    crate::agent_participation_admission::governance_component(conn, realm, scope)
+                        .await?;
+                let mut value = serde_json::to_value(component.unwrap_or(
+                    arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
+                ))
+                .map_err(PersistenceError::database)?;
+                value
+                    .as_object_mut()
+                    .expect("typed participation bits serialize to an object")
+                    .insert("scope_key".into(), Value::String(scope.clone()));
+                rows.push(value);
+            }
+            Ok(rows)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
     }
 }
 /// Exact immutable receipt retained under the caller's held authority transaction.

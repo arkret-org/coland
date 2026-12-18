@@ -10,11 +10,13 @@ mod route;
 
 use arkret_canonical as canonical;
 use arkret_identifiers::{DidCoreId, Hash, InviteLocatorId};
+use arkret_models_identity::ServiceResolutionCarrier;
+use arkret_models_identity::proof::DetachedPayloadProof;
 #[cfg(test)]
-use arkret_models_collaboration::governance::invite_addressing::{
+use arkret_models_kernel::governance::invite_addressing::{
     DisclosedInviteDeliveryOutcome, DisclosureLevel, InviteDelivery, InviteDeliveryEntry,
 };
-use arkret_models_collaboration::governance::invite_addressing::{
+use arkret_models_kernel::governance::invite_addressing::{
     IntroductionEvidence, InviteDeliveryEvidence, InviteDeliveryOutcomeStatus,
     InviteDeliveryRequestBody, InviteDeliveryResponseBody, InviteLocatorIssueRequestBody,
     InviteLocatorIssueResponseBody, InviteLocatorResolveRequestBody,
@@ -22,11 +24,9 @@ use arkret_models_collaboration::governance::invite_addressing::{
     PrincipalLocator, PrincipalLocatorProof, PrincipalLocatorProofPurpose,
     SelfInviteDispatchRequestBody,
 };
-use arkret_models_collaboration::governance::realm_join_intake::{
+use arkret_models_kernel::governance::realm_join_intake::{
     AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
 };
-use arkret_models_identity::ServiceResolutionCarrier;
-use arkret_models_identity::proof::DetachedPayloadProof;
 use arkret_wire::receive_policy::EffectiveNewSourceQuota;
 #[cfg(test)]
 use arkret_wire::{AccountDataKey, InviteReceiveAction};
@@ -652,9 +652,14 @@ async fn self_invites_dispatch(
         .map_err(|_| AppError::param_invalid("invalid invite introduction evidence"))?;
     if let Some(event) = &dispatch.signed_invite_event {
         if event.actual_signer() != &event.actor_id
-            || event.account_device_producer().map_err(|e| AppError::param_invalid(e.to_string()))?.is_none()
+            || event
+                .account_device_producer()
+                .map_err(|e| AppError::param_invalid(e.to_string()))?
+                .is_none()
         {
-            return Err(invite_event_precondition("directed Invite requires a Human Account Device producer"));
+            return Err(invite_event_precondition(
+                "directed Invite requires a Human Account Device producer",
+            ));
         }
         if event.executed_by.as_ref().unwrap_or(&event.actor_id) != &session_actor
             || event
@@ -749,10 +754,12 @@ async fn self_invites_dispatch(
         .account_device_signer_fact(&invite_event, &invite_commit)
         .await
         .map_err(receipt_refusal)?
-        .ok_or_else(|| AppError::from_rejection(
-            coland_http::error::ErrorCode::TemporarilyUnavailable,
-            "original accepted Invite Human signer fact is unavailable",
-        ))?;
+        .ok_or_else(|| {
+            AppError::from_rejection(
+                coland_http::error::ErrorCode::TemporarilyUnavailable,
+                "original accepted Invite Human signer fact is unavailable",
+            )
+        })?;
     let delivery = InviteDeliveryRequestBody::new(
         invite_event,
         invite_commit,
@@ -1949,11 +1956,10 @@ mod invite_locator_security_tests {
         }))
         .expect("invite Event");
         let service_id = DidCoreId::new(state.service_id().to_owned()).unwrap();
-        let address =
-            arkret_models_collaboration::governance::invite_addressing::InviteAddress::station(
-                DidCoreId::new(holder.to_owned()).unwrap(),
-                service_id,
-            );
+        let address = arkret_models_kernel::governance::invite_addressing::InviteAddress::station(
+            DidCoreId::new(holder.to_owned()).unwrap(),
+            service_id,
+        );
         // These fixtures exercise the receive policy, quarantine and fanout
         // helpers directly; §7 step 4 has its own coverage and is not on their
         // path.
@@ -2022,11 +2028,14 @@ mod invite_locator_security_tests {
     async fn a_step_four_rejection_writes_nothing_holder_private() {
         let state = production_holder_state().await;
         let delivery = production_invite_delivery(&state);
-        assert!(serde_json::from_value::<InviteDeliveryRequestBody>(delivery.clone()).is_err(),
-            "missing original signer fact and digest must fail before holder lookup");
+        assert!(
+            serde_json::from_value::<InviteDeliveryRequestBody>(delivery.clone()).is_err(),
+            "missing original signer fact and digest must fail before holder lookup"
+        );
         let holder_actor = arkret_wire::ActorId::account(
-            serde_json::from_value(delivery["invite_address"]["account_id"].clone()).unwrap()
-        ).to_string();
+            serde_json::from_value(delivery["invite_address"]["account_id"].clone()).unwrap(),
+        )
+        .to_string();
         assert!(
             state
                 .account_data()
@@ -2132,28 +2141,24 @@ mod invite_locator_security_tests {
                 .is_empty()
         );
         let mut missing = serde_json::to_value(&valid).unwrap();
-        missing.as_object_mut().unwrap().remove("producer_signer_fact");
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("producer_signer_fact");
         assert!(serde_json::from_value::<InviteDeliveryRequestBody>(missing).is_err());
         let mut wrong_digest = valid.clone();
         wrong_digest.invite_commit.producer_signer_fact_digest =
             Some(arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"another fact")).unwrap());
         let mut wrong_key = valid.clone();
-        wrong_key
-            .producer_signer_fact
-            .key
-            .public_key_base64url =
+        wrong_key.producer_signer_fact.key.public_key_base64url =
             arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
                 ed25519_dalek::SigningKey::from_bytes(&[0x79; 32])
                     .verifying_key()
                     .as_bytes(),
             ))
             .unwrap();
-        wrong_key.invite_commit.producer_signer_fact_digest = Some(
-            wrong_key
-                .producer_signer_fact
-                .digest()
-                .unwrap(),
-        );
+        wrong_key.invite_commit.producer_signer_fact_digest =
+            Some(wrong_key.producer_signer_fact.digest().unwrap());
         coland_test_support::historical_human::seal_commit(
             &mut wrong_key.invite_commit,
             &pcr.history.station_did,
@@ -2250,7 +2255,7 @@ mod invite_locator_security_tests {
             .extend(["explicit_address".to_owned(), "same_station".to_owned()]);
         policy.explicit_address_behavior = InviteReceiveAction::Notify;
         policy.disclosure = Some(
-            arkret_models_collaboration::governance::invite_addressing::DisclosurePolicy {
+            arkret_models_kernel::governance::invite_addressing::DisclosurePolicy {
                 high_trust: Some(DisclosureLevel::Outcome),
                 discovery_trust: Some(DisclosureLevel::Outcome),
                 low_trust: Some(DisclosureLevel::Outcome),

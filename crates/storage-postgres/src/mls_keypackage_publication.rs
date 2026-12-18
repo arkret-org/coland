@@ -1,5 +1,5 @@
 //! Scope-bound native KeyPackages use the real Account/PCR and business cut.
-use arkret_models_collaboration::governance::operation_wire::{
+use arkret_models_kernel::governance::operation_wire::{
     AppletPolicyOperation, PolicyResourceKind, PolicyResourceSelector,
 };
 use arkret_wire::{PolicyEffect, ScopeRef};

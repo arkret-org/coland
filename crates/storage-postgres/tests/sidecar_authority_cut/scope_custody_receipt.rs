@@ -1,15 +1,15 @@
 //! Real producer/PoP/intent persistence; imported receipt fixtures are excluded.
 
-use arkret_models_collaboration::account_status::{
+use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
+use arkret_models_kernel::account_status::{
     AccountStatusReceipt, AccountStatusRecord, UnsignedAccountStatusReceipt,
     UnsignedAccountStatusRecord,
 };
-use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
-use arkret_models_collaboration::governance::erasure::{
+use arkret_models_kernel::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureReceipt, ErasureReceiptPackage, ErasureReceiptProof,
     ErasureScope, ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,
 };
-use arkret_models_collaboration::objects::account_status::AccountStatus;
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use coland_storage::{
     AccountErasureExecution, AccountErasureExecutionState, AccountStatusReplicaAppend,
     AgentStore as _, PersistenceError, PersistenceResult, SyncStoreRegistry as _,
@@ -144,7 +144,7 @@ fn completion(
     pending: &AccountErasureExecution,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<ErasureReceiptPackage> {
-    let receipt_id = arkret_models_collaboration::governance::erasure::account_erasure_receipt_id(
+    let receipt_id = arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
         &pending.triggering_status_record_id,
         pending.storage_boundary,
     );

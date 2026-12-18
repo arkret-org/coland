@@ -1,11 +1,11 @@
 //! One deterministic Invite receive policy for every native accepting cut.
 
 use arkret_identifiers::DidCoreId;
-use arkret_models_collaboration::governance::invite_addressing::{
-    DisclosedInviteDeliveryOutcome, DisclosureLevel, InviteDeliveryEvidence, InviteReceivePolicy,
-};
 use arkret_models_identity::handle::Handle;
 use arkret_models_identity::{HandleClaim, HandleClaimStatus};
+use arkret_models_kernel::governance::invite_addressing::{
+    DisclosedInviteDeliveryOutcome, DisclosureLevel, InviteDeliveryEvidence, InviteReceivePolicy,
+};
 use arkret_wire::{InviteReceiveAction, ReceivePolicyConstraints, UnknownInviteAction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -524,9 +524,7 @@ pub fn resolved_by_allowed(
         })
 }
 
-use arkret_models_collaboration::governance::invite_addressing::{
-    InviteDelivery, InviteDeliveryEntry,
-};
+use arkret_models_kernel::governance::invite_addressing::{InviteDelivery, InviteDeliveryEntry};
 pub fn merge_invite_delivery_cell(
     existing: Option<InviteDelivery>,
     new_entry: InviteDeliveryEntry,

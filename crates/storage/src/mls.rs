@@ -332,8 +332,8 @@ pub struct MlsWelcomeClaimBinding {
 /// Verified only through the member-authorized read of the serving governor.
 pub struct JoinReservationRoster {
     pub cut: arkret_wire::MlsGroupValue,
-    pub manifest: arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest,
-    pub signing_key: arkret_models_collaboration::mls_roster_authority::MlsRosterSigningKey,
+    pub manifest: arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest,
+    pub signing_key: arkret_models_kernel::mls_roster_authority::MlsRosterSigningKey,
 }
 
 pub struct VerifiedJoinReceiptStage<'a> {

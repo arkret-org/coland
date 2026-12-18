@@ -413,7 +413,7 @@ async fn consent_current_serializes_distinct_peers_against_the_locked_head() {
 
 #[tokio::test]
 async fn consent_replacement_preserves_quarantine_until_invite_closes_for_exact_peer() {
-    use arkret_models_collaboration::governance::holder_quarantine::{
+    use arkret_models_kernel::governance::holder_quarantine::{
         HolderQuarantine, HolderQuarantineEntry, HolderQuarantineIntroductionKind,
         HolderQuarantineInviteScope, HolderQuarantineSurface, InviteTrustTier,
     };
@@ -550,7 +550,7 @@ async fn consent_replacement_preserves_quarantine_until_invite_closes_for_exact_
 
 #[tokio::test]
 async fn consent_current_guards_invite_delivery_cas_and_rejects_a_pre_revoke_proof() {
-    use arkret_models_collaboration::governance::invite_addressing::InviteDelivery;
+    use arkret_models_kernel::governance::invite_addressing::InviteDelivery;
     use coland_storage::{AccountDataCasResult, AccountDataRecord, ConsentDeliveryWrite};
     let db = TestDatabase::lease().await;
     let pool = db.pool();
@@ -688,7 +688,13 @@ async fn native_human_policy_retry_and_durable_effect_drain_do_not_create_proxy_
         actor_id: ActorId::account(holder.clone()),
         device_id: f.history.founding_device_id.clone(),
     });
-    let command=ConsentPrivateCommand::InvitePolicy(ConsentPrivateInvitePolicyCommand{kind:ConsentPrivateInvitePolicyCommandKind::InvitePolicy,body:arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy::spec_default(holder.clone())});
+    let command = ConsentPrivateCommand::InvitePolicy(ConsentPrivateInvitePolicyCommand {
+        kind: ConsentPrivateInvitePolicyCommandKind::InvitePolicy,
+        body:
+            arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy::spec_default(
+                holder.clone(),
+            ),
+    });
     let first = store
         .native_command(
             holder,
@@ -1046,7 +1052,13 @@ async fn disabled_human_account_cannot_execute_native_commands_or_drain_notifica
         actor_id: ActorId::account(holder.clone()),
         device_id: f.history.founding_device_id.clone(),
     });
-    let command=ConsentPrivateCommand::InvitePolicy(ConsentPrivateInvitePolicyCommand{kind:ConsentPrivateInvitePolicyCommandKind::InvitePolicy,body:arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy::spec_default(holder.clone())});
+    let command = ConsentPrivateCommand::InvitePolicy(ConsentPrivateInvitePolicyCommand {
+        kind: ConsentPrivateInvitePolicyCommandKind::InvitePolicy,
+        body:
+            arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy::spec_default(
+                holder.clone(),
+            ),
+    });
     store
         .native_command(
             holder,
@@ -1115,7 +1127,7 @@ async fn incomplete_holder_projection_cannot_issue_or_accept_never_written_for_a
     let ConsentAdmissionOutcome::Committed(accepted) = store.admit(original).await.unwrap() else {
         panic!("the original empty replacement must really commit")
     };
-    let selector = arkret_models_collaboration::events_payloads::consent::ConsentPeer::Actor {
+    let selector = arkret_models_kernel::events_payloads::consent::ConsentPeer::Actor {
         actor_id: peer.clone(),
     };
     assert_eq!(

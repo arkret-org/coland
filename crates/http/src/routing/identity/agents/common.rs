@@ -202,7 +202,7 @@ pub(crate) fn agent_grant_within_key_scope(
     scope: &AgentKeyScope,
     actions: &[String],
     resources: &[arkret_wire::resource_selector::WireResourceSelector],
-    constraints: &[arkret_models_collaboration::governance::grant_constraint::GrantConstraint],
+    constraints: &[arkret_models_kernel::governance::grant_constraint::GrantConstraint],
 ) -> bool {
     arkret_models_collaboration::agent_scope::agent_grant_scope_within_key(
         scope,
@@ -376,13 +376,18 @@ mod requested_scope_tests {
 
     #[test]
     fn realm_grant_must_preserve_key_constraints() {
-        let mut mandatory = arkret_models_collaboration::governance::grant_constraint::GrantConstraint::new(
-            arkret_models_collaboration::governance::grant_constraint::GrantConstraintKind::ClaimBased,
-            arkret_models_collaboration::governance::grant_constraint::GrantConstraintEffect::Allow,
+        let mut mandatory =
+            arkret_models_kernel::governance::grant_constraint::GrantConstraint::new(
+                arkret_models_kernel::governance::grant_constraint::GrantConstraintKind::ClaimBased,
+                arkret_models_kernel::governance::grant_constraint::GrantConstraintEffect::Allow,
+            );
+        mandatory.constraint_subkind = Some(
+            arkret_models_kernel::governance::grant_constraint::GrantConstraintSubkind::Approval,
         );
-        mandatory.constraint_subkind = Some(arkret_models_collaboration::governance::grant_constraint::GrantConstraintSubkind::Approval);
         mandatory.approval_required = Some(true);
-        mandatory.approval_relation = Some(arkret_models_collaboration::governance::grant_constraint::GrantApprovalRelation::Controller);
+        mandatory.approval_relation = Some(
+            arkret_models_kernel::governance::grant_constraint::GrantApprovalRelation::Controller,
+        );
         let mandatory_value = serde_json::to_value(&mandatory).unwrap();
         let record = key_with_scope(json!({
             "actions": [CapabilityActionId::EVENT_READ],
@@ -651,7 +656,7 @@ pub(super) fn agent_key_state_from_record(
     record: &AgentPrincipalRecord,
     controller_account_id: arkret_wire::AccountId,
     active_authorizations: Vec<
-        arkret_models_collaboration::governance::agent_artifacts::AgentKeyAuthorizationState,
+        arkret_models_kernel::governance::agent_artifacts::AgentKeyAuthorizationState,
     >,
     _runtime_state: AgentRuntimeState,
     control_commit_id: arkret_wire::StreamCommitId,
@@ -699,7 +704,7 @@ async fn active_agent_key_authorizations(
     state: &AppState,
     keys: BTreeSet<(String, String)>,
 ) -> Result<
-    Vec<arkret_models_collaboration::governance::agent_artifacts::AgentKeyAuthorizationState>,
+    Vec<arkret_models_kernel::governance::agent_artifacts::AgentKeyAuthorizationState>,
     AppError,
 > {
     let mut result = Vec::new();
@@ -719,7 +724,7 @@ async fn active_agent_key_authorizations(
             return Err(AppError::internal("accepted Agent key id mismatch"));
         }
         result.push(
-            arkret_models_collaboration::governance::agent_artifacts::AgentKeyAuthorizationState {
+            arkret_models_kernel::governance::agent_artifacts::AgentKeyAuthorizationState {
                 verification_method: payload.verification_method,
                 key_id: payload.key_id,
                 authorized_event_ref: EventId::new(event_ref)

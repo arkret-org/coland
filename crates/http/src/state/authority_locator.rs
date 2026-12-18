@@ -16,7 +16,7 @@ pub(crate) async fn verified_governor(
     if current.service_id == state.service_core_id() {
         return Ok(current);
     }
-    use arkret_models_collaboration::governance::realm_join_intake::{
+    use arkret_models_kernel::governance::realm_join_intake::{
         AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
     };
     let hint = RealmJoinCandidate {

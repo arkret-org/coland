@@ -720,7 +720,7 @@ async fn consumed_proposals_freeze_with_winning_commit_and_same_tuple_replacemen
 /// interval at that target Commit, while a mismatched Actor/epoch is opaque.
 #[tokio::test]
 async fn realm_mls_material_read_authorizes_exact_member_and_target_cut() {
-    use arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody;
+    use arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody;
     use coland_storage::MlsMemberGroupStateMaterialRead as Read;
 
     let database = TestDatabase::lease().await;
@@ -818,7 +818,7 @@ async fn realm_mls_material_read_authorizes_exact_member_and_target_cut() {
 /// MLS Commit cut that it is allowed to replicate.
 #[tokio::test]
 async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut() {
-    use arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody;
+    use arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody;
     use coland_storage::MlsMemberGroupStateMaterialRead as Read;
 
     let database = TestDatabase::lease().await;
@@ -1053,7 +1053,7 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
             group_state_event: None
         }
     ));
-    use arkret_models_collaboration::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody;
+    use arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody;
     use coland_storage::MlsMemberRosterSelectorRead as Selected;
     let member = MlsMemberRosterAuthorityReadRequestBody {
         installation_nonce: None,
@@ -1166,7 +1166,7 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
 
 #[tokio::test]
 async fn realm_mls_material_read_rejects_wrong_genesis_ref() {
-    use arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody;
+    use arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody;
     use coland_storage::MlsMemberGroupStateMaterialRead as Read;
 
     let database = TestDatabase::lease().await;
@@ -1255,7 +1255,7 @@ async fn realm_mls_material_read_rejects_wrong_genesis_ref() {
 
 #[tokio::test]
 async fn realm_mls_material_read_rejects_target_retention_and_redaction() {
-    use arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody;
+    use arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody;
     use coland_storage::MlsMemberGroupStateMaterialRead as Read;
 
     let database = TestDatabase::lease().await;
@@ -1689,7 +1689,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     assert_eq!(listed.len(), 1);
     assert!(matches!(
         &listed[0].delivery,
-        arkret_models_collaboration::device_messages::RecipientDelivery::MlsWelcome { mls_welcome }
+        arkret_models_kernel::device_messages::RecipientDelivery::MlsWelcome { mls_welcome }
             if mls_welcome.keypackage_claim_ref.as_str() == first_claim
     ));
     assert!(
@@ -2844,7 +2844,7 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
     );
     let governance = PgAuthorityCommitStore { pool: pool.clone() };
     let roster_request =
-        arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody {
+        arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityReadRequestBody {
             installation_nonce: None,
             full_manifest_digest: None,
             effective_scope: realm_scope(&realm_id),
@@ -2870,12 +2870,12 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
         commit.authority_commit.event.event_id
     );
     assert!(
-        matches!(&facts.records[0], arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Genesis {genesis_event_ref, ..} if genesis_event_ref == &genesis_ref)
+        matches!(&facts.records[0], arkret_models_kernel::mls_roster_authority::MlsRosterRecord::Genesis {genesis_event_ref, ..} if genesis_event_ref == &genesis_ref)
     );
     for w in welcomes {
         let source = w.claim_source.as_ref().unwrap();
         assert!(facts.records.iter().any(|record| matches!(record,
-            arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Add {commit_event_ref, claim_attestation, claim_issuer_resolution, ..}
+            arkret_models_kernel::mls_roster_authority::MlsRosterRecord::Add {commit_event_ref, claim_attestation, claim_issuer_resolution, ..}
             if commit_event_ref == &commit.authority_commit.event.event_id && claim_attestation == &source.claim_attestation
                 && claim_issuer_resolution == &source.claim_issuer_resolution)));
     }

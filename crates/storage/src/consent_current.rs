@@ -27,7 +27,7 @@ pub struct ConsentAdmissionWrite<'a> {
 
 #[derive(Clone, Debug)]
 pub struct ConsentCurrentRecord {
-    pub peer: arkret_models_collaboration::events_payloads::consent::ConsentPeer,
+    pub peer: arkret_models_kernel::events_payloads::consent::ConsentPeer,
     pub value: ConsentValue,
     pub event: Event,
     pub commit: StreamCommit,
@@ -231,7 +231,7 @@ pub trait ConsentCurrentStore: Send + Sync {
     async fn read_cut(
         &self,
         holder: &AccountId,
-        peer: &arkret_models_collaboration::events_payloads::consent::ConsentPeer,
+        peer: &arkret_models_kernel::events_payloads::consent::ConsentPeer,
         device: Option<&arkret_wire::DeviceId>,
     ) -> PersistenceResult<ConsentCurrentCut>;
     async fn admit(

@@ -640,7 +640,7 @@ fn peer_event_application_failure(
     response_body: &str,
 ) -> Option<&'static str> {
     if endpoint == "/_arkret/peer/account-status" {
-        use arkret_models_collaboration::account_lifecycle::{
+        use arkret_models_kernel::account_lifecycle::{
             AccountStatusPublicationRequestBody, AccountStatusPublicationResponseBody,
             AccountStatusPublicationStatus,
         };
@@ -686,7 +686,7 @@ fn peer_event_application_failure(
         // resubmittable failure. Only a body that is not a typed
         // `invite_delivery_response_body` at all is an application failure.
         return match serde_json::from_str::<
-            arkret_models_collaboration::governance::invite_addressing::InviteDeliveryResponseBody,
+            arkret_models_kernel::governance::invite_addressing::InviteDeliveryResponseBody,
         >(response_body)
         {
             Ok(_) => None,
@@ -1690,7 +1690,7 @@ impl FederationDispatcher {
         if row.delivery.endpoint != ERASURE_RECEIPT_ENDPOINT {
             return Ok(());
         }
-        let body: arkret_models_collaboration::governance::erasure::ErasureReceiptPackage =
+        let body: arkret_models_kernel::governance::erasure::ErasureReceiptPackage =
             serde_json::from_str(&row.delivery.payload_json).map_err(|error| error.to_string())?;
         super::erasure_receipts::verify_acceptance(
             &self.state,
@@ -1777,7 +1777,7 @@ impl FederationDispatcher {
         response_body: &str,
         acknowledged_at: i64,
     ) -> Result<(), String> {
-        use arkret_models_collaboration::account_lifecycle::{
+        use arkret_models_kernel::account_lifecycle::{
             AccountStatusPublicationRequestBody, AccountStatusPublicationResponseBody,
             AccountStatusPublicationStatus,
         };
@@ -1818,7 +1818,7 @@ impl FederationDispatcher {
                     &self.state,
                     &transition,
                     record.status
-                        == arkret_models_collaboration::objects::account_status::AccountStatus::Deactivated,
+                        == arkret_models_kernel::objects::account_status::AccountStatus::Deactivated,
                 )
                 .await;
         }
@@ -1856,14 +1856,14 @@ impl FederationDispatcher {
         response_body: &str,
         semantic_attempts: i32,
     ) -> Result<Option<SemanticResubmission>, String> {
-        use arkret_models_collaboration::account_lifecycle::{
+        use arkret_models_kernel::account_lifecycle::{
             AccountStatusPublicationRequestBody, AccountStatusPublicationStatus,
         };
 
         if row.delivery.endpoint != "/_arkret/peer/account-status" {
             return Ok(None);
         }
-        let outcome: arkret_models_collaboration::account_lifecycle::AccountStatusPublicationResponseBody =
+        let outcome: arkret_models_kernel::account_lifecycle::AccountStatusPublicationResponseBody =
             serde_json::from_str(response_body)
                 .map_err(|error| format!("account-status outcome decode failed: {error}"))?;
         let request: AccountStatusPublicationRequestBody =

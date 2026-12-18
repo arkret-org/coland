@@ -1,6 +1,6 @@
 //! Durable eligibility distinct from signed membership history.
-use arkret_models_collaboration::account_status::AccountStatusRecord;
-use arkret_models_collaboration::objects::account_status::AccountStatus;
+use arkret_models_kernel::account_status::AccountStatusRecord;
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{ActorId, RealmId};
 use diesel::sql_types::{BigInt, Jsonb, Text};
 

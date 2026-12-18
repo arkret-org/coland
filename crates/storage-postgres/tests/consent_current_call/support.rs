@@ -143,7 +143,7 @@ pub async fn call_permitted_at_native_cut(
         return Ok(Some(false));
     };
     let scope = request.invitation.media.consent_scope();
-    let peer = arkret_models_collaboration::events_payloads::consent::ConsentPeer::Actor {
+    let peer = arkret_models_kernel::events_payloads::consent::ConsentPeer::Actor {
         actor_id: request.invitation.inviter_actor_id.clone(),
     };
     let cut = store

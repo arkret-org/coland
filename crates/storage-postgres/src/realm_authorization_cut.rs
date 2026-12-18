@@ -43,7 +43,7 @@
 use std::collections::BTreeMap;
 
 use arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload;
-use arkret_models_collaboration::governance::grant_constraint::{
+use arkret_models_kernel::governance::grant_constraint::{
     CapabilityGrant, CapabilitySubject, GrantConstraintEffect, GrantConstraintKind,
     IssuerAuthorityRef,
 };
@@ -348,19 +348,20 @@ pub(crate) async fn owned_source_in_connection(
             serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
         let joined_member = match event.kind {
             EventKind::MemberState => {
-                let member: arkret_models_collaboration::governance::membership_invite::MembershipPayload =
-                    serde_json::from_value(serde_json::to_value(&event.payload)
-                        .map_err(PersistenceError::database)?)
-                        .map_err(PersistenceError::database)?;
+                let member: arkret_models_kernel::governance::membership_invite::MembershipPayload =
+                    serde_json::from_value(
+                        serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
+                    )
+                    .map_err(PersistenceError::database)?;
                 member
                     .to_value()
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
                 (member.membership
-                    == arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join)
+                    == arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Join)
                     .then_some(member.member_id)
             }
             EventKind::InviteAccept if row.member_id == controller.to_string() => {
-                let accept: arkret_models_collaboration::governance::membership_invite::InviteAcceptPayload =
+                let accept: arkret_models_kernel::governance::membership_invite::InviteAcceptPayload =
                     serde_json::from_value(serde_json::to_value(&event.payload)
                         .map_err(PersistenceError::database)?)
                         .map_err(PersistenceError::database)?;
@@ -373,7 +374,7 @@ pub(crate) async fn owned_source_in_connection(
                     .map(|_| event.actor_id.clone())
             }
             EventKind::RealmInviteLinkAccept if row.member_id == controller.to_string() => {
-                let _accept: arkret_models_collaboration::governance::realm_invite_link::RealmInviteLinkAcceptPayload =
+                let _accept: arkret_models_kernel::governance::realm_invite_link::RealmInviteLinkAcceptPayload =
                     serde_json::from_value(serde_json::to_value(&event.payload)
                         .map_err(PersistenceError::database)?)
                         .map_err(PersistenceError::database)?;
@@ -400,7 +401,7 @@ pub(crate) async fn owned_source_in_connection(
     let agent_join = joins
         .get(&agent.to_string())
         .ok_or_else(|| capability_denied("owned source Agent join is unavailable"))?;
-    let binding: arkret_models_collaboration::governance::agent_membership_cascade::AgentControllerMembershipBinding =
+    let binding: arkret_models_kernel::governance::agent_membership_cascade::AgentControllerMembershipBinding =
         serde_json::from_value(agent_join.payload.get("agent_controller_binding")
             .cloned().ok_or_else(|| capability_denied("owned source binding is unavailable"))?)
             .map_err(PersistenceError::database)?;
@@ -514,16 +515,16 @@ async fn scope_member_readable(
 /// authentication is done by the peer handler. No local Agent PCR is needed.
 pub(crate) async fn governed_content_intent(
     conn: &mut AsyncPgConnection,
-    request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
+    request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
     governor: &arkret_wire::DidCoreId,
 ) -> PersistenceResult<
-    arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody,
+    arkret_models_kernel::governance::realm_join_intake::OwnedAgentContentResponseBody,
 > {
-    use arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation;
-    use arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody;
     use arkret_models_identity::{
         SessionGrantScope, SessionGrantScopeConstraints, SessionGrantScopeResources,
     };
+    use arkret_models_kernel::governance::operation_wire::AgentPolicyOperation;
+    use arkret_models_kernel::governance::realm_join_intake::OwnedAgentContentResponseBody;
     let denied = || capability_denied("owned Agent content intent is not currently permitted");
     request.validate_selectors().map_err(|_| denied())?;
     let intent = request.content_intent.as_ref().ok_or_else(denied)?;
@@ -709,7 +710,7 @@ pub(crate) async fn owned_agent_current_read_allowed(
     action: CapabilityActionId,
     target: &WireResourceSelector,
 ) -> PersistenceResult<bool> {
-    use arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation;
+    use arkret_models_kernel::governance::operation_wire::AgentPolicyOperation;
     use arkret_wire::PolicyEffect;
 
     let Some(realm) = target.realm_id.as_ref() else {
@@ -873,7 +874,7 @@ impl RealmAuthorizationCut {
                         Some(serde_json::from_value(value).map_err(PersistenceError::database)?);
                 }
                 arkret_wire::CurrentSelector::CapabilityGrant { grant_id } => {
-                    if arkret_models_collaboration::governance::grant_constraint::has_retired_session_constraint(
+                    if arkret_models_kernel::governance::grant_constraint::has_retired_session_constraint(
                         &value,
                     ) {
                         cut.grants.remove(&grant_id);
@@ -1368,7 +1369,7 @@ impl RealmAuthorizationCut {
         self.audit_grant_dependencies(target)
             .iter()
             .filter_map(|id| self.grants.get(id))
-            .filter(|grant| grant.status == arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Active)
+            .filter(|grant| grant.status == arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Active)
             .fold(at + chrono::Duration::seconds(60), |horizon, grant| {
                 arkret_policy::grant_evaluation::capability_grant_temporal_horizon(
                     grant, at, horizon,
@@ -1411,7 +1412,9 @@ impl RealmAuthorizationCut {
         for row in observed {
             let selector: arkret_wire::CurrentSelector =
                 serde_json::from_value(row.selector).map_err(PersistenceError::database)?;
-            if arkret_models_collaboration::governance::grant_constraint::has_retired_session_constraint(&row.value) {
+            if arkret_models_kernel::governance::grant_constraint::has_retired_session_constraint(
+                &row.value,
+            ) {
                 if let arkret_wire::CurrentSelector::CapabilityGrant { grant_id } = selector {
                     self.grants.remove(&grant_id);
                 }
@@ -3077,7 +3080,7 @@ impl RealmAuthorizationCut {
             .unreserved()
             .iter()
             .any(|grant| {
-                let wip_allow = |constraint: &&arkret_models_collaboration::governance::grant_constraint::GrantConstraint| {
+                let wip_allow = |constraint: &&arkret_models_kernel::governance::grant_constraint::GrantConstraint| {
                     constraint.constraint_kind == GrantConstraintKind::ScopeLimitation
                         && constraint.effect == GrantConstraintEffect::Allow
                 };
@@ -4024,7 +4027,7 @@ impl RealmAuthorizationCut {
         if event.kind == EventKind::StrandUpdate
             && self.grants.values().any(|grant| grant.constraints.iter().any(|rule|
                 rule.condition.as_ref().is_some_and(|condition| condition.kind
-                    == arkret_models_collaboration::governance::grant_constraint::GrantConstraintConditionKind::ActorIsAssignee)))
+                    == arkret_models_kernel::governance::grant_constraint::GrantConstraintConditionKind::ActorIsAssignee)))
             && let Some(strand) = facts.strand_id.as_deref().and_then(|id| StrandId::new(id.to_owned()).ok())
         {
             let assignees = crate::notifications::active_strand_assignees(conn, &event_realm_id, &strand).await?;
@@ -4639,7 +4642,7 @@ pub(crate) async fn prepare_commit_lifecycle_in_connection(
         crate::boxed_future(|| cut.require_event_with_approvals(conn, event, commit, prepared))
             .await?;
     if event.kind == EventKind::RealmTombstone {
-        let typed: arkret_models_collaboration::governance::realm_lifecycle::RealmTombstonePayload =
+        let typed: arkret_models_kernel::governance::realm_lifecycle::RealmTombstonePayload =
             serde_json::from_value(payload)
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
         if typed.successor_realm_id == event_realm_id {
@@ -4996,7 +4999,7 @@ mod operation_fact_tests {
             ),
             "ordinary cuts also retain a terminal refusal after its local allow expired"
         );
-        let expired_parent: arkret_models_collaboration::governance::grant_constraint::GrantConstraint = serde_json::from_value(json!({"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.message.create"],"expires_at":"2026-09-22T00:00:00.000Z"})).unwrap();
+        let expired_parent: arkret_models_kernel::governance::grant_constraint::GrantConstraint = serde_json::from_value(json!({"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.message.create"],"expires_at":"2026-09-22T00:00:00.000Z"})).unwrap();
         cut.grants
             .get_mut(&parent_id)
             .unwrap()
@@ -5073,7 +5076,7 @@ mod operation_fact_tests {
 
     #[test]
     fn readonly_positive_coverage_rechecks_recurrence_at_handoff() {
-        use arkret_models_collaboration::governance::grant_constraint::{
+        use arkret_models_kernel::governance::grant_constraint::{
             GrantConstraint, GrantConstraintEffect, GrantConstraintKind, GrantConstraintRecurrence,
             GrantConstraintRecurrenceDay, GrantConstraintRecurrenceFrequency,
             GrantConstraintSubkind,
@@ -5221,12 +5224,14 @@ mod operation_fact_tests {
         let mut fresh = cut.grants[&child].clone();
         fresh.id = id(24);
         fresh.actions = vec![CapabilityActionId::REALM_ACTOR_AUDIT.into()];
-        fresh.status = arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Active;
+        fresh.status =
+            arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Active;
         fresh.issuer_authority_refs = vec![serde_json::from_value(root.clone()).unwrap()];
         fresh.authority_depth = 1;
         let mut old = fresh.clone();
         old.id = child.clone();
-        old.status = arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Revoked;
+        old.status =
+            arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Revoked;
         old.constraints = serde_json::from_value(json!([{"constraint_kind":"temporal","effect":"allow","expires_at":"2026-10-20T00:00:01.000Z"}])).unwrap();
         cut.grants = BTreeMap::from([(old.id.clone(), old), (fresh.id.clone(), fresh)]);
         cut.root = Some(RealmAuthorityRootCurrent {

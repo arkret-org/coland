@@ -72,7 +72,7 @@ pub(super) async fn validate_member_state_policy(
                 .cloned()
                 .and_then(|value| {
                     serde_json::from_value::<
-                        arkret_models_collaboration::governance::agent_membership_cascade::AgentControllerMembershipBinding,
+                        arkret_models_kernel::governance::agent_membership_cascade::AgentControllerMembershipBinding,
                     >(value)
                     .ok()
                 })

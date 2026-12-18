@@ -494,7 +494,7 @@ pub(crate) async fn home_content_queries(
     request: &AgentSessionAuthorityRequest,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<Option<coland_storage::HomeContentQueries>> {
-    use arkret_models_collaboration::governance::realm_join_intake::{
+    use arkret_models_kernel::governance::realm_join_intake::{
         OwnedAgentContentAction, OwnedAgentContentIntent,
     };
     #[derive(QueryableByName)]
@@ -693,7 +693,7 @@ async fn read_at_cut(
             || accepted.event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)? != target.realm
             || !authorization.current_grant_record(&arkret_wire::GrantId::from_event_id(reference)).is_some_and(|grant| {
                 grant.issuer_id == accepted.event.actor_id
-                    && matches!(&grant.subject, arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(subject) if subject == &actor)
+                    && matches!(&grant.subject, arkret_models_kernel::governance::grant_constraint::CapabilitySubject::Actor(subject) if subject == &actor)
             })
         {
             return Ok(empty(request));
@@ -732,7 +732,7 @@ async fn read_at_cut(
     let resources =
         crate::agent_management_admission::selector_content_resources(realm, &target.resource)?;
     let mut participation =
-        arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL;
+        arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL;
     let mut scopes = vec![format!("realm:{realm}")];
     if let Some(strand) = &target.resource.strand_id {
         scopes.push(format!("strand:{realm}:{strand}"));
@@ -812,9 +812,9 @@ async fn read_at_cut(
                 Some(&policies), &arkret_policy::agent_management::AgentManagementContext {
                     realm_id: realm, ownership: Some((&request.controller_account_id, &request.agent_account_id)),
                     operation: if membership_read(action) {
-                        arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation::Read
+                        arkret_models_kernel::governance::operation_wire::AgentPolicyOperation::Read
                     } else {
-                        arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation::Execute
+                        arkret_models_kernel::governance::operation_wire::AgentPolicyOperation::Execute
                     },
                     content_action: Some(action_id), resources: Some(&resources), at,
                 }).map_err(unavailable)?;
@@ -927,7 +927,7 @@ async fn read_at_cut(
                     let management = arkret_policy::agent_management::evaluate_agent_management(
                         Some(&policies), &arkret_policy::agent_management::AgentManagementContext {
                             realm_id: realm, ownership: Some((&request.controller_account_id, &request.agent_account_id)),
-                            operation: arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation::Authorize,
+                            operation: arkret_models_kernel::governance::operation_wire::AgentPolicyOperation::Authorize,
                             content_action: Some(action_id), resources: Some(&resources), at,
                         }).map_err(unavailable)?;
                     if management != arkret_wire::PolicyEffect::Allow

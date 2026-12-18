@@ -1,15 +1,6 @@
 pub use arkret_models_collaboration::contact_operations::{
     ContactState, ContactView, DirectConversationSummary, DirectConversationSummaryState,
 };
-pub use arkret_models_collaboration::device_messages::{
-    DeviceMessageEnvelope, DeviceMessageSender, DeviceMessageTarget,
-    DeviceMessagesAcknowledgementRequestBody, DeviceMessagesAcknowledgementResponseBody,
-    DeviceMessagesGetResponseBody, DeviceMessagesSendRequestBody, DeviceMessagesSendResponseBody,
-};
-pub use arkret_models_collaboration::session_grants::{
-    SessionGrantHolderProof, SessionGrantValidationInput, SessionGrantValidationMetadata,
-    SessionGrantValidationResponseBody,
-};
 pub use arkret_models_crypto::{
     DeviceKeyView, DeviceStatus, KeysQueryRequestBody, KeysQueryResponseBody, PeerDeviceKeyView,
 };
@@ -20,6 +11,15 @@ use arkret_models_discovery::{
 };
 pub use arkret_models_identity::admin_grant::SessionGrantAdminIntrospectionStatus;
 pub use arkret_models_identity::identity::IdentityResolveRequestBody;
+pub use arkret_models_kernel::device_messages::{
+    DeviceMessageEnvelope, DeviceMessageSender, DeviceMessageTarget,
+    DeviceMessagesAcknowledgementRequestBody, DeviceMessagesAcknowledgementResponseBody,
+    DeviceMessagesGetResponseBody, DeviceMessagesSendRequestBody, DeviceMessagesSendResponseBody,
+};
+pub use arkret_models_kernel::session_grants::{
+    SessionGrantHolderProof, SessionGrantValidationInput, SessionGrantValidationMetadata,
+    SessionGrantValidationResponseBody,
+};
 pub use arkret_push::AcknowledgementResponseBody;
 use arkret_wire::{
     MAX_AUTHORIZED_BY_REFS, MAX_EVENT_ENVELOPE_BYTES, MAX_EVENT_SUBMIT_BATCH, MAX_SEMANTIC_REFS,
@@ -152,9 +152,7 @@ pub use arkret_models_collaboration::sync_frames::account_subscribe::AccountSubs
 pub use arkret_models_discovery::integration::{
     IntegrationDependencyDescriptor, IntegrationManifest, IntegrationSurfaceDescriptor,
 };
-pub use arkret_push::{
-    PushRegisterDeviceRequestBody, PushUnregisterDeviceRequestBody,
-};
+pub use arkret_push::{PushRegisterDeviceRequestBody, PushUnregisterDeviceRequestBody};
 // The policy document surface is one definition shared with the operator
 // console (`coland-contracts::admin::policy`); see that module for why.
 pub use coland_contracts::admin::policy::{

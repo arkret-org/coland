@@ -1,6 +1,6 @@
 //! G checks the authorization against the locked pre-Commit group. An Update
 //! preserves the original creation even when it changes the current leaf key.
-use arkret_models_collaboration::mls_roster_authority::{
+use arkret_models_kernel::mls_roster_authority::{
     MlsRosterAuthorityReadRequestBody, MlsRosterRecord,
 };
 use arkret_wire::{MlsLeafAllocation, MlsReplacedLeaf};

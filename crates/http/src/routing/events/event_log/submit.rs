@@ -109,9 +109,8 @@ pub(in crate::routing) struct RealmBootstrapBatchContext {
     /// Event exactly once at the boundary and carries this DTO through proof
     /// validation; downstream code must not rediscover security fields by
     /// walking `serde_json::Value`.
-    pub(in crate::routing) identity_anchor_candidate_device: Option<
-        arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizePayload,
-    >,
+    pub(in crate::routing) identity_anchor_candidate_device:
+        Option<arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload>,
     /// Resolution commitment that defines the DID URL base for the candidate
     /// device Event proof.  For genesis this is the exact typed
     /// `RealmCreatePayload.object.initial_resolution`; recovery may load the
@@ -541,10 +540,10 @@ pub(super) fn event_validation_error(
 /// transport has authenticated the Account Authority service.
 pub(in crate::routing) async fn submit_peer_pcr_genesis(
     state: &AppState,
-    request: &arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput,
+    request: &arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput,
     exact_request_body: Vec<u8>,
 ) -> Result<
-    arkret_models_collaboration::principal_operations::PcrGenesisAdmissionResponseBody,
+    arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody,
     SubmitOneError,
 > {
     request.validate().map_err(|error| {
@@ -680,7 +679,7 @@ pub(in crate::routing) async fn submit_peer_pcr_genesis(
 
 async fn validate_identity_creation_control_proof(
     state: &AppState,
-    request: &arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput,
+    request: &arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput,
 ) -> Result<(), SubmitOneError> {
     let proof = &request.identity_creation_control_proof;
     if proof.audience_id.as_str() != state.service_id().as_str() {

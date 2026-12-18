@@ -557,7 +557,7 @@ async fn racing_stream_commit_accepts_only_one_event_and_rolls_back_the_loser() 
             forwarded_producer_evidence: None,
             forwarded_agent_producer: None,
             agent_deployment_ceiling:
-                arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+                arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
             verified_join_proofs: None,
             parent_membership_admission: None,
             event: record,

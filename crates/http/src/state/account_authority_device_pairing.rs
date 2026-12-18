@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use arkret_models_collaboration::device_pairing::{
+use arkret_models_kernel::device_pairing::{
     DevicePairingBootstrap, DevicePairingResolveRequestBody, DevicePairingStatusRequestBody,
     DevicePairingStatusResponseBody,
 };

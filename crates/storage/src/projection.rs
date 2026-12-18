@@ -63,7 +63,7 @@ pub struct CapabilityGrantCurrentStateRecord {
     pub realm_id: arkret_wire::RealmId,
     pub grant_id: arkret_wire::GrantId,
     pub status: CapabilityGrantCurrentStatus,
-    pub value: arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+    pub value: arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     pub revision: arkret_wire::CurrentRevision,
     pub source: arkret_wire::CommittedEventRef,
 }
@@ -75,7 +75,7 @@ impl CapabilityGrantCurrentStateRecord {
         realm_id: arkret_wire::RealmId,
         grant_id: arkret_wire::GrantId,
         status: CapabilityGrantCurrentStatus,
-        value: arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+        value: arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
         revision: arkret_wire::CurrentRevision,
         source: arkret_wire::CommittedEventRef,
     ) -> PersistenceResult<Self> {
@@ -127,8 +127,8 @@ impl CapabilityGrantCurrentStatus {
     #[must_use]
     pub const fn grant_status(
         self,
-    ) -> arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus {
-        use arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus;
+    ) -> arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus {
+        use arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus;
         match self {
             Self::Active => CapabilityGrantStatus::Active,
             Self::Revoked => CapabilityGrantStatus::Revoked,
@@ -165,7 +165,7 @@ impl std::str::FromStr for CapabilityGrantCurrentStatus {
 /// revision of the same `capability_grant` current-state row.
 #[derive(Clone, Debug)]
 pub struct EffectiveActorGrant {
-    pub grant: arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+    pub grant: arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     pub revision: arkret_wire::CurrentRevision,
 }
 
@@ -177,7 +177,7 @@ pub struct GrantAuthorityCut {
     root: arkret_wire::RealmAuthorityRootValue,
     grants: BTreeMap<
         arkret_wire::GrantId,
-        arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+        arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     >,
     revisions: BTreeMap<arkret_wire::GrantId, arkret_wire::CurrentRevision>,
     accepted_at: std::sync::Arc<BTreeMap<arkret_wire::GrantId, chrono::DateTime<chrono::Utc>>>,
@@ -189,7 +189,7 @@ impl GrantAuthorityCut {
         root: arkret_wire::RealmAuthorityRootValue,
         grants: BTreeMap<
             arkret_wire::GrantId,
-            arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+            arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
         >,
         revisions: BTreeMap<arkret_wire::GrantId, arkret_wire::CurrentRevision>,
     ) -> PersistenceResult<Self> {
@@ -224,9 +224,9 @@ impl GrantAuthorityCut {
 
     fn root_current(
         &self,
-        source: &arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef,
+        source: &arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef,
     ) -> bool {
-        matches!(source, arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::RealmRoot {
+        matches!(source, arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::RealmRoot {
             realm_id,authority_event_ref,authority_generation,
         } if realm_id==&self.realm_id && authority_event_ref==&self.root.authority_event_ref
             && authority_generation==&self.root.authority_generation)
@@ -252,8 +252,7 @@ pub struct ActorRealmAuthorization {
     /// has confirmed current membership and an open lifecycle at this same cut.
     pub message_create_gate_open: bool,
     source_cut: std::sync::Arc<GrantAuthorityCut>,
-    owned_source:
-        Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
+    owned_source: Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>,
     // Every subject grant, not the display/effective-list subset. Only the
     // original-fulfillment view may narrow this after live authorization.
     terminal_ids: std::collections::BTreeSet<arkret_wire::GrantId>,
@@ -264,7 +263,7 @@ pub struct ActorRealmAuthorization {
 #[derive(Clone, Debug)]
 pub struct AgentControllerCeiling {
     pub controller: Box<ActorRealmAuthorization>,
-    pub management_policies: Vec<arkret_models_collaboration::governance::operation_wire::Policy>,
+    pub management_policies: Vec<arkret_models_kernel::governance::operation_wire::Policy>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -294,11 +293,11 @@ impl ActorRealmAuthorization {
         source_cut: std::sync::Arc<GrantAuthorityCut>,
         view_grant_ids: Vec<arkret_wire::GrantId>,
         owned_source: Option<
-            arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef,
+            arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef,
         >,
     ) -> PersistenceResult<Self> {
         let terminal_ids=source_cut.grants.iter().filter(|(_,grant)|
-            matches!(&grant.subject,arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(subject) if subject==&actor)
+            matches!(&grant.subject,arkret_models_kernel::governance::grant_constraint::CapabilitySubject::Actor(subject) if subject==&actor)
         ).map(|(id,_)|id.clone()).collect::<std::collections::BTreeSet<_>>();
         let grants = view_grant_ids
             .into_iter()
@@ -339,9 +338,9 @@ impl ActorRealmAuthorization {
 
     fn global_active(
         &self,
-        grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+        grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     ) -> bool {
-        use arkret_models_collaboration::governance::grant_constraint::{
+        use arkret_models_kernel::governance::grant_constraint::{
             CapabilityGrantStatus, GrantConstraintEffect, GrantConstraintKind,
         };
         let from = grant
@@ -363,7 +362,7 @@ impl ActorRealmAuthorization {
 
     fn owned_current(
         &self,
-        grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+        grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     ) -> bool {
         grant.owned_agent_issuer().is_some()
             && grant.issuer_authority_refs.len() == 1
@@ -376,7 +375,7 @@ impl ActorRealmAuthorization {
         action: &str,
         target: &arkret_wire::WireResourceSelector,
     ) -> PersistenceResult<
-        Vec<&'a arkret_models_collaboration::governance::grant_constraint::CapabilityGrant>,
+        Vec<&'a arkret_models_kernel::governance::grant_constraint::CapabilityGrant>,
     > {
         use arkret_wire::ResourceSelectorKind;
 
@@ -411,7 +410,7 @@ impl ActorRealmAuthorization {
                     "revision_unavailable: current terminal row is missing".into(),
                 )
             })?;
-            if !matches!(&grant.subject,arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(subject) if subject==&self.actor)
+            if !matches!(&grant.subject,arkret_models_kernel::governance::grant_constraint::CapabilitySubject::Actor(subject) if subject==&self.actor)
             {
                 return Err(PersistenceError::Conflict(
                     "revision_unavailable: current actor slice changed its bound subject".into(),
@@ -461,9 +460,9 @@ impl ActorRealmAuthorization {
         &'a self,
         action: &str,
         target: &arkret_wire::WireResourceSelector,
-        candidates:&[&'a arkret_models_collaboration::governance::grant_constraint::CapabilityGrant],
+        candidates: &[&'a arkret_models_kernel::governance::grant_constraint::CapabilityGrant],
     ) -> PersistenceResult<
-        Vec<&'a arkret_models_collaboration::governance::grant_constraint::CapabilityGrant>,
+        Vec<&'a arkret_models_kernel::governance::grant_constraint::CapabilityGrant>,
     > {
         let mut positive = Vec::new();
         for grant in candidates {
@@ -504,9 +503,8 @@ impl ActorRealmAuthorization {
         id: &arkret_wire::GrantId,
         action: &str,
         target: &arkret_wire::WireResourceSelector,
-    ) -> PersistenceResult<
-        &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
-    > {
+    ) -> PersistenceResult<&arkret_models_kernel::governance::grant_constraint::CapabilityGrant>
+    {
         self.current_positive_grant_records(action, target)?
             .into_iter()
             .find(|grant| &grant.id == id)
@@ -523,9 +521,8 @@ impl ActorRealmAuthorization {
         &self,
         action: &str,
         target: &arkret_wire::WireResourceSelector,
-    ) -> PersistenceResult<
-        Vec<&arkret_models_collaboration::governance::grant_constraint::CapabilityGrant>,
-    > {
+    ) -> PersistenceResult<Vec<&arkret_models_kernel::governance::grant_constraint::CapabilityGrant>>
+    {
         self.current_candidates(action, target)
     }
 
@@ -581,9 +578,8 @@ impl ActorRealmAuthorization {
         &self,
         action: &str,
         target: &arkret_wire::WireResourceSelector,
-    ) -> PersistenceResult<
-        Vec<&arkret_models_collaboration::governance::grant_constraint::CapabilityGrant>,
-    > {
+    ) -> PersistenceResult<Vec<&arkret_models_kernel::governance::grant_constraint::CapabilityGrant>>
+    {
         let candidates = self.current_candidates(action, target)?;
         self.positive_sources(action, target, &candidates)
     }
@@ -592,12 +588,12 @@ impl ActorRealmAuthorization {
     pub fn current_grant_record(
         &self,
         id: &arkret_wire::GrantId,
-    ) -> Option<&arkret_models_collaboration::governance::grant_constraint::CapabilityGrant> {
+    ) -> Option<&arkret_models_kernel::governance::grant_constraint::CapabilityGrant> {
         self.source_cut
             .grants
             .get(id)
             .filter(|grant| self.terminal_ids.contains(id) && self.global_active(grant)
-                && matches!(&grant.subject,arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(subject) if subject==&self.actor))
+                && matches!(&grant.subject,arkret_models_kernel::governance::grant_constraint::CapabilitySubject::Actor(subject) if subject==&self.actor))
     }
 
     /// Called only after live current authorization and immutable Start/audit
@@ -1029,7 +1025,7 @@ impl ActorRealmAuthorization {
     /// The effective grant row of `grant`.
     pub fn effective(
         &self,
-        grant: &arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+        grant: &arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     ) -> Option<EffectiveActorGrant> {
         self.terminal_ids.contains(&grant.id).then_some(())?;
         Some(EffectiveActorGrant {
@@ -1061,7 +1057,7 @@ impl ActorRealmAuthorization {
 }
 
 impl From<EffectiveActorGrant>
-    for arkret_models_collaboration::governance::authorization::EffectiveCapabilityGrantView
+    for arkret_models_kernel::governance::authorization::EffectiveCapabilityGrantView
 {
     fn from(effective: EffectiveActorGrant) -> Self {
         Self {
@@ -1078,7 +1074,7 @@ mod authority_cut_tests;
 /// Canonical digest of the complete effective-list rows. This binds the list
 /// snapshot only; it is deliberately not a per-grant revision.
 pub fn effective_capability_grant_state_digest(
-    rows: &[arkret_models_collaboration::governance::authorization::EffectiveCapabilityGrantView],
+    rows: &[arkret_models_kernel::governance::authorization::EffectiveCapabilityGrantView],
 ) -> PersistenceResult<arkret_wire::Hash> {
     let bytes = arkret_canonical::canonical_json_bytes(rows).map_err(PersistenceError::database)?;
     arkret_wire::Hash::new(arkret_canonical::sha256_digest(&bytes))
@@ -1093,8 +1089,7 @@ pub struct HomeContentQueries {
     pub realm: arkret_wire::RealmId,
     pub membership: arkret_wire::StreamCommitId,
     pub service_operations: Vec<String>,
-    pub intents:
-        Vec<arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentIntent>,
+    pub intents: Vec<arkret_models_kernel::governance::realm_join_intake::OwnedAgentContentIntent>,
 }
 
 #[async_trait]
@@ -1111,10 +1106,10 @@ pub trait CapabilityGrantCurrentStateStore: Send + Sync {
     /// Current group authority for one authenticated home-Station request.
     async fn governed_agent_content_intent(
         &self,
-        _request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
+        _request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
         _governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
-        arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody,
+        arkret_models_kernel::governance::realm_join_intake::OwnedAgentContentResponseBody,
     > {
         Err(crate::PersistenceError::Database(
             "governed Agent content source unavailable".into(),
@@ -1205,8 +1200,7 @@ pub struct TestCapabilityGrant {
     pub subject: arkret_wire::ActorId,
     pub actions: Vec<String>,
     pub resources: Vec<arkret_wire::WireResourceSelector>,
-    pub constraints:
-        Vec<arkret_models_collaboration::governance::grant_constraint::GrantConstraint>,
+    pub constraints: Vec<arkret_models_kernel::governance::grant_constraint::GrantConstraint>,
 }
 
 #[cfg(test)]
@@ -1226,7 +1220,7 @@ mod capability_grant_current_state_tests {
 
     fn grant(
         status: CapabilityGrantCurrentStatus,
-    ) -> arkret_models_collaboration::governance::grant_constraint::CapabilityGrant {
+    ) -> arkret_models_kernel::governance::grant_constraint::CapabilityGrant {
         serde_json::from_value(serde_json::json!({
             "id": GRANT_ID,
             "schema": "ak.schema.capability.v1",
@@ -1258,7 +1252,7 @@ mod capability_grant_current_state_tests {
 
     fn record_with(
         status: CapabilityGrantCurrentStatus,
-        value: arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
+        value: arkret_models_kernel::governance::grant_constraint::CapabilityGrant,
     ) -> PersistenceResult<CapabilityGrantCurrentStateRecord> {
         CapabilityGrantCurrentStateRecord::try_new(
             REALM_ID.parse().unwrap(),
@@ -1310,7 +1304,7 @@ mod capability_grant_current_state_tests {
     fn effective_row_digest_binds_the_listed_rows() {
         let active = complete_record(CapabilityGrantCurrentStatus::Active);
         let rows = vec![
-            arkret_models_collaboration::governance::authorization::EffectiveCapabilityGrantView::from(
+            arkret_models_kernel::governance::authorization::EffectiveCapabilityGrantView::from(
                 EffectiveActorGrant {
                     grant: active.value.clone(),
                     revision: active.revision.clone(),
@@ -1330,22 +1324,37 @@ mod capability_grant_current_state_tests {
     }
 
     fn authorization(
-        mut grants: Vec<arkret_models_collaboration::governance::grant_constraint::CapabilityGrant>,
+        mut grants: Vec<arkret_models_kernel::governance::grant_constraint::CapabilityGrant>,
     ) -> ActorRealmAuthorization {
         // These constraint tests exercise directly accepted root grants. The
         // record-decoding tests above separately retain the delegated shape.
         for grant in &mut grants {
             grant.authority_depth = 1;
-            let arkret_models_collaboration::governance::grant_constraint::AuthorityRootRef::RealmRoot {
-                realm_id,authority_event_ref,authority_generation,
-            }=&grant.authority_root_ref else { unreachable!() };
-            grant.issuer_authority_refs=vec![arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::RealmRoot {
-                realm_id:realm_id.clone(),authority_event_ref:authority_event_ref.clone(),authority_generation:*authority_generation,
-            }];
+            let arkret_models_kernel::governance::grant_constraint::AuthorityRootRef::RealmRoot {
+                realm_id,
+                authority_event_ref,
+                authority_generation,
+            } = &grant.authority_root_ref
+            else {
+                unreachable!()
+            };
+            grant.issuer_authority_refs = vec![
+                arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::RealmRoot {
+                    realm_id: realm_id.clone(),
+                    authority_event_ref: authority_event_ref.clone(),
+                    authority_generation: *authority_generation,
+                },
+            ];
         }
-        let actor=grants.first().and_then(|grant| match &grant.subject {
-            arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(actor)=>Some(actor.clone()),_=>None,
-        }).unwrap_or_else(subject);
+        let actor = grants
+            .first()
+            .and_then(|grant| match &grant.subject {
+                arkret_models_kernel::governance::grant_constraint::CapabilitySubject::Actor(
+                    actor,
+                ) => Some(actor.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(subject);
         let ids = grants
             .iter()
             .map(|grant| grant.id.clone())
@@ -1396,7 +1405,7 @@ mod capability_grant_current_state_tests {
     fn attach_controller(
         agent: &mut ActorRealmAuthorization,
         controller: ActorRealmAuthorization,
-        policies: Vec<arkret_models_collaboration::governance::operation_wire::Policy>,
+        policies: Vec<arkret_models_kernel::governance::operation_wire::Policy>,
     ) {
         let mut cut = (*agent.source_cut).clone();
         cut.root = controller.source_cut.root.clone();
@@ -1440,9 +1449,7 @@ mod capability_grant_current_state_tests {
     fn change_source(
         authorization: &mut ActorRealmAuthorization,
         id: &arkret_wire::GrantId,
-        change: impl FnOnce(
-            &mut arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
-        ),
+        change: impl FnOnce(&mut arkret_models_kernel::governance::grant_constraint::CapabilityGrant),
     ) {
         let mut cut = (*authorization.source_cut).clone();
         change(cut.grants.get_mut(id).unwrap());
@@ -1510,7 +1517,7 @@ mod capability_grant_current_state_tests {
 
     #[test]
     fn an_undecidable_constraint_names_the_target_but_never_allows_it() {
-        use arkret_models_collaboration::governance::grant_constraint::{
+        use arkret_models_kernel::governance::grant_constraint::{
             GrantConstraint, GrantConstraintEffect, GrantConstraintKind, GrantConstraintSubkind,
         };
         let mut constrained = grant(CapabilityGrantCurrentStatus::Active);
@@ -1555,7 +1562,7 @@ mod capability_grant_current_state_tests {
             [0x67; 32],
         ));
         parent_grant.subject =
-            arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(
+            arkret_models_kernel::governance::grant_constraint::CapabilitySubject::Actor(
                 controller.clone(),
             );
         authorization(vec![parent_grant])
@@ -1563,7 +1570,7 @@ mod capability_grant_current_state_tests {
 
     #[test]
     fn independent_agent_grant_query_intersects_controller_rights_and_global_denies() {
-        use arkret_models_collaboration::governance::grant_constraint::{
+        use arkret_models_kernel::governance::grant_constraint::{
             GrantConstraint, GrantConstraintEffect, GrantConstraintKind,
         };
         let mut agent = authorization(vec![grant(CapabilityGrantCurrentStatus::Active)]);
@@ -1588,7 +1595,8 @@ mod capability_grant_current_state_tests {
             crate::GrantEvaluation::Denied
         ));
         change_source(&mut agent, &parent_id, |grant| {
-            grant.status=arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Revoked
+            grant.status =
+                arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Revoked
         });
         assert!(!allows(&agent, "ak.message.create", &target));
         let actor = agent.actor.clone();
@@ -1599,7 +1607,7 @@ mod capability_grant_current_state_tests {
 
     #[test]
     fn agent_query_preserves_original_controller_quota_counter_and_rejects_nested_ceiling() {
-        use arkret_models_collaboration::governance::grant_constraint::{
+        use arkret_models_kernel::governance::grant_constraint::{
             GrantConstraint, GrantConstraintEffect, GrantConstraintKind, GrantConstraintSubkind,
         };
         let mut controller = controller_authorization();
@@ -1609,7 +1617,9 @@ mod capability_grant_current_state_tests {
         quota.constraint_subkind = Some(GrantConstraintSubkind::Rate);
         quota.max_operation_count = Some(1);
         quota.period_ms = Some(60_000);
-        quota.constraint_scope = Some(arkret_models_collaboration::governance::grant_constraint::GrantConstraintScope::PerActor);
+        quota.constraint_scope = Some(
+            arkret_models_kernel::governance::grant_constraint::GrantConstraintScope::PerActor,
+        );
         change_source(&mut controller, &parent_id, |grant| {
             grant.constraints.push(quota)
         });

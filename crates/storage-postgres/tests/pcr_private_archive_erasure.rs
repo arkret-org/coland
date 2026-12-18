@@ -8,14 +8,14 @@ mod organization_change;
 #[path = "support/organization_origin.rs"]
 mod organization_origin;
 
-use arkret_models_collaboration::account_status::{
+use arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest;
+use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
+use arkret_models_kernel::account_status::{
     AccountStatusReceipt, AccountStatusRecord, UnsignedAccountStatusReceipt,
     UnsignedAccountStatusRecord,
 };
-use arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest;
-use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
-use arkret_models_collaboration::governance::erasure::*;
-use arkret_models_collaboration::objects::account_status::AccountStatus;
+use arkret_models_kernel::governance::erasure::*;
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, ActorId, Did, DidCoreId};
 use coland_storage::{
     AccountErasureExecution, AccountErasureExecutionState, AccountPk, AccountRecord,
@@ -251,7 +251,7 @@ fn completion(
     method: &arkret_wire::DidUrl,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<ErasureReceiptPackage> {
-    let receipt_id = arkret_models_collaboration::governance::erasure::account_erasure_receipt_id(
+    let receipt_id = arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
         &pending.triggering_status_record_id,
         pending.storage_boundary,
     );

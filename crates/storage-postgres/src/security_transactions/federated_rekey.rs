@@ -1,9 +1,9 @@
 //! Origin inventory authority and independent governor membership/leaf provenance.
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::content_history::ContentRecoverySource;
 use arkret_models_crypto::{
     ContentEndpoint, ContentRecoveryBinding, ContentRecoveryInventoryEntry,
 };
+use arkret_models_kernel::content_history::ContentRecoverySource;
 use arkret_wire::{CurrentSelector, CurrentState, Event, MlsGroupValue, ScopeRef, StreamRef};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;

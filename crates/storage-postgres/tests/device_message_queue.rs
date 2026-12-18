@@ -22,7 +22,7 @@ mod pcr_genesis;
 #[allow(dead_code)]
 mod agent_scope_custody;
 
-use arkret_models_collaboration::device_messages::RecipientDelivery;
+use arkret_models_kernel::device_messages::RecipientDelivery;
 use chrono::{Duration, Utc};
 use coland_storage::contract_tests::test_device_message_envelope;
 use coland_storage::{
@@ -119,7 +119,7 @@ async fn two_device_history(pool: &PgPool) -> TwoDeviceHistory {
 fn message(
     sender: &DeviceRevocationGateSelector,
     recipient: &DeviceRevocationGateSelector,
-    envelope: arkret_models_collaboration::device_messages::DeviceMessageEnvelope,
+    envelope: arkret_models_kernel::device_messages::DeviceMessageEnvelope,
 ) -> DeviceMessageRecord {
     DeviceMessageRecord {
         idempotency_key: format!("queue-{}", uuid::Uuid::now_v7()),
@@ -586,7 +586,7 @@ async fn postgres_agent_sender_without_current_authorization_writes_nothing() {
         arkret_wire::DidUrl::new("did:web:queue-agent.example#agent").unwrap();
     let authorization_ref = device_a.authorization_ref.clone();
     let mut envelope = test_device_message_envelope(&device_a, &device_b, Utc::now());
-    envelope.sender = arkret_models_collaboration::device_messages::DeviceMessageSender::Agent {
+    envelope.sender = arkret_models_kernel::device_messages::DeviceMessageSender::Agent {
         sender_agent_id: agent_id.clone(),
         sender_agent_verification_method: verification_method.clone(),
         sender_agent_key_authorize_event_id: authorization_ref.event_id.clone(),
@@ -1003,8 +1003,8 @@ impl CommittedAgent {
         (agent, recipient)
     }
 
-    fn sender(&self) -> arkret_models_collaboration::device_messages::DeviceMessageSender {
-        arkret_models_collaboration::device_messages::DeviceMessageSender::Agent {
+    fn sender(&self) -> arkret_models_kernel::device_messages::DeviceMessageSender {
+        arkret_models_kernel::device_messages::DeviceMessageSender::Agent {
             sender_agent_id: self.agent_account.principal_id.clone(),
             sender_agent_verification_method: self.verification_method.clone(),
             sender_agent_key_authorize_event_id: self.authorization_ref.event_id.clone(),
@@ -1174,7 +1174,7 @@ fn agent_batch(
     agent: &CommittedAgent,
     request: &str,
     recipient: &DeviceRevocationGateSelector,
-    envelope: arkret_models_collaboration::device_messages::DeviceMessageEnvelope,
+    envelope: arkret_models_kernel::device_messages::DeviceMessageEnvelope,
 ) -> DeviceMessageBatchRecord {
     let expires_at = Utc::now() + Duration::days(1);
     let message_key = arkret_canonical::canonical_sha256(&serde_json::json!({
@@ -1217,7 +1217,7 @@ fn agent_batch(
 fn agent_envelope(
     agent: &CommittedAgent,
     recipient: &DeviceRevocationGateSelector,
-) -> arkret_models_collaboration::device_messages::DeviceMessageEnvelope {
+) -> arkret_models_kernel::device_messages::DeviceMessageEnvelope {
     let mut envelope = test_device_message_envelope(recipient, recipient, Utc::now());
     envelope.sender = agent.sender();
     envelope
@@ -1536,7 +1536,7 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
         };
         let at = discussion.committed_at();
         // Selection is an independent controller-owned prerequisite.
-        use arkret_models_collaboration::governance::agent_participation::{
+        use arkret_models_kernel::governance::agent_participation::{
             ParticipationBits, ParticipationScope,
         };
         use coland_storage::AgentParticipationStore as _;
@@ -1611,13 +1611,13 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             .event_id
             .clone();
         let mut membership =
-            arkret_models_collaboration::governance::membership_invite::MembershipPayload::join(
+            arkret_models_kernel::governance::membership_invite::MembershipPayload::join(
                 realm_id.clone(),
                 arkret_wire::ActorId::account(agent.agent_account.clone()),
                 "send-gate fixture",
             );
         membership.agent_controller_binding = Some(
-        arkret_models_collaboration::governance::agent_membership_cascade::AgentControllerMembershipBinding {
+        arkret_models_kernel::governance::agent_membership_cascade::AgentControllerMembershipBinding {
             controller_account_id: agent.controller.account.clone(),
             controller_membership_generation_ref: controller_generation,
             controller_terminal_event_ref: None,
@@ -1723,7 +1723,7 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             use arkret_models_collaboration::events_payloads::{
                 CapabilityGrantCreateBody, CapabilityGrantPayload,
             };
-            use arkret_models_collaboration::governance::grant_constraint::{
+            use arkret_models_kernel::governance::grant_constraint::{
                 CapabilitySubject, IssuerAuthorityRef,
             };
             let grant = CapabilityGrantPayload {

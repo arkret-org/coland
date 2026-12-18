@@ -171,7 +171,7 @@ pub(crate) async fn require_accepted_human_pcr_in_connection(
     account: &arkret_wire::AccountId,
     held_pcr: &RealmId,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::principal_operations::{
+    use arkret_models_kernel::principal_operations::{
         PcrGenesisAdmissionInput, PcrGenesisAdmissionResponseBody,
     };
     // Positive closed human registration evidence, not an absent Agent row or
@@ -313,7 +313,7 @@ pub(crate) async fn require_observed_account_status_in_connection(
     station: &DidCoreId,
     observation: Option<&coland_storage::AccountStatusCurrentObservation>,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::objects::account_status::AccountStatus;
+    use arkret_models_kernel::objects::account_status::AccountStatus;
     if require_observed_account_status_binding_in_connection(
         conn,
         account,
@@ -338,8 +338,8 @@ pub(crate) async fn require_observed_account_status_binding_in_connection(
     pcr: &RealmId,
     station: &DidCoreId,
     observation: Option<&coland_storage::AccountStatusCurrentObservation>,
-) -> PersistenceResult<arkret_models_collaboration::objects::account_status::AccountStatus> {
-    use arkret_models_collaboration::account_status::{AccountStatusReceipt, AccountStatusRecord};
+) -> PersistenceResult<arkret_models_kernel::objects::account_status::AccountStatus> {
+    use arkret_models_kernel::account_status::{AccountStatusReceipt, AccountStatusRecord};
     // Reuse the original replica writer's exact complete-Account lock, including
     // the first successor. PCR genesis establishes only the initial binding.
     let lock = format!("account-status:{}:{account}", account.station_id);

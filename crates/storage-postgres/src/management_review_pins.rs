@@ -1,5 +1,5 @@
 //! Station-private authorization evidence. SQL maintenance timestamps do not identify a revision.
-use arkret_models_collaboration::governance::operation_wire::Policy;
+use arkret_models_kernel::governance::operation_wire::Policy;
 use arkret_wire::{ActorId, RealmId};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{Array, BigInt, Jsonb, Text};

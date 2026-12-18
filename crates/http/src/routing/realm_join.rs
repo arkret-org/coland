@@ -1,9 +1,9 @@
 //! Realm join preparation and post-admission bootstrap on the current v1 carriers.
 
-use arkret_models_collaboration::governance::membership_invite::{
+use arkret_models_kernel::governance::membership_invite::{
     MembershipPayload, MembershipPayloadState,
 };
-use arkret_models_collaboration::governance::realm_join_intake::{
+use arkret_models_kernel::governance::realm_join_intake::{
     PeerRealmJoinBootstrapOutcome, PeerRealmJoinBootstrapRequestBody,
     PeerRealmJoinBootstrapResponseBody, SelfRealmJoinPrepareRequestBody,
     SelfRealmJoinPrepareResponseBody,

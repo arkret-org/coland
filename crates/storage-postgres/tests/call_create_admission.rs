@@ -510,7 +510,6 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
     let member_history = human_profile::fixture(&ordinary_realm::station(), "call-member").history;
     assert_eq!(member_history.account, member);
     let device = member_history.founding_device_id;
-    let key = ed25519_dalek::SigningKey::from_bytes(&member_history.founding_device_signing_seed);
     let now = arkret_canonical::canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut request = arkret_models_collaboration::objects::media::CallMediaTokenExchangeRequestBody {
         scope_ref:arkret_wire::ScopeRef::realm(realm.clone()), call_id, actor_id: ActorId::account(member.clone()), endpoint:arkret_wire::EndpointId::Device{device_id:device},
@@ -520,16 +519,12 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
                 kind: arkret_models_collaboration::call_invitation::CallVoluntaryJoinKind::Voluntary,
                 created_at: now, expires_at: now+chrono::Duration::seconds(60),
                 nonce: arkret_canonical::base64url_encode([71;32]),
-                proof: arkret_models_collaboration::call_invitation::CallVoluntaryJoinProof {
-                    verification_method: member_history.device_verification_method.to_string(),
-                    signature: "unsigned".to_owned(),
-                },
+                proof: None,
             }),
     };
     let mut before_create = request.clone();
     before_create.call_id =
         arkret_wire::CallId::from_event_id(&media.authority_commit.event.event_id);
-    arkret_signatures::call_invitation::sign_call_voluntary_join(&mut before_create, &key).unwrap();
     let before = footprint(&pool).await;
     assert!(
         !store
@@ -543,7 +538,6 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
         "no token nonce is consumed without accepted CallCreate"
     );
 
-    arkret_signatures::call_invitation::sign_call_voluntary_join(&mut request, &key).unwrap();
     assert!(
         store
             .check_call_media_release(&request, &issuer)
@@ -564,7 +558,6 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
     {
         intent.nonce = arkret_canonical::base64url_encode([72; 32]);
     }
-    arkret_signatures::call_invitation::sign_call_voluntary_join(&mut request, &key).unwrap();
     assert!(
         !store
             .check_call_media_release(&request, &issuer)
@@ -590,17 +583,21 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
     {
         intent.nonce = arkret_canonical::base64url_encode([73; 32]);
     }
-    arkret_signatures::call_invitation::sign_call_voluntary_join(&mut request, &key).unwrap();
     assert!(
         store
             .check_call_media_release(&request, &issuer)
             .await
             .unwrap()
     );
-    let membership = arkret_models_collaboration::governance::membership_invite::MembershipPayload::transition(
-        arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Leave,
-        ActorId::account(member), "Call final membership cut",
-    ).with_realm_id(realm).to_value().unwrap();
+    let membership =
+        arkret_models_kernel::governance::membership_invite::MembershipPayload::transition(
+            arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Leave,
+            ActorId::account(member),
+            "Call final membership cut",
+        )
+        .with_realm_id(realm)
+        .to_value()
+        .unwrap();
     let left = ordinary_realm::next_request_for_actor(
         &renewed.authority_commit,
         EventKind::MemberState,
@@ -614,7 +611,6 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
     {
         intent.nonce = arkret_canonical::base64url_encode([74; 32]);
     }
-    arkret_signatures::call_invitation::sign_call_voluntary_join(&mut request, &key).unwrap();
     assert!(
         !store
             .check_call_media_release(&request, &issuer)

@@ -9,7 +9,6 @@ use arkret_identity::build_authenticated_webvh_service_resolution;
 use arkret_models_collaboration::events_payloads::{
     DeviceAuthorizePayload, device_authorize_payload_digest,
 };
-use arkret_models_collaboration::principal_operations::PcrGenesisAdmissionInput;
 use arkret_models_crypto::{
     DeviceAuthorizationWindow, DeviceProjectionAttestationCore, DeviceStatus,
 };
@@ -19,6 +18,7 @@ use arkret_models_identity::{
     PCR_GENESIS_UNIT_KINDS, UnsignedIdentityCreationControlProof,
     UnsignedIdentityCreationControlProofBody,
 };
+use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_signatures::device_projection::sign_device_projection_attestation;
 use arkret_signatures::webvh::{
     ServiceRegistrationInceptionInput, prepare_service_registration_inception,

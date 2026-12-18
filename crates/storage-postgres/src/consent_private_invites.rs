@@ -1,6 +1,6 @@
 //! Native Invite private acceptance under the caller's locked PCR cut.
 use arkret_models_collaboration::consent_private::ConsentPrivateInviteDeliveryBody;
-use arkret_models_collaboration::governance::invite_addressing::*;
+use arkret_models_kernel::governance::invite_addressing::*;
 use arkret_wire::{AccountDataKey, ActorId, InviteReceiveAction, NewSourceQuotaConstraints};
 use coland_storage::{
     AccountDataCasResult, AccountDataRecord, NewSourceAdmission, PersistenceError,
@@ -116,20 +116,22 @@ pub(crate) async fn admit(
         let original = original
             .map(|row| serde_json::from_value::<arkret_wire::Event>(row.envelope).map_err(invalid))
             .transpose()?;
-        let original_payload = original.as_ref().map(|event| {
-            let payload: arkret_models_collaboration::events_payloads::consent::ConsentReplacePayload =
-                serde_json::from_value(serde_json::to_value(&event.payload).map_err(invalid)?)
-                    .map_err(invalid)?;
-            payload.validate().map_err(invalid)?;
-            Ok::<_, PersistenceError>(payload)
-        }).transpose()?;
+        let original_payload = original
+            .as_ref()
+            .map(|event| {
+                let payload: arkret_models_kernel::events_payloads::consent::ConsentReplacePayload =
+                    serde_json::from_value(serde_json::to_value(&event.payload).map_err(invalid)?)
+                        .map_err(invalid)?;
+                payload.validate().map_err(invalid)?;
+                Ok::<_, PersistenceError>(payload)
+            })
+            .transpose()?;
         original.as_ref().is_some_and(|event| {
             event.realm_id().as_ref() == Some(realm)
                 && event.actor_id.as_account_id() == Some(holder)
         }) && original_payload.is_some_and(|payload| {
-            let arkret_models_collaboration::events_payloads::consent::ConsentPeer::Actor {
-                actor_id,
-            } = &payload.peer;
+            let arkret_models_kernel::events_payloads::consent::ConsentPeer::Actor { actor_id } =
+                &payload.peer;
             actor_id == &delivery.invite_event.actor_id
                 && payload
                     .permissions

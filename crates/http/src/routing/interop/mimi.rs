@@ -4,7 +4,6 @@
 //! admits it together with a facade-signed receipt in controlled audit storage.
 
 use arkret_identifiers::{EventId, Hash};
-use arkret_models_collaboration::events_payloads::consent::ConsentPeer;
 use arkret_models_collaboration::mimi_operations::{
     MimiContentMappingReceipt, MimiIdentifierQueryRequestBody, MimiIdentifierQueryResponseBody,
     MimiNotifyRequestBody, MimiNotifyResponseBody, MimiProxyDownloadRequestBody,
@@ -15,6 +14,7 @@ use arkret_models_collaboration::mimi_operations::{
 use arkret_models_collaboration::objects::mimi::{
     MimiConsentPurpose, MimiDelivery, MimiDeliveryStatus, MimiIdentifierMatch, MimiOpaquePayload,
 };
+use arkret_models_kernel::events_payloads::consent::ConsentPeer;
 use arkret_signatures::http_signature::{
     HttpMessageVerificationError, HttpSignatureScenario, SignatureError, SignatureInput,
     SignaturePolicyError, SignatureVerificationPolicy,

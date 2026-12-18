@@ -292,7 +292,7 @@ impl ProjectionState {
         };
 
         let payload = match serde_json::from_value::<
-            arkret_models_collaboration::governance::membership_invite::MembershipPayload,
+            arkret_models_kernel::governance::membership_invite::MembershipPayload,
         >(operation.payload.clone())
         {
             Ok(payload) => payload,
@@ -303,10 +303,18 @@ impl ProjectionState {
             }
         };
         let new_state = match payload.membership {
-            arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join => "join",
-            arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Knock => "knock",
-            arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Leave => "leave",
-            arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Ban => "ban",
+            arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Join => {
+                "join"
+            }
+            arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Knock => {
+                "knock"
+            }
+            arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Leave => {
+                "leave"
+            }
+            arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Ban => {
+                "ban"
+            }
         };
         let member = payload.member_id.to_string();
         let realm_id = operation_realm.to_string();
@@ -372,7 +380,7 @@ impl ProjectionState {
             };
         }
         let Ok(payload) = serde_json::from_value::<
-            arkret_models_collaboration::governance::membership_invite::MembershipPayload,
+            arkret_models_kernel::governance::membership_invite::MembershipPayload,
         >(operation.payload.clone()) else {
             return ProjectionEffect::Rejected {
                 reason: arkret_wire::ReasonCode::REDUCER_PROJECTION_FAILED.to_owned(),
@@ -381,7 +389,7 @@ impl ProjectionState {
         let member = payload.member_id.to_string();
         if operation.context.sender != payload.member_id
             || payload.membership
-                != arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join
+                != arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Join
             || self.member(operation_realm.as_str(), &member).is_some()
         {
             return ProjectionEffect::Rejected {
@@ -419,7 +427,7 @@ impl ProjectionState {
             };
         }
         let Ok(payload) = serde_json::from_value::<
-            arkret_models_collaboration::governance::membership_invite::MembershipPayload,
+            arkret_models_kernel::governance::membership_invite::MembershipPayload,
         >(operation.payload.clone()) else {
             return ProjectionEffect::Rejected {
                 reason: arkret_wire::ReasonCode::REDUCER_PROJECTION_FAILED.to_owned(),
@@ -427,7 +435,7 @@ impl ProjectionState {
         };
         let member = payload.member_id.to_string();
         if payload.membership
-                != arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join
+            != arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Join
             || payload.reason.as_deref() != Some("direct_conversation_bootstrap")
             || self.member(operation_realm.as_str(), &member).is_some()
         {
@@ -457,15 +465,23 @@ impl ProjectionState {
         };
 
         let Ok(typed) = serde_json::from_value::<
-            arkret_models_collaboration::governance::membership_invite::MembershipPayload,
+            arkret_models_kernel::governance::membership_invite::MembershipPayload,
         >(operation.payload.clone()) else {
             return ProjectionEffect::Ignored;
         };
         let new_state = match typed.membership {
-            arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join => "join",
-            arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Knock => "knock",
-            arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Leave => "leave",
-            arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Ban => "ban",
+            arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Join => {
+                "join"
+            }
+            arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Knock => {
+                "knock"
+            }
+            arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Leave => {
+                "leave"
+            }
+            arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Ban => {
+                "ban"
+            }
         };
         let member = typed.member_id.to_string();
         self.project_accepted_membership(

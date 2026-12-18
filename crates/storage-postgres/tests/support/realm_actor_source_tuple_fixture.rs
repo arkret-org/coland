@@ -28,7 +28,7 @@ async fn source_tuple_footprint(fixture: &Fixture) -> Value {
 }
 
 pub(super) async fn continuous_registration_sources(pool: PgPool) {
-    use arkret_models_collaboration::governance::grant_constraint::{
+    use arkret_models_kernel::governance::grant_constraint::{
         GrantConstraintKind, GrantConstraintSubkind,
     };
     use arkret_wire::GrantId;

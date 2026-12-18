@@ -240,7 +240,7 @@ async fn require_imported_mls_public_material(
     originals: &[arkret_wire::CommittedEventFullView],
 ) -> ServiceResult<()> {
     use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
-    use arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody;
+    use arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody;
 
     for full in originals {
         let event = &full.event;
@@ -415,8 +415,11 @@ async fn native_genesis_key(
             "native PCR exact founding coordinate is unavailable",
         ));
     }
-    arkret_event_draft::bootstrap::build_pcr_genesis_unit(create.event.clone(), authorize.event.clone())
-        .map_err(signature_refused)?;
+    arkret_event_draft::bootstrap::build_pcr_genesis_unit(
+        create.event.clone(),
+        authorize.event.clone(),
+    )
+    .map_err(signature_refused)?;
     let descriptor = payload
         .object
         .founding_device_descriptor

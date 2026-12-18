@@ -51,7 +51,7 @@ pub struct ContactProjectionCommit {
     /// the Contact Event and lineage projection.
     pub invite_policy: Option<(
         arkret_wire::AccountId,
-        arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+        arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
     )>,
 }
 
@@ -115,7 +115,7 @@ pub struct EventCommitRequest {
     pub forwarded_agent_producer:
         Option<arkret_identity::agent_authority_evidence::VerifiedAgentProducer>,
     pub agent_deployment_ceiling:
-        arkret_models_collaboration::governance::agent_participation::ParticipationBits,
+        arkret_models_kernel::governance::agent_participation::ParticipationBits,
     pub event: CanonicalEventRecord,
     /// Internal result of projection-owned join-gate validation.  It is not
     /// authority: PostgreSQL must lock the exact policy named by the digest

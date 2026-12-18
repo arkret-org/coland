@@ -727,7 +727,7 @@ async fn accepted_forward_witness_recovery_scenario() {
             .count(),
         1
     );
-    let mut disclosure: arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
+    let mut disclosure: arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
         serde_json::from_value(
             serde_json::to_value(&governor.unit.transactions[disclosure_index].event.payload).unwrap(),
         ).unwrap();
@@ -1580,7 +1580,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
             .count(),
         1
     );
-    let mut disclosure: arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
+    let mut disclosure: arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
         serde_json::from_value(
             serde_json::to_value(&governor.unit.transactions[disclosure_index].event.payload).unwrap(),
         ).unwrap();
@@ -2346,7 +2346,7 @@ fn accepted_own_leave_scenario(
                 .count(),
             1
         );
-        let mut disclosure: arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
+        let mut disclosure: arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
         serde_json::from_value(
             serde_json::to_value(&governor.unit.transactions[disclosure_index].event.payload).unwrap(),
         ).unwrap();
@@ -3470,7 +3470,7 @@ async fn tcp_opening_bootstrap(
         assert!(n > 0);
         bytes.extend_from_slice(&buf[..n]);
     }
-    let actual: arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody =
+    let actual: arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody =
         serde_json::from_slice(&bytes[end..end + length]).unwrap();
     assert_eq!(actual.realm_id, expected.require_realm_id().unwrap().clone());
     assert_eq!(actual.member_account_id, from);
@@ -3493,7 +3493,7 @@ async fn tcp_opening_bootstrap(
             .producer_signer_fact(&authority_bundle.genesis_event, &authority_bundle.genesis_commit)
             .await
             .unwrap();
-        arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinBootstrapResponseBody {
+        arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinBootstrapResponseBody {
             request_id: actual.request_id, visible_stream_heads: snapshot.visible_stream_heads.clone(), snapshot, authority_bundle, producer_signer_fact,
         }
     });

@@ -4757,7 +4757,7 @@ async fn member_station_anchor_case() {
                 &realm_id,
                 &remote_member("unknown-reader"),
                 &member_station(),
-                arkret_models_collaboration::governance::realm_governance::RealmLinkDirection::Both,
+                arkret_models_kernel::governance::realm_governance::RealmLinkDirection::Both,
                 None,
             )
             .await
@@ -5062,7 +5062,9 @@ async fn member_station_anchor_case() {
         .unwrap();
     assert!(pointer.is_some());
     let persistence = coland_storage_postgres::PgPersistenceStore::new(member_pool.clone());
-    let restarted = coland_services::projection::ProjectionService::new("member-anchor-restart", &[1; 32]).unwrap();
+    let restarted =
+        coland_services::projection::ProjectionService::new("member-anchor-restart", &[1; 32])
+            .unwrap();
     restarted
         .hydrate_from_persistence(
             &persistence,
@@ -5113,14 +5115,16 @@ async fn member_station_anchor_case() {
             .unwrap(),
         pointer
     );
-    let refused = coland_services::projection::ProjectionService::new("unanchored-member-restart", &[1; 32]).unwrap()
-        .hydrate_from_persistence(
-            &persistence,
-            &hydration::BootstrapHydrationAdapter,
-            [realm_id.clone()],
-        )
-        .await
-        .unwrap_err();
+    let refused =
+        coland_services::projection::ProjectionService::new("unanchored-member-restart", &[1; 32])
+            .unwrap()
+            .hydrate_from_persistence(
+                &persistence,
+                &hydration::BootstrapHydrationAdapter,
+                [realm_id.clone()],
+            )
+            .await
+            .unwrap_err();
     assert!(
         refused.to_string().contains("without an anchored replica"),
         "{refused}"

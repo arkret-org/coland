@@ -1,7 +1,7 @@
 //! One physical Account-private erasure and its original signed completion.
 
 use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
-use arkret_models_collaboration::governance::erasure::{
+use arkret_models_kernel::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureStorageBoundary, ErasureSubjectKind,
 };
 use coland_storage::{
@@ -131,7 +131,7 @@ async fn accepted_intent(
     if terminal != record
         || terminal.account_status_record_id != pending.triggering_status_record_id
         || terminal.status
-            != arkret_models_collaboration::objects::account_status::AccountStatus::ErasurePending
+            != arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
         || terminal.account_id != pending.account_id
         || terminal.account_authority_id != pending.account_authority_id
         || receipt.receiver_id != pending.receiver_id

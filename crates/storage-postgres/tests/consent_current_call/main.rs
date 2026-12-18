@@ -14,7 +14,7 @@ mod device_authorization_history;
 mod pcr_genesis;
 
 use arkret_models_collaboration::call_invitation::*;
-use arkret_models_collaboration::events_payloads::consent::ConsentPeer;
+use arkret_models_kernel::events_payloads::consent::ConsentPeer;
 use arkret_wire::{ActorId, EventKind};
 use coland_storage::{ConsentAdmissionOutcome, ConsentCurrentStore};
 use coland_storage_postgres::PgConsentCurrentStore;

@@ -542,7 +542,7 @@ async fn fixture_with_config(config: coland_http::config::AppConfig) -> Fixture 
 // Signed, verified status is an input at this storage boundary. The account
 // authority's HTTP resolve and Standard-grant issuance are outside this fixture.
 async fn observed_reader(fixture: &Fixture) -> coland_storage::HumanPcrHistoryReader {
-    use arkret_models_collaboration::account_status::{
+    use arkret_models_kernel::account_status::{
         UnsignedAccountStatusReceipt, UnsignedAccountStatusRecord,
     };
     use arkret_signatures::account_status::*;
@@ -562,7 +562,7 @@ async fn observed_reader(fixture: &Fixture) -> coland_storage::HumanPcrHistoryRe
             binding_version: 1,
             status_sequence: 1,
             previous_account_status_record_id: None,
-            status: arkret_models_collaboration::objects::account_status::AccountStatus::Active,
+            status: arkret_models_kernel::objects::account_status::AccountStatus::Active,
             reason_code: None,
             reason: None,
             issued_at: at,

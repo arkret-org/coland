@@ -129,7 +129,7 @@ async fn admitted_owner(
         .iter()
         .position(|tx| tx.event.kind == EventKind::RealmPlaintextVisibleServices)
         .unwrap();
-    let mut disclosure: arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
+    let mut disclosure: arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
         serde_json::from_value(serde_json::to_value(&owner.unit.transactions[index].event.payload).unwrap()).unwrap();
     disclosure.services.push(
         serde_json::from_value(serde_json::json!({
@@ -486,7 +486,7 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
         &source.state,
         &join.authority_commit,
         EventKind::RealmTombstone,
-        arkret_models_collaboration::governance::realm_lifecycle::RealmTombstonePayload::new(
+        arkret_models_kernel::governance::realm_lifecycle::RealmTombstonePayload::new(
             "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
                 .parse()
                 .unwrap(),

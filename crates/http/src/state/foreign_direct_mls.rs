@@ -1,8 +1,8 @@
 //! Read-only MLS facts for a hosted participant in a foreign Direct Realm.
 //! Replays public RFC 9420 material; never installs governing admission state.
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
-use arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody;
 use arkret_models_crypto::MlsCommitPayload;
+use arkret_models_kernel::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody;
 use arkret_wire::{ActorId, CurrentState, EventKind, MlsGroupValue, RealmId, ScopeRef};
 use coland_storage::ForeignDirectMlsInput;
 
@@ -136,7 +136,9 @@ async fn public_genesis_material(
     {
         return Err("public Genesis material is redacted".into());
     }
-    let limit = arkret_models_collaboration::mls_group_state_material::MLS_GROUP_STATE_MATERIAL_MAX_RESPONSE_BYTES as usize;
+    let limit =
+        arkret_models_kernel::mls_group_state_material::MLS_GROUP_STATE_MATERIAL_MAX_RESPONSE_BYTES
+            as usize;
     if info_row.is_some() && tree_row.is_some() {
         let info = crate::routing::mls::load_mls_public_blob(
             state,
@@ -376,7 +378,7 @@ fn replay(
         else {
             return Err("MLS Event contains a proposal".into());
         };
-        if sender_class!=arkret_models_collaboration::events_payloads::mls_proposal_admission::MlsProposalSenderClass::Member || sender_leaf.is_none_or(|leaf|leaf.actor_id!=event.actor_id) || previous_epoch!=payload.base_epoch() || epoch!=payload.next_epoch() || tracker.governance_binding().map_err(|error|fail(&error))? != *payload.governance_binding() { return Err("MLS public transition differs from accepted Event".into()) }
+        if sender_class!=arkret_models_kernel::events_payloads::mls_proposal_admission::MlsProposalSenderClass::Member || sender_leaf.is_none_or(|leaf|leaf.actor_id!=event.actor_id) || previous_epoch!=payload.base_epoch() || epoch!=payload.next_epoch() || tracker.governance_binding().map_err(|error|fail(&error))? != *payload.governance_binding() { return Err("MLS public transition differs from accepted Event".into()) }
         reference = event.event_id.clone();
         covered = payload.covers_key_access_revision();
         if initial.is_none()
@@ -529,7 +531,7 @@ mod tests {
             ))
             .unwrap(),
             creator_leaf_authority:
-                arkret_models_collaboration::events_payloads::mls::MlsGenesisCreatorLeafAuthority {
+                arkret_models_kernel::events_payloads::mls::MlsGenesisCreatorLeafAuthority {
                     leaf_signature_key_base64url: tracker.leaves().unwrap()[0]
                         .signature_key
                         .clone(),

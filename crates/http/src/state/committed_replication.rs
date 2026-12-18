@@ -20,7 +20,7 @@ use arkret_models_collaboration::authority_commit::{
     CommittedEventReplicationOutcome, CommittedEventSubmission, CommittedReplicationBranch,
     PeerCommittedReplicationRequestBody, PeerCommittedReplicationResponseBody,
 };
-use arkret_models_collaboration::governance::membership_invite::{
+use arkret_models_kernel::governance::membership_invite::{
     MembershipPayload, MembershipPayloadState,
 };
 use arkret_wire::{ErrorCode, RealmId, StreamRef};

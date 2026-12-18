@@ -1,4 +1,4 @@
-use arkret_models_collaboration::events_payloads::audit::AuditAccessedPayload;
+use arkret_models_kernel::events_payloads::audit::AuditAccessedPayload;
 
 use super::super::*;
 

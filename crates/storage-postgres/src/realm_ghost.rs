@@ -123,8 +123,8 @@ pub(crate) async fn resolve(
     governor: &DidCoreId,
 ) -> PersistenceResult<arkret_models_integration::AppletGhostLookupResponseBody> {
     use arkret_models_collaboration::events_payloads::GhostExternalNamespace;
-    use arkret_models_collaboration::governance::grant_constraint::CapabilitySubject;
     use arkret_models_integration::{AppletGhostLookupResponseBody, AppletRegistrationPayload};
+    use arkret_models_kernel::governance::grant_constraint::CapabilitySubject;
     query.validate().map_err(|_| hidden())?;
     let realm = &query.realm_id;
     let stream = StreamRef::RealmControl {

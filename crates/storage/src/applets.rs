@@ -29,7 +29,7 @@ pub trait AppletStore: Send + Sync {
         &self,
         intent: &arkret_models_integration::AppletInstallIntent,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
+        Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>,
     >;
     /// Internal exact-candidate lookup for current Account lock planning.
     async fn configuration_review_account(

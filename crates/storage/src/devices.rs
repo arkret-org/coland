@@ -56,7 +56,7 @@ pub struct AppletDeviceQueueRead<'a> {
 
 /// Pending private allocations and the current cut survive until publication.
 pub struct AppletDeviceQueuePage {
-    pub outcome: arkret_models_collaboration::device_messages::DeviceMessagesGetResponseBody,
+    pub outcome: arkret_models_kernel::device_messages::DeviceMessagesGetResponseBody,
     pub guard: Box<dyn crate::AccountContentDeliveryGuard>,
 }
 
@@ -64,8 +64,7 @@ pub struct AppletDeviceQueuePage {
 pub struct AppletDeviceQueueAck<'a> {
     pub authority: &'a crate::AppletManagedDeviceAuthority,
     pub effective_scope: &'a arkret_wire::ScopeRef,
-    pub body:
-        &'a arkret_models_collaboration::device_messages::DeviceMessagesAcknowledgementRequestBody,
+    pub body: &'a arkret_models_kernel::device_messages::DeviceMessagesAcknowledgementRequestBody,
     pub transport_expires_at: chrono::DateTime<Utc>,
 }
 

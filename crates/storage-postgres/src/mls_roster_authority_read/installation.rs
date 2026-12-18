@@ -2,7 +2,7 @@
 //! their own accepted public transitions. No leaf position leaves this module.
 use std::collections::{BTreeMap, BTreeSet};
 
-use arkret_models_collaboration::mls_roster_authority::{
+use arkret_models_kernel::mls_roster_authority::{
     MlsRosterAuthorityManifest as Manifest, MlsRosterInstallationPurpose as Purpose,
     MlsRosterInstallationSource as Source,
 };

@@ -1,5 +1,5 @@
 use arkret_identifiers::Did;
-use arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy;
+use arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy;
 use arkret_wire::{AccountId, DidCoreId, InviteReceiveAction, UnknownInviteAction};
 use coland_http::config::AppConfig;
 use coland_http::service;

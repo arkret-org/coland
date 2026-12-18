@@ -1,4 +1,4 @@
-use arkret_models_collaboration::governance::invite_addressing::PrincipalLocatorDisplayHint;
+use arkret_models_kernel::governance::invite_addressing::PrincipalLocatorDisplayHint;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -135,7 +135,7 @@ pub trait InviteLocatorStore: Send + Sync {
 /// routing hints. Both the originating and accepting authority recompute it.
 pub fn invite_delivery_intent(
     source: &arkret_wire::DidCoreId,
-    delivery:&arkret_models_collaboration::governance::invite_addressing::InviteDeliveryRequestBody,
+    delivery: &arkret_models_kernel::governance::invite_addressing::InviteDeliveryRequestBody,
 ) -> PersistenceResult<arkret_wire::Hash> {
     let digest = arkret_canonical::canonical_sha256(&(
         source,

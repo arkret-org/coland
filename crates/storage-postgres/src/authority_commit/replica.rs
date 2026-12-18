@@ -686,15 +686,14 @@ pub(super) async fn bootstrap_readers_in_connection(
                 event.actor_id == actor && matches!(stream, arkret_wire::StreamRef::Realm { .. })
             }
             arkret_wire::EventKind::MemberState => {
-                let payload = serde_json::from_value::<
-                    arkret_models_collaboration::governance::membership_invite::MembershipPayload,
-                >(
-                    serde_json::to_value(&event.payload).map_err(invalid)?
-                )
-                .map_err(invalid)?;
+                let payload =
+                    serde_json::from_value::<
+                        arkret_models_kernel::governance::membership_invite::MembershipPayload,
+                    >(serde_json::to_value(&event.payload).map_err(invalid)?)
+                    .map_err(invalid)?;
                 let member_join = payload.member_id == actor
                     && payload.membership
-                        == arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join;
+                        == arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Join;
                 if !member_join {
                     false
                 } else if event.actor_id == actor
@@ -1803,7 +1802,7 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
     original: &arkret_wire::CommittedEventFullView,
     fact: Option<&arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
 ) -> Result<(), PgTransactionError> {
-    arkret_models_collaboration::governance::realm_join_intake::validate_bootstrap_genesis_original(
+    arkret_models_kernel::governance::realm_join_intake::validate_bootstrap_genesis_original(
         original, fact,
     )
     .map_err(invalid)?;

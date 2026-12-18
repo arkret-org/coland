@@ -30,8 +30,8 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use arkret_wire::cursor::{Cursor, CursorPurpose};
 use arkret_server::{CursorAuthority, CursorAuthorityError, CursorBindingContext};
+use arkret_wire::cursor::{Cursor, CursorPurpose};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coland_http::error::{AppError, ErrorCode};
@@ -516,7 +516,7 @@ pub async fn erase_receipt(
 
     // Projection tests use the immutable signed receipt. Authentication of
     // actual issuers and all proofs belongs to the peer admission endpoint.
-    let typed:arkret_models_collaboration::governance::erasure::ErasureReceipt=serde_json::from_value(receipt.clone()).map_err(|e|AppError::param_invalid(e.to_string()))?;
+    let typed:arkret_models_kernel::governance::erasure::ErasureReceipt=serde_json::from_value(receipt.clone()).map_err(|e|AppError::param_invalid(e.to_string()))?;
     typed.validate_minimal().map_err(|e|AppError::param_invalid(e.to_string()))?;
     let signed_payload_digest=typed.canonical_payload_digest().map_err(|e|AppError::param_invalid(e.to_string()))?.to_string();
     let verification_linkage_present=typed.verification_linkage.is_some();

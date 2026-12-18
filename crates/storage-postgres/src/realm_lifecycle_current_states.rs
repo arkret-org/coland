@@ -64,7 +64,7 @@ pub(crate) async fn require_replica_live_in_connection(
     }
     let payload = serde_json::Value::Object(event.payload.clone().into_iter().collect());
     if event.kind == arkret_wire::EventKind::RealmTombstone {
-        let typed: arkret_models_collaboration::governance::realm_lifecycle::RealmTombstonePayload =
+        let typed: arkret_models_kernel::governance::realm_lifecycle::RealmTombstonePayload =
             serde_json::from_value(payload.clone())
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
         if typed.successor_realm_id == event_realm_id {

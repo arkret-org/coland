@@ -4,10 +4,10 @@
 use std::sync::Arc;
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::account_status::{
+use arkret_models_kernel::account_status::{
     AccountStatusRecord, UnsignedAccountStatusReceipt, UnsignedAccountStatusRecord,
 };
-use arkret_models_collaboration::objects::account_status::AccountStatus;
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_signatures::account_status::{
     sign_account_status_receipt, sign_account_status_record, verify_account_status_receipt,
     verify_account_status_record,

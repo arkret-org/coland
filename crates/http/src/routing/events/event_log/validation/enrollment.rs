@@ -12,7 +12,7 @@ pub(crate) async fn validate_device_authorization_binding(
     actor_id: &str,
     realm_bootstrap_contexts: &[RealmBootstrapBatchContext],
 ) -> Result<(), EventValidationError> {
-    use arkret_models_collaboration::events_payloads::device_identity::{
+    use arkret_models_kernel::events_payloads::device_identity::{
         DeviceAuthorizationBindingKind, DeviceAuthorizePayload, DeviceOrPrincipalRef,
     };
 

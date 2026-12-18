@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::events_payloads::device_identity::{
+use arkret_models_kernel::events_payloads::device_identity::{
     DeviceAuthorizationBindingKind, DeviceAuthorizePayload, DeviceReanchorPayload,
     DeviceRevokePayload,
 };
@@ -387,7 +387,7 @@ pub(crate) async fn load_confirmed_device_history(
                     .founding_device_descriptor
                     .as_ref()
                     .ok_or_else(|| invalid("PCR founding device descriptor is missing"))?;
-                let digest = arkret_models_collaboration::events_payloads::device_identity::device_authorize_payload_digest(
+                let digest = arkret_models_kernel::events_payloads::device_identity::device_authorize_payload_digest(
                     &serde_json::to_value(&full.event.payload).map_err(invalid)?,
                     state.projections().realm_digest_suite(realm_id.as_str()),
                 ).map_err(invalid)?;
@@ -422,7 +422,7 @@ pub(crate) async fn load_confirmed_device_history(
                     .event
                     .typed_payload::<arkret_wire::event_spec::DeviceAuthorize>()
                     .map_err(invalid)?;
-                let digest = arkret_models_collaboration::events_payloads::device_identity::device_authorize_payload_digest(
+                let digest = arkret_models_kernel::events_payloads::device_identity::device_authorize_payload_digest(
                     &serde_json::to_value(&full.event.payload).map_err(invalid)?,
                     state.projections().realm_digest_suite(realm_id.as_str()),
                 ).map_err(invalid)?;

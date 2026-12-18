@@ -41,10 +41,10 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration as StdDuration, Instant};
 
 use arkret_identifiers::{DeviceId, DidCoreId, SessionGrantSecret};
-use arkret_models_collaboration::session_grants::{
+use arkret_models_identity::session_credential::SessionGrantHolderBinding;
+use arkret_models_kernel::session_grants::{
     SessionGrantValidationBinding, SessionGrantValidationBySecret,
 };
-use arkret_models_identity::session_credential::SessionGrantHolderBinding;
 use arkret_wire::FreshnessState;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

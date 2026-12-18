@@ -1,7 +1,7 @@
 //! A credential-bound runtime can observe only its own replacement episode.
 use arkret_models_collaboration::events_payloads::agent::AgentKeyScopeResourceKind;
-use arkret_models_collaboration::governance::grant_constraint::GrantConstraint;
 use arkret_models_crypto::ContentRecoveryPreparation;
+use arkret_models_kernel::governance::grant_constraint::GrantConstraint;
 use arkret_wire::{ActorId, BlobRef, EventId, ServiceOperationId, WireResourceSelector};
 use chrono::{DateTime, Utc};
 use coland_storage::{

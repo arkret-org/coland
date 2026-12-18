@@ -340,7 +340,7 @@ fn needs_content_source(event: &Event) -> ServiceResult<bool> {
 
 pub(super) fn require_content_backup_source_presence(
     events: &[&Event],
-    sources: Option<&[arkret_models_collaboration::content_history::ContentBackupSource]>,
+    sources: Option<&[arkret_models_kernel::content_history::ContentBackupSource]>,
 ) -> ServiceResult<()> {
     let mut required = Vec::new();
     for event in events {
@@ -1356,7 +1356,7 @@ async fn content_backup_public_evidence(
     let event_realm_id = event
         .require_realm_id()
         .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
-    use arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody;
+    use arkret_models_kernel::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody;
     if state
         .mls_groups()
         .current(&event.scope_ref)
@@ -1430,7 +1430,7 @@ pub(crate) async fn content_backup_sources(
     destination: &DidCoreId,
     events: &[&Event],
     service_resolutions: &mut Vec<arkret_models_identity::AuthenticatedServiceResolution>,
-) -> ServiceResult<Option<Vec<arkret_models_collaboration::content_history::ContentBackupSource>>> {
+) -> ServiceResult<Option<Vec<arkret_models_kernel::content_history::ContentBackupSource>>> {
     use ed25519_dalek::Signer as _;
     if events.is_empty() || events.len() > 2 {
         return Err(ServiceError::SchemaViolation(
@@ -1469,7 +1469,7 @@ pub(crate) async fn content_backup_sources(
         if service_resolutions.is_empty() {
             service_resolutions.push(crate::routing::system::service_resolution::current_authenticated_service_resolution(state).await.map_err(|e|temporarily_unavailable(e.message))?);
         }
-        let source = arkret_models_collaboration::content_history::ContentBackupSource {
+        let source = arkret_models_kernel::content_history::ContentBackupSource {
             attestation: draft.into_attestation(signature).map_err(wire_refusal)?,
             service_resolution_index: 0,
         };

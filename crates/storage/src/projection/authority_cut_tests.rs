@@ -1,7 +1,7 @@
 //! Pure host-cut integration; no native PostgreSQL/HTTP verification is claimed.
 use std::sync::Arc;
 
-use arkret_models_collaboration::governance::grant_constraint::{
+use arkret_models_kernel::governance::grant_constraint::{
     AuthorityRootRef, CapabilityGrant, GrantConstraint, GrantConstraintEffect, GrantConstraintKind,
     GrantConstraintScope, GrantConstraintSubkind, IssuerAuthorityRef,
 };

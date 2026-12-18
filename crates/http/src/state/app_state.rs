@@ -7,10 +7,10 @@ use arkret_identifiers::{Did, DidCoreId, Hash, RealmId};
 use arkret_identity::service_identity::DidCoreIdentityState;
 #[cfg(test)]
 use arkret_identity::service_identity::{DidCoreIdentityKeyRef, LocalDidCoreIdentity};
-use arkret_models_collaboration::objects::account_status::AccountStatus;
 use arkret_models_identity::ResolutionCommitment;
 #[cfg(test)]
 use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
+use arkret_models_kernel::objects::account_status::AccountStatus;
 #[cfg(test)]
 use arkret_wire::ServiceKind;
 #[cfg(test)]

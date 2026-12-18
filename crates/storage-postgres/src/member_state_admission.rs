@@ -18,7 +18,7 @@
 //! lock and Realm role check. Agent controller joins bind accepted ownership
 //! and the controller's exact joined generation.
 
-use arkret_models_collaboration::governance::membership_invite::{
+use arkret_models_kernel::governance::membership_invite::{
     MembershipPayload, MembershipPayloadState,
 };
 use coland_storage::{ConflictCode, PersistenceError, PersistenceResult};

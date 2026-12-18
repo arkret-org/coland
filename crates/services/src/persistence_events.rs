@@ -501,7 +501,7 @@ impl crate::events::AppletPort for PersistenceEventReader {
         &self,
         intent: &arkret_models_integration::AppletInstallIntent,
     ) -> crate::ServiceResult<
-        Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
+        Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>,
     > {
         Ok(self.0.applets().applet_install_authority(intent).await?)
     }

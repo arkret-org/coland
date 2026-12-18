@@ -158,9 +158,9 @@ impl AppletStore for PgAppletStore {
         &self,
         intent: &arkret_models_integration::AppletInstallIntent,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
+        Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>,
     > {
-        use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
+        use arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef;
         let realm = intent
             .effective_scope
             .require_realm_id()

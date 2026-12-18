@@ -6,7 +6,7 @@ use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::events_payloads::realm::{
     RealmAuthorityResetPayload, RealmOwnerTransferPayload, RealmPolicyBundlePayload,
 };
-use arkret_models_collaboration::governance::grant_constraint::{
+use arkret_models_kernel::governance::grant_constraint::{
     AuthorityRootRef, CapabilityGrant, CapabilityGrantStatus, CapabilitySubject, IssuerAuthorityRef,
 };
 use arkret_wire::{
@@ -291,10 +291,8 @@ struct Cut {
     root: Option<RealmAuthorityRootCurrent>,
     snapshot_root_generation: Option<u64>,
     snapshot_root_controller: Option<ActorId>,
-    policies: BTreeMap<
-        arkret_wire::PolicyId,
-        arkret_models_collaboration::governance::operation_wire::Policy,
-    >,
+    policies:
+        BTreeMap<arkret_wire::PolicyId, arkret_models_kernel::governance::operation_wire::Policy>,
     mls_current: Option<arkret_wire::MlsGroupValue>,
     members: BTreeMap<String, (ActorId, String)>,
     member_revisions: BTreeMap<String, arkret_wire::CurrentRevision>,
@@ -396,8 +394,9 @@ impl Cut {
                         .insert(actor_id.to_string(), revision.clone());
                 }
                 S::Policy { policy_id } => {
-                    let value: arkret_models_collaboration::governance::operation_wire::PolicySetValue = serde_json::from_value(value.clone()).map_err(unavailable)?;
-                    if let arkret_models_collaboration::governance::operation_wire::PolicySetValue::Governance(policy) = value {
+                    let value: arkret_models_kernel::governance::operation_wire::PolicySetValue =
+                        serde_json::from_value(value.clone()).map_err(unavailable)?;
+                    if let arkret_models_kernel::governance::operation_wire::PolicySetValue::Governance(policy) = value {
                         if policy.id != *policy_id || policy.realm_id.as_ref() != Some(snapshot.realm_id.as_ref().ok_or_else(|| coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into()))?) { return Err(unavailable("Signal Policy identity differs")); }
                         cut.policies.insert(policy_id.clone(), *policy);
                     }
@@ -526,7 +525,7 @@ impl Cut {
             EventKind::MemberState => {
                 let p = event.as_member_state().map_err(unavailable)?;
                 let member = p.member_id;
-                use arkret_models_collaboration::governance::membership_invite::MembershipPayloadState;
+                use arkret_models_kernel::governance::membership_invite::MembershipPayloadState;
                 let membership = match p.membership {
                     MembershipPayloadState::Join => "join",
                     MembershipPayloadState::Knock => "knock",
@@ -649,7 +648,7 @@ impl Cut {
             }
             EventKind::PolicySet => {
                 let payload = event.as_policy_set().map_err(unavailable)?;
-                if let arkret_models_collaboration::governance::operation_wire::PolicySetValue::Governance(policy) = payload.value {
+                if let arkret_models_kernel::governance::operation_wire::PolicySetValue::Governance(policy) = payload.value {
                     self.policies.insert(policy.id.clone(), *policy);
                 }
             }
@@ -894,9 +893,7 @@ fn product_owner_actions(historical: &Cut, current: &Cut, actor: &ActorId) -> Ve
         .collect()
 }
 
-fn product_policies(
-    realm: &Cut,
-) -> Vec<arkret_models_collaboration::governance::operation_wire::Policy> {
+fn product_policies(realm: &Cut) -> Vec<arkret_models_kernel::governance::operation_wire::Policy> {
     realm
         .policies
         .values()
@@ -1181,7 +1178,7 @@ async fn read_in_connection(
     // Linked parent membership is authoritative only on the target's current
     // governing Station. Its sources are independently complete accepted cuts.
     if let Some(join) = current.policy.as_ref().and_then(|p| p.join_policy.as_ref()) {
-        use arkret_models_collaboration::events_payloads::join_policy::JoinPolicyGate;
+        use arkret_models_kernel::events_payloads::join_policy::JoinPolicyGate;
         let mut source_groups = Vec::<BTreeSet<String>>::new();
         for gate in &join.gates {
             let JoinPolicyGate::ParentMembership {
@@ -1574,7 +1571,7 @@ mod typed_replay_tests {
         grant.issuer_authority_refs = vec![owned.clone()];
         grant.authority_root_ref = owned_root;
         grant.constraints = vec![
-            arkret_models_collaboration::governance::grant_constraint::GrantConstraint::authority_control(
+            arkret_models_kernel::governance::grant_constraint::GrantConstraint::authority_control(
                 0, false,
             ),
         ];
@@ -1608,7 +1605,7 @@ mod typed_replay_tests {
             "ak:did_core:web:station.example".parse().unwrap(),
         ));
         let policy = |id: &str, effect: &str| {
-            serde_json::from_value::<arkret_models_collaboration::governance::operation_wire::Policy>(json!({
+            serde_json::from_value::<arkret_models_kernel::governance::operation_wire::Policy>(json!({
             "id":id, "schema":"ak.schema.policy.v1", "realm_id":realm_id(),
             "policy_kind":"access", "rules":[{"rule_id":"typing","kind":"action","effect":effect,"actions":[arkret_wire::CapabilityActionId::TYPING_BROADCAST]}],
             "default_effect":"allow", "created_by":actor, "created_at":"2026-10-01T00:00:00.000Z"

@@ -1,7 +1,7 @@
 //! Public MLS material selected from actual accepted history under native locks.
 
-use arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody;
-use arkret_models_collaboration::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody;
+use arkret_models_kernel::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody;
+use arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody;
 use coland_storage::{MlsMemberGroupStateMaterialRead, MlsMemberRosterSelectorRead};
 
 use super::*;

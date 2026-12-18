@@ -272,8 +272,8 @@ pub(crate) async fn head_for_action(
     )
     .await?;
     for operation in [
-        arkret_models_collaboration::governance::operation_wire::AppletPolicyOperation::Read,
-        arkret_models_collaboration::governance::operation_wire::AppletPolicyOperation::Deliver,
+        arkret_models_kernel::governance::operation_wire::AppletPolicyOperation::Read,
+        arkret_models_kernel::governance::operation_wire::AppletPolicyOperation::Deliver,
     ] {
         super::publication::require_publication_policy(
             conn,

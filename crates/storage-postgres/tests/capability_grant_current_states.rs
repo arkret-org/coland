@@ -480,7 +480,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
     assert_eq!(revoked.source.event_id, revoke.event_id);
     assert_eq!(
         revoked.value.status,
-        arkret_models_collaboration::governance::grant_constraint::CapabilityGrantStatus::Revoked
+        arkret_models_kernel::governance::grant_constraint::CapabilityGrantStatus::Revoked
     );
     assert_eq!(revoked.value.revoked_by.as_ref(), Some(&revoke.actor_id));
 

@@ -491,7 +491,7 @@ pub struct RecoveryScopeCleanupReservation {
 }
 
 pub type RecoveryScopeCleanupSource =
-    arkret_models_collaboration::content_history::ContentRecoveryScopeCleanupSource;
+    arkret_models_kernel::content_history::ContentRecoveryScopeCleanupSource;
 
 /// Called under the origin intent lock only when no source was issued for
 /// this challenge. All key history and routing inputs must already be local.

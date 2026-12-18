@@ -184,7 +184,7 @@ async fn commit_projected_invite(
         forwarded_producer_evidence: None,
         forwarded_agent_producer: None,
         agent_deployment_ceiling:
-            arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+            arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
         verified_join_proofs: None,
         parent_membership_admission: None,
         contact_projection: None,

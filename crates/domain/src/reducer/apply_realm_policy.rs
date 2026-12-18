@@ -47,7 +47,7 @@ impl ProjectionState {
         };
 
         let policy = match serde_json::from_value::<
-            arkret_models_collaboration::governance::realm_lifecycle::RealmAssetPrivacyPolicyPayload,
+            arkret_models_kernel::governance::realm_lifecycle::RealmAssetPrivacyPolicyPayload,
         >(operation.payload.clone())
         {
             Ok(policy) => policy,
@@ -721,10 +721,8 @@ impl ProjectionState {
                 reason: "realm_link_kind_missing".to_owned(),
             };
         };
-        if arkret_models_collaboration::governance::realm_governance::RealmLinkKind::parse(
-            link_kind,
-        )
-        .is_none()
+        if arkret_models_kernel::governance::realm_governance::RealmLinkKind::parse(link_kind)
+            .is_none()
         {
             return ProjectionEffect::Rejected {
                 reason: "realm_link_kind_invalid".to_owned(),
@@ -741,9 +739,7 @@ impl ProjectionState {
             .and_then(Value::as_str)
             .unwrap_or("active");
         let Some(next_status) =
-            arkret_models_collaboration::governance::realm_governance::RealmLinkStatus::parse(
-                status,
-            )
+            arkret_models_kernel::governance::realm_governance::RealmLinkStatus::parse(status)
         else {
             return ProjectionEffect::Rejected {
                 reason: "realm_link_status_invalid".to_owned(),
@@ -758,7 +754,7 @@ impl ProjectionState {
                 })
             })
             .and_then(|link| {
-                arkret_models_collaboration::governance::realm_governance::RealmLinkStatus::parse(
+                arkret_models_kernel::governance::realm_governance::RealmLinkStatus::parse(
                     &link.status,
                 )
             });

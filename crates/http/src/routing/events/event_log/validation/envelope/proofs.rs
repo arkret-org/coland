@@ -145,8 +145,8 @@ pub(crate) async fn validate_event_proofs(
             })?;
         matches!(
             payload.authorization_binding_kind,
-            arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::RegistrationAnchor
-                | arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::PcrRecovery
+            arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::RegistrationAnchor
+                | arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::PcrRecovery
         )
         .then_some(payload)
     } else {
@@ -161,7 +161,7 @@ pub(crate) async fn validate_event_proofs(
         let matches_anchor = event.kind == arkret_wire::EventKind::DeviceReanchor
             && context.identity_anchor_event_id.as_deref() == Some(event.event_id.as_str())
             && candidate.authorization_binding_kind
-                == arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizationBindingKind::PcrRecovery;
+                == arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::PcrRecovery;
         let matches_authorize = typed_candidate.as_ref().is_some_and(|payload| {
             candidate.device_id == payload.device_id
                 && candidate.device_public_key_did == payload.device_public_key_did

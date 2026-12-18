@@ -1,8 +1,8 @@
 //! Account lifecycle at a delegated Service recording-ready accepting cut.
 //! An independent Service act and an immutable accepted replay never enter here.
-use arkret_models_collaboration::account_status::{AccountStatusReceipt, AccountStatusRecord};
 use arkret_models_collaboration::events_payloads::call::{CallRecordingState, CallStatePayload};
-use arkret_models_collaboration::objects::account_status::AccountStatus;
+use arkret_models_kernel::account_status::{AccountStatusReceipt, AccountStatusRecord};
+use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, ActorId, DidCoreId, Event, EventKind, RealmId};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{Bool, Jsonb, Nullable, Text};

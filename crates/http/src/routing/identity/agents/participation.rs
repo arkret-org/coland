@@ -96,7 +96,7 @@ pub(crate) async fn load_agent_participation_outcome(
             target_scope: scope,
             selection,
             version,
-            next_replace_input: (version <= arkret_models_collaboration::governance::agent_participation::MAX_PARTICIPATION_REPLACE_EXPECTED_VERSION).then_some(ParticipationNextReplaceInput {
+            next_replace_input: (version <= arkret_models_kernel::governance::agent_participation::MAX_PARTICIPATION_REPLACE_EXPECTED_VERSION).then_some(ParticipationNextReplaceInput {
                 expected_version: version,
             }),
         });

@@ -1,6 +1,6 @@
 //! Resolve only the Station selected by the signed invitee account.
-use arkret_models_collaboration::governance::invite_addressing::PrincipalLocator;
 use arkret_models_identity::ServiceResolutionCarrier;
+use arkret_models_kernel::governance::invite_addressing::PrincipalLocator;
 use arkret_wire::DidCoreId;
 use coland_http::error::AppError;
 

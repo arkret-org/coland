@@ -14,11 +14,11 @@ use arkret_identifiers::{AppletId, Did, EventId, Hash, RealmId};
 use arkret_models_collaboration::events_payloads::{
     CapabilityGrantCreateBody, CapabilityGrantPayload,
 };
-use arkret_models_collaboration::governance::grant_constraint::{
-    CapabilitySubject, GrantConstraint, IssuerAuthorityRef,
-};
 use arkret_models_integration::applet::*;
 use arkret_models_integration::*;
+use arkret_models_kernel::governance::grant_constraint::{
+    CapabilitySubject, GrantConstraint, IssuerAuthorityRef,
+};
 use arkret_signatures::Ed25519PayloadSigner;
 use arkret_signatures::http_signature::{
     HttpSignatureScenario, SignedRequestParts, sign_http_message_for_scenario,
@@ -152,7 +152,7 @@ impl Fixture {
         };
         Box::pin(pcr.admit(&state)).await.unwrap();
         let record = arkret_signatures::account_status::sign_account_status_record(
-            arkret_models_collaboration::account_status::UnsignedAccountStatusRecord {
+            arkret_models_kernel::account_status::UnsignedAccountStatusRecord {
                 schema: arkret_wire::SchemaId::ACCOUNT_STATUS_RECORD_V1.into(),
                 account_authority_id: state.service_core_id(),
                 account_id: pcr.history.account.clone(),
@@ -163,7 +163,7 @@ impl Fixture {
                 binding_version: 1,
                 status_sequence: 1,
                 previous_account_status_record_id: None,
-                status: arkret_models_collaboration::objects::account_status::AccountStatus::Active,
+                status: arkret_models_kernel::objects::account_status::AccountStatus::Active,
                 reason_code: None,
                 reason: None,
                 issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
@@ -212,7 +212,7 @@ impl Fixture {
             )
             .expect("canonical public holder JWK");
         assert_eq!(session_public_key.thumbprint_sha256().unwrap(), jkt);
-        let grant = arkret_models_collaboration::session_grants::SessionGrantValidationMetadata {
+        let grant = arkret_models_kernel::session_grants::SessionGrantValidationMetadata {
             metadata: arkret_models_identity::SessionGrantMetadata {
             id: arkret_identifiers::SessionGrantId::new(format!("ak:session_grant:{}",uuid::Uuid::now_v7())).unwrap(),
             issuer_id: state.service_core_id(),
@@ -261,7 +261,7 @@ impl Fixture {
         grant
             .validate()
             .expect("actual accepted founding-device StandardGrant metadata");
-        let introspection = arkret_models_collaboration::session_grants::SessionGrantValidationResponseBody {
+        let introspection = arkret_models_kernel::session_grants::SessionGrantValidationResponseBody {
             active: true,
             status: arkret_models_identity::admin_grant::SessionGrantAdminIntrospectionStatus::Active,
             proof_required: false,
@@ -270,7 +270,7 @@ impl Fixture {
         };
         let wire = serde_json::to_value(&introspection).unwrap();
         serde_json::from_value::<
-            arkret_models_collaboration::session_grants::SessionGrantValidationResponseBody,
+            arkret_models_kernel::session_grants::SessionGrantValidationResponseBody,
         >(wire.clone())
         .expect("typed introspection response round-trip")
         .validate()
@@ -1090,7 +1090,7 @@ fn safe_did_token(value: &str) -> String {
 
 #[derive(Clone)]
 struct ManagementAuthorityFixture {
-    record: arkret_models_collaboration::account_status::AccountStatusRecord,
+    record: arkret_models_kernel::account_status::AccountStatusRecord,
     public_key: [u8; 32],
 }
 
@@ -1120,7 +1120,7 @@ async fn spawn_introspection_mock(
                 let body = if headers.lines().next()
                     == Some("POST /_arkret/peer/account-status/resolve HTTP/1.1")
                 {
-                    use arkret_models_collaboration::account_lifecycle::{
+                    use arkret_models_kernel::account_lifecycle::{
                         AccountStatusResolveRequestBody, AccountStatusResolveResponseBody,
                     };
                     let query: AccountStatusResolveRequestBody =
@@ -3053,10 +3053,11 @@ mod realm_native_fixture {
         )
         .unwrap();
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-        let payload = arkret_models_collaboration::governance::membership_invite::MembershipPayload::join_realm(
-            fixture.realm.clone(),
-            candidate.actor_id.clone(),
-        );
+        let payload =
+            arkret_models_kernel::governance::membership_invite::MembershipPayload::join_realm(
+                fixture.realm.clone(),
+                candidate.actor_id.clone(),
+            );
         let intent =
             arkret_event_draft::TypedEventDraft::<arkret_wire::event_spec::MemberState>::new(
                 candidate.creation_scope.clone(),
@@ -4148,10 +4149,11 @@ mod realm_native_fixture {
             }),
         );
         eprintln!("recovery: revoking business grant");
-        let authority_path = arkret_wire::ServiceOperationId::EdgeAppletAuthorityMaterialReadResolveV1
-            .descriptor()
-            .http_path
-            .replace("{applet_id}", &candidate.applet_id.to_string());
+        let authority_path =
+            arkret_wire::ServiceOperationId::EdgeAppletAuthorityMaterialReadResolveV1
+                .descriptor()
+                .http_path
+                .replace("{applet_id}", &candidate.applet_id.to_string());
         let authority_request = json!({"effective_scope":candidate.creation_scope,"grant_ids":[candidate.creation_authorization_ref]});
         let (status, active_material) = fixture
             .service_post(
@@ -6013,21 +6015,17 @@ mod realm_native_fixture {
             .record_remote_authority(&authority, &account_station.state.service_core_id())
             .await
             .unwrap();
-        let accept = account_station.admin_event(
-            EventKind::InviteAccept,
-            scope.clone(),
-            {
-                use arkret_models_collaboration::governance::membership_invite::{
-                    InviteAcceptPayload, InviteExpectedState,
-                };
-                InviteAcceptPayload::directed(
-                    arkret_wire::InviteId::from_event_id(&invite.event_id),
-                    InviteExpectedState::Pending,
-                )
-                .to_value()
-                .unwrap()
-            },
-        );
+        let accept = account_station.admin_event(EventKind::InviteAccept, scope.clone(), {
+            use arkret_models_kernel::governance::membership_invite::{
+                InviteAcceptPayload, InviteExpectedState,
+            };
+            InviteAcceptPayload::directed(
+                arkret_wire::InviteId::from_event_id(&invite.event_id),
+                InviteExpectedState::Pending,
+            )
+            .to_value()
+            .unwrap()
+        });
         let (status, response) = account_station
             .admin_post(
                 "/_arkret/self/events",

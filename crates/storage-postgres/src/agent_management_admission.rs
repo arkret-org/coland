@@ -1,5 +1,5 @@
 //! Management restrictions on concrete actions before grant/quota selection.
-use arkret_models_collaboration::governance::operation_wire::{
+use arkret_models_kernel::governance::operation_wire::{
     AgentPolicyOperation, Policy, PolicyResourceKind, PolicyResourceSelector,
 };
 use arkret_policy::agent_management::{AgentManagementContext, evaluate_agent_management};
@@ -484,12 +484,12 @@ fn qualify_review_intent(
 /// proves it inapplicable. Missing/invalid selectors remain fail-closed and the
 /// SDK still validates the entire Policy, including duplicate identities.
 fn possibly_applicable_rule(
-    rule: &arkret_models_collaboration::governance::operation_wire::PolicyRule,
+    rule: &arkret_models_kernel::governance::operation_wire::PolicyRule,
     controller: &AccountId,
     agent: &AccountId,
     operations: &[AgentPolicyOperation],
 ) -> bool {
-    use arkret_models_collaboration::governance::operation_wire::AgentPolicyTarget;
+    use arkret_models_kernel::governance::operation_wire::AgentPolicyTarget;
     if rule.agent_operations.as_ref().is_some_and(|registered| {
         !operations
             .iter()
@@ -1265,7 +1265,7 @@ pub(crate) async fn require_policy_write_with_approvals(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    use arkret_models_collaboration::governance::operation_wire::PolicySetStatePayload;
+    use arkret_models_kernel::governance::operation_wire::PolicySetStatePayload;
 
     use crate::policy_current_states::ManagementPolicyCurrentRead;
     let mut targets = vec![new_target.clone()];
@@ -1381,7 +1381,7 @@ mod key_scope_content_tests {
     use arkret_models_collaboration::events_payloads::agent::{
         AgentKeyScope, AgentKeyScopeResource,
     };
-    use arkret_models_collaboration::governance::grant_constraint::{
+    use arkret_models_kernel::governance::grant_constraint::{
         GrantConstraint, GrantConstraintEffect, GrantConstraintKind, GrantConstraintScope,
         GrantConstraintSubkind,
     };

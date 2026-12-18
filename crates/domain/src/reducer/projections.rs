@@ -30,7 +30,7 @@ pub struct RealmLinkState {
     pub realm_id: String,
     pub target_realm_id: String,
     /// Canonical link kind string (snake_case, one of the eight values
-    /// in `arkret_models_collaboration::governance::realm_governance::RealmLinkKind`).
+    /// in `arkret_models_kernel::governance::realm_governance::RealmLinkKind`).
     pub link_kind: String,
     /// `active` / `rejected` / `tombstoned`.
     pub status: String,

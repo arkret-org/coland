@@ -33,10 +33,10 @@ use arkret_mls::{
 };
 use arkret_models_collaboration::authority_commit::{MlsAddClaimSource, MlsGroupStateMaterial};
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
-use arkret_models_collaboration::events_payloads::mls_proposal_admission::MlsProposalSenderClass;
 use arkret_models_crypto::{
     KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody, MlsCommitPayload,
 };
+use arkret_models_kernel::events_payloads::mls_proposal_admission::MlsProposalSenderClass;
 use arkret_wire::{
     AuthoritySubmitResponseBody, Base64UrlString, DetachedSignatureContext, EndpointId, Event,
     EventAdmissionSubmission, EventKind, MlsWelcomeDelivery, ScopeRef,
@@ -122,7 +122,7 @@ pub(super) fn admit_native_mls_event<'a>(
     group_state_material: Option<&'a MlsGroupStateMaterial>,
     producer: AdmittedProducer,
     producer_key: &'a arkret_signatures::PublicKeyMaterial,
-    forwarded_recovery: Option<arkret_models_collaboration::content_history::ContentRecoverySource>,
+    forwarded_recovery: Option<arkret_models_kernel::content_history::ContentRecoverySource>,
     native_request: Option<super::authority_managed_device::mls::MlsRequest>,
     forwarded_sources: Option<ForwardedAdds<'a>>,
 ) -> impl std::future::Future<Output = ServiceResult<AuthoritySubmitResponseBody>> + Send + 'a {
@@ -247,7 +247,7 @@ async fn admit_mls_event_inner(
     producer: AdmittedProducer,
     producer_key: &arkret_signatures::PublicKeyMaterial,
     native_request: Option<super::authority_managed_device::mls::MlsRequest>,
-    forwarded_recovery: Option<arkret_models_collaboration::content_history::ContentRecoverySource>,
+    forwarded_recovery: Option<arkret_models_kernel::content_history::ContentRecoverySource>,
     forwarded_sources: Option<ForwardedAdds<'_>>,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     if let Some(context) = native_request.as_ref()
@@ -777,10 +777,10 @@ pub(super) async fn local_recovery_source(
     state: &AppState,
     event: &Event,
     recovery: &arkret_models_crypto::ContentRecoveryBinding,
-) -> ServiceResult<arkret_models_collaboration::content_history::ContentRecoverySource> {
+) -> ServiceResult<arkret_models_kernel::content_history::ContentRecoverySource> {
     let method = format!("{}#station-signing", state.service_did());
     let now = chrono::Utc::now();
-    let mut source = arkret_models_collaboration::content_history::ContentRecoverySource {
+    let mut source = arkret_models_kernel::content_history::ContentRecoverySource {
         attestation: arkret_models_crypto::ContentRecoverySourceAttestation {
             event_ref: event.event_id.clone(),
             replacement: recovery.replacement.clone(),
@@ -819,7 +819,7 @@ async fn prepare_commit(
     state: &AppState,
     event: &Event,
     material: Option<&MlsGroupStateMaterial>,
-    recovery_source: Option<arkret_models_collaboration::content_history::ContentRecoverySource>,
+    recovery_source: Option<arkret_models_kernel::content_history::ContentRecoverySource>,
 ) -> ServiceResult<PreparedCommit> {
     let payload: MlsCommitPayload = payload(event)?;
     let binding = payload.governance_binding();

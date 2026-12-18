@@ -1,7 +1,7 @@
 //! Consent admission and reads at the holder PCR authority cut.
 
 use arkret_models_collaboration::consent_operations::ConsentValue;
-use arkret_models_collaboration::events_payloads::consent::{ConsentPeer, ConsentReplacePayload};
+use arkret_models_kernel::events_payloads::consent::{ConsentPeer, ConsentReplacePayload};
 use arkret_wire::{
     AccountId, ActorId, CommitStreamHead, Event, EventKind, StreamCommit, StreamRef,
 };
@@ -326,7 +326,7 @@ async fn invalidate_quarantine(
     peer: &ActorId,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Option<coland_storage::AccountDataRecord>, PgTransactionError> {
-    use arkret_models_collaboration::governance::holder_quarantine::{
+    use arkret_models_kernel::governance::holder_quarantine::{
         HolderQuarantine, HolderQuarantineInvalidation, HolderQuarantineInvalidationReason,
         HolderQuarantineInvalidationScope,
     };
@@ -621,7 +621,7 @@ impl ConsentCurrentStore for PgConsentCurrentStore {
                 "invalid consent-bound delivery target".into(),
             ));
         }
-        let cell: arkret_models_collaboration::governance::invite_addressing::InviteDelivery =
+        let cell: arkret_models_kernel::governance::invite_addressing::InviteDelivery =
             serde_json::from_value(write.record.payload.clone())
                 .map_err(PersistenceError::database)?;
         cell.validate()

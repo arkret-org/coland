@@ -106,7 +106,7 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                     let status = response.status_code;
                     let body = response.take_string().await.unwrap();
                     assert_eq!(status, Some(salvo::http::StatusCode::OK), "{body}");
-                    let outcome: arkret_models_collaboration::principal_operations::PcrGenesisAdmissionResponseBody = serde_json::from_str(&body).unwrap();
+                    let outcome: arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody = serde_json::from_str(&body).unwrap();
                     outcome.validate_against(request).unwrap();
                 });
         })

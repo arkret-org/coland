@@ -164,16 +164,23 @@ async fn locator_full_account_quota_and_late_terminal_writes_are_isolated() {
     seed_private_owner(&database, &home).await;
     seed_private_owner(&database, &foreign).await;
     let now = Utc::now();
-    let make_record = |owner: &AccountId, label: &str| {
-        InviteLocatorRecord {
-        locator_id:format!("ak:invite_locator:{}",uuid::Uuid::now_v7()),
-        token_digest:format!("sha256:{label}"),
-        subject_id:owner.principal_id.to_string(),
-        recipient_id:owner.station_id.to_string(),
-        service_resolution:None,
-        issued_at:now, expires_at:now+Duration::minutes(10), one_time_use:false,
-        display_hint:Some(arkret_models_collaboration::governance::invite_addressing::PrincipalLocatorDisplayHint { display_name_hint:Some(label.into()),avatar_blob_ref:None }), revoked_at:None, consumed_at:None,
-    }
+    let make_record = |owner: &AccountId, label: &str| InviteLocatorRecord {
+        locator_id: format!("ak:invite_locator:{}", uuid::Uuid::now_v7()),
+        token_digest: format!("sha256:{label}"),
+        subject_id: owner.principal_id.to_string(),
+        recipient_id: owner.station_id.to_string(),
+        service_resolution: None,
+        issued_at: now,
+        expires_at: now + Duration::minutes(10),
+        one_time_use: false,
+        display_hint: Some(
+            arkret_models_kernel::governance::invite_addressing::PrincipalLocatorDisplayHint {
+                display_name_hint: Some(label.into()),
+                avatar_blob_ref: None,
+            },
+        ),
+        revoked_at: None,
+        consumed_at: None,
     };
     let home_record = make_record(&home, "home-private");
     let foreign_record = make_record(&foreign, "foreign-private");

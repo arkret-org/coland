@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
-use arkret_models_collaboration::governance::erasure::*;
+use arkret_models_kernel::governance::erasure::*;
 use salvo::prelude::*;
 
 use super::*;
@@ -160,7 +160,7 @@ async fn package(
             outcome: ErasureAttemptOutcome::PartiallyCompleted,
             erased_classes: Vec::new(),
             verification_linkage: Some(
-                arkret_models_collaboration::governance::erasure::ErasureVerificationLinkage {
+                arkret_models_kernel::governance::erasure::ErasureVerificationLinkage {
                     retained_digests: None,
                     commit_inclusion: None,
                     redaction_authorization_ref: Some(redaction.event.event_id.to_string()),
@@ -399,7 +399,7 @@ async fn run(departure: Option<&str>) {
         &source.state,
         &previous,
         EventKind::RealmTombstone,
-        arkret_models_collaboration::governance::realm_lifecycle::RealmTombstonePayload::new(
+        arkret_models_kernel::governance::realm_lifecycle::RealmTombstonePayload::new(
             "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
                 .parse()
                 .unwrap(),

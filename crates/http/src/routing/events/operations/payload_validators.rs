@@ -1,5 +1,5 @@
 use arkret_event_draft::ProjectedEventOperation as Operation;
-use arkret_models_collaboration::governance::membership_invite::validate_invite_create_wire_keys;
+use arkret_models_kernel::governance::membership_invite::validate_invite_create_wire_keys;
 use serde_json::Value;
 
 use super::*;

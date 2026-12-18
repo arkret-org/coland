@@ -1,6 +1,6 @@
 //! Endpoint-specific home checks before requesting history and handing it off.
 use arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody;
-use arkret_models_collaboration::governance::realm_join_intake::{
+use arkret_models_kernel::governance::realm_join_intake::{
     OwnedAgentContentAction, OwnedAgentContentIntent,
 };
 use arkret_wire::{RealmStateSnapshot, StreamRef, StreamScanRequestBody, StreamScanResponseBody};

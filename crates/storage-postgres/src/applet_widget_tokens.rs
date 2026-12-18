@@ -59,7 +59,7 @@ async fn current_permission(
         .get(grant_id)
         .ok_or_else(|| denied("widget grant has no accepted current"))?;
     if !grant_is_active_at(grant, at)
-        || !matches!(&grant.subject,arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(subject) if subject==actor)
+        || !matches!(&grant.subject,arkret_models_kernel::governance::grant_constraint::CapabilitySubject::Actor(subject) if subject==actor)
     {
         return Err(denied(
             "widget grant is no longer active for its exact actor",

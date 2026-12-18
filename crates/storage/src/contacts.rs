@@ -342,19 +342,19 @@ pub trait InviteReceivePolicyStore: Send + Sync {
         &self,
         account_id: &arkret_wire::AccountId,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy>,
+        Option<arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy>,
     >;
     async fn put(
         &self,
         account_id: &arkret_wire::AccountId,
-        policy: &arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+        policy: &arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
     ) -> PersistenceResult<()>;
     async fn snapshot_all(
         &self,
     ) -> PersistenceResult<
         Vec<(
             arkret_wire::AccountId,
-            arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+            arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
         )>,
     >;
 }
@@ -363,7 +363,7 @@ pub trait InviteReceivePolicyStore: Send + Sync {
 /// Station coordinate. A caller cannot write another Account's policy payload.
 pub fn validate_invite_policy_account(
     account_id: &arkret_wire::AccountId,
-    policy: &arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy,
+    policy: &arkret_models_kernel::governance::invite_addressing::InviteReceivePolicy,
 ) -> PersistenceResult<()> {
     if &policy.account_id != account_id {
         return Err(super::PersistenceError::SchemaViolation(

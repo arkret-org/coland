@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::governance::grant_constraint::{
+use arkret_models_kernel::governance::grant_constraint::{
     AuthorityRootRef, CapabilityGrant, CapabilityGrantStatus, CapabilitySubject,
     GrantConstraintEffect, GrantConstraintKind, IssuerAuthorityRef,
 };
@@ -54,7 +54,7 @@ pub(crate) struct CapabilityGrantCurrentStateReadRow {
 
 impl CapabilityGrantCurrentStateReadRow {
     pub(crate) fn retired(&self) -> bool {
-        arkret_models_collaboration::governance::grant_constraint::has_retired_session_constraint(
+        arkret_models_kernel::governance::grant_constraint::has_retired_session_constraint(
             &self.value,
         )
     }
@@ -556,7 +556,7 @@ fn mutation_for_event(
 }
 
 fn finite_global_expiry(
-    constraints: &[arkret_models_collaboration::governance::grant_constraint::GrantConstraint],
+    constraints: &[arkret_models_kernel::governance::grant_constraint::GrantConstraint],
 ) -> Option<chrono::DateTime<chrono::Utc>> {
     arkret_policy::grant_evaluation::capability_constraints_expires_at(constraints)
 }
@@ -704,9 +704,8 @@ pub(crate) async fn managed_subject_role(
     subject: &CapabilitySubject,
     issuer: &ActorId,
     at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<
-    Option<arkret_models_collaboration::governance::grant_constraint::ManagedActorRole>,
-> {
+) -> PersistenceResult<Option<arkret_models_kernel::governance::grant_constraint::ManagedActorRole>>
+{
     let CapabilitySubject::Actor(subject) = subject else {
         return Ok(None);
     };
@@ -739,7 +738,7 @@ pub(crate) async fn managed_subject_role(
     .await?;
     Ok(Some(match provision.actor_role {
         arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
-            arkret_models_collaboration::governance::grant_constraint::ManagedActorRole::Bot
+            arkret_models_kernel::governance::grant_constraint::ManagedActorRole::Bot
         }
     }))
 }
@@ -747,7 +746,7 @@ pub(crate) async fn managed_subject_role(
 pub(crate) fn validate_managed_sources(
     parents: &[&CapabilityGrant],
     child: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
-    role: arkret_models_collaboration::governance::grant_constraint::ManagedActorRole,
+    role: arkret_models_kernel::governance::grant_constraint::ManagedActorRole,
 ) -> PersistenceResult<()> {
     arkret_policy::grant_authority::validate_managed_service_sources(child, parents, role)
         .map_err(|error| conflict(error.to_string()))
@@ -2050,10 +2049,10 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
 
     async fn governed_agent_content_intent(
         &self,
-        request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
+        request: &arkret_models_kernel::governance::realm_join_intake::PeerRealmJoinBootstrapRequestBody,
         governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
-        arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponseBody,
+        arkret_models_kernel::governance::realm_join_intake::OwnedAgentContentResponseBody,
     > {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
@@ -2467,9 +2466,9 @@ mod tests {
         action: Option<&str>,
         from: Option<&str>,
         until: Option<&str>,
-    ) -> arkret_models_collaboration::governance::grant_constraint::GrantConstraint {
+    ) -> arkret_models_kernel::governance::grant_constraint::GrantConstraint {
         let mut constraint =
-            arkret_models_collaboration::governance::grant_constraint::GrantConstraint::new(
+            arkret_models_kernel::governance::grant_constraint::GrantConstraint::new(
                 GrantConstraintKind::Temporal,
                 effect,
             );
@@ -2513,8 +2512,8 @@ mod tests {
         let mut recurring =
             temporal_constraint(GrantConstraintEffect::Allow, None, Some(future), None);
         recurring.recurrence = Some(
-            arkret_models_collaboration::governance::grant_constraint::GrantConstraintRecurrence {
-                frequency: Some(arkret_models_collaboration::governance::grant_constraint::GrantConstraintRecurrenceFrequency::Daily),
+            arkret_models_kernel::governance::grant_constraint::GrantConstraintRecurrence {
+                frequency: Some(arkret_models_kernel::governance::grant_constraint::GrantConstraintRecurrenceFrequency::Daily),
                 timezone: Some("UTC".into()),
                 ..Default::default()
             },

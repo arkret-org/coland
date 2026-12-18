@@ -1,4 +1,4 @@
-use arkret_models_collaboration::governance::agent_participation::ParticipationBits;
+use arkret_models_kernel::governance::agent_participation::ParticipationBits;
 
 use super::*;
 

@@ -200,7 +200,7 @@ async fn validate_one_operation_policy(
         // ak.device.authorize at ingest.
         if kinds::canonical_kind(operation) == arkret_wire::EventKind::DeviceAuthorize {
             let payload = serde_json::from_value::<
-                arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizePayload,
+                arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload,
             >(operation.payload.clone())
             .map_err(|_| "ak.device.authorize payload violates SDK artifact schema")?;
             crate::routing::identity::device_signing::validate_device_authorize_binding(
@@ -379,9 +379,8 @@ async fn validate_agent_grant_ceiling(
         serde_json::from_value(operation.payload.clone())
             .map_err(|_| "agent_grant_exceeds_key_scope")?;
     let grant = &payload.grant;
-    let arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(
-        subject,
-    ) = &grant.subject
+    let arkret_models_kernel::governance::grant_constraint::CapabilitySubject::Actor(subject) =
+        &grant.subject
     else {
         return Ok(());
     };

@@ -268,10 +268,10 @@ async fn submit_account_profile(
     request: &EventAdmissionSubmission,
     holder: &arkret_wire::AccountId,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
-    use arkret_models_collaboration::account_operations::validate_account_profile_submission;
     use arkret_models_collaboration::events_payloads::{
         ActorProfileCreatePayload, ActorProfileUpdatePayload,
     };
+    use arkret_models_kernel::account_operations::validate_account_profile_submission;
     use arkret_wire::ErrorCode;
 
     let event = &request.event;

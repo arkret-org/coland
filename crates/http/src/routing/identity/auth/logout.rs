@@ -1,4 +1,4 @@
-use arkret_models_collaboration::session_grants::AuthenticationSessionTerminationResponseBody;
+use arkret_models_kernel::session_grants::AuthenticationSessionTerminationResponseBody;
 
 use super::*;
 

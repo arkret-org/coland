@@ -126,8 +126,8 @@ pub(super) async fn prepare_expiring_install(
         let mut payload: CapabilityGrantPayload =
             serde_json::from_value(json!(original.payload)).unwrap();
         let mut temporal = GrantConstraint::new(
-            arkret_models_collaboration::governance::grant_constraint::GrantConstraintKind::Temporal,
-            arkret_models_collaboration::governance::grant_constraint::GrantConstraintEffect::Allow,
+            arkret_models_kernel::governance::grant_constraint::GrantConstraintKind::Temporal,
+            arkret_models_kernel::governance::grant_constraint::GrantConstraintEffect::Allow,
         );
         temporal.expires_at = Some(expires_at);
         payload.grant.constraints.push(temporal);
@@ -813,7 +813,7 @@ pub(super) async fn policy_blocks_fresh_native_join(
     let draft = arkret_event_draft::TypedEventDraft::<arkret_wire::event_spec::MemberState>::new(
         scope.clone(),
         candidate.actor_id.clone(),
-        arkret_models_collaboration::governance::membership_invite::MembershipPayload::join_realm(
+        arkret_models_kernel::governance::membership_invite::MembershipPayload::join_realm(
             fixture.realm.clone(),
             candidate.actor_id.clone(),
         ),
@@ -1005,7 +1005,7 @@ pub(super) async fn admission_native_endpoint(
     let intent = arkret_event_draft::TypedEventDraft::<arkret_wire::event_spec::MemberState>::new(
         scope.clone(),
         candidate.actor_id.clone(),
-        arkret_models_collaboration::governance::membership_invite::MembershipPayload::join_realm(
+        arkret_models_kernel::governance::membership_invite::MembershipPayload::join_realm(
             fixture.realm.clone(),
             candidate.actor_id.clone(),
         ),

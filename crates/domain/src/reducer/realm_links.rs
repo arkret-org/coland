@@ -20,8 +20,7 @@ pub fn check_realm_link_admissible(
     link_kind: &str,
     status: &str,
 ) -> Result<(), &'static str> {
-    if arkret_models_collaboration::governance::realm_governance::RealmLinkKind::parse(link_kind)
-        .is_none()
+    if arkret_models_kernel::governance::realm_governance::RealmLinkKind::parse(link_kind).is_none()
     {
         return Err("realm_link_kind_invalid");
     }
@@ -29,7 +28,7 @@ pub fn check_realm_link_admissible(
         return Err("realm_link_self_reference");
     }
     let Some(next_status) =
-        arkret_models_collaboration::governance::realm_governance::RealmLinkStatus::parse(status)
+        arkret_models_kernel::governance::realm_governance::RealmLinkStatus::parse(status)
     else {
         return Err("realm_link_status_invalid");
     };
@@ -42,9 +41,7 @@ pub fn check_realm_link_admissible(
                 .find(|link| link.target_realm_id == target_realm_id && link.link_kind == link_kind)
         })
         .and_then(|link| {
-            arkret_models_collaboration::governance::realm_governance::RealmLinkStatus::parse(
-                &link.status,
-            )
+            arkret_models_kernel::governance::realm_governance::RealmLinkStatus::parse(&link.status)
         });
     if current_status.is_some_and(|current| !current.can_transition_to(next_status)) {
         return Err(arkret_wire::ReasonCode::REALM_LINK_INVALID_TRANSITION);

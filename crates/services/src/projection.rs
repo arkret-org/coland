@@ -42,7 +42,6 @@ pub struct ServiceClock {
 }
 
 impl ServiceClock {
-
     #[must_use]
     pub fn now(&self) -> arkret_wire::hlc_generator::Result<String> {
         self.inner.now()
@@ -180,14 +179,26 @@ impl ProjectionService {
         true
     }
 
-    pub fn new(clock_node: &str, local_node_secret: &[u8]) -> arkret_wire::hlc_generator::Result<Self> {
-        Ok(Self::with_clock(ServerHlc::new(clock_node, local_node_secret)?))
+    pub fn new(
+        clock_node: &str,
+        local_node_secret: &[u8],
+    ) -> arkret_wire::hlc_generator::Result<Self> {
+        Ok(Self::with_clock(ServerHlc::new(
+            clock_node,
+            local_node_secret,
+        )?))
     }
 
     pub fn new_durable(
-        deployment: &str, local_node_secret: &[u8], store: Box<dyn arkret_keystore::KeyStore>,
+        deployment: &str,
+        local_node_secret: &[u8],
+        store: Box<dyn arkret_keystore::KeyStore>,
     ) -> arkret_wire::hlc_generator::Result<Self> {
-        Ok(Self::with_clock(ServerHlc::new_durable(deployment, local_node_secret, store)?))
+        Ok(Self::with_clock(ServerHlc::new_durable(
+            deployment,
+            local_node_secret,
+            store,
+        )?))
     }
 
     fn with_clock(clock: ServerHlc) -> Self {
@@ -211,8 +222,13 @@ impl ProjectionService {
             let generation = self.rebuild_generation();
             let reconstructed: PersistenceResult<ProjectionState> = async {
                 let mut state = ProjectionState::new();
-                hydrate_projections_from_persistence(persistence, &mut state, self.clock(), projection_adapter)
-                    .await?;
+                hydrate_projections_from_persistence(
+                    persistence,
+                    &mut state,
+                    self.clock(),
+                    projection_adapter,
+                )
+                .await?;
                 state.replay_resolved_pending(self.clock());
                 for record in persistence
                     .realm_organization_statements()
@@ -342,7 +358,7 @@ impl ProjectionService {
                     .typed_payload::<arkret_wire::event_spec::MemberState>()
                     .ok()
                     .is_some_and(|payload| {
-                        payload.membership == arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join
+                        payload.membership == arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Join
                             && operation.require_realm_id().ok().and_then(|id|state.member(id.as_str(),&payload.member_id.to_string()))
                             .is_some_and(|member| {
                                 member.state == "join"

@@ -1,7 +1,7 @@
 //! Settle one native Account inventory entry when its signed root package is admitted.
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::content_history::ContentRecoverySource;
 use arkret_models_crypto::{ContentRecoveryInventoryEntry, ContentScopeCleanup, KeyBackup};
+use arkret_models_kernel::content_history::ContentRecoverySource;
 use arkret_wire::{CommittedEventRef, Event, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;

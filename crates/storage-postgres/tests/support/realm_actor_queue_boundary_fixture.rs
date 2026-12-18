@@ -80,7 +80,7 @@ impl NativeRecipientStoreFault {
 }
 
 fn strict_empty_native_page(
-    page: &arkret_models_collaboration::device_messages::DeviceMessagesGetResponseBody,
+    page: &arkret_models_kernel::device_messages::DeviceMessagesGetResponseBody,
 ) {
     assert!(page.deliveries.is_empty());
     assert!(!page.has_more);
@@ -91,7 +91,7 @@ fn strict_empty_native_page(
 }
 
 fn welcome_ids(
-    page: &arkret_models_collaboration::device_messages::DeviceMessagesGetResponseBody,
+    page: &arkret_models_kernel::device_messages::DeviceMessagesGetResponseBody,
     scope: &ScopeRef,
     actor: &ActorId,
     device: &arkret_wire::DeviceId,
@@ -99,7 +99,7 @@ fn welcome_ids(
     page.deliveries
         .iter()
         .map(|item| {
-            let arkret_models_collaboration::device_messages::RecipientDelivery::MlsWelcome {
+            let arkret_models_kernel::device_messages::RecipientDelivery::MlsWelcome {
                 mls_welcome,
             } = item
             else {
@@ -145,7 +145,7 @@ async fn welcome_checkpoint_consume_and_ack_recovery<F>(
         1,
         "real positive Add must precede fault injection"
     );
-    let arkret_models_collaboration::device_messages::RecipientDelivery::MlsWelcome {
+    let arkret_models_kernel::device_messages::RecipientDelivery::MlsWelcome {
         mls_welcome: welcome,
     } = &page.deliveries[0]
     else {
@@ -524,7 +524,7 @@ pub(super) async fn native_prepared_queue_handoff_boundaries(
     })
     .await;
     assert_eq!(initial.status_code, Some(StatusCode::OK));
-    let page: arkret_models_collaboration::device_messages::DeviceMessagesGetResponseBody =
+    let page: arkret_models_kernel::device_messages::DeviceMessagesGetResponseBody =
         initial.take_json().await.unwrap();
     assert_eq!(
         welcome_ids(&page, scope, &authority.actor_id, &authority.device_id),
@@ -592,7 +592,7 @@ pub(super) async fn native_prepared_queue_handoff_boundaries(
     })
     .await;
     assert_eq!(recovered.status_code, Some(StatusCode::OK));
-    let page: arkret_models_collaboration::device_messages::DeviceMessagesGetResponseBody =
+    let page: arkret_models_kernel::device_messages::DeviceMessagesGetResponseBody =
         recovered.take_json().await.unwrap();
     assert_eq!(
         welcome_ids(&page, scope, &authority.actor_id, &authority.device_id),

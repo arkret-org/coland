@@ -1,9 +1,9 @@
 //! Real Realm Device transport, remote Account keys and accepted MLS writes.
 use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
-use arkret_models_collaboration::governance::grant_constraint::{
+use arkret_models_crypto::*;
+use arkret_models_kernel::governance::grant_constraint::{
     GrantConstraintEffect, GrantConstraintKind, GrantConstraintSubkind, ManagedActorRole,
 };
-use arkret_models_crypto::*;
 use arkret_wire::{DeviceId, DidUrl, GrantId, ServiceOperationId};
 use coland_storage::MlsGroupCurrentStore as _;
 
@@ -266,7 +266,7 @@ async fn business_authority(
         StatusCode::OK,
         "actual Service effective grant read: {grants}"
     );
-    let grants: arkret_models_collaboration::governance::authorization::EffectiveGrantSnapshot =
+    let grants: arkret_models_kernel::governance::authorization::EffectiveGrantSnapshot =
         serde_json::from_value(grants).unwrap();
     assert!(grants.grants.iter().any(|row| row.grant.id == parent_id));
     let (status, _) = boxed_step(|| read_service_grants(fixture, package, actor, None)).await;
@@ -593,21 +593,17 @@ async fn foreign_member(governor: &Fixture, member: &Fixture) {
         .record_remote_authority(&authority, &member.state.service_core_id())
         .await
         .unwrap();
-    let accept = member.admin_event(
-        EventKind::InviteAccept,
-        scope,
-        {
-            use arkret_models_collaboration::governance::membership_invite::{
-                InviteAcceptPayload, InviteExpectedState,
-            };
-            InviteAcceptPayload::directed(
-                arkret_wire::InviteId::from_event_id(&invite.event_id),
-                InviteExpectedState::Pending,
-            )
-            .to_value()
-            .unwrap()
-        },
-    );
+    let accept = member.admin_event(EventKind::InviteAccept, scope, {
+        use arkret_models_kernel::governance::membership_invite::{
+            InviteAcceptPayload, InviteExpectedState,
+        };
+        InviteAcceptPayload::directed(
+            arkret_wire::InviteId::from_event_id(&invite.event_id),
+            InviteExpectedState::Pending,
+        )
+        .to_value()
+        .unwrap()
+    });
     let (status, value) = member
         .admin_post(
             "/_arkret/self/events",
@@ -974,12 +970,14 @@ pub(super) async fn publish_human_root(
         .service_verification_method("station-signing")
         .unwrap();
     let station_key = fixture.state.station_signing_key();
-    let (head, custody) = Box::pin(coland_test_support::agent_origin::admit_controller_history_custody(
-        &fixture.pool,
-        &fixture.pcr,
-        &station_method,
-        station_key.as_ref(),
-    ))
+    let (head, custody) = Box::pin(
+        coland_test_support::agent_origin::admit_controller_history_custody(
+            &fixture.pool,
+            &fixture.pcr,
+            &station_method,
+            station_key.as_ref(),
+        ),
+    )
     .await;
     let recovery =
         arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
@@ -1037,7 +1035,9 @@ pub(super) async fn publish_human_root(
         backup_id: arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
             .unwrap(),
         actor_id: ActorId::account(fixture.pcr.history.account.clone()),
-        created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now().max(head.committed_at)),
+        created_at: arkret_canonical::normalize_timestamp_canonical(
+            chrono::Utc::now().max(head.committed_at),
+        ),
         expires_at: Some(expires),
         author: arkret_crypto::content_history::ContentRootBackupAuthor::Device {
             binding: arkret_crypto::backup::KeyBackupAuthorizationBinding {
@@ -1865,7 +1865,7 @@ async fn receive_and_consume(
     accepted: &arkret_wire::CommittedEventFullView,
     claim: &KeyPackagesClaimResponseBody,
 ) {
-    use arkret_models_collaboration::device_messages::{
+    use arkret_models_kernel::device_messages::{
         DeviceMessagesAcknowledgementRequestBody, DeviceMessagesAcknowledgementResponseBody,
         DeviceMessagesGetResponseBody, RecipientDelivery,
     };
@@ -2114,7 +2114,7 @@ async fn install_received_roster(
     accepted: &arkret_wire::CommittedEventFullView,
     group: &mut arkret_mls::ArkretMlsGroup,
 ) {
-    use arkret_models_collaboration::mls_roster_authority::{
+    use arkret_models_kernel::mls_roster_authority::{
         MlsMemberRosterAuthorityReadRequestBody, MlsSelfRosterAuthorityReadResponseBody,
     };
     let request = MlsMemberRosterAuthorityReadRequestBody {

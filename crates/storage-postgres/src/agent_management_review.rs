@@ -1,5 +1,5 @@
 //! Station-private management review. Approved is intent, never acceptance.
-use arkret_models_collaboration::governance::operation_wire::{
+use arkret_models_kernel::governance::operation_wire::{
     AgentPolicyOperation, AgentPolicyTarget, ManagementReviewRequirement, Policy,
 };
 use arkret_wire::{
@@ -148,16 +148,23 @@ fn target(
     let controller = event.actor_id.as_account_id().ok_or_else(hidden)?.clone();
     let agent = match (request.management_operation, &event.kind) {
         (ManagementOperation::Join, EventKind::MemberState) => {
-            let payload: arkret_models_collaboration::governance::membership_invite::MembershipPayload = serde_json::from_value(json!(&event.payload)).map_err(invalid)?;
+            let payload: arkret_models_kernel::governance::membership_invite::MembershipPayload =
+                serde_json::from_value(json!(&event.payload)).map_err(invalid)?;
             let binding = payload
                 .agent_controller_binding
                 .as_ref()
                 .ok_or_else(hidden)?;
-            if payload.membership != arkret_models_collaboration::governance::membership_invite::MembershipPayloadState::Join
+            if payload.membership
+                != arkret_models_kernel::governance::membership_invite::MembershipPayloadState::Join
                 || binding.controller_account_id != controller
                 || binding.controller_terminal_event_ref.is_some()
                 || payload.membership_cause.is_some()
-            { return Err(refused("capability_denied", "review target is not an original controller Agent join")); }
+            {
+                return Err(refused(
+                    "capability_denied",
+                    "review target is not an original controller Agent join",
+                ));
+            }
             payload
                 .member_id
                 .as_account_id()
@@ -239,7 +246,7 @@ fn requirements(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    use arkret_models_collaboration::governance::operation_wire::{
+    use arkret_models_kernel::governance::operation_wire::{
         PolicyResourceKind, PolicyResourceSelector,
     };
     let operation = match operation {
@@ -421,7 +428,7 @@ async fn pins(
         )
     })?;
     if request.management_operation == ManagementOperation::Join {
-        let payload: arkret_models_collaboration::governance::membership_invite::MembershipPayload =
+        let payload: arkret_models_kernel::governance::membership_invite::MembershipPayload =
             serde_json::from_value(json!(&event.payload)).map_err(invalid)?;
         if payload
             .agent_controller_binding
@@ -670,7 +677,7 @@ pub(crate) async fn require_current_accounts(
                 observation,
             )
             .await?;
-        if status == arkret_models_collaboration::objects::account_status::AccountStatus::Active {
+        if status == arkret_models_kernel::objects::account_status::AccountStatus::Active {
             // Preserve the original additional product-projection checks when
             // those mirrors exist; they never replace the native AA/PCR gate.
             crate::human_account_identity::require_current_human_account(
@@ -707,7 +714,7 @@ fn current_account_is_active(
         ));
     }
     Ok(observation.record().status
-        == arkret_models_collaboration::objects::account_status::AccountStatus::Active)
+        == arkret_models_kernel::objects::account_status::AccountStatus::Active)
 }
 
 pub(crate) fn require_active_caller(

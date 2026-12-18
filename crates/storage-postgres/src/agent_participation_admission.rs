@@ -1,6 +1,6 @@
 //! Controller selection and target ceilings at the Event transaction cut.
 
-use arkret_models_collaboration::governance::agent_participation::{
+use arkret_models_kernel::governance::agent_participation::{
     AgentParticipationPolicy, AgentParticipationView, ParticipationBits,
 };
 use arkret_wire::{DidCoreId, Event, EventKind, StreamCommit};
@@ -437,6 +437,13 @@ pub(crate) async fn require_child_tightens(
     if let Some(bits) = governance_component(conn, realm, &format!("realm:{realm}")).await? {
         parent = parent.intersect(bits);
     }
-    arkret_models_collaboration::governance::agent_participation::validate_agent_participation_tightens(parent, child)
-        .map_err(|_| PersistenceError::Conflict(format!("failed_precondition: {}", arkret_wire::ReasonCode::AGENT_PARTICIPATION_CEILING_WIDEN)))
+    arkret_models_kernel::governance::agent_participation::validate_agent_participation_tightens(
+        parent, child,
+    )
+    .map_err(|_| {
+        PersistenceError::Conflict(format!(
+            "failed_precondition: {}",
+            arkret_wire::ReasonCode::AGENT_PARTICIPATION_CEILING_WIDEN
+        ))
+    })
 }

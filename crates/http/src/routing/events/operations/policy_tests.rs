@@ -135,7 +135,7 @@ async fn install_constrained_grant(
     subject: String,
     resource: String,
     actions: Vec<String>,
-    constraints: Vec<arkret_models_collaboration::governance::grant_constraint::GrantConstraint>,
+    constraints: Vec<arkret_models_kernel::governance::grant_constraint::GrantConstraint>,
 ) -> SeededGrant {
     let realm_id = arkret_identifiers::RealmId::new(realm_id).expect("fixture Realm id");
     let store = state.test_persistence();
@@ -163,11 +163,11 @@ async fn install_constrained_grant(
 fn signed_device_authorize_payload(
     device_signer: &SigningKey,
     signing_key: &SigningKey,
-) -> arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizePayload {
-    use arkret_models_collaboration::events_payloads::device_identity::DeviceAuthorizePayload;
+) -> arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload {
     use arkret_models_collaboration::events_payloads::{
         DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, SignatureMaterial,
     };
+    use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 
     let device_public_key = format!(
         "did:key:{}",

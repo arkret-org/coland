@@ -1,8 +1,6 @@
 //! Scope-bound native recipient pages and exact, post-delivery acknowledgements.
-use arkret_models_collaboration::device_messages::{
-    DeviceMessagesGetResponseBody, RecipientDelivery,
-};
 use arkret_models_crypto::{KeyPackagesClaimResponseBody, MlsCommitPayload};
+use arkret_models_kernel::device_messages::{DeviceMessagesGetResponseBody, RecipientDelivery};
 use arkret_wire::ScopeRef;
 use coland_storage::{
     AccountContentDeliveryGuard, AppletDeviceQueueAck, AppletDeviceQueuePage,
@@ -144,8 +142,8 @@ async fn continuation(
     use arkret::server::{CursorAuthority, CursorAuthorityError, CursorBindingRecord};
     let now = Utc::now().timestamp_millis();
     let purpose = arkret_wire::cursor::CursorPurpose::Stream;
-    let cursor =
-        arkret_wire::cursor::Cursor::decode_for_purpose_at(token, now, &purpose).map_err(|error| {
+    let cursor = arkret_wire::cursor::Cursor::decode_for_purpose_at(token, now, &purpose).map_err(
+        |error| {
             cursor_error(
                 if error.error_code() == Some(arkret_wire::ErrorCode::CursorExpired) {
                     "cursor_expired"
@@ -154,7 +152,8 @@ async fn continuation(
                 },
                 "native queue cursor is invalid",
             )
-        })?;
+        },
+    )?;
     let stored = crate::sync_cursor::get_in_connection(conn, &cursor.h)
         .await?
         .ok_or_else(|| {

@@ -2135,7 +2135,7 @@ fn disclose_proved_rows(
                 )
                 .map_err(rejected)?;
                 if value.get("policy_kind").and_then(serde_json::Value::as_str) == Some("applet") {
-                    use arkret_models_collaboration::governance::operation_wire::PolicySetValue;
+                    use arkret_models_kernel::governance::operation_wire::PolicySetValue;
                     let document: PolicySetValue =
                         serde_json::from_value(value.clone()).map_err(|_| {
                             rejected("private Applet Policy has an invalid closed value")
@@ -2511,7 +2511,7 @@ fn disclose_proved_rows(
                 let _: arkret_models_collaboration::events_payloads::preview::PreviewPolicyPayloadValue = serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
             }
             CurrentSelector::RealmAssetPrivacyPolicy => {
-                let _: arkret_models_collaboration::governance::realm_lifecycle::RealmAssetPrivacyPolicyValue = serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
+                let _: arkret_models_kernel::governance::realm_lifecycle::RealmAssetPrivacyPolicyValue = serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
             }
             CurrentSelector::MemberState { actor_id } => {
                 own_join |=
@@ -2661,7 +2661,7 @@ fn disclose_proved_rows(
             | CurrentSelector::InviteDirectedInvitee { .. }
             | CurrentSelector::CapabilityGrant { .. } => {}
             CurrentSelector::RealmSchema => {
-                let schema_val: arkret_models_collaboration::governance::realm_lifecycle::RealmSchemaValue =
+                let schema_val: arkret_models_kernel::governance::realm_lifecycle::RealmSchemaValue =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 if !schema_val
                     .schema_refs
@@ -2688,7 +2688,7 @@ fn disclose_proved_rows(
                 target_realm_id,
                 link_kind,
             } => {
-                let link: arkret_models_collaboration::governance::realm_governance::RealmLinkPayload =
+                let link: arkret_models_kernel::governance::realm_governance::RealmLinkPayload =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 if &link.target_realm_id != target_realm_id
                     || &link.link_kind != link_kind

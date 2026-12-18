@@ -454,7 +454,7 @@ pub(crate) async fn governed_join_pair(
             "owned Agent join current differs from its accepted writer",
         ));
     }
-    let membership: arkret_models_collaboration::governance::membership_invite::MembershipPayload =
+    let membership: arkret_models_kernel::governance::membership_invite::MembershipPayload =
         serde_json::from_value(json!(agent_join.payload)).map_err(invalid)?;
     if membership.member_id != ActorId::account(agent.clone())
         || json!(membership.membership) != json!("join")
@@ -496,7 +496,8 @@ pub(crate) async fn governed_join_pair(
     }
     match controller_join.kind {
         EventKind::MemberState => {
-            let body:arkret_models_collaboration::governance::membership_invite::MembershipPayload=serde_json::from_value(json!(controller_join.payload)).map_err(invalid)?;
+            let body: arkret_models_kernel::governance::membership_invite::MembershipPayload =
+                serde_json::from_value(json!(controller_join.payload)).map_err(invalid)?;
             if body.member_id != ActorId::account(controller.clone())
                 || json!(body.membership) != json!("join")
             {
@@ -506,15 +507,15 @@ pub(crate) async fn governed_join_pair(
         EventKind::InviteAccept
             if controller_join.actor_id.as_account_id() == Some(&controller) =>
         {
-            let body: arkret_models_collaboration::governance::membership_invite::InviteAcceptPayload =
-                    serde_json::from_value(json!(controller_join.payload)).map_err(invalid)?;
+            let body: arkret_models_kernel::governance::membership_invite::InviteAcceptPayload =
+                serde_json::from_value(json!(controller_join.payload)).map_err(invalid)?;
             body.validate_actor(&controller_join.actor_id)
                 .map_err(invalid)?;
         }
         EventKind::RealmInviteLinkAccept
             if controller_join.actor_id.as_account_id() == Some(&controller) =>
         {
-            let _body: arkret_models_collaboration::governance::realm_invite_link::RealmInviteLinkAcceptPayload =
+            let _body: arkret_models_kernel::governance::realm_invite_link::RealmInviteLinkAcceptPayload =
                 serde_json::from_value(json!(controller_join.payload)).map_err(invalid)?;
         }
         _ => {

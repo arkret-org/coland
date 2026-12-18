@@ -2,7 +2,7 @@
 //! account-status records. The record is the command; this worker owns no
 //! parallel peer API.
 
-use arkret_models_collaboration::governance::erasure::ErasureStorageBoundary;
+use arkret_models_kernel::governance::erasure::ErasureStorageBoundary;
 use arkret_wire::AccountStatusRecordId;
 use chrono::{Duration, Utc};
 use coland_storage::{AccountErasureExecution, AccountErasureExecutionState as ExecutionState};

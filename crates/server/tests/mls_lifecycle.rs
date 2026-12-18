@@ -32,14 +32,14 @@ use arkret_models_collaboration::authority_commit::{
     OrdinaryRealmBootstrapUnitKind, OrdinaryRealmBootstrapUnitSubmission,
     SelfAuthoritySubmitRequestBody,
 };
-use arkret_models_collaboration::device_messages::{
-    DeviceMessagesAcknowledgementRequestBody, DeviceMessagesGetResponseBody, RecipientDelivery,
-};
-use arkret_models_collaboration::governance::membership_invite::MembershipPayload;
 use arkret_models_crypto::{
     KeyPackagesClaimQueryRequestBody, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
     KeyPackagesUploadResponseBody, MlsGovernanceBindingPayload,
 };
+use arkret_models_kernel::device_messages::{
+    DeviceMessagesAcknowledgementRequestBody, DeviceMessagesGetResponseBody, RecipientDelivery,
+};
+use arkret_models_kernel::governance::membership_invite::MembershipPayload;
 use arkret_wire::{AccountId, ActorId, EventKind, MlsWelcomeDelivery, ScopeRef};
 use base64::Engine as _;
 use coland_http::config::AppConfig;

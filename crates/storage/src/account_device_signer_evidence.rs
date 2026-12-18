@@ -107,9 +107,8 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
         &self,
         _submission: &arkret_wire::MlsCommitSubmission,
         _public: &arkret_models_collaboration::authority_commit::MlsGroupStateMaterial,
-        _candidate: &arkret_models_collaboration::content_history::ContentRecoverySource,
-    ) -> PersistenceResult<arkret_models_collaboration::content_history::ContentRecoverySource>
-    {
+        _candidate: &arkret_models_kernel::content_history::ContentRecoverySource,
+    ) -> PersistenceResult<arkret_models_kernel::content_history::ContentRecoverySource> {
         Err(PersistenceError::Conflict(
             "failed_precondition: native recovery origin unavailable".into(),
         ))

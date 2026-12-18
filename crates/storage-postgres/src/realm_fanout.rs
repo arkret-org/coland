@@ -307,7 +307,7 @@ pub(crate) fn plaintext_message_service_ids(
     commit_at: chrono::DateTime<chrono::Utc>,
 ) -> Vec<String> {
     let Ok(payload) = serde_json::from_value::<
-        arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
+        arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
     >(value.clone()) else {
         return Vec::new();
     };
@@ -316,7 +316,7 @@ pub(crate) fn plaintext_message_service_ids(
         .into_iter()
         .filter(|service| {
             service.visibility
-                == arkret_models_collaboration::governance::plaintext_visibility::PlaintextServiceVisibility::PrivatePlaintext
+                == arkret_models_kernel::governance::plaintext_visibility::PlaintextServiceVisibility::PrivatePlaintext
                 && service
                     .data_classes
                     .contains(&arkret_wire::PlaintextDataClassKind::MessageContent)
@@ -366,12 +366,12 @@ async fn departing_member_target(
     }
     let Ok(payload) = serde_json::to_value(&event.payload).and_then(
         serde_json::from_value::<
-            arkret_models_collaboration::governance::membership_invite::MembershipPayload,
+            arkret_models_kernel::governance::membership_invite::MembershipPayload,
         >,
     ) else {
         return Ok(None);
     };
-    use arkret_models_collaboration::governance::membership_invite::MembershipPayloadState;
+    use arkret_models_kernel::governance::membership_invite::MembershipPayloadState;
     if !matches!(
         payload.membership,
         MembershipPayloadState::Leave | MembershipPayloadState::Ban

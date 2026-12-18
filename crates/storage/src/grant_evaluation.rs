@@ -51,7 +51,7 @@ pub fn require_session_content_ceiling(
     details: &arkret_models_identity::SessionGrantScope,
     operation: &AuthorizationOperation<'_>,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::governance::grant_constraint::{
+    use arkret_models_kernel::governance::grant_constraint::{
         GrantConstraint, GrantConstraintEffect, GrantConstraintKind,
     };
     details.validate().map_err(unavailable)?;

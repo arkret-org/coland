@@ -15,7 +15,7 @@
 //! schema `realm-organization-operations.schema.json`.
 
 use arkret_identifiers::RealmId;
-use arkret_models_collaboration::governance::realm_governance::{
+use arkret_models_kernel::governance::realm_governance::{
     RealmOrganizationRelationshipList, RealmOrganizationRelationshipPage,
     RealmOrganizationRelationshipView,
 };

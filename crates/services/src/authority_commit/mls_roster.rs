@@ -1,11 +1,11 @@
 //! Signed, complete MLS roster pages over one governing read cut.
 
-use arkret_models_collaboration::mls_roster_authority::{
+use arkret_models_crypto::KeyOperationSignature;
+use arkret_models_kernel::mls_roster_authority::{
     MlsRosterAuthorityManifest, MlsRosterAuthorityReadRequestBody,
     MlsRosterAuthorityReadResponseBody, MlsRosterInstallation, MlsRosterInstallationManifest,
     MlsRosterInstallationSource, MlsRosterRecord,
 };
-use arkret_models_crypto::KeyOperationSignature;
 use arkret_wire::{
     ActorId, Base64UrlString, Did, DidCoreId, DidUrl, EventId, Hash, NonEmptyString,
     project_did_to_core_id,
@@ -123,7 +123,7 @@ fn signing_method_belongs_to_issuer(method: &DidUrl, issuer: &DidCoreId) -> bool
 impl AuthorityCommitApplication {
     pub async fn mls_member_roster_selector(
         &self,
-        request: &arkret_models_collaboration::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
+        request: &arkret_models_kernel::mls_roster_authority::MlsMemberRosterAuthorityReadRequestBody,
         issuer: &DidCoreId,
     ) -> ServiceResult<coland_storage::MlsMemberRosterSelectorRead> {
         request
@@ -272,8 +272,8 @@ impl AuthorityCommitApplication {
     pub async fn verify_roster_projection(
         &self,
         request: &MlsRosterAuthorityReadRequestBody,
-        full:&[arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody],
-        selected:&[arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody],
+        full:&[arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody],
+        selected:&[arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody],
     ) -> ServiceResult<bool> {
         let records: Vec<_> = full
             .iter()
@@ -834,11 +834,11 @@ fn sign_selected(
 #[cfg(test)]
 mod tests {
     use arkret_identity::{DidKeyResolver, DidResolver};
-    use arkret_models_collaboration::mls_roster_authority::MlsRosterRecord;
     use arkret_models_identity::{
         AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
         ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
     };
+    use arkret_models_kernel::mls_roster_authority::MlsRosterRecord;
     use arkret_wire::{
         AccountId, BlobRef, Did, EndpointId, RealmId, ScopeRef, project_did_to_core_id,
     };
@@ -1128,7 +1128,7 @@ mod tests {
 
     #[test]
     fn installation_binds_original_sources_then_serves_frozen_full_manifest_after_advance() {
-        use arkret_models_collaboration::mls_roster_authority::MlsRosterInstallationPurpose as Purpose;
+        use arkret_models_kernel::mls_roster_authority::MlsRosterInstallationPurpose as Purpose;
         let mut facts = signed_add_facts();
         let MlsRosterRecord::Add {
             claim_attestation: claim,

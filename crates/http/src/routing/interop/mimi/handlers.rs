@@ -1279,7 +1279,7 @@ mod consent_proof_tests {
             ScopeRef::Realm { realm_id },
             crate::test_actor_id(&actor_did),
             1,
-            Hlc::new(state.hlc().now()).unwrap(),
+            Hlc::new(state.hlc().now().unwrap()).unwrap(),
             json!({
                 "expected_commit_id":null,
                 "peer": {

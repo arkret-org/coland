@@ -84,12 +84,7 @@ async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
         .send(&app_from_state(state.clone()))
         .await;
     assert_eq!(override_attempt.status_code.unwrap().as_u16(), 422);
-    let mut finalized = TestClient::post(format!("{url}/finalize"))
-        .add_header("authorization", format!("Bearer {token}"), true)
-        .send(&app_from_state(state.clone()))
-        .await;
-    assert_eq!(finalized.status_code.unwrap().as_u16(), 200);
-    let outcome: Value = finalized.take_json().await.unwrap();
+    let outcome = tus_result(&create);
     let blob = state
         .test_persistence()
         .blobs()
@@ -101,7 +96,7 @@ async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
         serde_json::to_value(blob.encryption).unwrap(),
         serde_json::from_str::<Value>(scheme).unwrap()
     );
-    let retry = TestClient::post("http://server/_arkret/self/blob/resumable")
+    let mut retry = TestClient::post("http://server/_arkret/self/blob/resumable")
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header("tus-resumable", "1.0.0", true)
         .add_header("upload-length", "15", true)
@@ -114,14 +109,9 @@ async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
         .body(b"encrypted bytes".to_vec())
         .send(&app_from_state(state.clone()))
         .await;
-    assert_eq!(retry.status_code.unwrap().as_u16(), 201);
-    let retry_location = retry.headers.get("location").unwrap().to_str().unwrap();
-    let mut rejected = TestClient::post(format!("http://server{retry_location}/finalize"))
-        .add_header("authorization", format!("Bearer {token}"), true)
-        .send(&app_from_state(state.clone()))
-        .await;
-    assert_eq!(rejected.status_code.unwrap().as_u16(), 409);
-    let rejected: Value = rejected.take_json().await.unwrap();
+    assert_eq!(retry.status_code.unwrap().as_u16(), 409);
+    assert!(retry.headers.get("arkret-blob-result").is_none());
+    let rejected: Value = retry.take_json().await.unwrap();
     assert_eq!(problem_code(&rejected), "failed_precondition");
     assert_eq!(
         state
@@ -305,12 +295,7 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
         .await;
     assert_eq!(stale.status_code.unwrap().as_u16(), 409);
 
-    // Finalize before completion answers 409.
-    let premature = TestClient::post(format!("{upload_url}/finalize"))
-        .add_header("authorization", format!("Bearer {token}"), true)
-        .send(&app_from_state(state.clone()))
-        .await;
-    assert_eq!(premature.status_code.unwrap().as_u16(), 409);
+    assert!(probe.headers.get("arkret-blob-result").is_none());
 
     // Remaining chunk at the committed offset.
     let patch2 = TestClient::patch(&upload_url)
@@ -323,14 +308,31 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
         .await;
     assert_eq!(patch2.status_code.unwrap().as_u16(), 204);
 
-    // Finalize → canonical blob outcome.
-    let outcome: Value = TestClient::post(format!("{upload_url}/finalize"))
+    let outcome = tus_result(&patch2);
+    let duplicate = TestClient::patch(&upload_url)
         .add_header("authorization", format!("Bearer {token}"), true)
+        .add_header("tus-resumable", "1.0.0", true)
+        .add_header("content-type", "application/offset+octet-stream", true)
+        .add_header("upload-offset", head.len().to_string(), true)
+        .body(tail.to_vec())
         .send(&app_from_state(state.clone()))
-        .await
-        .take_json()
-        .await
-        .unwrap();
+        .await;
+    assert_eq!(duplicate.status_code.unwrap().as_u16(), 409);
+    assert!(duplicate.headers.get("arkret-blob-result").is_none());
+    let recovered = TestClient::head(&upload_url)
+        .add_header("authorization", format!("Bearer {token}"), true)
+        .add_header("tus-resumable", "1.0.0", true)
+        .send(&app_from_state(state.clone()))
+        .await;
+    assert_eq!(recovered.status_code.unwrap().as_u16(), 200);
+    assert_eq!(
+        recovered.headers.get("upload-offset").unwrap(),
+        payload.len().to_string().as_str()
+    );
+    assert_eq!(
+        recovered.headers.get("arkret-blob-result"),
+        patch2.headers.get("arkret-blob-result")
+    );
     assert_eq!(outcome["blob_ref"], format!("ak:blob:{expected_digest}"));
     assert_eq!(outcome["media_type"], "application/octet-stream");
     assert_eq!(outcome["size_bytes"], payload.len());
@@ -483,4 +485,20 @@ async fn describe_advertises_tus_binding_and_limits_body() {
         describe["limits"]["resumable_upload_max_bytes"],
         10 * 1024 * 1024
     );
+}
+
+fn tus_result(response: &salvo::Response) -> Value {
+    let header = response
+        .headers
+        .get("arkret-blob-result")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let bytes = arkret_canonical::base64url_decode(header).unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        arkret_canonical::canonical_json_bytes(&value).unwrap(),
+        bytes
+    );
+    value
 }

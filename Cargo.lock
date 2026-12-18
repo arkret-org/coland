@@ -392,6 +392,8 @@ dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
  "arkret-wire",
+ "hmac 0.13.0",
+ "sha2 0.11.1",
  "thiserror",
  "web-time",
 ]
@@ -1452,6 +1454,7 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots 1.0.10",
+ "zeroize",
 ]
 
 [[package]]
@@ -1478,6 +1481,7 @@ dependencies = [
  "arkret-event-draft",
  "arkret-hlc",
  "arkret-identifiers",
+ "arkret-keystore",
  "arkret-models-collaboration",
  "arkret-models-crypto",
  "arkret-models-identity",
@@ -1595,8 +1599,10 @@ dependencies = [
  "arkret-canonical",
  "arkret-crypto",
  "arkret-event-draft",
+ "arkret-hlc",
  "arkret-identifiers",
  "arkret-identity",
+ "arkret-keystore",
  "arkret-mls",
  "arkret-models-collaboration",
  "arkret-models-crypto",

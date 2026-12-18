@@ -961,7 +961,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         };
     let new_key = SigningKey::from_bytes(&[0xb2; 32]);
     let mut handoff = arkret_wire::RealmAuthorityHandoff {
-        private_state_digest: Some(management.digest().unwrap().to_string()),
+        private_state_digest: management.digest().unwrap().to_string(),
         mls_admission_floor_at: None,
         handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([0x43; 32]),
         realm_id: tail

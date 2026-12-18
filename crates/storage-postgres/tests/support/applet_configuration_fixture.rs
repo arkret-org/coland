@@ -1027,7 +1027,7 @@ async fn activate_fixture_handoff(
         final_stream_heads_digest: Hash::new(arkret_canonical::canonical_sha256(&heads).unwrap())
             .unwrap(),
         snapshot_ref: snapshot.snapshot_id.clone(),
-        private_state_digest: Some(manifest.digest().unwrap().to_string()),
+        private_state_digest: manifest.digest().unwrap().to_string(),
         mls_admission_floor_at,
         old_authority_signature: snapshot.signature.clone(),
         new_authority_acceptance_signature: snapshot.signature.clone(),
@@ -1126,9 +1126,9 @@ async fn activate_fixture_handoff(
         final_stream_heads: heads,
         snapshot,
         authority_bundle: bundle,
-        private_state: Some(manifest.clone().into()),
+        private_state: manifest.clone().into(),
     };
-    activation.validate_new_handoff().unwrap();
+    activation.validate_shape().unwrap();
     let mut invalid_signature = activation.clone();
     invalid_signature
         .handoff

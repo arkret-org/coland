@@ -36,21 +36,15 @@ pub fn check_realm_link_admissible(
     )
 }
 
-/// Process-local hybrid logical clock owned by the application layer.
+/// Hybrid logical clock owned by the application layer.
 pub struct ServiceClock {
     inner: ServerHlc,
 }
 
 impl ServiceClock {
-    #[must_use]
-    pub fn new(node: &str) -> Self {
-        Self {
-            inner: ServerHlc::new(node),
-        }
-    }
 
     #[must_use]
-    pub fn now(&self) -> String {
+    pub fn now(&self) -> arkret_hlc::Result<String> {
         self.inner.now()
     }
 }
@@ -186,12 +180,21 @@ impl ProjectionService {
         true
     }
 
-    #[must_use]
-    pub fn new(clock_node: &str) -> Self {
+    pub fn new(clock_node: &str, local_node_secret: &[u8]) -> arkret_hlc::Result<Self> {
+        Ok(Self::with_clock(ServerHlc::new(clock_node, local_node_secret)?))
+    }
+
+    pub fn new_durable(
+        deployment: &str, local_node_secret: &[u8], store: Box<dyn arkret_keystore::KeyStore>,
+    ) -> arkret_hlc::Result<Self> {
+        Ok(Self::with_clock(ServerHlc::new_durable(deployment, local_node_secret, store)?))
+    }
+
+    fn with_clock(clock: ServerHlc) -> Self {
         Self {
             state: Arc::new(Mutex::new(ProjectionState::new())),
             generation: Arc::new(AtomicU64::new(0)),
-            clock: Arc::new(ServiceClock::new(clock_node)),
+            clock: Arc::new(ServiceClock { inner: clock }),
         }
     }
 
@@ -208,7 +211,7 @@ impl ProjectionService {
             let generation = self.rebuild_generation();
             let reconstructed: PersistenceResult<ProjectionState> = async {
                 let mut state = ProjectionState::new();
-                hydrate_projections_from_persistence(persistence, &mut state, projection_adapter)
+                hydrate_projections_from_persistence(persistence, &mut state, self.clock(), projection_adapter)
                     .await?;
                 state.replay_resolved_pending(self.clock());
                 for record in persistence
@@ -703,7 +706,7 @@ mod projection_service_tests {
     use super::*;
 
     fn service() -> ProjectionService {
-        ProjectionService::new("projection-service-test")
+        ProjectionService::new("projection-service-test", &[1; 32]).unwrap()
     }
 
     #[test]

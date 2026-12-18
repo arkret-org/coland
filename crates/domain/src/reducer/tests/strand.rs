@@ -23,7 +23,7 @@ fn default_strand_expectation_distinguishes_omission_from_explicit_null() {
 #[test]
 fn accepted_topic_set_and_unset_preserve_narrative_and_allow_independent_description_update() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("topic-narrative");
+    let hlc = ServerHlc::new("topic-narrative", &[1; 32]).unwrap();
     let realm = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let strand = "ak:strand:AbMObYvbipIn0nz_nVS0khLjwBPnTUlKZMk5TJ0w4k6A";
     let content = |body: &str| serde_json::json!({"kind":"ak.content.text", "body":body});
@@ -98,7 +98,7 @@ fn accepted_topic_set_and_unset_preserve_narrative_and_allow_independent_descrip
 #[test]
 fn strand_lifecycle_round_trip() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let strand_id = "ak:strand:ARkwFWDTPrObvpqVAL9kBsWkK8GrMr5FDO--3PcMFEwU";
 
@@ -167,7 +167,7 @@ fn strand_lifecycle_round_trip() {
 #[test]
 fn strand_description_and_synthesis_are_projected_and_updated_independently() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let strand_id = "ak:strand:AbMObYvbipIn0nz_nVS0khLjwBPnTUlKZMk5TJ0w4k6A";
 
@@ -324,7 +324,7 @@ fn create_position_spaces(state: &mut ProjectionState, hlc: &ServerHlc, realm_id
 #[test]
 fn strand_position_events_touch_projection_without_changing_state() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     create_position_spaces(&mut state, &hlc, realm_id);
     let strand_id = "ak:strand:AU_4I9g0iCGP2wBQxEHHsqgKsyHl7hlCZ78tlwZ4LaoG";
@@ -414,7 +414,7 @@ fn strand_position_events_touch_projection_without_changing_state() {
 #[test]
 fn strand_position_events_queue_unknown_strand() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     create_position_spaces(&mut state, &hlc, realm_id);
     let strand_id = "ak:strand:AfPOoNzailKc-Iv8HrKJc7cV-a6XBnZOJ6gkRV2XI7xm";
@@ -466,7 +466,7 @@ fn strand_position_events_queue_unknown_strand() {
 #[test]
 fn strand_content_slot_is_materialized_and_cleared_by_redaction() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
 
     state.apply(
@@ -529,7 +529,7 @@ fn strand_content_slot_is_materialized_and_cleared_by_redaction() {
 #[test]
 fn redaction_with_strand_target_ref_flips_to_redacted() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let strand_id = "ak:strand:AXyMATIk6ItFEFuxUFYiQILj_V_BJrSnUrD_z8WqOcYU";
 
@@ -609,7 +609,7 @@ fn redaction_with_strand_target_ref_flips_to_redacted() {
 #[test]
 fn redaction_preflight_rejects_against_already_terminal() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let strand_id = "ak:strand:Af26wSYmVuaAU2oycakc40XzzWvvIBtczB9u8WHCju7C";
 
@@ -667,7 +667,7 @@ fn redaction_preflight_rejects_against_already_terminal() {
 #[test]
 fn strand_tracks_update_touches_active_strand_only() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let strand_id = "ak:strand:Ab7vkkGszG32SQl5XNFwIalW1i5pxeEJuYWaOB_jG07M";
 
@@ -715,7 +715,7 @@ fn strand_tracks_update_touches_active_strand_only() {
 #[test]
 fn strand_tracks_update_projects_discussion_enabled_state() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let strand_id = "ak:strand:Aa5iB1RxjJQGRA3dEWqQw_NLIlApcNM43DChfY6e3zSS";
 
@@ -779,7 +779,7 @@ fn strand_tracks_update_projects_discussion_enabled_state() {
 #[test]
 fn strand_tracks_update_cannot_change_synthesis_content() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let strand_id = "ak:strand:AQgceAHiTo7wM8zIQpQoEaHte0KDL0zzIWHJWEJPsLth";
 
@@ -842,7 +842,7 @@ fn strand_tracks_update_cannot_change_synthesis_content() {
 #[test]
 fn strand_tracks_preflight_rejects_when_strand_archived() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let strand_id = "ak:strand:AcCWYj-xM3efHJWNJUyHf3deWiGljyO_OxLC6SxHaa1q";
 

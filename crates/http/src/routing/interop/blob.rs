@@ -316,12 +316,6 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         .map(|native| native.authority.actor_id.to_string())
         .or_else(|| session.as_ref().map(|session| session.actor.clone()))
         .expect("authenticated uploader");
-    if native.is_none()
-        && let Err(message) = enforce_blob_quota(state, &actor, scope_ref.as_ref(), size).await
-    {
-        render_error(res, StatusCode::FORBIDDEN, "blob_quota_exceeded", message);
-        return;
-    }
     if let Some(declared) = upload.content_digest.as_deref()
         && !blob_content_digest_matches(declared, &bytes)
     {
@@ -447,31 +441,55 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         }
         return;
     }
-    let stored = state.deliveries().store_blob(&blob_ref, record).await;
-    if let Err(error) = stored {
-        tracing::error!(%error, "failed to persist blob");
-        // A concurrent admission may own this shared content-addressed key.
-        // A failed metadata write cannot authorize deletion of its object.
-        if !validate_existing_blob_classification(
-            state,
-            &blob_ref,
-            scope_ref.as_ref(),
-            upload.encryption,
-            res,
-        )
-        .await
-        {
+    let reference = match BlobRef::new(blob_ref.clone()) {
+        Ok(reference) => reference,
+        Err(error) => {
+            render_error(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                &error.to_string(),
+            );
             return;
         }
-        render_error(
-            res,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            &error.to_string(),
-        );
-        return;
-    }
-    let outcome = match blob_upload_response_body(blob_ref, size as u64, media_type) {
+    };
+    let retained = match state
+        .deliveries()
+        .commit_blob_upload(
+            &reference,
+            record,
+            MAX_BLOB_ACCOUNT_BYTES as u64,
+            MAX_BLOB_REALM_BYTES as u64,
+        )
+        .await
+    {
+        Ok(retained) => retained,
+        Err(coland_services::ServiceError::Conflict(detail))
+            if detail.starts_with("blob_quota_exceeded:") =>
+        {
+            render_error(res, StatusCode::FORBIDDEN, "blob_quota_exceeded", &detail);
+            return;
+        }
+        Err(coland_services::ServiceError::Conflict(detail)) => {
+            render_error(res, StatusCode::CONFLICT, "failed_precondition", &detail);
+            return;
+        }
+        Err(error) => {
+            tracing::error!(%error, "failed to persist blob");
+            render_error(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                &error.to_string(),
+            );
+            return;
+        }
+    };
+    let outcome = match blob_upload_response_body(
+        blob_ref,
+        retained.size_bytes as u64,
+        retained.media_type,
+    ) {
         Ok(outcome) => outcome,
         Err(error) => {
             render_error(
@@ -1399,15 +1417,23 @@ async fn try_recover_profile_avatar_blob(
         uploaded_by: uploaded_by.to_owned(),
         created_at: now(),
     };
-    if let Err(error) = state
+    let reference = BlobRef::new(blob_ref).ok()?;
+    match state
         .deliveries()
-        .store_blob(blob_ref, record.clone())
+        .commit_blob_upload(
+            &reference,
+            record,
+            MAX_BLOB_ACCOUNT_BYTES as u64,
+            MAX_BLOB_REALM_BYTES as u64,
+        )
         .await
     {
-        tracing::warn!(%error, %blob_ref, "failed to persist recovered profile avatar blob metadata");
-        return None;
+        Ok(retained) => Some(retained),
+        Err(error) => {
+            tracing::warn!(%error, %blob_ref, "failed to persist recovered profile avatar blob metadata");
+            None
+        }
     }
-    Some(record)
 }
 
 #[cfg_attr(
@@ -2077,7 +2103,7 @@ fn parse_range(req: &Request, total_len: usize) -> Option<Result<(usize, usize),
 
 pub(crate) const MAX_BLOB_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 const MAX_BLOB_UPLOAD_FORM_BYTES: usize = MAX_BLOB_UPLOAD_BYTES + 64 * 1024;
-const MAX_BLOB_ACCOUNT_BYTES: usize = 50 * 1024 * 1024;
+pub(super) const MAX_BLOB_ACCOUNT_BYTES: usize = 50 * 1024 * 1024;
 pub(super) const MAX_BLOB_REALM_BYTES: usize = 100 * 1024 * 1024;
 
 fn sanitize_media_type(raw: &str) -> Option<String> {

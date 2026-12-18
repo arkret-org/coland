@@ -260,7 +260,7 @@ fn governance_station_change_is_explicit_without_mutating_projection_state() {
                 "sender": OWNER
             }),
         ),
-        &crate::hlc::ServerHlc::new("governance-effect-test"),
+        &crate::hlc::ServerHlc::new("governance-effect-test", &[1; 32]).unwrap(),
     );
     assert!(
         matches!(

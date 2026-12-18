@@ -557,6 +557,12 @@ pub(crate) fn cors_handler_for_origin_spec(raw: &str) -> CorsHandler {
         "x-arkret-wait-for-satisfied",
         "content-range",
         "accept-ranges",
+        "arkret-blob-result",
+        "location",
+        "tus-resumable",
+        "upload-offset",
+        "upload-length",
+        "upload-expires",
     ])
     .max_age(3600)
     .into_handler()

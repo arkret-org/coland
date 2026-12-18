@@ -69,10 +69,7 @@ fn validate_handoff_admission(
 ) -> ServiceResult<()> {
     // Keep absent/invalid mandatory new-admission material a schema failure.
     request.handoff.validate_shape().map_err(refused)?;
-    let source = request
-        .private_state
-        .as_ref()
-        .ok_or_else(|| refused("new authority handoff requires private_state manifest"))?;
+    let source = &request.private_state;
     let management =
         arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
             realm_id: source.realm_id.clone(),
@@ -114,7 +111,7 @@ fn validate_handoff_admission(
         return Err(refused("handoff genesis original and first Commit differ"));
     }
     require_transferable_genesis(genesis, &request.handoff.realm_id)?;
-    request.validate_new_handoff().map_err(refused)
+    request.validate_shape().map_err(refused)
 }
 
 pub(crate) async fn install(

@@ -1334,7 +1334,7 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
     let realm = realm_of(&unit);
-    let live = coland_services::projection::ProjectionService::new("dm-live-test");
+    let live = coland_services::projection::ProjectionService::new("dm-live-test", &[1; 32]).unwrap();
     let operations = unit
         .transactions
         .iter()
@@ -1368,7 +1368,7 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
             .is_some()
     );
     for _ in 0..2 {
-        let projection = coland_services::projection::ProjectionService::new("dm-restart-test");
+        let projection = coland_services::projection::ProjectionService::new("dm-restart-test", &[1; 32]).unwrap();
         let persistence = PgPersistenceStore::new(pool.clone());
         projection
             .hydrate_from_persistence(&persistence, &CanonicalHydrationAdapter, [realm.clone()])
@@ -1403,7 +1403,7 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
         1
     );
     drop(conn);
-    let projection = coland_services::projection::ProjectionService::new("damaged-dm-restart");
+    let projection = coland_services::projection::ProjectionService::new("damaged-dm-restart", &[1; 32]).unwrap();
     let error = projection
         .hydrate_from_persistence(
             &PgPersistenceStore::new(pool),
@@ -2890,7 +2890,7 @@ async fn assert_direct_handoff_refused(
         change_commit_id: arkret_wire::StreamCommitId::from_digest([0x44; 32]),
         final_stream_heads_digest: management.final_stream_heads_digest.clone(),
         snapshot_ref: snapshot.snapshot_id.clone(),
-        private_state_digest: Some(management.digest().unwrap().to_string()),
+        private_state_digest: management.digest().unwrap().to_string(),
         mls_admission_floor_at: None,
         old_authority_signature: old_signature,
         new_authority_acceptance_signature: new_signature,
@@ -4047,7 +4047,7 @@ async fn assert_direct_governance_fixed(
         )
         .unwrap();
         let mut handoff = arkret_wire::RealmAuthorityHandoff {
-            private_state_digest: Some(manifest.digest().unwrap().to_string()),
+            private_state_digest: manifest.digest().unwrap().to_string(),
             mls_admission_floor_at: None,
             handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([0xc8; 32]),
             realm_id: realm.clone(),
@@ -5240,7 +5240,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
                 .snapshot()
                 .await
                 .unwrap();
-        let projection = coland_services::projection::ProjectionService::new("topic-watch-restart");
+        let projection = coland_services::projection::ProjectionService::new("topic-watch-restart", &[1; 32]).unwrap();
         projection
             .hydrate_from_persistence(&persistence, &CanonicalHydrationAdapter, [realm_id.clone()])
             .await

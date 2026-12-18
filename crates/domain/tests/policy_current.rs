@@ -61,7 +61,7 @@ fn policy_action_payload(policy_id: Option<&str>, action_id: Option<&str>) -> Va
 #[test]
 fn policy_set_replaces_the_complete_document_under_its_policy_id() {
     let mut state = ProjectionState::default();
-    let hlc = ServerHlc::new("policy-current");
+    let hlc = ServerHlc::new("policy-current", &[1; 32]).unwrap();
     let effect = state.apply_projected(&operation("ak.policy.set", policy_payload()), &hlc);
     assert!(matches!(
         effect,
@@ -86,7 +86,7 @@ fn policy_set_replaces_the_complete_document_under_its_policy_id() {
 #[test]
 fn policy_action_keeps_policy_and_realm_action_namespaces_disjoint() {
     let mut state = ProjectionState::default();
-    let hlc = ServerHlc::new("policy-action-namespaces");
+    let hlc = ServerHlc::new("policy-action-namespaces", &[1; 32]).unwrap();
     state.apply_projected(&operation("ak.policy.set", policy_payload()), &hlc);
 
     let policy_effect = state.apply_projected(
@@ -133,7 +133,7 @@ fn policy_action_keeps_policy_and_realm_action_namespaces_disjoint() {
 #[test]
 fn policy_action_rejects_missing_policy_xor_and_rebinding_without_mutation() {
     let mut state = ProjectionState::default();
-    let hlc = ServerHlc::new("policy-action-guards");
+    let hlc = ServerHlc::new("policy-action-guards", &[1; 32]).unwrap();
 
     let missing_policy = state.apply_projected(
         &operation(
@@ -179,7 +179,7 @@ fn policy_action_rejects_missing_policy_xor_and_rebinding_without_mutation() {
 #[test]
 fn policy_action_rejects_unknown_action_and_zero_quorum() {
     let mut state = ProjectionState::default();
-    let hlc = ServerHlc::new("policy-action-shape");
+    let hlc = ServerHlc::new("policy-action-shape", &[1; 32]).unwrap();
 
     for (field, value) in [
         ("action", serde_json::json!("ak.future.unknown")),

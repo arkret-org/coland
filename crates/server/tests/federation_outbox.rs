@@ -1090,7 +1090,13 @@ async fn pg_restart(
 ) -> AppState {
     let db = database.db();
     let pool = db.pool.clone().expect("a leased test database has a pool");
-    let config = outbox_test_config();
+    let mut config = outbox_test_config();
+    let database_tag = arkret_canonical::canonical::sha256_bytes_from_slices(&[database.url().as_bytes()]);
+    let database_tag: String = database_tag.iter().map(|byte| format!("{byte:02x}")).collect();
+    config.key_store = coland_http::config::KeyStoreConfig::EncryptedFile {
+        path: std::env::temp_dir().join(format!("coland-outbox-hlc-{database_tag}.json")),
+        master_key: std::sync::Arc::new(zeroize::Zeroizing::new([19; 32])),
+    };
     let persistence_store: std::sync::Arc<dyn coland_storage::PersistenceStore> =
         std::sync::Arc::new(coland_storage_postgres::PgPersistenceStore::new(pool));
     let persistence =

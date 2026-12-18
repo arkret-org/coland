@@ -20,7 +20,6 @@
 //!   `application/offset+octet-stream` body for creation-with-upload)
 //! - `HEAD    /{id}`          — query `Upload-Offset` to resume
 //! - `PATCH   /{id}`          — append a chunk at `Upload-Offset`
-//! - `POST    /{id}/finalize` — complete an upload whose offset reached `Upload-Length`
 //! - `DELETE  /{id}`          — terminate an in-progress upload
 //!
 //! Upload-Metadata keys understood at completion time are the
@@ -43,9 +42,10 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 
 use super::blob::{
-    MAX_BLOB_UPLOAD_BYTES, blob_content_digest_matches, blob_scope_allowed,
-    blob_upload_response_body, enforce_blob_quota, is_valid_blob_upload_content_digest,
-    parse_blob_scope, parse_blob_storage_encryption, validate_existing_blob_classification,
+    MAX_BLOB_ACCOUNT_BYTES, MAX_BLOB_REALM_BYTES, MAX_BLOB_UPLOAD_BYTES,
+    blob_content_digest_matches, blob_scope_allowed, blob_upload_response_body, enforce_blob_quota,
+    is_valid_blob_upload_content_digest, parse_blob_scope, parse_blob_storage_encryption,
+    validate_existing_blob_classification,
 };
 use super::{auth_or_render, now, render_error};
 use crate::state::AppState;
@@ -69,6 +69,7 @@ const H_TUS_RESUMABLE: &str = "tus-resumable";
 const H_TUS_VERSION: &str = "tus-version";
 const H_TUS_EXTENSION: &str = "tus-extension";
 const H_TUS_MAX_SIZE: &str = "tus-max-size";
+const H_BLOB_RESULT: &str = "arkret-blob-result";
 const H_UPLOAD_LENGTH: &str = "upload-length";
 const H_UPLOAD_OFFSET: &str = "upload-offset";
 const H_UPLOAD_METADATA: &str = "upload-metadata";
@@ -90,7 +91,6 @@ pub(super) fn router() -> Router {
                 .patch(tus_patch)
                 .delete(tus_delete),
         )
-        .push(Router::with_path("blob/resumable/{id}/finalize").post(tus_finalize))
 }
 
 /// Staging-file metadata for one in-progress upload. Internal to this
@@ -197,7 +197,10 @@ fn append_staged(dir: &Path, meta: &mut StagedUpload, chunk: &[u8]) -> std::io::
     file.write_all(chunk)?;
     file.sync_all()?;
     meta.offset_bytes = old_offset + chunk.len() as u64;
-    if let Err(error) = write_meta_atomic(dir, meta) {
+    // Final bytes are a recoverable tail until the durable completion transaction.
+    if meta.offset_bytes < meta.declared_size_bytes
+        && let Err(error) = write_meta_atomic(dir, meta)
+    {
         file.set_len(old_offset)?;
         file.sync_all()?;
         return Err(error);
@@ -567,6 +570,21 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         );
         return;
     }
+    let scope_ref = upload_metadata
+        .get("scope_ref")
+        .and_then(Option::as_deref)
+        .map(|value| parse_blob_scope(value, true).expect("validated upload scope"));
+    if let Err(message) = enforce_blob_quota(
+        state,
+        session.actor.as_str(),
+        scope_ref.as_ref(),
+        declared_size as usize,
+    )
+    .await
+    {
+        render_error(res, StatusCode::FORBIDDEN, "blob_quota_exceeded", message);
+        return;
+    }
     let upload_id = uuid::Uuid::new_v4().simple().to_string();
     let created_at = arkret_canonical::format_timestamp_canonical(now());
     let expires_at = arkret_canonical::format_timestamp_canonical(
@@ -640,7 +658,7 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         "location",
         HeaderValue::from_str(&location).expect("safe upload id path"),
     );
-    if has_creation_body {
+    if has_creation_body || declared_size == 0 {
         headers.insert(
             H_UPLOAD_OFFSET,
             HeaderValue::from_str(&meta.offset_bytes.to_string()).expect("numeric header"),
@@ -751,10 +769,43 @@ async fn tus_head(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let Some(meta) = load_gated(state, &session, res, &id, &creator, &mut owner).await else {
         return;
     };
+    let recovered = match state
+        .deliveries()
+        .resumable_blob_upload_result(&id, &creator)
+        .await
+    {
+        Ok(result) => result,
+        Err(_) => {
+            render_error(
+                res,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "upload completion unavailable",
+            );
+            return;
+        }
+    };
+    let offset = if let Some(result) = recovered {
+        if !set_blob_result(res, &result) {
+            return;
+        }
+        meta.declared_size_bytes
+    } else {
+        if meta.offset_bytes == meta.declared_size_bytes {
+            render_error(
+                res,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "upload completion unavailable",
+            );
+            return;
+        }
+        meta.offset_bytes
+    };
     let headers = res.headers_mut();
     headers.insert(
         H_UPLOAD_OFFSET,
-        HeaderValue::from_str(&meta.offset_bytes.to_string()).expect("numeric header"),
+        HeaderValue::from_str(&offset.to_string()).expect("numeric header"),
     );
     headers.insert(
         H_UPLOAD_LENGTH,
@@ -838,6 +889,31 @@ async fn tus_patch(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let Some(mut meta) = load_gated(state, &session, res, &id, &creator, &mut owner).await else {
         return;
     };
+    match state
+        .deliveries()
+        .resumable_blob_upload_result(&id, &creator)
+        .await
+    {
+        Ok(Some(_)) => {
+            render_error(
+                res,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                "upload already completed",
+            );
+            return;
+        }
+        Ok(None) => {}
+        Err(_) => {
+            render_error(
+                res,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "upload completion unavailable",
+            );
+            return;
+        }
+    }
     if request_offset != meta.offset_bytes {
         // tus: offset mismatch answers 409 Conflict; the client re-syncs
         // via HEAD.
@@ -872,6 +948,11 @@ async fn tus_patch(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             return;
         }
     };
+    if new_offset == meta.declared_size_bytes
+        && !complete_resumable_upload(state, &session, &id, &meta, &mut owner, res).await
+    {
+        return;
+    }
     let headers = res.headers_mut();
     headers.insert(
         H_UPLOAD_OFFSET,
@@ -888,23 +969,6 @@ async fn tus_patch(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         );
     }
     res.status_code(StatusCode::NO_CONTENT);
-}
-
-#[handler]
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.blob.resumable.finalize"))]
-async fn tus_finalize(depot: &mut Depot, req: &mut Request, res: &mut Response) {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let Some(session) = auth_or_render(state, req, res).await else {
-        return;
-    };
-    let id = req.param::<String>("id").unwrap_or_default();
-    let Some((creator, mut owner)) = request_owner(state, &session, req, res).await else {
-        return;
-    };
-    let Some(meta) = load_gated(state, &session, res, &id, &creator, &mut owner).await else {
-        return;
-    };
-    complete_resumable_upload(state, &session, &id, &meta, &mut owner, res).await;
 }
 
 #[handler]
@@ -925,6 +989,31 @@ async fn tus_delete(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let Some(_meta) = load_gated(state, &session, res, &id, &creator, &mut owner).await else {
         return;
     };
+    match state
+        .deliveries()
+        .resumable_blob_upload_result(&id, &creator)
+        .await
+    {
+        Ok(Some(_)) => {
+            render_error(
+                res,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                "completed upload receipt is retained until expiry",
+            );
+            return;
+        }
+        Ok(None) => {}
+        Err(_) => {
+            render_error(
+                res,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "upload completion unavailable",
+            );
+            return;
+        }
+    }
     let selected = id.clone();
     if let Err(error) = owner_io(&mut owner, move |dir| remove_staged(dir, &selected)).await {
         render_owner_io(res, error);
@@ -940,7 +1029,7 @@ async fn complete_resumable_upload(
     meta: &StagedUpload,
     owner: &mut Option<OwnerGuard>,
     res: &mut Response,
-) {
+) -> bool {
     let actor = session.actor.as_str();
     if meta.offset_bytes != meta.declared_size_bytes {
         render_error(
@@ -949,7 +1038,7 @@ async fn complete_resumable_upload(
             "failed_precondition",
             "resumable upload is incomplete",
         );
-        return;
+        return false;
     }
 
     let meta_value = |key: &str| -> Option<String> {
@@ -967,7 +1056,7 @@ async fn complete_resumable_upload(
             "schema_violation",
             message,
         );
-        return;
+        return false;
     }
     let encryption = parse_blob_storage_encryption(
         &meta_value("encryption").expect("validated encryption metadata"),
@@ -986,7 +1075,7 @@ async fn complete_resumable_upload(
             "not_found",
             "upload authority expired",
         );
-        return;
+        return false;
     }
     let expected_digest = match meta_value("content_digest") {
         Some(digest) => {
@@ -997,7 +1086,7 @@ async fn complete_resumable_upload(
                     "schema_violation",
                     "content_digest must be <sha256|blake3>:<64 lowercase hex>",
                 );
-                return;
+                return false;
             }
             Some(digest)
         }
@@ -1011,7 +1100,7 @@ async fn complete_resumable_upload(
             "temporarily_unavailable",
             "native upload owner is unavailable",
         );
-        return;
+        return false;
     };
     let staged_data_path = data_path(native.directory(), id);
     let metadata = match tokio::fs::metadata(&staged_data_path).await {
@@ -1024,7 +1113,7 @@ async fn complete_resumable_upload(
                 "not_found",
                 "resumable upload not found or expired",
             );
-            return;
+            return false;
         }
     };
     if metadata.len() != meta.declared_size_bytes {
@@ -1034,7 +1123,7 @@ async fn complete_resumable_upload(
             "failed_precondition",
             "resumable upload bytes do not match declared length",
         );
-        return;
+        return false;
     }
     let size_bytes = match usize::try_from(metadata.len()) {
         Ok(size_bytes) => size_bytes,
@@ -1045,7 +1134,7 @@ async fn complete_resumable_upload(
                 "payload_too_large",
                 "blob exceeds maximum size",
             );
-            return;
+            return false;
         }
     };
     if size_bytes > MAX_BLOB_UPLOAD_BYTES {
@@ -1055,11 +1144,7 @@ async fn complete_resumable_upload(
             "payload_too_large",
             "blob exceeds maximum size",
         );
-        return;
-    }
-    if let Err(message) = enforce_blob_quota(state, actor, scope_ref.as_ref(), size_bytes).await {
-        render_error(res, StatusCode::FORBIDDEN, "blob_quota_exceeded", message);
-        return;
+        return false;
     }
     let sha256 = match sha256_file_hex(&staged_data_path).await {
         Ok(sha256) => sha256,
@@ -1071,7 +1156,7 @@ async fn complete_resumable_upload(
                 "internal_error",
                 "resumable upload data unavailable",
             );
-            return;
+            return false;
         }
     };
     let content_digest = format!("sha256:{sha256}");
@@ -1088,7 +1173,7 @@ async fn complete_resumable_upload(
                     "internal_error",
                     "resumable upload data unavailable",
                 );
-                return;
+                return false;
             }
         },
     };
@@ -1100,7 +1185,7 @@ async fn complete_resumable_upload(
             "blob_digest_mismatch",
             "provided content_digest does not match blob content",
         );
-        return;
+        return false;
     }
 
     // Identical ingest path to the canonical multipart upload: the final
@@ -1112,7 +1197,7 @@ async fn complete_resumable_upload(
     if !validate_existing_blob_classification(state, &blob_ref, scope_ref.as_ref(), encryption, res)
         .await
     {
-        return;
+        return false;
     }
     let storage_key = state.deliveries().object_key_for_sha256(&sha256);
     if let Err(error) = state
@@ -1126,7 +1211,7 @@ async fn complete_resumable_upload(
             "internal_error",
             &error.to_string(),
         );
-        return;
+        return false;
     }
     let received_at = now();
     let record = BlobRecord {
@@ -1148,52 +1233,99 @@ async fn complete_resumable_upload(
         uploaded_by: actor.to_owned(),
         created_at: received_at,
     };
-    if let Err(error) = state.deliveries().store_blob(&blob_ref, record).await {
-        tracing::error!(%error, "failed to persist blob");
-        // A concurrent admission may own this shared content-addressed key.
-        // A failed metadata write cannot authorize deletion of its object.
-        if !validate_existing_blob_classification(
-            state,
-            &blob_ref,
-            scope_ref.as_ref(),
-            encryption,
-            res,
-        )
-        .await
-        {
-            return;
-        }
-        render_error(
-            res,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            &error.to_string(),
-        );
-        return;
-    }
-    // Staging part is consumed; drop it so it can never be replayed or
-    // completed twice. Removal failure is non-fatal (the TTL sweeper
-    // collects leftovers).
-    let selected = id.to_owned();
-    if let Err(error) = owner_io(owner, move |dir| remove_staged(dir, &selected)).await {
-        render_owner_io(res, error);
-        return;
-    }
-    let outcome = match blob_upload_response_body(blob_ref, size_bytes as u64, media_type) {
-        Ok(outcome) => outcome,
-        Err(error) => {
+    let expires_at = match chrono::DateTime::parse_from_rfc3339(&meta.expires_at) {
+        Ok(value) => value.with_timezone(&chrono::Utc),
+        Err(_) => {
             render_error(
                 res,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
-                &error.to_string(),
+                "invalid stored upload expiry",
             );
-            return;
+            return false;
         }
     };
-    res.render(Json(outcome));
+    let outcome = match blob_upload_response_body(blob_ref.clone(), size_bytes as u64, media_type) {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            render_error(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "invalid upload result",
+            );
+            return false;
+        }
+    };
+    let result = match state
+        .deliveries()
+        .complete_resumable_blob_upload(
+            id,
+            expires_at,
+            &blob_ref,
+            record,
+            MAX_BLOB_ACCOUNT_BYTES as u64,
+            MAX_BLOB_REALM_BYTES as u64,
+            outcome,
+        )
+        .await
+    {
+        Ok(result) => result,
+        Err(coland_services::ServiceError::Conflict(reason))
+            if reason.starts_with("blob_quota_exceeded") =>
+        {
+            render_error(
+                res,
+                StatusCode::FORBIDDEN,
+                "blob_quota_exceeded",
+                "Blob quota exceeded",
+            );
+            return false;
+        }
+        Err(coland_services::ServiceError::Conflict(_)) => {
+            render_error(
+                res,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                "upload completion conflicts with stored Blob",
+            );
+            return false;
+        }
+        Err(error) => {
+            tracing::error!(%error, "failed to commit resumable upload");
+            render_error(
+                res,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "upload completion unavailable",
+            );
+            return false;
+        }
+    };
+    set_blob_result(res, &result)
 }
 
+fn set_blob_result(
+    res: &mut Response,
+    result: &arkret_models_collaboration::objects::blob::BlobUploadResponseBody,
+) -> bool {
+    let header = arkret_canonical::canonical_json_bytes(result)
+        .ok()
+        .map(arkret_canonical::base64url_encode)
+        .filter(|value| value.len() <= 4096)
+        .and_then(|value| HeaderValue::from_str(&value).ok());
+    let Some(header) = header else {
+        render_error(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "invalid upload result header",
+        );
+        return false;
+    };
+    res.headers_mut().insert(H_BLOB_RESULT, header);
+    true
+}
 async fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
     let mut file = tokio::fs::File::open(path).await?;
     let mut hasher = Sha256::new();

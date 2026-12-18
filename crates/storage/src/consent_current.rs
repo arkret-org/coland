@@ -296,7 +296,7 @@ impl PreparedPrivateInviteDelivery {
                     .digest_suite(),
             )
             .map_err(|e| crate::PersistenceError::SchemaViolation(e.to_string()))?;
-        if delivery.producer_signer_fact.as_ref() != Some(fact.fact()) {
+        if &delivery.producer_signer_fact != fact.fact() {
             return Err(crate::PersistenceError::SchemaViolation(
                 "verified receipt differs from the submitted original".into(),
             ));

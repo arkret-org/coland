@@ -933,7 +933,7 @@ async fn call_current_handoff_scenario() {
         .await
         .unwrap();
     let mut handoff = arkret_wire::RealmAuthorityHandoff {
-        private_state_digest: Some(management.digest().unwrap().to_string()),
+        private_state_digest: management.digest().unwrap().to_string(),
         mls_admission_floor_at: None,
         handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([41; 32]),
         realm_id: realm.clone(),
@@ -977,7 +977,7 @@ async fn call_current_handoff_scenario() {
         )
         .unwrap();
     let mut missing = handoff.clone();
-    missing.private_state_digest = Some(format!("sha256:{}", "0".repeat(64)));
+    missing.private_state_digest = format!("sha256:{}", "0".repeat(64));
     assert!(
         store
             .install_handoff_with_private_state(&missing, &heads, &snapshot, &management)

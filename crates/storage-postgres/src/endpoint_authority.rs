@@ -1042,6 +1042,52 @@ pub(crate) async fn policy(
         return Err(invalid("policy projection differs"));
     }
     if let Some(cert) = &p.recovery_policy_cert {
+        let prior = current
+            .policy_updates
+            .last()
+            .map_or(&current.certificate.initial_recovery_policy, |previous| {
+                &previous.policy
+            });
+        if prior.methods.is_empty() && !cert.policy.methods.is_empty() {
+            let approval = cert
+                .republication_device_approval
+                .as_ref()
+                .ok_or_else(|| invalid("missing independent republication approval"))?;
+            let signed_age = at.signed_duration_since(cert.policy.not_before);
+            if signed_age < chrono::TimeDelta::zero() || signed_age > chrono::TimeDelta::seconds(60)
+            {
+                return Err(invalid(
+                    "republication approval outside the acceptance clock window",
+                ));
+            }
+            let path = &approval.capability_path;
+            let accepted = (0..=path.len()).all(|depth| {
+                let device = if depth == 0 {
+                    &current.certificate.anchor_device_id
+                } else {
+                    let hop = &path[depth - 1];
+                    if at < hop.not_before || at >= hop.expires_at {
+                        return false;
+                    }
+                    let EndpointSubject::HumanDevice { device_id, .. } = &hop.endpoint_subject else {
+                        return false;
+                    };
+                    device_id
+                };
+                (depth != path.len() || device == &approval.approver_device_id)
+                    && ledger.grants.iter().any(|grant| {
+                        grant.generation == generation
+                            && grant.active(at)
+                            && grant.path.as_slice() == &path[..depth]
+                            && matches!(&grant.subject, EndpointSubject::HumanDevice { device_id, .. } if device_id == device)
+                    })
+            });
+            if !accepted {
+                return Err(invalid(
+                    "republication approval device or delegation inactive at acceptance",
+                ));
+            }
+        }
         append_service_history(
             conn,
             &mut ledger.root,

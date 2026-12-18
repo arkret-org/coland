@@ -1639,7 +1639,7 @@ async fn confirmed_bootstrap_recovers_after_postcommit_projection_install_is_los
             .unwrap(),
         OrdinaryRealmBootstrapCommitOutcome::Committed(_)
     ));
-    let fresh_process = ProjectionService::new("bootstrap-restart-test");
+    let fresh_process = ProjectionService::new("bootstrap-restart-test", &[1; 32]).unwrap();
     assert!(
         fresh_process
             .snapshot()
@@ -1681,7 +1681,7 @@ async fn confirmed_bootstrap_recovers_after_postcommit_projection_install_is_los
     assert_eq!(source_outbox_count(&pool, &realm_id).await, 0);
 
     // Rebuilding a second process from the same Commit prefix must be exact.
-    let second_process = ProjectionService::new("bootstrap-second-restart-test");
+    let second_process = ProjectionService::new("bootstrap-second-restart-test", &[1; 32]).unwrap();
     second_process
         .hydrate_from_persistence(&persistence, &BootstrapHydrationAdapter, [realm_id.clone()])
         .await
@@ -1733,7 +1733,7 @@ async fn governor_hydration_rejects_genesis_without_confirmed_facets() {
     assert!(hidden > 0);
     drop(connection);
 
-    let restarted = ProjectionService::new("incomplete-governor-bootstrap-restart");
+    let restarted = ProjectionService::new("incomplete-governor-bootstrap-restart", &[1; 32]).unwrap();
     let error = restarted
         .hydrate_from_persistence(
             &coland_storage_postgres::PgPersistenceStore::new(pool),
@@ -1781,7 +1781,7 @@ async fn governor_hydration_rejects_corrupted_bootstrap_prefix() {
         .bind::<Text, _>(realm.as_str())
         .execute(&mut *connection).await.unwrap();
     drop(connection);
-    let restarted = ProjectionService::new("corrupt-governor-bootstrap-restart");
+    let restarted = ProjectionService::new("corrupt-governor-bootstrap-restart", &[1; 32]).unwrap();
     assert!(
         restarted
             .hydrate_from_persistence(
@@ -1855,7 +1855,7 @@ async fn strand_create_writes_registered_current_state_and_rejects_remote_unplan
         .await,
         0
     );
-    let restarted = ProjectionService::new("strand-current-restart-test");
+    let restarted = ProjectionService::new("strand-current-restart-test", &[1; 32]).unwrap();
     restarted
         .hydrate_from_persistence(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
@@ -2031,7 +2031,7 @@ async fn default_strand_writes_exact_current_at_commit_and_rejects_dangling_and_
             && value == &serde_json::json!({"default_strand_id": strand_id}))
     }));
     assert_eq!(source_outbox_count(&pool, realm_id).await, 0);
-    let restarted = ProjectionService::new("default-strand-current-restart-test");
+    let restarted = ProjectionService::new("default-strand-current-restart-test", &[1; 32]).unwrap();
     restarted
         .hydrate_from_persistence(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
@@ -2083,7 +2083,7 @@ async fn default_strand_writes_exact_current_at_commit_and_rejects_dangling_and_
     .unwrap();
     drop(conn);
     assert!(store.realm_state_snapshot_material(realm_id).await.is_err());
-    let restarted = ProjectionService::new("default-strand-isolated-current-restart-test");
+    let restarted = ProjectionService::new("default-strand-isolated-current-restart-test", &[1; 32]).unwrap();
     restarted
         .hydrate_from_persistence(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
@@ -2339,7 +2339,7 @@ async fn local_markdown_text_message_writes_exact_revision_and_rejects_missing_s
             && revision.commit_id == request.authority_commit.commit.commit_id
             && value == &serde_json::to_value(&request.authority_commit.event.payload).unwrap())
     }));
-    let restarted = ProjectionService::new("message-current-restart-test");
+    let restarted = ProjectionService::new("message-current-restart-test", &[1; 32]).unwrap();
     restarted
         .hydrate_from_persistence(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),

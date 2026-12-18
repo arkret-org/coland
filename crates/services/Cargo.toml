@@ -14,6 +14,8 @@ default = []
 test-support = ["coland-storage/test-support"]
 
 [dependencies]
+arkret-hlc = { workspace = true }
+arkret-keystore = { workspace = true }
 arkret.workspace = true
 arkret-canonical.workspace = true
 arkret-event-draft.workspace = true

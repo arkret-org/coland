@@ -858,7 +858,7 @@ mod relation_primary_domain_tests {
             }),
         );
         assert!(matches!(
-            projection.apply_relation_update(&update, now, &ServerHlc::new("relation-test")),
+            projection.apply_relation_update(&update, now, &ServerHlc::new("relation-test", &[1; 32]).unwrap()),
             ProjectionEffect::Rejected { ref reason }
                 if reason == arkret_wire::ErrorCode::FAILED_PRECONDITION
         ));

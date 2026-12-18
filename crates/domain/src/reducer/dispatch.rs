@@ -904,7 +904,7 @@ mod tests {
             .realm_join_rules
             .insert("existing-realm".to_owned(), "closed".to_owned());
         let baseline = format!("{state:?}");
-        let hlc = super::ServerHlc::new("effect-refusal");
+        let hlc = super::ServerHlc::new("effect-refusal", &[1; 32]).unwrap();
         for kind in [
             EventKind::AccountDataSet,
             EventKind::InviteCreate,
@@ -935,7 +935,7 @@ mod tests {
         let mut state = super::ProjectionState::new();
         let baseline = format!("{state:?}");
         assert!(
-            matches!(state.apply(&operation(&kind), &super::ServerHlc::new("service-owner")), super::ProjectionEffect::DurableFactRetained { kind: effect_kind, .. } if effect_kind == kind)
+            matches!(state.apply(&operation(&kind), &super::ServerHlc::new("service-owner", &[1; 32]).unwrap()), super::ProjectionEffect::DurableFactRetained { kind: effect_kind, .. } if effect_kind == kind)
         );
         assert_eq!(format!("{state:?}"), baseline);
     }
@@ -987,7 +987,7 @@ mod tests {
                 }),
             );
             let mut state = super::ProjectionState::default();
-            let hlc = super::ServerHlc::new("member-identity-test");
+            let hlc = super::ServerHlc::new("member-identity-test", &[1; 32]).unwrap();
             let super::ProjectionEffect::MemberIdentityProjected { actor_id, .. } =
                 super::apply_member_identity_update_dispatch(&mut state, &operation, &hlc)
             else {
@@ -1018,7 +1018,7 @@ mod tests {
         let registry = default_apply_registry();
         let mut state = super::ProjectionState::default();
         let baseline = format!("{state:?}");
-        let hlc = super::ServerHlc::new("realm-actor-writer-test");
+        let hlc = super::ServerHlc::new("realm-actor-writer-test", &[1; 32]).unwrap();
         for kind in [
             EventKind::RealmActorCreate,
             EventKind::RealmActorControlUpdate,
@@ -1048,7 +1048,7 @@ mod tests {
     #[test]
     fn durable_fact_owners_have_an_explicit_non_projection_effect() {
         let mut state = super::ProjectionState::default();
-        let hlc = super::ServerHlc::new("durable-fact-owner-test");
+        let hlc = super::ServerHlc::new("durable-fact-owner-test", &[1; 32]).unwrap();
         for kind in [EventKind::AppletBridgeError, EventKind::AuditAccessed] {
             let effect = state.apply_projected(&operation(&kind), &hlc);
             assert!(
@@ -1073,7 +1073,7 @@ mod tests {
         let mut state = super::ProjectionState::default();
         let effect = state.apply_projected(
             &operation(&kind),
-            &super::ServerHlc::new("missing-effect-owner-test"),
+            &super::ServerHlc::new("missing-effect-owner-test", &[1; 32]).unwrap(),
         );
         assert!(matches!(
             effect,

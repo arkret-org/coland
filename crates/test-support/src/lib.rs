@@ -410,7 +410,7 @@ fn app_state_with_identity_and_stores(
             version_id: serving_identity.version_id.clone(),
         }
     };
-    let projections = ProjectionService::new(&service_id);
+    let projections = ProjectionService::new(&service_id, &[1; 32]).unwrap();
     let projection = Box::leak(Box::new(projections.test_state().clone()));
     let realm_directory = coland_http::state::build_realm_directory(
         &config,

@@ -50,7 +50,7 @@ async fn hydration_does_not_overwrite_a_concurrent_realm_projection() {
     let pool = database.pool();
     ordinary_realm::open_human_discussion(&pool, &uuid::Uuid::now_v7().to_string()).await;
     let persistence = crate::PgPersistenceStore::new(pool.clone());
-    let service = ProjectionService::new("hydration-concurrency");
+    let service = ProjectionService::new("hydration-concurrency", &[1; 32]).unwrap();
     let rebuilding = service.clone();
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = mpsc::channel();

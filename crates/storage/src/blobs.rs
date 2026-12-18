@@ -34,6 +34,28 @@ pub trait BlobStore: Send + Sync {
         content: &[u8],
     ) -> PersistenceResult<()>;
     async fn cancel_capture(&self, attempt: uuid::Uuid) -> PersistenceResult<()>;
+    async fn commit_blob_upload(
+        &self,
+        reference: &arkret_wire::BlobRef,
+        blob: BlobRecord,
+        account_limit: u64,
+        scope_limit: u64,
+    ) -> PersistenceResult<BlobRecord>;
+    async fn complete_resumable_blob_upload(
+        &self,
+        upload_id: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        blob_ref: &str,
+        blob: BlobRecord,
+        account_limit: u64,
+        scope_limit: u64,
+        outcome: arkret_models_collaboration::objects::blob::BlobUploadResponseBody,
+    ) -> PersistenceResult<arkret_models_collaboration::objects::blob::BlobUploadResponseBody>;
+    async fn resumable_blob_upload_result(
+        &self,
+        upload_id: &str,
+        actor: &arkret_wire::ActorId,
+    ) -> PersistenceResult<Option<arkret_models_collaboration::objects::blob::BlobUploadResponseBody>>;
     async fn capture_bytes(&self, reference: &str) -> PersistenceResult<Option<Vec<u8>>>;
     async fn mls_public_bytes(&self, blob_ref: &str) -> PersistenceResult<Option<Vec<u8>>>;
     async fn get(&self, blob_ref: &str) -> PersistenceResult<Option<BlobRecord>>;

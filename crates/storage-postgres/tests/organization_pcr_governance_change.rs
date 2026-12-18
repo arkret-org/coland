@@ -679,7 +679,7 @@ async fn locator_governance_receipt_loss() {
     let delivery = InviteDeliveryRequestBody::new(
         event,
         commit,
-        Some(fact),
+        fact,
         vec![RealmJoinCandidate {
             service_kind: RealmJoinCandidateServiceKind::Station,
             service_id: DidCoreId::new("ak:did_core:web:governance-b.example").unwrap(),

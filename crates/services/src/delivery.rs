@@ -99,6 +99,44 @@ pub use coland_storage::{
 
 #[async_trait]
 pub trait BlobPort: Send + Sync {
+    #[allow(unused_variables)]
+    async fn commit_blob_upload(
+        &self,
+        reference: &arkret_wire::BlobRef,
+        blob: BlobState,
+        account_limit: u64,
+        scope_limit: u64,
+    ) -> ServiceResult<BlobState> {
+        Err(crate::ServiceError::Internal(
+            "Blob upload persistence unavailable".into(),
+        ))
+    }
+    #[allow(unused_variables)]
+    async fn complete_resumable_blob_upload(
+        &self,
+        upload_id: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        blob_ref: &str,
+        blob: BlobState,
+        account_limit: u64,
+        scope_limit: u64,
+        outcome: arkret_models_collaboration::objects::blob::BlobUploadResponseBody,
+    ) -> ServiceResult<arkret_models_collaboration::objects::blob::BlobUploadResponseBody> {
+        Err(crate::ServiceError::Internal(
+            "resumable Blob completion unavailable".into(),
+        ))
+    }
+    #[allow(unused_variables)]
+    async fn resumable_blob_upload_result(
+        &self,
+        upload_id: &str,
+        actor: &arkret_wire::ActorId,
+    ) -> ServiceResult<Option<arkret_models_collaboration::objects::blob::BlobUploadResponseBody>>
+    {
+        Err(crate::ServiceError::Internal(
+            "resumable Blob receipt unavailable".into(),
+        ))
+    }
     async fn capture_bytes(&self, _reference: &str) -> ServiceResult<Option<Vec<u8>>> {
         Ok(None)
     }
@@ -504,6 +542,49 @@ impl DeliveryService {
     }
     pub async fn store_blob(&self, blob_ref: &str, blob: BlobState) -> ServiceResult<()> {
         self.blobs.store_blob(blob_ref, blob).await
+    }
+    pub async fn commit_blob_upload(
+        &self,
+        reference: &arkret_wire::BlobRef,
+        blob: BlobState,
+        account_limit: u64,
+        scope_limit: u64,
+    ) -> ServiceResult<BlobState> {
+        self.blobs
+            .commit_blob_upload(reference, blob, account_limit, scope_limit)
+            .await
+    }
+    pub async fn complete_resumable_blob_upload(
+        &self,
+        upload_id: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        blob_ref: &str,
+        blob: BlobState,
+        account_limit: u64,
+        scope_limit: u64,
+        outcome: arkret_models_collaboration::objects::blob::BlobUploadResponseBody,
+    ) -> ServiceResult<arkret_models_collaboration::objects::blob::BlobUploadResponseBody> {
+        self.blobs
+            .complete_resumable_blob_upload(
+                upload_id,
+                expires_at,
+                blob_ref,
+                blob,
+                account_limit,
+                scope_limit,
+                outcome,
+            )
+            .await
+    }
+    pub async fn resumable_blob_upload_result(
+        &self,
+        upload_id: &str,
+        actor: &arkret_wire::ActorId,
+    ) -> ServiceResult<Option<arkret_models_collaboration::objects::blob::BlobUploadResponseBody>>
+    {
+        self.blobs
+            .resumable_blob_upload_result(upload_id, actor)
+            .await
     }
     pub async fn store_blob_if_absent(
         &self,

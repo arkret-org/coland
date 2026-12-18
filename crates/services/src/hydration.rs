@@ -1038,6 +1038,7 @@ pub async fn hydrate_canonical_realm_memberships(
 pub async fn hydrate_projections_from_persistence(
     persistence: &dyn coland_storage::PersistenceStore,
     proj: &mut ProjectionState,
+    hydration_hlc: &coland_domain::hlc::ServerHlc,
     projection_adapter: &dyn HydrationProjectionAdapter,
 ) -> coland_storage::PersistenceResult<()> {
     use coland_domain::reducer::{
@@ -1045,13 +1046,11 @@ pub async fn hydrate_projections_from_persistence(
         StrandProjection,
     };
 
-    let hydration_hlc = coland_domain::hlc::ServerHlc::new("coland:projection-hydration");
-
-    hydrate_managed_pcr_identity(persistence, proj, &hydration_hlc, projection_adapter).await?;
-    hydrate_canonical_realm_bootstraps(persistence, proj, &hydration_hlc, projection_adapter)
+    hydrate_managed_pcr_identity(persistence, proj, hydration_hlc, projection_adapter).await?;
+    hydrate_canonical_realm_bootstraps(persistence, proj, hydration_hlc, projection_adapter)
         .await?;
     hydrate_canonical_realm_memberships(persistence, proj, projection_adapter).await?;
-    hydrate_sidecar_projections(persistence, proj, &hydration_hlc).await?;
+    hydrate_sidecar_projections(persistence, proj, hydration_hlc).await?;
 
     // Agent key authorization is consulted by sidecar eligibility and has no
     // mirror-table integration, so restore it from the durable event stream.
@@ -1069,7 +1068,7 @@ pub async fn hydrate_projections_from_persistence(
             projection_adapter,
             proj,
             event,
-            &hydration_hlc,
+            hydration_hlc,
             projection_name,
         )?;
     }
@@ -1301,7 +1300,7 @@ pub async fn hydrate_projections_from_persistence(
             projection_adapter,
             proj,
             event,
-            &hydration_hlc,
+            hydration_hlc,
             "accepted-event-reducer",
         )?;
     }
@@ -1344,7 +1343,7 @@ pub async fn hydrate_projections_from_persistence(
             projection_adapter,
             proj,
             record,
-            &hydration_hlc,
+            hydration_hlc,
             "accepted-poll",
             Some(reference),
         )?;
@@ -1444,7 +1443,7 @@ pub async fn hydrate_projections_from_persistence(
 
     // Run after object mirrors because a native Sidecar attachment validates
     // that its referenced source Relation or Strand already exists.
-    hydrate_sidecar_context_projections(persistence, proj, &hydration_hlc, projection_adapter)
+    hydrate_sidecar_context_projections(persistence, proj, hydration_hlc, projection_adapter)
         .await?;
     let mut lifecycle = BTreeMap::new();
     for record in hydration_replay_records(persistence).await? {
@@ -1507,7 +1506,7 @@ pub async fn hydrate_projections_from_persistence(
             projection_adapter,
             proj,
             record,
-            &hydration_hlc,
+            hydration_hlc,
             "accepted-realm-lifecycle",
             Some(reference),
         )?;

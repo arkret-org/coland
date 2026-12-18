@@ -5062,7 +5062,7 @@ async fn member_station_anchor_case() {
         .unwrap();
     assert!(pointer.is_some());
     let persistence = coland_storage_postgres::PgPersistenceStore::new(member_pool.clone());
-    let restarted = coland_services::projection::ProjectionService::new("member-anchor-restart");
+    let restarted = coland_services::projection::ProjectionService::new("member-anchor-restart", &[1; 32]).unwrap();
     restarted
         .hydrate_from_persistence(
             &persistence,
@@ -5113,7 +5113,7 @@ async fn member_station_anchor_case() {
             .unwrap(),
         pointer
     );
-    let refused = coland_services::projection::ProjectionService::new("unanchored-member-restart")
+    let refused = coland_services::projection::ProjectionService::new("unanchored-member-restart", &[1; 32]).unwrap()
         .hydrate_from_persistence(
             &persistence,
             &hydration::BootstrapHydrationAdapter,

@@ -4117,7 +4117,7 @@ impl AuthorityCommitApplication {
         &self,
         request: &AuthorityRealmAuthorityHandoffRequestBody,
     ) -> ServiceResult<()> {
-        request.validate_new_handoff().map_err(|error| {
+        request.validate_shape().map_err(|error| {
             crate::ServiceError::SchemaViolation(format!("invalid authority handoff: {error}"))
         })?;
         let held = self
@@ -4150,9 +4150,7 @@ impl AuthorityCommitApplication {
                 "handoff requires the complete exact installed authority history".into(),
             ));
         }
-        let source = request.private_state.as_ref().ok_or_else(|| {
-            crate::ServiceError::SchemaViolation("private_state manifest is required".into())
-        })?;
+        let source = &request.private_state;
         let management =
             arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
                 realm_id: source.realm_id.clone(),

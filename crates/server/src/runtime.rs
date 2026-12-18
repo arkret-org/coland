@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use coland_http::config::AppConfig;
+use coland_http::config::{AppConfig, KeyStoreConfig};
 use coland_http::state::{
     AppState, AppStateRuntime, ConnectionDrain, EventBroadcast, EventNotification,
     EventNotificationRelay,
@@ -17,6 +17,41 @@ use tokio::sync::mpsc;
 use tokio_postgres::AsyncMessage;
 
 use crate::object_storage::build_object_storage;
+
+fn load_hlc_material(
+    config: &KeyStoreConfig,
+) -> anyhow::Result<(
+    Box<dyn arkret_keystore::KeyStore>,
+    arkret_keystore::KeyBytes,
+)> {
+    // This backend must belong to the individual Coland instance; do not share
+    // custody between producers that happen to present the same service DID.
+    const HLC_KEY: &str = "local-node-secret-v1";
+    let store = config
+        .open("coland-hlc")?
+        .ok_or_else(|| anyhow::anyhow!("Coland HLC requires a durable local KeyStore"))?;
+    let secret = match store.load(HLC_KEY) {
+        Ok(secret) => secret,
+        Err(error) if error.is_not_found() => match store.load("local-node-floor-v1") {
+            Ok(_) => store.load(HLC_KEY).map_err(|error| {
+                anyhow::anyhow!("durable HLC floor has lost its instance secret: {error}")
+            })?,
+            Err(error) if error.is_not_found() => {
+                let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+                getrandom::fill(secret.as_mut())
+                    .map_err(|error| anyhow::anyhow!("generating HLC secret failed: {error}"))?;
+                anyhow::ensure!(
+                    secret.iter().any(|byte| *byte != 0),
+                    "generated HLC secret is all zero"
+                );
+                store.create_if_absent(HLC_KEY, secret.as_ref())?
+            }
+            Err(error) => return Err(error.into()),
+        },
+        Err(error) => return Err(error.into()),
+    };
+    Ok((store, secret))
+}
 
 const EVENT_NOTIFICATION_CHANNEL: &str = "coland_event_notifications";
 
@@ -99,7 +134,12 @@ fn build_app_state_with_notifications(
         .identity()
         .ok_or_else(|| anyhow::anyhow!("runtime requires a serving service identity"))?;
     let service_id = serving_identity.service_id.to_string();
-    let projections = coland_services::projection::ProjectionService::new(&service_id);
+    let (clock_store, node_secret) = load_hlc_material(&config.key_store)?;
+    let projections = coland_services::projection::ProjectionService::new_durable(
+        &service_id,
+        node_secret.as_slice(),
+        clock_store,
+    )?;
     let realm_directory = coland_http::state::build_realm_directory(
         &config,
         &serving_identity.did,
@@ -430,6 +470,58 @@ impl PgEventNotificationWorker {
 #[cfg(test)]
 mod notification_tests {
     use super::*;
+
+    #[test]
+    fn hlc_cold_reopen_keeps_private_secret_and_floor_during_clock_rollback() {
+        use arkret_identifiers::{Hlc, hlc::parse_hlc};
+        use coland_services::projection::ProjectionService;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = KeyStoreConfig::EncryptedFile {
+            path: dir.path().join("keystore-v1"),
+            master_key: Arc::new(zeroize::Zeroizing::new([0x37; 32])),
+        };
+        let deployment = "ak:did_core:web:coland.example";
+        let (first_store, first_secret) = load_hlc_material(&config).unwrap();
+        let first =
+            ProjectionService::new_durable(deployment, first_secret.as_slice(), first_store)
+                .unwrap();
+        let issued = first.clock().now().unwrap();
+        let node = parse_hlc(&issued).unwrap().node_id;
+        // Set a valid committed floor one minute ahead so every read after this
+        // deliberate test-only rollback must advance the logical component.
+        let future_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() + 60_000;
+        let floor = Hlc::from_components(future_ms, 41, &node).unwrap();
+        let backend = config.open("coland-hlc").unwrap().unwrap();
+        assert!(
+            backend
+                .compare_exchange(
+                    "local-node-floor-v1",
+                    Some(issued.as_bytes()),
+                    floor.as_str().as_bytes(),
+                )
+                .unwrap()
+        );
+        drop(first);
+
+        let (reopened_store, restored_secret) = load_hlc_material(&config).unwrap();
+        assert_eq!(first_secret.as_slice(), restored_secret.as_slice());
+        let reopened =
+            ProjectionService::new_durable(deployment, restored_secret.as_slice(), reopened_store)
+                .unwrap();
+        assert_eq!(reopened.clock().current().unwrap(), floor.as_str());
+        let next = parse_hlc(&reopened.clock().now().unwrap()).unwrap();
+        assert_eq!(
+            (next.physical_ms, next.logical, next.node_id),
+            (future_ms, 42, node)
+        );
+        assert_eq!(
+            backend.load("local-node-floor-v1").unwrap().as_slice(),
+            reopened.clock().current().unwrap().as_bytes()
+        );
+        backend.store("local-node-floor-v1", b"corrupt").unwrap();
+        assert!(reopened.clock().now().is_err());
+    }
 
     #[tokio::test]
     async fn refresh_relay_acknowledges_only_real_queue_capacity() {

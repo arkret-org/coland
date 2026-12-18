@@ -10,6 +10,7 @@ fn native_read_refusal(
     let arkret::http_client::Error::Api {
         status: actual,
         error,
+        ..
     } = error
     else {
         panic!("read boundary must reach the real HTTP route, not a local validation failure");

@@ -359,6 +359,11 @@ async fn commit_invite_create(
     commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    if event.actual_signer() != &event.actor_id
+        || event.account_device_producer().map_err(PersistenceError::wire_validation)?.is_none()
+    {
+        return Err(PersistenceError::Conflict("capability_denied: directed Invite requires a Human Account Device producer".into()));
+    }
     authorize_capability_gated_event_with_approvals(conn, event, commit, prepared).await?;
     let wire = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
     validate_invite_create_wire_keys(&wire).map_err(schema_violation)?;

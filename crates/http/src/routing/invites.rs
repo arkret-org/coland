@@ -651,6 +651,11 @@ async fn self_invites_dispatch(
         .delivery_evidence()
         .map_err(|_| AppError::param_invalid("invalid invite introduction evidence"))?;
     if let Some(event) = &dispatch.signed_invite_event {
+        if event.actual_signer() != &event.actor_id
+            || event.account_device_producer().map_err(|e| AppError::param_invalid(e.to_string()))?.is_none()
+        {
+            return Err(invite_event_precondition("directed Invite requires a Human Account Device producer"));
+        }
         if event.executed_by.as_ref().unwrap_or(&event.actor_id) != &session_actor
             || event
                 .actor_id
@@ -743,18 +748,11 @@ async fn self_invites_dispatch(
         .authority_commits()
         .account_device_signer_fact(&invite_event, &invite_commit)
         .await
-        .map_err(receipt_refusal)?;
-    if invite_event
-        .account_device_producer()
-        .map_err(|e| AppError::param_invalid(e.to_string()))?
-        .is_some()
-        && producer_signer_fact.is_none()
-    {
-        return Err(AppError::from_rejection(
+        .map_err(receipt_refusal)?
+        .ok_or_else(|| AppError::from_rejection(
             coland_http::error::ErrorCode::TemporarilyUnavailable,
             "original accepted Invite Human signer fact is unavailable",
-        ));
-    }
+        ))?;
     let delivery = InviteDeliveryRequestBody::new(
         invite_event,
         invite_commit,
@@ -1423,7 +1421,8 @@ async fn verify_invite_commit(
             e.to_string(),
         )
     })?;
-    if let Some(fact) = delivery.producer_signer_fact.as_ref() {
+    {
+        let fact = &delivery.producer_signer_fact;
         let suite = delivery
             .invite_event
             .require_realm_id()
@@ -1444,14 +1443,11 @@ async fn verify_invite_commit(
             )
         })?;
     }
-    match delivery.producer_signer_fact.as_ref() {
-        Some(fact) => arkret_identity::account_device_signer_evidence::verify_historical_account_device_event_signature(
-            &delivery.invite_event,fact,state.projections().realm_digest_suite(delivery.invite_event.require_realm_id().map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?.as_str())
-        ).map_err(|e| AppError::from_rejection(coland_http::error::ErrorCode::SignatureInvalid,e.to_string()))?,
-        None if delivery.invite_event.account_device_producer().map_err(|e| AppError::param_invalid(e.to_string()))?.is_some() =>
-            return Err(AppError::from_rejection(coland_http::error::ErrorCode::TemporarilyUnavailable,"original Invite Human source is unavailable")),
-        None => {},
-    }
+    arkret_identity::account_device_signer_evidence::verify_historical_account_device_event_signature(
+        &delivery.invite_event, &delivery.producer_signer_fact,
+        state.projections().realm_digest_suite(delivery.invite_event.require_realm_id()
+            .map_err(|e| AppError::schema_violation(e.to_string()))?.as_str())
+    ).map_err(|e| AppError::from_rejection(coland_http::error::ErrorCode::SignatureInvalid, e.to_string()))?;
     let unavailable = |detail: String| {
         AppError::from_rejection(
             coland_http::error::ErrorCode::TemporarilyUnavailable,
@@ -1489,18 +1485,14 @@ async fn verify_invite_commit(
         &located.keys,
         &state.service_core_id(),
         state.projections().realm_digest_suite(realm_id.as_str()),
-        delivery
-            .producer_signer_fact
-            .clone()
-            .map(Into::into)
-            .as_ref(),
+        Some(&delivery.producer_signer_fact.clone().into()),
     )
     .await
     .map_err(receipt_refusal)?;
     match received {
         coland_services::committed_receipt::ReceivedProducer::GovernanceCommittedHumanDevice
         | coland_services::committed_receipt::ReceivedProducer::HostedHumanDevice(_) => {
-            let fact=delivery.producer_signer_fact.as_ref().ok_or_else(||unavailable("Invite original human source is missing".to_owned()))?;
+            let fact = &delivery.producer_signer_fact;
             arkret_identity::account_device_signer_evidence::verify_historical_account_device_committed_event(
                 &arkret_wire::CommittedEventFullView{event:delivery.invite_event.clone(),commit:delivery.invite_commit.clone()},fact,&located.authority,&located.keys,delivery.invite_event.require_realm_id().map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?.digest_suite_code().digest_suite()
             ).map_err(|e|AppError::from_rejection(coland_http::error::ErrorCode::SignatureInvalid,e.to_string()))
@@ -1936,11 +1928,11 @@ mod invite_locator_security_tests {
         }
     }
 
-    fn production_invite_delivery(state: &AppState) -> InviteDeliveryRequestBody {
+    fn production_invite_delivery(state: &AppState) -> Value {
         production_invite_delivery_for(state, PRODUCTION_HOLDER)
     }
 
-    fn production_invite_delivery_for(state: &AppState, holder: &str) -> InviteDeliveryRequestBody {
+    fn production_invite_delivery_for(state: &AppState, holder: &str) -> Value {
         let event: arkret_wire::Event = serde_json::from_value(json!({
             "event_id": PRODUCTION_INVITE_EVENT,
             "kind": arkret_wire::EventKind::InviteCreate.as_str(),
@@ -1994,13 +1986,13 @@ mod invite_locator_security_tests {
                 .unwrap(),
             },
         };
-        serde_json::from_value(json!({
+        json!({
             "schema": arkret_wire::SchemaId::INVITE_DELIVERY_REQUEST_V1,
             "invite_event": event, "invite_commit": invite_commit,
             "authority_locator_hints": [{"service_kind":"station", "service_id":state.service_core_id(),
                 "source":"invite"}],
             "invite_address":address, "introduction_evidence":IntroductionEvidence::ExplicitAddress
-        })).expect("legacy policy-only fixture; not a new accepted Human submission")
+        })
     }
 
     /// `invite-addressing.md` §7 — a step-4 rejection MUST leave zero
@@ -2030,14 +2022,11 @@ mod invite_locator_security_tests {
     async fn a_step_four_rejection_writes_nothing_holder_private() {
         let state = production_holder_state().await;
         let delivery = production_invite_delivery(&state);
-        let error = prepare_test_invite_source(&state, &delivery, Some("test-invite"))
-            .await
-            .err()
-            .expect("a malformed notification fails authentication");
-        assert_eq!(error.wire_code(), "schema_violation");
-
-        let holder_actor =
-            arkret_wire::ActorId::account(delivery.invite_address.account_id.clone()).to_string();
+        assert!(serde_json::from_value::<InviteDeliveryRequestBody>(delivery.clone()).is_err(),
+            "missing original signer fact and digest must fail before holder lookup");
+        let holder_actor = arkret_wire::ActorId::account(
+            serde_json::from_value(delivery["invite_address"]["account_id"].clone()).unwrap()
+        ).to_string();
         assert!(
             state
                 .account_data()
@@ -2079,7 +2068,7 @@ mod invite_locator_security_tests {
                 previous.event.scope_ref.clone(),
                 pcr.history.account.principal_id.clone(),
                 pcr.history.account.station_id.clone(),
-                serde_json::to_value(&template.invite_event.payload).unwrap(),
+                template["invite_event"]["payload"].clone(),
                 at,
             )
             .unwrap(),
@@ -2127,10 +2116,10 @@ mod invite_locator_security_tests {
         let valid = InviteDeliveryRequestBody::new(
             accepted.event,
             accepted.commit,
-            Some(fact),
-            template.authority_locator_hints,
-            template.invite_address,
-            template.introduction_evidence,
+            fact,
+            serde_json::from_value(template["authority_locator_hints"].clone()).unwrap(),
+            serde_json::from_value(template["invite_address"].clone()).unwrap(),
+            serde_json::from_value(template["introduction_evidence"].clone()).unwrap(),
         )
         .unwrap();
         assert!(
@@ -2142,16 +2131,15 @@ mod invite_locator_security_tests {
                 .unwrap()
                 .is_empty()
         );
-        let mut missing = valid.clone();
-        missing.producer_signer_fact = None;
+        let mut missing = serde_json::to_value(&valid).unwrap();
+        missing.as_object_mut().unwrap().remove("producer_signer_fact");
+        assert!(serde_json::from_value::<InviteDeliveryRequestBody>(missing).is_err());
         let mut wrong_digest = valid.clone();
         wrong_digest.invite_commit.producer_signer_fact_digest =
             Some(arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"another fact")).unwrap());
         let mut wrong_key = valid.clone();
         wrong_key
             .producer_signer_fact
-            .as_mut()
-            .unwrap()
             .key
             .public_key_base64url =
             arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
@@ -2163,8 +2151,6 @@ mod invite_locator_security_tests {
         wrong_key.invite_commit.producer_signer_fact_digest = Some(
             wrong_key
                 .producer_signer_fact
-                .as_ref()
-                .unwrap()
                 .digest()
                 .unwrap(),
         );
@@ -2173,17 +2159,15 @@ mod invite_locator_security_tests {
             &pcr.history.station_did,
         );
         let mut legacy = valid.clone();
-        legacy.producer_signer_fact = None;
         legacy.invite_commit.producer_signer_fact_digest = None;
         coland_test_support::historical_human::seal_commit(
             &mut legacy.invite_commit,
             &pcr.history.station_did,
         );
         for (name, delivery, code) in [
-            ("missing", missing, "schema_violation"),
             ("wrong_digest", wrong_digest, "signature_invalid"),
             ("wrong_real_key", wrong_key, "signature_invalid"),
-            ("legacy", legacy, "temporarily_unavailable"),
+            ("missing_digest", legacy, "schema_violation"),
         ] {
             let error = prepare_test_invite_source(&state, &delivery, Some("test-invite"))
                 .await
@@ -2401,15 +2385,16 @@ mod invite_locator_security_tests {
     async fn invite_delivery_binding_rejects_same_principal_at_another_station() {
         let state = production_holder_state().await;
         let delivery = production_invite_delivery(&state);
-        let body = serde_json::to_value(&delivery).unwrap();
-        validate_invite_delivery_event_binding(&body, &delivery).unwrap();
+        let body = delivery;
+        let target = serde_json::from_value(body["invite_address"]["account_id"].clone()).unwrap();
+        validate_invite_target(&body, &target).unwrap();
         let mut wrong_station = body.clone();
         wrong_station["invite_event"]["payload"]["invitee_account_id"]["station_id"] =
             json!("ak:did_core:web:another-station.example");
-        assert!(validate_invite_delivery_event_binding(&wrong_station, &delivery).is_err());
+        assert!(validate_invite_target(&wrong_station, &target).is_err());
         let mut bare_principal = body;
         bare_principal["invite_event"]["payload"]["invitee_account_id"] = json!(PRODUCTION_HOLDER);
-        assert!(validate_invite_delivery_event_binding(&bare_principal, &delivery).is_err());
+        assert!(validate_invite_target(&bare_principal, &target).is_err());
     }
 
     #[test]

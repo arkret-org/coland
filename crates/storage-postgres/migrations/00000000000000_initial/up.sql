@@ -885,6 +885,14 @@ CREATE INDEX blobs_sha256_idx ON public.blobs USING btree (sha256);
 
 CREATE INDEX blobs_space_created_idx ON public.blobs USING btree (realm_id, created_at);
 
+CREATE TABLE resumable_blob_completions (
+    upload_id text PRIMARY KEY CHECK (upload_id ~ '^[A-Za-z0-9_-]{1,64}$'),
+    actor_id text NOT NULL,
+    outcome jsonb NOT NULL CHECK (jsonb_typeof(outcome) = 'object'),
+    expires_at timestamptz NOT NULL
+);
+CREATE INDEX resumable_blob_completions_expiry ON resumable_blob_completions (expires_at);
+
 -- A failed key retains its intent but no longer holds a byte reservation.
 CREATE TABLE public.capture_blob_attempts (
     source_service_id text NOT NULL,

@@ -305,7 +305,7 @@ impl GovernanceChain {
         );
         let handoff = seal_handoff(
             RealmAuthorityHandoff {
-                private_state_digest: None,
+                private_state_digest: hash('b').to_string(),
                 mls_admission_floor_at: None,
                 handoff_id: handoff_id.clone(),
                 realm_id: realm_id.clone(),

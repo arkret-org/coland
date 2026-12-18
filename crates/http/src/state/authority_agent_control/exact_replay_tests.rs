@@ -744,7 +744,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         state_digest: Hash::new(arkret_canonical::sha256_digest(b"{}")).unwrap(),
     };
     let mut handoff = RealmAuthorityHandoff {
-        private_state_digest: Some(management.digest().unwrap().to_string()),
+        private_state_digest: management.digest().unwrap().to_string(),
         mls_admission_floor_at: None,
         handoff_id: RealmAuthorityHandoffId::from_digest([0x43; 32]),
         realm_id: f.genesis.require_realm_id().unwrap().clone(),

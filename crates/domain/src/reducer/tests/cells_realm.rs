@@ -16,7 +16,7 @@ fn facet_value_returns_none_for_unwritten_facet() {
 #[test]
 fn membership_join_writes_both_structured_cache_and_transition_cell() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     state
         .realm_join_rules
@@ -73,7 +73,7 @@ fn validated_bootstrap_creator_join_bypasses_only_the_ordinary_join_gate() {
         .realm_join_rules
         .insert(realm_id.to_owned(), "invite".to_owned());
     assert!(matches!(
-        ordinary.apply_projected(&operation, &ServerHlc::new("test")),
+        ordinary.apply_projected(&operation, &ServerHlc::new("test", &[1; 32]).unwrap()),
         ProjectionEffect::Rejected { reason } if reason == "gate_check_failed"
     ));
     let actor = account_actor_string(actor);
@@ -156,7 +156,7 @@ fn validated_direct_conversation_peer_join_has_a_distinct_narrow_bootstrap_path(
 #[test]
 fn bare_member_state_cannot_transition_ban_to_join() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
 
     let ban_payload = serde_json::json!({
@@ -213,7 +213,7 @@ fn member_state_is_scoped_to_the_target_realm() {
     const ACTOR: &str = "ak:did_core:web:bob.example";
 
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     state
         .realm_join_rules
         .insert(REALM_A.to_owned(), "public".to_owned());
@@ -253,7 +253,7 @@ fn member_state_is_scoped_to_the_target_realm() {
 #[test]
 fn realm_create_writes_both_structured_cache_and_ordered_log_facet() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     apply_projected_create(
         &mut state,
@@ -333,7 +333,7 @@ fn realm_create_writes_both_structured_cache_and_ordered_log_facet() {
 #[test]
 fn audit_regression_realm_non_create_ignores_closed_create_identity_fields() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     apply_projected_create(
         &mut state,
@@ -409,7 +409,7 @@ fn audit_regression_realm_create_requires_nested_identity_fields() {
                 "digest_algorithm": "sha256"
             }),
         ),
-        &ServerHlc::new("test"),
+        &ServerHlc::new("test", &[1; 32]).unwrap(),
     );
 
     assert!(matches!(
@@ -423,7 +423,7 @@ fn audit_regression_realm_create_requires_nested_identity_fields() {
 #[test]
 fn realm_profile_writes_the_profile_facet_and_nothing_else() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     state.apply(
         &make_operation(
             arkret_wire::EventKind::RealmProfile,
@@ -461,7 +461,7 @@ fn realm_profile_writes_the_profile_facet_and_nothing_else() {
 #[test]
 fn realm_tombstone_writes_the_tombstone_facet_and_successor() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let successor = "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW";
     state.apply(
@@ -505,7 +505,7 @@ fn realm_tombstone_writes_the_tombstone_facet_and_successor() {
 #[test]
 fn realm_freeze_requires_explicit_unfreeze_and_preserves_archive() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     apply_projected_create(
         &mut state,
@@ -612,7 +612,7 @@ fn valid_erasure_receipt_payload() -> Value {
 #[test]
 fn audit_erasure_receipt_is_retained_as_a_durable_fact_without_current_projection() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let operation = make_operation(
         arkret_wire::EventKind::AuditErasureReceipt,
         "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
@@ -632,7 +632,7 @@ fn audit_erasure_receipt_is_retained_as_a_durable_fact_without_current_projectio
 #[test]
 fn realm_create_requires_explicit_creator_member_and_rejects_duplicate_create() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let payload = serde_json::json!({
         "object": {
@@ -692,7 +692,7 @@ fn realm_create_requires_explicit_creator_member_and_rejects_duplicate_create() 
 #[test]
 fn direct_conversation_role_survives_sealed_create_log_reload_via_genesis() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id =
         arkret_identifiers::RealmId::new("ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW")
             .unwrap();
@@ -980,7 +980,7 @@ fn closed_entry_rejects_self_join_but_allows_authorized_writer_path() {
 #[test]
 fn bare_member_state_cannot_leave_a_live_invite_state() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("invite-transition");
+    let hlc = ServerHlc::new("invite-transition", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AcPah3GE5X4KORy6n5BoQ_izb3czlMLYgWg6E1hVh883";
     let member = "ak:did_core:web:alice.example";
     state.members.insert(
@@ -1014,7 +1014,7 @@ fn bare_member_state_cannot_leave_a_live_invite_state() {
 #[test]
 fn knock_state_visible_in_members_in_state_query() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let payload = serde_json::json!({
         "member_actor_id": account_actor("ak:did_core:web:carol"),
@@ -1145,7 +1145,7 @@ fn base_search_policy() -> Value {
 
 fn apply_search_policy_payload(payload: Value) -> ProjectionEffect {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     state.apply(
         &make_operation(
             arkret_wire::EventKind::RealmSearchPolicy,
@@ -1166,7 +1166,7 @@ fn assert_search_policy_rejected(payload: Value, expected_reason: &str) {
 #[test]
 fn realm_search_policy_accepts_wrapped_valid_policy_and_projects_inner_value() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let policy = base_search_policy();
     let effect = state.apply(
         &make_operation(
@@ -1311,7 +1311,7 @@ fn agent_genesis_activates_the_agent_status_facet_once() {
     operation.created_at = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let effect = state.apply_projected(&operation, &ServerHlc::new("test"));
+    let effect = state.apply_projected(&operation, &ServerHlc::new("test", &[1; 32]).unwrap());
     assert!(
         !matches!(effect, ProjectionEffect::Rejected { .. }),
         "Agent genesis unexpectedly rejected: {effect:?}"
@@ -1336,7 +1336,7 @@ fn agent_genesis_activates_the_agent_status_facet_once() {
     replay.context.sender =
         arkret_wire::ActorId::account(arkret_wire::AccountId::new(agent_id.clone(), agent_id));
     assert!(matches!(
-        state.apply_projected(&replay, &ServerHlc::new("test")),
+        state.apply_projected(&replay, &ServerHlc::new("test", &[1; 32]).unwrap()),
         ProjectionEffect::Rejected { reason }
             if reason == "invalid_agent_lifecycle_transition"
     ));
@@ -1454,7 +1454,7 @@ fn every_bootstrap_facet_kind_is_reachable_through_the_dispatch_registry() {
     for (kind, payload) in cases {
         let mut state = ProjectionState::new();
         let operation = make_operation(kind.clone(), realm_id, payload.clone());
-        let effect = state.apply(&operation, &ServerHlc::new("test"));
+        let effect = state.apply(&operation, &ServerHlc::new("test", &[1; 32]).unwrap());
         assert!(
             matches!(
                 effect,
@@ -1466,7 +1466,7 @@ fn every_bootstrap_facet_kind_is_reachable_through_the_dispatch_registry() {
         // second accepted Event of the same kind would silently redefine it.
         assert!(
             matches!(
-                state.apply(&operation, &ServerHlc::new("test")),
+                state.apply(&operation, &ServerHlc::new("test", &[1; 32]).unwrap()),
                 ProjectionEffect::Rejected { ref reason }
                     if reason == arkret_wire::ErrorCode::CAS_CONFLICT
             ),
@@ -1491,7 +1491,7 @@ fn read_receipt_policy_reaches_the_reducer_and_replaces_the_previous_value() {
     });
     let effect = state.apply(
         &receipt_policy_operation(realm_id, strict.clone()),
-        &ServerHlc::new("test"),
+        &ServerHlc::new("test", &[1; 32]).unwrap(),
     );
     assert!(
         matches!(
@@ -1509,7 +1509,7 @@ fn read_receipt_policy_reaches_the_reducer_and_replaces_the_previous_value() {
     let partial = serde_json::json!({ "disclosure": "disabled" });
     let effect = state.apply(
         &receipt_policy_operation(realm_id, partial.clone()),
-        &ServerHlc::new("test"),
+        &ServerHlc::new("test", &[1; 32]).unwrap(),
     );
     assert!(
         matches!(
@@ -1538,7 +1538,7 @@ fn read_receipt_policy_rejects_the_empty_object_and_unknown_fields() {
         let mut state = ProjectionState::new();
         let effect = state.apply(
             &receipt_policy_operation(realm_id, payload.clone()),
-            &ServerHlc::new("test"),
+            &ServerHlc::new("test", &[1; 32]).unwrap(),
         );
         assert!(
             matches!(
@@ -1567,11 +1567,11 @@ fn realm_history_access_initializes_an_absent_cell_once() {
     );
     let mut state = ProjectionState::new();
     assert!(!matches!(
-        state.apply(&initialize, &ServerHlc::new("test")),
+        state.apply(&initialize, &ServerHlc::new("test", &[1; 32]).unwrap()),
         ProjectionEffect::Rejected { .. }
     ));
     assert!(matches!(
-        state.apply(&initialize, &ServerHlc::new("test")),
+        state.apply(&initialize, &ServerHlc::new("test", &[1; 32]).unwrap()),
         ProjectionEffect::Rejected { ref reason }
             if reason == arkret_wire::ErrorCode::CAS_CONFLICT
     ));
@@ -1590,7 +1590,7 @@ fn realm_history_access_can_only_tighten() {
     );
     let mut state = ProjectionState::new();
     assert!(!matches!(
-        state.apply(&initialize, &ServerHlc::new("test")),
+        state.apply(&initialize, &ServerHlc::new("test", &[1; 32]).unwrap()),
         ProjectionEffect::Rejected { .. }
     ));
 
@@ -1603,7 +1603,7 @@ fn realm_history_access_can_only_tighten() {
         }),
     );
     assert!(!matches!(
-        state.apply(&tighten, &ServerHlc::new("test")),
+        state.apply(&tighten, &ServerHlc::new("test", &[1; 32]).unwrap()),
         ProjectionEffect::Rejected { .. }
     ));
 
@@ -1616,7 +1616,7 @@ fn realm_history_access_can_only_tighten() {
         }),
     );
     assert!(matches!(
-        state.apply(&widen, &ServerHlc::new("test")),
+        state.apply(&widen, &ServerHlc::new("test", &[1; 32]).unwrap()),
         ProjectionEffect::Rejected { ref reason }
             if reason == "history_access_widening_forbidden"
     ));
@@ -1725,7 +1725,7 @@ fn read_receipt_policy_is_independent_per_realm() {
         );
         operation.context.accepted_scope_ref = scope.clone();
         assert!(matches!(
-            state.apply(&operation, &ServerHlc::new("test")),
+            state.apply(&operation, &ServerHlc::new("test", &[1; 32]).unwrap()),
             ProjectionEffect::ScopeReadReceiptPolicyProjected { .. }
         ));
     }
@@ -1742,7 +1742,7 @@ fn read_receipt_policy_is_independent_per_realm() {
 #[test]
 fn asset_privacy_projection_preserves_sparse_value_and_default_absence() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     for value in [
         serde_json::json!({"direct_download_allowed":true}),

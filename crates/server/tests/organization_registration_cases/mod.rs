@@ -203,10 +203,12 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
             arkret_http_client::Error::Api {
                 status: a,
                 error: x,
+                ..
             },
             arkret_http_client::Error::Api {
                 status: b,
                 error: y,
+                ..
             },
         ) => {
             assert_eq!((a, b), (404, 404));

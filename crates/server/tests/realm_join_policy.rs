@@ -54,7 +54,7 @@ fn apply_policy(state: &mut ProjectionState, hlc: &ServerHlc, join_policy: Value
 fn apply_join_rule(state: &mut ProjectionState, join_rule: &str) {
     let payload = json!({"value": join_rule});
     let operation = op(arkret_wire::EventKind::RealmJoinRule, REALM_A, payload);
-    let effect = state.apply(&operation, &ServerHlc::new("join-policy-test"));
+    let effect = state.apply(&operation, &ServerHlc::new("join-policy-test", &[1; 32]).unwrap());
     assert!(
         matches!(
             effect,
@@ -134,7 +134,7 @@ fn challenge_proof(
 #[test]
 fn principal_admission_did_method_fails_closed_without_did_evidence() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     apply_join_rule(&mut state, "public");
 
     apply_policy(
@@ -180,7 +180,7 @@ fn principal_admission_did_method_fails_closed_without_did_evidence() {
 #[test]
 fn principal_admission_denylist_wins_over_allowlist() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let blocked = "ak:did_core:web:blocked.example";
     apply_join_rule(&mut state, "public");
 
@@ -209,7 +209,7 @@ fn principal_admission_denylist_wins_over_allowlist() {
 #[test]
 fn principal_admission_requires_selector_on_policy_write() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
 
     let effect = state.apply(
         &op(
@@ -241,7 +241,7 @@ fn principal_admission_requires_selector_on_policy_write() {
 #[test]
 fn join_policy_requires_explicit_combinator_on_policy_write() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
 
     let effect = state.apply(
         &op(
@@ -273,7 +273,7 @@ fn join_policy_requires_explicit_combinator_on_policy_write() {
 #[test]
 fn parent_membership_gate_never_uses_projection_cache_as_authority() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let parent_join = member_state_op(REALM_PARENT, BOB, "join");
     assert!(matches!(
         state.apply(&parent_join, &hlc),
@@ -319,7 +319,7 @@ fn parent_membership_gate_never_uses_projection_cache_as_authority() {
 #[test]
 fn all_combinator_requires_parent_membership_and_challenge_proof() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let parent_join = member_state_op(REALM_PARENT, BOB, "join");
     assert!(matches!(
         state.apply(&parent_join, &hlc),
@@ -375,7 +375,7 @@ fn all_combinator_requires_parent_membership_and_challenge_proof() {
 #[test]
 fn cooldown_gate_denies_independently_of_any_combinator() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let leave_at = Utc::now() - Duration::minutes(10);
     apply_join_rule(&mut state, "public");
     let mut initial_join = member_state_op(REALM_A, BOB, "join");
@@ -433,7 +433,7 @@ fn cooldown_gate_denies_independently_of_any_combinator() {
 #[test]
 fn manual_review_gate_is_rejected_as_non_v1_policy() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     apply_join_rule(&mut state, "restricted");
 
     let effect = state.apply(
@@ -469,7 +469,7 @@ fn manual_review_gate_is_rejected_as_non_v1_policy() {
 #[test]
 fn restricted_join_rule_rejects_a_policy_without_an_automatic_gate() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     apply_join_rule(&mut state, "restricted");
 
     let effect = state.apply(
@@ -503,7 +503,7 @@ fn restricted_join_rule_rejects_a_policy_without_an_automatic_gate() {
 #[test]
 fn knock_restricted_accepts_a_policy_that_carries_an_automatic_gate() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     apply_join_rule(&mut state, "knock_restricted");
     apply_policy(
         &mut state,
@@ -537,7 +537,7 @@ fn a_claim_gate_without_an_issuer_boundary_is_not_an_admissible_policy() {
     // reducer's own check on the same field — both are kept, because a lane
     // that reaches the reducer without the typed parse must not be lenient.
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     apply_join_rule(&mut state, "restricted");
     let effect = state.apply(
         &op(
@@ -585,7 +585,7 @@ fn a_claim_gate_without_an_issuer_boundary_is_not_an_admissible_policy() {
 #[test]
 fn restricted_without_an_automatic_gate_never_admits_a_join() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     // The write guard refuses the pair, so reach the evaluation path the way a
     // Realm that never wrote a policy bundle does.
     apply_join_rule(&mut state, "restricted");
@@ -624,7 +624,7 @@ fn captcha_policy() -> Value {
 /// Event that would clear it. The caller mutates the proof before applying.
 fn captcha_join(mutate: impl FnOnce(&mut Value)) -> (ProjectionState, ServerHlc, Operation) {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     apply_join_rule(&mut state, "restricted");
     apply_policy(&mut state, &hlc, captcha_policy());
 
@@ -772,7 +772,7 @@ fn a_claim_gate_only_accepts_claims_from_a_trusted_issuer() {
 
     let apply_claim = |issuer_id: &str, claims: Value| {
         let mut state = ProjectionState::new();
-        let hlc = ServerHlc::new("test");
+        let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
         apply_join_rule(&mut state, "restricted");
         apply_policy(&mut state, &hlc, policy.clone());
         let mut join = join_op(BOB);

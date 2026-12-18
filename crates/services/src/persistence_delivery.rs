@@ -148,6 +148,57 @@ impl crate::delivery::SignalRelayPort for PersistenceSignalRelay {
 
 #[async_trait::async_trait]
 impl crate::delivery::BlobPort for PersistenceBlobs {
+    async fn commit_blob_upload(
+        &self,
+        reference: &arkret_wire::BlobRef,
+        blob: crate::delivery::BlobState,
+        account_limit: u64,
+        scope_limit: u64,
+    ) -> crate::ServiceResult<crate::delivery::BlobState> {
+        Ok(self
+            .0
+            .blobs()
+            .commit_blob_upload(reference, blob, account_limit, scope_limit)
+            .await?)
+    }
+    async fn complete_resumable_blob_upload(
+        &self,
+        upload_id: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        blob_ref: &str,
+        blob: crate::delivery::BlobState,
+        account_limit: u64,
+        scope_limit: u64,
+        outcome: arkret_models_collaboration::objects::blob::BlobUploadResponseBody,
+    ) -> crate::ServiceResult<arkret_models_collaboration::objects::blob::BlobUploadResponseBody>
+    {
+        Ok(self
+            .0
+            .blobs()
+            .complete_resumable_blob_upload(
+                upload_id,
+                expires_at,
+                blob_ref,
+                blob,
+                account_limit,
+                scope_limit,
+                outcome,
+            )
+            .await?)
+    }
+    async fn resumable_blob_upload_result(
+        &self,
+        upload_id: &str,
+        actor: &arkret_wire::ActorId,
+    ) -> crate::ServiceResult<
+        Option<arkret_models_collaboration::objects::blob::BlobUploadResponseBody>,
+    > {
+        Ok(self
+            .0
+            .blobs()
+            .resumable_blob_upload_result(upload_id, actor)
+            .await?)
+    }
     async fn capture_bytes(&self, reference: &str) -> crate::ServiceResult<Option<Vec<u8>>> {
         Ok(self.0.blobs().capture_bytes(reference).await?)
     }

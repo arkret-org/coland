@@ -24,7 +24,7 @@ fn redaction_human_reason_reads_the_single_registered_member() {
 #[test]
 fn message_create_and_query() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let op = make_operation(
         arkret_wire::EventKind::MessageCreate,
         "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
@@ -49,7 +49,7 @@ fn message_create_and_query() {
 #[test]
 fn redaction_hides_message() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
 
     state.apply(
         &make_operation(
@@ -124,7 +124,7 @@ fn redact_make_message(state: &mut ProjectionState, hlc: &ServerHlc, event_id: &
 #[test]
 fn mal14_tombstone_visible_to_author() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let event_id = "ak:event:AVH4Dy1ng6HIwqHRIemmcRdGF6ErKqNeNOzRpc2sGDV2";
     redact_make_message(&mut state, &hlc, event_id);
     state.apply(
@@ -151,7 +151,7 @@ fn mal14_tombstone_visible_to_author() {
 #[test]
 fn mal14_tombstone_hidden_from_members() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let event_id = "ak:event:AfqWfYd8Ne_ep-HLww8vFeZV55RaKPRMN4cOWHP3uQt8";
     redact_make_message(&mut state, &hlc, event_id);
     state.apply(
@@ -173,7 +173,7 @@ fn mal14_tombstone_hidden_from_members() {
 #[test]
 fn mal14_late_arriving_redaction_still_takes_effect() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let event_id = "ak:event:AWFQAWZebUfJ-E0wgUFcO4HGLOIjmZHbM8U5PZLfGeED";
     // Pre-create the projected message and let the projection
     // rendering query it once before the redaction lands.
@@ -249,7 +249,7 @@ fn accepted_reaction(kind: arkret_wire::EventKind, position: u64) -> Operation {
 #[test]
 fn reaction_active_current_preserves_empty_revision_and_ignores_old_prefix() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let add = accepted_reaction(arkret_wire::EventKind::ReactionAdd, 2);
     let remove = accepted_reaction(arkret_wire::EventKind::ReactionRemove, 3);
     state.apply(&add, &hlc);
@@ -270,7 +270,7 @@ fn reaction_active_current_preserves_empty_revision_and_ignores_old_prefix() {
 #[test]
 fn reaction_cache_requires_accepted_source_and_full_actor_identity() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let first = accepted_reaction(arkret_wire::EventKind::ReactionAdd, 1);
     let mut missing = first.clone();
     missing.context.committed_ref = None;
@@ -299,7 +299,7 @@ fn reaction_cache_requires_accepted_source_and_full_actor_identity() {
 #[test]
 fn membership_join_leave() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     state
         .realm_join_rules
@@ -328,7 +328,7 @@ fn membership_join_leave() {
 #[test]
 fn message_revise_creates_chain() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
 
     state.apply(
         &make_operation(
@@ -370,7 +370,7 @@ fn message_revise_creates_chain() {
 #[test]
 fn message_revise_resolves_schema_message_id_and_preserves_event_id() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let event_id = "ak:event:AR8FzptqPhujyMqtDIr2CTaKC301-QQGktovEDdHy_6R";
     let message_id = message_id_from_event_id(event_id);
     let revision_event_id = "ak:event:AY3yMyh6E9PG9a6M5sarXiHRk89RGO88qpJX6TmFfw4K";
@@ -418,7 +418,7 @@ fn message_revise_resolves_schema_message_id_and_preserves_event_id() {
 #[test]
 fn redaction_accepts_schema_message_id_target() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let event_id = "ak:event:ARM_vloO6RecwhzJiZLJp_sEMbLAlYxMqDRCnIx5zTYC";
     let message_id = message_id_from_event_id(event_id);
     let redaction_event_id = "ak:event:AeV1nAe67z8tQd57ghKnYX3pO3XHc0CWcgZeG1UtWi7m";
@@ -469,7 +469,7 @@ fn redaction_accepts_schema_message_id_target() {
 #[test]
 fn redaction_by_message_id_hides_latest_revision() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let event_id = "ak:event:AYFOTCo9ihbm1rHVVboZzk8j6Y76eIOqKgzp0m3azE5f";
     let message_id = message_id_from_event_id(event_id);
     let revision_event_id = "ak:event:AVvHap65LnD8zHKvce7Yq8fodmj2dYC4w32MPRABihB9";
@@ -538,7 +538,7 @@ fn redaction_by_message_id_hides_latest_revision() {
 #[test]
 fn moderator_reaction_removal_binds_full_actor_and_exact_active_add() {
     let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
+    let hlc = ServerHlc::new("test", &[1; 32]).unwrap();
     let first = accepted_reaction(arkret_wire::EventKind::ReactionAdd, 1);
     let mut foreign = accepted_reaction(arkret_wire::EventKind::ReactionAdd, 2);
     let owner = first.context.sender.as_account_id().unwrap();

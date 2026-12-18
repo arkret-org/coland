@@ -377,6 +377,26 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
         return Ok(RecoveryPolicyPublicationOutcome::Duplicate(record));
     }
 
+    if payload
+        .recovery_policy_cert
+        .as_ref()
+        .is_some_and(|cert| cert.republication_device_approval.is_some())
+    {
+        let approval = write.approval.as_ref().ok_or_else(|| {
+            rejected(
+                ConflictCode::FailedPrecondition,
+                "recovery policy republication requires live one-time approval",
+            )
+        })?;
+        let core = &approval.approval.core;
+        if commit.committed_at < core.issued_at || commit.committed_at >= core.expires_at {
+            return Err(rejected(
+                ConflictCode::FailedPrecondition,
+                "recovery policy republication one-time approval is not current",
+            ));
+        }
+    }
+
     let status = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
         conn,
         account,

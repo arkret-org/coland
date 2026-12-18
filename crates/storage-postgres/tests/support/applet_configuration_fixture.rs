@@ -749,7 +749,10 @@ async fn deliver_configuration_completion(
         .tls_certs_only(reqwest::Certificate::from_pem_bundle(&native_tls_material().ca).unwrap())
         .build()
         .unwrap();
-    let client = arkret_http_client::Client::builder(delivery.endpoint.parse().unwrap())
+    let endpoint: Url = delivery.endpoint.parse().unwrap();
+    let client = arkret_http_client::Client::builder(endpoint.clone())
+        .loopback_service_discovery(endpoint.host_str().unwrap(), endpoint.port().unwrap())
+        .unwrap()
         .http_client(http)
         .retry(arkret_http_client::RetryConfig::disabled())
         .http_message_signer(arkret_http_client::HttpMessageSigner::new(

@@ -8,12 +8,12 @@ mod organization_change;
 #[path = "support/organization_origin.rs"]
 mod organization_origin;
 
-use arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest;
-use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::account_status::{
     AccountStatusReceipt, AccountStatusRecord, UnsignedAccountStatusReceipt,
     UnsignedAccountStatusRecord,
 };
+use arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest;
+use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::*;
 use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, ActorId, Did, DidCoreId};

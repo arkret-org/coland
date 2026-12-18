@@ -1,9 +1,9 @@
 //! Realm Device authority read from one accepted private control cut.
-use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
-use arkret_models_crypto::DeviceGenerationState;
-use arkret_models_integration::{
+use arkret_models_applet::{
     RealmActorDeviceAuthorizationValue, RealmActorManagerValue, RealmActorRecoveryValue,
 };
+use arkret_models_crypto::DeviceGenerationState;
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_wire::{ActorId, CommittedEventRef, DeviceId, Event, StreamCommit};
 use coland_storage::{AppletManagedDeviceAuthority, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text};
@@ -313,8 +313,8 @@ async fn current_with_gate_in_connection(
             stream_position: commit.stream_position,
         };
         match crate::realm_actor_device_revoke::read(conn, actor, &reference).await? {
-            arkret_models_integration::RealmActorRequestStatus::DeviceRevoke { state, .. } => {
-                use arkret_models_integration::RealmActorDeviceRevocationState;
+            arkret_models_applet::RealmActorRequestStatus::DeviceRevoke { state, .. } => {
+                use arkret_models_applet::RealmActorDeviceRevocationState;
                 match state {
                     RealmActorDeviceRevocationState::Rejected => {}
                     RealmActorDeviceRevocationState::Accepted => {
@@ -360,7 +360,7 @@ async fn current_with_gate_in_connection(
 pub(crate) async fn recheck_current(
     pool: &PgPool,
     expected: &AppletManagedDeviceAuthority,
-    metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+    metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
     signature_expires_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<AppletManagedDeviceAuthority> {
     recheck_with_gate(
@@ -376,7 +376,7 @@ pub(crate) async fn recheck_current(
 pub(crate) async fn recheck_backup_put(
     pool: &PgPool,
     expected: &AppletManagedDeviceAuthority,
-    metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+    metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
     signature_expires_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<AppletManagedDeviceAuthority> {
     recheck_with_gate(
@@ -392,7 +392,7 @@ pub(crate) async fn recheck_backup_put(
 async fn recheck_with_gate(
     pool: &PgPool,
     expected: &AppletManagedDeviceAuthority,
-    metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+    metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
     signature_expires_at: chrono::DateTime<chrono::Utc>,
     gate: DeviceCredentialGate,
 ) -> PersistenceResult<AppletManagedDeviceAuthority> {
@@ -454,10 +454,10 @@ pub(crate) async fn signer_fact(
     event: &Event,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<
-    arkret_models_collaboration::authority_commit::RealmDeviceHistoricalSignerFact,
+    arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact,
     PgTransactionError,
 > {
-    use arkret_models_collaboration::authority_commit::{
+    use arkret_models_kernel::authority_commit::{
         RealmDeviceHistoricalSignerFact, RealmDeviceHistoricalSignerFactKind,
     };
     let at = arkret_canonical::normalize_timestamp_canonical(at);

@@ -492,18 +492,16 @@ async fn persist_key_backup_idempotency(
 pub(super) async fn unlock_key_backup(
     aa: AuthArgs,
     backup_id: PathParam<String>,
-    body: JsonBody<arkret_models_crypto::KeysBackupsUnlockOperationRequestBody>,
+    body: JsonBody<arkret_models_crypto::KeysBackupsUnlockRequestBody>,
     depot: &mut Depot,
     req: &mut Request,
     res: &mut Response,
-) -> coland_http::result::GuardedJsonResult<arkret_models_integration::KeysBackupsUnlockResponseBody>
-{
+) -> coland_http::result::GuardedJsonResult<arkret_models_applet::KeysBackupsUnlockResponseBody> {
     crate::routing::authority_commit::no_store(res);
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let body = match body.into_inner().proof {
-        arkret_models_crypto::KeyBackupUnlockProofBody::Account(proof) => {
-            KeysBackupsUnlockRequestBody { proof }
-        }
+    let account_proof = match body.into_inner().proof {
+        arkret_models_crypto::KeyBackupUnlockProof::CurrentDevice(proof)
+        | arkret_models_crypto::KeyBackupUnlockProof::RecoverySession(proof) => proof,
         proof => return super::native::unlock(depot, req, backup_id.into_inner(), proof).await,
     };
     let session = aa.authenticated_session(state, req).await?;
@@ -513,11 +511,13 @@ pub(super) async fn unlock_key_backup(
     let backup_id = backup_id.into_inner();
     // spec `keys_backups_unlock_request_body` (additionalProperties: false):
     // `{proof}` only; the unlock proof MUST NOT travel in a header or query.
-    let proof = serde_json::to_value(&body.proof).map_err(|error| {
+    let proof = serde_json::to_value(&account_proof).map_err(|error| {
         AppError::internal(format!("key backup unlock proof serialize: {error}"))
     })?;
-    let request_digest = arkret_canonical::canonical_sha256(&body)
-        .map_err(|error| AppError::internal(error.to_string()))?;
+    let request_digest = arkret_canonical::canonical_sha256(
+        &KeysBackupsUnlockRequestBody::account(account_proof.clone()),
+    )
+    .map_err(|error| AppError::internal(error.to_string()))?;
     let holder = match session.session_grant.as_ref() {
         Some(grant) => arkret_canonical::canonical_json_string(
             &json!({"session_grant_ref":grant.grant_ref(),"cnf_jkt":grant.cnf_jkt}),
@@ -527,7 +527,7 @@ pub(super) async fn unlock_key_backup(
     };
     if let arkret_models_crypto::KeyBackupUnlockAuthority::RecoverySession {
         recovery_session_id,
-    } = &body.proof.authority
+    } = &account_proof.authority
     {
         let grant = session
             .session_grant
@@ -579,18 +579,18 @@ pub(super) async fn unlock_key_backup(
         .is_some();
     if deposit
         && !matches!(
-            body.proof.authority,
+            account_proof.authority,
             arkret_models_crypto::KeyBackupUnlockAuthority::CurrentDevice { .. }
         )
     {
         return Err(AppError::not_found("key backup not found"));
     }
-    let history_reader = if body.proof.content_history.is_some() || deposit {
+    let history_reader = if account_proof.content_history.is_some() || deposit {
         Some(crate::routing::events::pcr_history::current_reader(state, &session).await?)
     } else {
         None
     };
-    let basis = match &body.proof.authority {
+    let basis = match &account_proof.authority {
         arkret_models_crypto::KeyBackupUnlockAuthority::CurrentDevice { .. }
             if history_reader.is_some() =>
         {
@@ -601,20 +601,20 @@ pub(super) async fn unlock_key_backup(
                         .expect("history reader selected")
                         .clone(),
                 ),
-                proof: Box::new(body.proof.clone()),
+                proof: Box::new(account_proof.clone()),
             }
         }
         arkret_models_crypto::KeyBackupUnlockAuthority::CurrentDevice { .. } => {
             coland_storage::KeyBackupUnlockBasis::CurrentDevice {
-                basis: unlock_active_basis(state, &body.proof.account_id, &backup).await?,
-                device_id: body.proof.requesting_device_id.clone(),
+                basis: unlock_active_basis(state, &account_proof.account_id, &backup).await?,
+                device_id: account_proof.requesting_device_id.clone(),
             }
         }
         arkret_models_crypto::KeyBackupUnlockAuthority::RecoverySession { .. } => {
             coland_storage::KeyBackupUnlockBasis::RecoverySession
         }
     };
-    let authority_id = match &body.proof.authority {
+    let authority_id = match &account_proof.authority {
         arkret_models_crypto::KeyBackupUnlockAuthority::CurrentDevice { challenge_id, .. } => {
             challenge_id.as_str()
         }
@@ -641,13 +641,13 @@ pub(super) async fn unlock_key_backup(
         // recheck the current cut after that commit, holding it through handoff.
         let (value, guard) = state
             .key_backups()
-            .human_pcr_history_unlock_delivery(reader, &body.proof, &holder)
+            .human_pcr_history_unlock_delivery(reader, &account_proof, &holder)
             .await
             .map_err(|_| AppError::not_found("key backup history source unavailable"))?;
         return coland_http::result::guarded_json_ok(
             if deposit {
-                arkret_models_integration::KeysBackupsUnlockResponseBody::Sidecar(
-                    arkret_models_integration::SidecarDepositBackupUnlockResponseBody {
+                arkret_models_applet::KeysBackupsUnlockResponseBody::Sidecar(
+                    arkret_models_applet::SidecarDepositBackupUnlockResponseBody {
                         backup: value,
                         deposit_signer_key: guard
                             .deposit_signer_key()
@@ -656,7 +656,7 @@ pub(super) async fn unlock_key_backup(
                     },
                 )
             } else {
-                arkret_models_integration::KeysBackupsUnlockResponseBody::Account(value)
+                arkret_models_applet::KeysBackupsUnlockResponseBody::Account(value)
             },
             Some(guard),
         );
@@ -664,7 +664,7 @@ pub(super) async fn unlock_key_backup(
     let backup = serde_json::from_value(backup)
         .map_err(|error| AppError::internal(format!("stored key backup invalid: {error}")))?;
     coland_http::result::guarded_json_ok(
-        arkret_models_integration::KeysBackupsUnlockResponseBody::Account(backup),
+        arkret_models_applet::KeysBackupsUnlockResponseBody::Account(backup),
         None,
     )
 }

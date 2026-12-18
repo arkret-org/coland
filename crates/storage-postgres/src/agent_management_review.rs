@@ -1358,8 +1358,7 @@ pub(crate) async fn material_in_connection(
 fn reviewed_producer_fact(
     producer: &Value,
     created_at: DateTime<Utc>,
-) -> PersistenceResult<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>
-{
+) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact> {
     let mut fact = producer.clone();
     fact.as_object_mut().ok_or_else(hidden)?.insert(
         "accepted_at".into(),
@@ -1826,8 +1825,8 @@ mod tests {
     }
 
     fn realm_control_producer()
-    -> arkret_models_collaboration::authority_commit::RealmControlHistoricalSignerFact {
-        use arkret_models_collaboration::authority_commit::{
+    -> arkret_models_kernel::authority_commit::RealmControlHistoricalSignerFact {
+        use arkret_models_kernel::authority_commit::{
             RealmControlHistoricalSignerFact, RealmControlHistoricalSignerFactKind,
         };
         let event = candidate();
@@ -1861,7 +1860,7 @@ mod tests {
 
     #[test]
     fn management_review_producer_fact_uses_canonical_private_time() {
-        use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+        use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
         let original = realm_control_producer();
         original
             .actor_id
@@ -1871,7 +1870,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             serde_json::from_value::<
-                arkret_models_collaboration::authority_commit::RealmControlHistoricalSignerFact,
+                arkret_models_kernel::authority_commit::RealmControlHistoricalSignerFact,
             >(json!(original))
             .unwrap(),
             original,

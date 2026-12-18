@@ -2,7 +2,7 @@
 //! Device authority, membership and per-operation Policy remain separate gates.
 use std::collections::BTreeMap;
 
-use arkret_models_integration::{
+use arkret_models_applet::{
     AppletInstallRequestBody, AppletInstallResponseBody, AppletRegistrationPayload,
 };
 use arkret_models_kernel::governance::grant_constraint::{CapabilityGrant, CapabilitySubject};

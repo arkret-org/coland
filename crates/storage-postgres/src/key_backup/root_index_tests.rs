@@ -1,6 +1,6 @@
 //! Signed/encrypted packets use the real admitted Human Device and policy.
 //! This exercises backup storage, not acceptance of the referenced Realm Event.
-use arkret::crypto::content_history;
+use arkret_crypto::content_history;
 use arkret_models_crypto::KeyBackup;
 use arkret_wire::{ActorId, BackupId, BackupSeriesId, Base64UrlString, Hash};
 use coland_test_support::agent_origin::OriginFixture;
@@ -29,7 +29,7 @@ fn root_packet(fixture: &OriginFixture) -> KeyBackup {
     let root_base64url = arkret_models_crypto::ContentRootSecret::new([43; 32]);
     let root_ref = content_history::content_root_ref(&root_base64url, &context).unwrap();
     let material =
-        arkret::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
+        arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
     let key = SigningKey::from_bytes(&fixture.controller.history.founding_device_signing_seed);
     content_history::ContentRootBackupDraft {
         backup_id: BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7())).unwrap(),
@@ -220,7 +220,7 @@ async fn signed_root_index_keeps_exact_items_and_refuses_wrong_root_or_deleted_b
         packet.encryption.recipient_key_ref
     );
     let material =
-        arkret::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
+        arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
     let signer = SigningKey::from_bytes(&fixture.controller.history.founding_device_signing_seed);
     let mut opened = content_history::open_content_root_backup(
         &replacement,

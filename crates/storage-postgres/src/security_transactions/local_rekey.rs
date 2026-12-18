@@ -207,7 +207,7 @@ pub(crate) async fn accept_signed(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
-    fact: &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    fact: &arkret_models_kernel::authority_commit::HistoricalProducerSignerFact,
     governor: &arkret_wire::DidCoreId,
     state: &MlsStateInstallation,
 ) -> PersistenceResult<()> {
@@ -240,7 +240,7 @@ pub(crate) async fn accept_signed(
         .ok_or_else(|| invalid("missing binding"))?;
     let entry = if native {
         let (inv, pcr, authorization) = native_inventory(conn, event, &recovery).await?;
-        use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+        use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
         let authentic = match fact {
             HistoricalProducerSignerFact::AccountDevice(f) => {
                 f.accepted_at == authorization.committed_at
@@ -579,7 +579,7 @@ pub(crate) async fn prepared_pcr_signer(
 
 pub(crate) fn private_pcr_fact(
     event: &arkret_wire::Event,
-    fact: &arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+    fact: &arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
 ) -> bool {
     let Ok(event_realm_id) = event.require_realm_id() else {
         return false;

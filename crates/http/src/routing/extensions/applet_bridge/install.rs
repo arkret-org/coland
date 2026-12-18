@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use arkret_identifiers::{GrantId, Hash, RealmId};
-use arkret_identity::DidDocument;
-use arkret_models_integration::{
+use arkret_identity::W3cDidDocument;
+use arkret_models_applet::{
     AppletGhostActorMode, AppletInstallAuthoringRequestBasis, AppletInstallEffectiveStatus,
     AppletInstallPlan, AppletInstallRequestBody, AppletInstallResponseBody, AppletPackage,
     AppletRegistrationEpochEvidence, AppletScopeRejection, AppletWireNamespaces, DeniedScope,
@@ -137,7 +137,7 @@ pub(super) fn validate_admin_install_events(
                 "every capability_grant_event must be unique, caller-signed, and use its Realm scope",
             ));
         }
-        let payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+        let payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
             serde_json::from_value(serde_json::to_value(&event.payload).map_err(|error| {
                 AppError::internal(format!(
                     "capability_grant_event payload cannot be canonicalized: {error}"
@@ -208,7 +208,7 @@ pub(super) fn validate_admin_install_events(
 pub(super) struct VerifiedInstallPlan {
     pub plan: AppletInstallPlan,
     pub validated_events: ValidatedAdminInstallEvents,
-    pub service_document: DidDocument,
+    pub service_document: W3cDidDocument,
 }
 
 pub(super) async fn register_package_install(
@@ -615,7 +615,7 @@ pub(super) async fn validate_applet_package(
     state: &AppState,
     package: &AppletPackage,
     registration_epoch_evidence: &AppletRegistrationEpochEvidence,
-) -> Result<DidDocument, AppError> {
+) -> Result<W3cDidDocument, AppError> {
     package
         .validate_with_epoch_evidence(registration_epoch_evidence)
         .map_err(|e| AppError::schema_violation(e.to_string()))?;
@@ -685,7 +685,7 @@ fn validate_applet_controller_principal(package: &AppletPackage) -> Result<(), A
 pub(super) fn registration_epoch_signing_key_from_document(
     package: &AppletPackage,
     evidence: &AppletRegistrationEpochEvidence,
-    document: &DidDocument,
+    document: &W3cDidDocument,
 ) -> Result<arkret_wire::DidKey, AppError> {
     validate_registration_epoch_evidence_for_document(package, evidence, document)?;
     let public_key = arkret_identity::jws::resolve_ed25519_pubkey_from_document(
@@ -737,7 +737,7 @@ fn validate_requested_capability_actions(package: &AppletPackage) -> Result<(), 
 pub(super) async fn package_controller_document(
     state: &AppState,
     package: &AppletPackage,
-) -> Result<DidDocument, AppError> {
+) -> Result<W3cDidDocument, AppError> {
     let proof = package
         .proof
         .as_ref()
@@ -792,7 +792,7 @@ fn validate_controller_proof(state: &AppState, package: &AppletPackage) -> Resul
 fn validate_registration_epoch_evidence_for_document(
     package: &AppletPackage,
     evidence: &AppletRegistrationEpochEvidence,
-    document: &DidDocument,
+    document: &W3cDidDocument,
 ) -> Result<(), AppError> {
     evidence
         .validate_against_did_document(document)
@@ -816,7 +816,7 @@ fn validate_registration_epoch_evidence_for_document(
 pub(super) async fn build_install_plan(
     state: &AppState,
     package: &AppletPackage,
-    intent: &arkret_models_integration::AppletInstallIntent,
+    intent: &arkret_models_applet::AppletInstallIntent,
     signed: Option<&AppletInstallAuthoringRequestBasis>,
 ) -> Result<AppletInstallPlan, AppError> {
     let scope = &intent.effective_scope;
@@ -1049,7 +1049,7 @@ pub(super) async fn require_realm_admin(
 pub(super) fn ghost_actors_allowed_for_install(
     package: &AppletPackage,
     approved_actions: &[String],
-    actor_policy: Option<&arkret_models_integration::applet_models::AppletActorPolicy>,
+    actor_policy: Option<&arkret_models_applet::applet_models::AppletActorPolicy>,
 ) -> bool {
     let package_allows = package.ghost_policy.enabled;
     let scope_approved = approved_actions
@@ -1067,7 +1067,7 @@ pub(super) fn ghost_actors_allowed_for_install(
 pub(super) fn registration_revision_from_event(
     event: &Event,
 ) -> Result<Option<arkret_wire::StreamCommitId>, AppError> {
-    let payload: arkret_models_integration::AppletRegistrationPayload = serde_json::from_value(
+    let payload: arkret_models_applet::AppletRegistrationPayload = serde_json::from_value(
         serde_json::to_value(&event.payload)
             .map_err(|e| AppError::schema_violation(e.to_string()))?,
     )
@@ -1078,7 +1078,7 @@ pub(super) fn registration_revision_from_event(
 #[cfg(test)]
 mod tests {
     use arkret_identifiers::{Did, DidCoreId, Hash};
-    use arkret_models_integration::{
+    use arkret_models_applet::{
         AppletEndpointAuth, AppletEndpointEntry, AppletEndpointMethod, AppletNamespaceEntry,
     };
     use arkret_signatures::Ed25519PayloadSigner;
@@ -1094,9 +1094,8 @@ mod tests {
         Did::new(TEST_APPLET_SERVICE_DID.to_owned()).unwrap()
     }
 
-    fn pinned_service_method_version() -> arkret_models_integration::AppletDidMethodVersionEvidence
-    {
-        arkret_models_integration::AppletDidMethodVersionEvidence::versioned(
+    fn pinned_service_method_version() -> arkret_models_applet::AppletDidMethodVersionEvidence {
+        arkret_models_applet::AppletDidMethodVersionEvidence::versioned(
             "did:webvh",
             Some("1-QmTestAppletServiceVersion".to_owned()),
             None,
@@ -1168,12 +1167,12 @@ mod tests {
             description: None,
             extra: Default::default(),
         }];
-        let evidence = arkret_models_integration::applet::AppletRegistrationEpochEvidence::new(
+        let evidence = arkret_models_applet::applet::AppletRegistrationEpochEvidence::new(
             service_did,
             Hash::new(format!("sha256:{}", "22".repeat(32))).unwrap(),
             pinned_service_method_version(),
             vec![
-                arkret_models_integration::applet::AppletAcceptedSigningKeyEvidence {
+                arkret_models_applet::applet::AppletAcceptedSigningKeyEvidence {
                     key_ref: package.webhook_signature_policy.key_ref.to_string(),
                     public_key_digest: Hash::new(format!("sha256:{}", "33".repeat(32))).unwrap(),
                 },
@@ -1205,7 +1204,7 @@ mod tests {
             Hash::new(format!("sha256:{}", "22".repeat(32))).unwrap(),
             pinned_service_method_version(),
             vec![
-                arkret_models_integration::applet::AppletAcceptedSigningKeyEvidence {
+                arkret_models_applet::applet::AppletAcceptedSigningKeyEvidence {
                     key_ref: package.webhook_signature_policy.key_ref.to_string(),
                     public_key_digest: Hash::new(format!("sha256:{}", "33".repeat(32))).unwrap(),
                 },
@@ -1228,7 +1227,7 @@ mod tests {
         let derived = serde_json::to_value(&transcript.derived_registration).unwrap();
         assert_eq!(derived["created_at"], "2026-01-01T00:00:00.000Z");
         assert!(payload.get("created_at").is_none());
-        let registration: arkret_models_integration::AppletRegistrationPayload =
+        let registration: arkret_models_applet::AppletRegistrationPayload =
             serde_json::from_value(payload).unwrap();
         assert_eq!(
             transcript.derived_registration.created_at,
@@ -1345,14 +1344,14 @@ mod tests {
     #[test]
     fn ghost_actors_allowed_uses_package_ghost_policy_enabled() {
         let mut package = sample_package();
-        package.ghost_policy = arkret_models_integration::applet::AppletGhostPolicy {
+        package.ghost_policy = arkret_models_applet::applet::AppletGhostPolicy {
             enabled: true,
             accountability_template: Some("bot_actor_and_applet_registry".to_owned()),
             ..Default::default()
         };
-        let actor_policy = arkret_models_integration::applet_models::AppletActorPolicy {
+        let actor_policy = arkret_models_applet::applet_models::AppletActorPolicy {
             ghost_actor_mode: Some(
-                arkret_models_integration::applet_models::AppletGhostActorMode::PolicyDeclared,
+                arkret_models_applet::applet_models::AppletGhostActorMode::PolicyDeclared,
             ),
         };
         assert!(ghost_actors_allowed_for_install(
@@ -1361,7 +1360,7 @@ mod tests {
             Some(&actor_policy)
         ));
 
-        package.ghost_policy = arkret_models_integration::applet::AppletGhostPolicy {
+        package.ghost_policy = arkret_models_applet::applet::AppletGhostPolicy {
             enabled: false,
             accountability_template: Some("bot_actor_and_applet_registry".to_owned()),
             ..Default::default()
@@ -1385,7 +1384,7 @@ mod tests {
         })
         .to_string();
         for material in [multibase, jwk] {
-            let document = DidDocument::new(
+            let document = W3cDidDocument::new(
                 test_applet_service_did(),
                 package.webhook_signature_policy.key_ref.to_string(),
                 material,
@@ -1427,7 +1426,7 @@ mod tests {
     #[test]
     fn registration_epoch_signing_key_rejects_non_ed25519_material() {
         let package = sample_package();
-        let document = DidDocument::new(
+        let document = W3cDidDocument::new(
             test_applet_service_did(),
             package.webhook_signature_policy.key_ref.to_string(),
             json!({"kty": "OKP", "crv": "X25519", "x": arkret_canonical::base64url_encode([31; 32])}).to_string(),
@@ -1449,28 +1448,27 @@ mod tests {
     #[test]
     fn registration_epoch_validation_accepts_pinned_webvh_and_refuses_web_snapshot() {
         let package = sample_package();
-        let document = DidDocument::new(
+        let document = W3cDidDocument::new(
             test_applet_service_did(),
             package.webhook_signature_policy.key_ref.to_string(),
             r#"{"crv":"Ed25519","kty":"OKP","x":"fixture"}"#,
         );
-        let evidence =
-            arkret_models_integration::AppletRegistrationEpochEvidence::from_did_document(
-                &document,
-                pinned_service_method_version(),
-            )
-            .unwrap();
+        let evidence = arkret_models_applet::AppletRegistrationEpochEvidence::from_did_document(
+            &document,
+            pinned_service_method_version(),
+        )
+        .unwrap();
         validate_registration_epoch_evidence_for_document(&package, &evidence, &document).unwrap();
 
         // A `did:web` current snapshot has no version selector that historical
         // producer verification could pin.
-        let web_document = DidDocument::new(
+        let web_document = W3cDidDocument::new(
             Did::new("did:web:test-applet.example".to_owned()).unwrap(),
             "did:web:test-applet.example#controller".to_owned(),
             r#"{"crv":"Ed25519","kty":"OKP","x":"fixture"}"#,
         );
         assert!(
-            arkret_models_integration::AppletRegistrationEpochEvidence::from_did_document(
+            arkret_models_applet::AppletRegistrationEpochEvidence::from_did_document(
                 &web_document,
                 pinned_service_method_version(),
             )
@@ -1481,7 +1479,7 @@ mod tests {
         web_evidence["method_version_evidence"] =
             json!({"method": "did:web", "unversioned_refetch_performed": true});
         assert!(
-            serde_json::from_value::<arkret_models_integration::AppletRegistrationEpochEvidence>(
+            serde_json::from_value::<arkret_models_applet::AppletRegistrationEpochEvidence>(
                 web_evidence
             )
             .is_err()
@@ -1491,7 +1489,7 @@ mod tests {
     #[test]
     fn registration_epoch_validation_rejects_rotation_until_new_snapshot_is_used() {
         let package = sample_package();
-        let old_document = DidDocument::new(
+        let old_document = W3cDidDocument::new(
             test_applet_service_did(),
             package.webhook_signature_policy.key_ref.to_string(),
             r#"{"crv":"Ed25519","kty":"OKP","x":"old"}"#,
@@ -1504,7 +1502,7 @@ mod tests {
         validate_registration_epoch_evidence_for_document(&package, &old_evidence, &old_document)
             .unwrap();
 
-        let rotated_document = DidDocument::new(
+        let rotated_document = W3cDidDocument::new(
             test_applet_service_did(),
             package.webhook_signature_policy.key_ref.to_string(),
             r#"{"crv":"Ed25519","kty":"OKP","x":"rotated"}"#,
@@ -1538,7 +1536,7 @@ mod tests {
     #[test]
     fn registration_epoch_validation_rejects_deactivated_and_empty_key_documents() {
         let package = sample_package();
-        let mut deactivated_document = DidDocument::new(
+        let mut deactivated_document = W3cDidDocument::new(
             test_applet_service_did(),
             package.webhook_signature_policy.key_ref.to_string(),
             r#"{"crv":"Ed25519","kty":"OKP","x":"fixture"}"#,
@@ -1592,7 +1590,7 @@ mod tests {
     #[test]
     fn registration_epoch_validation_rejects_swapped_service_document() {
         let package = sample_package();
-        let swapped_document = DidDocument::new(
+        let swapped_document = W3cDidDocument::new(
             Did::new("did:webvh:z6mkotherapplet:other-applet.example".to_owned()).unwrap(),
             "did:webvh:z6mkotherapplet:other-applet.example#controller".to_owned(),
             r#"{"crv":"Ed25519","kty":"OKP","x":"fixture"}"#,

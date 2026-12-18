@@ -21,8 +21,8 @@ mod leaf_replacement;
 use arkret_event_draft::{
     EventContentEnvelopesExt as _, EventMetadataSendGateExt as _, EventPayloadExt as _,
 };
-use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_crypto::MlsCommitPayload;
+use arkret_models_kernel::events_payloads::mls::MlsGenesisPayload;
 use arkret_wire::{EventKind, MlsGroupValue, ScopeRef};
 use coland_storage::{
     AuthorityCommitTransaction, ConflictCode, MlsGroupCurrentRecord, MlsGroupCurrentStore,
@@ -302,7 +302,10 @@ pub(crate) async fn install_sidecar_commit(
         if !position.welcomes.is_empty() {
             return Err(fail());
         }
-        let signer=arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AccountDevice(fact.clone());
+        let signer =
+            arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::AccountDevice(
+                fact.clone(),
+            );
         Box::pin(crate::security_transactions::local_rekey::accept_signed(
             conn,
             event,
@@ -918,8 +921,12 @@ async fn freeze_add_claims(
             .actor_id
             .fixed_route_service_id()
             .unwrap_or(&claim.issuer_station_id);
-        arkret::verify_keypackage_claim_attestation(claim, issuer, &source.claim_issuer_resolution)
-            .map_err(|e| refused(ConflictCode::SignatureInvalid, e))?;
+        arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
+            claim,
+            issuer,
+            &source.claim_issuer_resolution,
+        )
+        .map_err(|e| refused(ConflictCode::SignatureInvalid, e))?;
         if sources.next().is_some()
             || claim.actor_id != leaf.actor_id
             || claim.keypackage_ref.as_str()

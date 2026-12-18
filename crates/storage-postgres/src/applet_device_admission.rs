@@ -92,7 +92,7 @@ pub(crate) async fn installation(
     event: &Event,
     guard: &AppletManagedDeviceScopeGuard,
     at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<(arkret_models_integration::AppletRegistrationPayload, Value)> {
+) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     let authority = &guard.authority;
     let actual_action = action(event)?;
     let encrypted=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND e.kind='ak.mls.genesis' AND c.realm_id=$1 AND e.envelope->'scope_ref'=$2)) AS value")
@@ -139,11 +139,11 @@ pub(crate) async fn installation_for_device(
     conn: &mut AsyncPgConnection,
     authority: &coland_storage::AppletManagedDeviceAuthority,
     scope: &ScopeRef,
-    service_did_document: &arkret_identity::DidDocument,
+    service_did_document: &arkret_identity::W3cDidDocument,
     actions: &[CapabilityActionId],
     at: chrono::DateTime<chrono::Utc>,
     writer: bool,
-) -> PersistenceResult<(arkret_models_integration::AppletRegistrationPayload, Value)> {
+) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     if !matches!(scope, ScopeRef::Realm { .. }) || !authority.scopes.permits(scope, actions) {
         return Err(denied("native resource exceeds its original Device pair"));
     }
@@ -159,10 +159,10 @@ pub(crate) async fn installation_for_keypackage_publication(
     conn: &mut AsyncPgConnection,
     authority: &coland_storage::AppletManagedDeviceAuthority,
     scope: &ScopeRef,
-    service_did_document: &arkret_identity::DidDocument,
+    service_did_document: &arkret_identity::W3cDidDocument,
     at: chrono::DateTime<chrono::Utc>,
     writer: bool,
-) -> PersistenceResult<(arkret_models_integration::AppletRegistrationPayload, Value)> {
+) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     if !matches!(scope, ScopeRef::Realm { .. }) || !authority.scopes.contains_scope(scope) {
         return Err(denied(
             "native KeyPackage exceeds its original Device scope",
@@ -178,10 +178,10 @@ async fn installation_at_scope(
     conn: &mut AsyncPgConnection,
     authority: &coland_storage::AppletManagedDeviceAuthority,
     scope: &ScopeRef,
-    service_did_document: &arkret_identity::DidDocument,
+    service_did_document: &arkret_identity::W3cDidDocument,
     at: chrono::DateTime<chrono::Utc>,
     writer: bool,
-) -> PersistenceResult<(arkret_models_integration::AppletRegistrationPayload, Value)> {
+) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     installation_identity(
         conn,
         &authority.actor_id,
@@ -205,10 +205,10 @@ pub(crate) async fn installation_identity(
     applet: &arkret_wire::AppletId,
     service: &arkret_wire::DidCoreId,
     scope: &ScopeRef,
-    service_did_document: &arkret_identity::DidDocument,
+    service_did_document: &arkret_identity::W3cDidDocument,
     at: chrono::DateTime<chrono::Utc>,
     writer: bool,
-) -> PersistenceResult<(arkret_models_integration::AppletRegistrationPayload, Value)> {
+) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     let registration = crate::managed_message_actor::registration_for_scope(
         conn,
         scope
@@ -294,7 +294,7 @@ pub(crate) async fn installation_source(
     event: &Event,
     source: Source<'_>,
     at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<(arkret_models_integration::AppletRegistrationPayload, Value)> {
+) -> PersistenceResult<(arkret_models_applet::AppletRegistrationPayload, Value)> {
     source.ensure_event(event, at)?;
     installation(conn, event, source.guard(), at).await
 }
@@ -398,7 +398,7 @@ pub(crate) async fn require_installation_source(
 pub(crate) async fn select_management(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    registration: &arkret_models_integration::AppletRegistrationPayload,
+    registration: &arkret_models_applet::AppletRegistrationPayload,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<(
     Vec<arkret_models_kernel::governance::operation_wire::Policy>,
@@ -494,7 +494,7 @@ async fn business_basis_source(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    use arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody;
+    use arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody;
     use arkret_models_kernel::governance::grant_constraint::{
         IssuerAuthorityRef, ManagedActorRole,
     };
@@ -560,7 +560,7 @@ async fn business_basis_source(
         return Err(denied("native business role source differs"));
     }
     let role = match provision.actor_role {
-        arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => ManagedActorRole::Bot,
+        arkret_models_applet::RealmActorCreatePayloadActorRole::Bot => ManagedActorRole::Bot,
     };
     let definition = CapabilityGrantCreateBody {
         schema: child.schema.clone(),

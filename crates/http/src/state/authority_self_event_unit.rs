@@ -295,7 +295,7 @@ pub(super) fn validate_replay_event_identity(event: &Event) -> ServiceResult<()>
         ));
     }
     if event.kind == arkret_wire::EventKind::MlsGenesis {
-        let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+        let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
             serde_json::from_value(
                 serde_json::to_value(&event.payload)
                     .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?,
@@ -470,9 +470,10 @@ async fn verify_join_admission(
     )
     .await
     .map_err(|e| ServiceError::Conflict(format!("revision_unavailable: {e:?}")))?;
-    arkret::verify_mls_join_receipt_signature(receipt, &history).map_err(|e| {
-        ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string())
-    })?;
+    arkret_identity::keypackage_claim_receipt::verify_mls_join_receipt_signature(receipt, &history)
+        .map_err(|e| {
+            ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string())
+        })?;
     let Some(delegation) = &submission.membership_compensation_delegation else {
         return Ok(());
     };
@@ -695,25 +696,35 @@ async fn prepare_self_event_unit(
         arkret_wire::EventKind::MlsGenesis | arkret_wire::EventKind::MlsCommit
     );
     let candidate = match &producer {
-            AdmittedProducer::Forwarded(retained) => {
-                Some(retained.producer_signer_fact.clone().into())
-            }
-            AdmittedProducer::Applet(guard) => Some(
-                state
-                    .authority_commits()
-                    .prepare_service_signer_fact(event, guard, committed_at)
-                    .await?,
-            ),
-            AdmittedProducer::Local(guard) if guard.call_station_signer().is_some() => {
-                Some(guard.call_signer_fact(event,committed_at).map_err(|e| ServiceError::Internal(e.to_string()))?)
-            }
-            AdmittedProducer::Local(guard) if matches!(guard.as_ref(), SelfProducerCommitGuard::AppletManagedDevice(_)) => Some(
-                arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(
-                    state.authority_commits().prepare_realm_device_signer_fact(event, committed_at).await?
-                )
-            ),
-            _ => None,
-        };
+        AdmittedProducer::Forwarded(retained) => Some(retained.producer_signer_fact.clone().into()),
+        AdmittedProducer::Applet(guard) => Some(
+            state
+                .authority_commits()
+                .prepare_service_signer_fact(event, guard, committed_at)
+                .await?,
+        ),
+        AdmittedProducer::Local(guard) if guard.call_station_signer().is_some() => Some(
+            guard
+                .call_signer_fact(event, committed_at)
+                .map_err(|e| ServiceError::Internal(e.to_string()))?,
+        ),
+        AdmittedProducer::Local(guard)
+            if matches!(
+                guard.as_ref(),
+                SelfProducerCommitGuard::AppletManagedDevice(_)
+            ) =>
+        {
+            Some(
+                arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(
+                    state
+                        .authority_commits()
+                        .prepare_realm_device_signer_fact(event, committed_at)
+                        .await?,
+                ),
+            )
+        }
+        _ => None,
+    };
     let native_mls_request = mls
         .as_ref()
         .and_then(|installation| installation.native_request.clone());
@@ -1051,7 +1062,7 @@ async fn finish_self_event_unit(
 pub(crate) async fn submit_applet_event(
     state: &AppState,
     event: Event,
-    service_did_document: arkret_identity::DidDocument,
+    service_did_document: arkret_identity::W3cDidDocument,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     if event.kind == arkret_wire::EventKind::KeyBackupActiveSeries {
         let producer = coland_storage::AppletEventProducerGuard {
@@ -1323,7 +1334,7 @@ mod claim_privacy_tests {
 
     #[test]
     fn genesis_creation_timestamp_rejects_drift_and_mirrors_before_lookup() {
-        use arkret_models_collaboration::events_payloads::{
+        use arkret_models_kernel::events_payloads::mls::{
             MlsGenesisCreatorLeafAuthority, MlsGenesisPayload,
         };
         use arkret_wire::{Base64UrlString, BlobRef, DeviceId, EventId, NonEmptyString};

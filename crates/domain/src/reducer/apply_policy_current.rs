@@ -1,4 +1,6 @@
-use arkret_models_collaboration::events_payloads::{PolicyActionStatePayload, PolicyActionSubject};
+use arkret_models_kernel::events_payloads::registry_state::{
+    PolicyActionStatePayload, PolicyActionSubject,
+};
 use arkret_schema::{ApprovalRequirementEligibility, capability_action_descriptor};
 use arkret_wire::CapabilityActionId;
 

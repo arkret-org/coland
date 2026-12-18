@@ -172,9 +172,10 @@ pub async fn test_fresh_producer_forward_request(
     event: &arkret_wire::Event,
     destination: &arkret_wire::DidCoreId,
 ) -> coland_services::ServiceResult<
-    arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody,
+    arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
 > {
     use arkret_models_collaboration::authority_commit::*;
+    use arkret_models_kernel::authority_commit::*;
     let mut service_resolutions = Vec::new();
     let mut request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
         PeerAuthorityForwardEventRequestBody {
@@ -222,7 +223,7 @@ pub async fn test_forward_self_event(
 pub async fn test_admit_authority_forward(
     state: &crate::state::AppState,
     peer: &coland_services::authority_commit::AuthenticatedPeerContext,
-    request: arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody,
+    request: arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
     now: chrono::DateTime<chrono::Utc>,
 ) -> coland_services::ServiceResult<arkret_wire::AuthoritySubmitResponseBody> {
     crate::state::admit_forwarded_event(state, peer, request, now).await

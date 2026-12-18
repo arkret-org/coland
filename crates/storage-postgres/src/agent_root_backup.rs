@@ -390,7 +390,7 @@ pub(crate) async fn sidecar_context(
     // For an initially plaintext Sidecar the installed group must still
     // trace to the accepted activation in this same private stream.
     if creation.object.encryption_mode
-        == Some(arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed)
+        == Some(arkret_models_kernel::sidecar_types::SidecarEncryptionMode::PlaintextAllowed)
     {
         let activation = crate::committed_disclosure::accepted_full_event_in_connection(
             conn,

@@ -1,5 +1,5 @@
 //! Native Device Event and creation facts for the shared private management ledger.
-use arkret_models_integration::RealmActorCreatePayload;
+use arkret_models_applet::RealmActorCreatePayload;
 use coland_storage::ManagementReviewCurrent;
 
 use super::*;
@@ -306,7 +306,7 @@ pub(crate) async fn require_creation_preview(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(invalid_preview)?;
-    let preview: arkret_models_integration::AppletManagedActorAuthoringRequest =
+    let preview: arkret_models_applet::AppletManagedActorAuthoringRequest =
         serde_json::from_value(row.value).map_err(invalid)?;
     preview.validate_bindings().map_err(invalid)?;
     Ok(())

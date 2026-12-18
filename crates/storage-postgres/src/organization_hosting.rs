@@ -5,14 +5,14 @@
 //! its complete private admission source and approval consumption.
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::authority_commit::{
-    HistoricalProducerSignerFact, OrganizationGenesisSignerFact,
-    PeerAuthorityForwardEventRequestBody, PeerAuthoritySubmitRequestBody,
-    SelfAuthoritySubmitRequestBody,
-};
+use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody;
 use arkret_models_identity::{
     AuthenticatedServiceResolution, HistoricalSignerKeyQuerySender, PrincipalResolutionProjection,
     SignerKeyQuerySelector, SignerKeyResolution,
+};
+use arkret_models_kernel::authority_commit::{
+    HistoricalProducerSignerFact, OrganizationGenesisSignerFact,
+    PeerAuthorityForwardEventRequestBody, SelfAuthoritySubmitRequestBody,
 };
 use arkret_wire::{
     AccountId, ActorId, AuthorityCommitStatus, AuthoritySubmitResponseBody, CommittedEventFullView,
@@ -462,12 +462,12 @@ impl PgAuthorityCommitStore {
             // issuing evidence, never a transmitted missing-evidence probe.
             let draft = PeerAuthorityForwardEventRequestBody {
             endpoint_auth_bundles:Vec::new(),
-            branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission: original.clone(), mls_group_state_material: None,service_resolutions:Vec::new(),
                 content_backup_sources: None, producer_device_evidence: None,
                 producer_agent_evidence: None, successor_device_evidence: None,
             };
-            let digest = arkret_models_collaboration::authority_commit::authority_forward_body_digest(&draft).map_err(invalid)?;
+            let digest = arkret_models_kernel::authority_commit::authority_forward_body_digest(&draft).map_err(invalid)?;
             let destination = event.as_realm_create().map_err(invalid)?.object.governance_station_id;
             let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
             let device = crate::account_device_signer_evidence::forward_source::prepare_in_connection(conn, event, &destination, &digest, at).await?
@@ -502,7 +502,7 @@ impl PgAuthorityCommitStore {
                 crate::managed_forward_source::lock_source(conn, event).await?;
                 let evidence = request.producer_device_evidence.as_ref().ok_or_else(|| invalid("fresh Device source absent"))?;
                 let core = &evidence.device_projection_attestation.attestation;
-                let digest = arkret_models_collaboration::authority_commit::authority_forward_body_digest(request).map_err(invalid)?;
+                let digest = arkret_models_kernel::authority_commit::authority_forward_body_digest(request).map_err(invalid)?;
                 let destination = event.as_realm_create().map_err(invalid)?.object.governance_station_id;
                 let current = crate::account_device_signer_evidence::forward_source::prepare_in_connection(conn, event, &destination, &digest, core.attested_at).await?;
                 if core.account_id != device.account_id || current.as_ref() != Some(core) {
@@ -573,10 +573,9 @@ impl PgAuthorityCommitStore {
                 "G original differs from the frozen Event and genesis certificate",
             ));
         }
-        let fact =
-            arkret_models_collaboration::authority_commit::organization_genesis_signer_fact(bundle)
-                .map_err(invalid)?
-                .ok_or_else(|| invalid("original public Organization source missing"))?;
+        let fact = arkret_models_kernel::authority_commit::organization_genesis_signer_fact(bundle)
+            .map_err(invalid)?
+            .ok_or_else(|| invalid("original public Organization source missing"))?;
         if fact.approval_signatures != original.approval_signatures {
             return Err(conflict("G original changed the finite approvals"));
         }

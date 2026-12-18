@@ -15,8 +15,8 @@
 //! result.
 
 use arkret_canonical::DigestSuite;
-use arkret_models_collaboration::events_payloads::*;
-use arkret_models_identity::{DidDocument, PrincipalRegistrationAnchor, ResolutionCommitment};
+use arkret_models_identity::{PrincipalRegistrationAnchor, ResolutionCommitment, W3cDidDocument};
+use arkret_models_kernel::events_payloads::*;
 use arkret_wire::*;
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signer, SigningKey};
@@ -34,7 +34,7 @@ fn founding_recovery_policy(
         arkret_canonical::format_timestamp_canonical(issued_at + chrono::Duration::days(3650));
     // Bind the controller's actual history recipient before signing generation one.
     let material =
-        arkret::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
+        arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
     let mut policy:arkret_models_crypto::RecoveryPolicy=serde_json::from_value(serde_json::json!({
         "schema":"ak.schema.recovery_policy.v1",
         "policy_id": format!("ak:policy:01904100-0000-7000-8000-{}", &id[..12]),
@@ -357,9 +357,11 @@ impl DeviceHistoryFixture {
                 registration_did_operation: Box::new(prepared.submit_body.clone()),
                 log_entries: vec![serde_json::from_value(prepared.log_entry.clone()).unwrap()],
                 witness_records: Vec::new(),
-                normalized_did_document: serde_json::from_value::<DidDocument>(
+                normalized_did_document: serde_json::from_value::<W3cDidDocument>(
                     prepared.log_entry["state"].clone(),
                 )
+                .unwrap()
+                .try_into()
                 .unwrap(),
             })
             .unwrap(),
@@ -612,7 +614,7 @@ impl DeviceHistoryFixture {
             ));
             commit.signature = self.authority_signature(&commit);
             commit
-                .verify_commit_id_matches_content()
+                .validate_content_address()
                 .expect("fixture Commit exact content ID");
             commit
                 .validate_shape()

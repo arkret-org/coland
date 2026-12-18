@@ -44,7 +44,7 @@ async fn bootstrap(
         unit.submission.events[index] =
             arkret_wire::EventAdmissionSubmission::new(tx.event.clone());
     }
-    unit.exact_request_body = arkret_canonical::canonical_json_bytes(&arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()).http_body()).unwrap();
+    unit.exact_request_body = arkret_canonical::canonical_json_bytes(&arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()).http_body()).unwrap();
     unit.validate().unwrap();
     persistence
         .authority_commits()

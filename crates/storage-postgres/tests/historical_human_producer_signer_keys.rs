@@ -839,8 +839,11 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
         .unwrap();
     let footprint_before_restart = footprint(&member_pool).await;
     for _ in 0..2 {
-        let restarted =
-            coland_services::projection::ProjectionService::new("disclosed-genesis-restart", &[1; 32]).unwrap();
+        let restarted = coland_services::projection::ProjectionService::new(
+            "disclosed-genesis-restart",
+            &[1; 32],
+        )
+        .unwrap();
         restarted
             .hydrate_from_persistence(
                 &coland_storage_postgres::PgPersistenceStore::new(member_pool.clone()),
@@ -1047,7 +1050,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
 mod forward_retention {
     //! Real accepted source originals retained as non-authoritative forwarding
     //! witnesses. These PG ports do not establish peer HTTP authority verification.
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     use arkret_wire::{Did, EventAdmissionSubmission};
     use coland_storage::{AuthorityCommitStore, ForwardAttemptStatus, QueuedEventStatus};
     use coland_storage_postgres::test_database::TestDatabase;

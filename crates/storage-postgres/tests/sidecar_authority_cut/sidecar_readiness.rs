@@ -119,7 +119,7 @@ pub(super) fn claim_source(
     delivery: &arkret_wire::MlsWelcomeDelivery,
     leaf_key: arkret_wire::Base64UrlString,
     resolution: arkret_models_identity::AuthenticatedServiceResolution,
-) -> arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+) -> arkret_models_kernel::authority_commit::MlsAddClaimSource {
     arkret::verify_keypackage_claim_outcome(&outcome, &resolution).unwrap();
     let proof = &outcome
         .claims
@@ -128,7 +128,7 @@ pub(super) fn claim_source(
         .unwrap()
         .claim_attestation;
     assert_eq!(proof.leaf_signature_key_base64url, leaf_key);
-    arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+    arkret_models_kernel::authority_commit::MlsAddClaimSource {
         claim_attestation: proof.clone(),
         claim_issuer_resolution: resolution,
         leaf_allocation: None,

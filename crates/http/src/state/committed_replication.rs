@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use arkret_models_collaboration::authority_commit::{
+use arkret_models_kernel::authority_commit::{
     CommittedEventReplicationOutcome, CommittedEventSubmission, CommittedReplicationBranch,
     PeerCommittedReplicationRequestBody, PeerCommittedReplicationResponseBody,
 };
@@ -164,13 +164,13 @@ async fn verified_replicated_welcomes(
             )
             .await?;
             let guard = super::authority_mls_unit::native_welcome_target(state, welcome).await?;
-            arkret::verify_keypackage_claim_attestation(
+            arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
                 &record.claim_attestation,
                 &resolution.service_id,
                 &resolution,
             )
             .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
-            let source = arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+            let source = arkret_models_kernel::authority_commit::MlsAddClaimSource {
                 claim_attestation: record.claim_attestation,
                 claim_issuer_resolution: resolution,
                 leaf_allocation: None,
@@ -572,11 +572,10 @@ fn needs_reaction_baseline(kind: &arkret_wire::EventKind, error: &ServiceError) 
 pub(super) async fn receive_compensation(
     state: &AppState,
     peer: &AuthenticatedPeerContext,
-    request: arkret_models_collaboration::authority_commit::MembershipCompensationFederationSubmission,
-) -> ServiceResult<
-    arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
-> {
-    use arkret_models_collaboration::authority_commit::{
+    request: arkret_models_kernel::authority_commit::MembershipCompensationFederationSubmission,
+) -> ServiceResult<arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome>
+{
+    use arkret_models_kernel::authority_commit::{
         AggregateAcceptanceStatus, MembershipCompensationAcceptanceOutcome,
     };
     request

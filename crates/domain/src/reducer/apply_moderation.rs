@@ -23,7 +23,7 @@ fn moderation_request_canonical_digest(operation: &Operation) -> Option<String> 
 
 fn moderation_state(
     items: &Value,
-) -> Option<arkret_models_collaboration::exact_current_state::ModerationStateValue> {
+) -> Option<arkret_models_applet::exact_current_state::ModerationStateValue> {
     serde_json::from_value(serde_json::json!({"assertions":items})).ok()
 }
 

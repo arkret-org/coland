@@ -453,7 +453,7 @@ async fn human_outcome_in_connection(
 }
 
 fn human_fact_outcome(
-    fact: &arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+    fact: &arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     commit: &arkret_wire::StreamCommit,
 ) -> SignerKeyResolution {
     SignerKeyResolution::HistoricalResolved {
@@ -513,13 +513,13 @@ pub(crate) fn prepare_local_account_device_source_in_connection<'a>(
         dyn std::future::Future<
                 Output = PersistenceResult<
                     Option<
-                        arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+                        arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
                     >,
                 >,
             > + Send
             + 'a,
     >,
->{
+> {
     Box::pin(prepare_local_account_device_source_inner(
         conn,
         event,
@@ -532,7 +532,7 @@ async fn prepare_local_account_device_source_inner(
     event: &arkret_wire::Event,
     admitted_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<
-    Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+    Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
 > {
     let event_realm_id = event.realm_id();
     let Some(producer) = event
@@ -604,7 +604,7 @@ pub(crate) async fn native_current_human_device_source_in_connection(
     admitted_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<(
     AccountDeviceSignerKeySource,
-    arkret_models_collaboration::events_payloads::DeviceAuthorizePayload,
+    arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload,
 )> {
     let reject = |message: &str| PersistenceError::Conflict(message.to_owned());
     let original_pcr = immutable_human_pcr_in_connection(conn, account)
@@ -687,14 +687,14 @@ pub(crate) async fn native_current_human_device_source_in_connection(
         )
         .map_err(|e| reject(&e.to_string()))?;
     source_commit
-        .verify_commit_id_matches_content()
+        .validate_content_address()
         .map_err(|e| reject(&e.to_string()))?;
     if source_commit.committed_at > admitted_at {
         return Err(reject(
             "Account Device source was not accepted at the admission cut",
         ));
     }
-    let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+    let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(
             serde_json::to_value(&source_event.payload).map_err(PersistenceError::database)?,
         )
@@ -741,7 +741,7 @@ pub(crate) async fn native_current_human_device_source_in_connection(
         )
         .map_err(|e| reject(&e.to_string()))?;
     revision_commit
-        .verify_commit_id_matches_content()
+        .validate_content_address()
         .map_err(|e| reject(&e.to_string()))?;
     if revision_commit.committed_at > admitted_at {
         // The exact Device authorization is still current, but a concurrent
@@ -812,9 +812,7 @@ pub(crate) async fn prepare_account_device_source_in_connection(
     event: &arkret_wire::Event,
     admitted_at: chrono::DateTime<chrono::Utc>,
     guard: &coland_storage::DeviceRevocationGateSelector,
-) -> PersistenceResult<
-    arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
-> {
+) -> PersistenceResult<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact> {
     let reject = |message: &str| PersistenceError::Conflict(message.to_owned());
     let producer = event
         .verify_producer_proof_self_consistency(event.event_id.digest_suite_code().digest_suite())
@@ -874,7 +872,7 @@ pub(crate) async fn prepare_account_device_source_in_connection(
         reject("Account Device historical producer signature differs from accepted authorization")
     })?;
     Ok(
-        arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+        arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
             endpoint_auth_bundle_id: crate::endpoint_authority::resolve_in_connection(
                 conn,
                 &producer.account_id,
@@ -899,7 +897,7 @@ pub(crate) async fn validate_prepared_local_account_device_in_connection(
     conn: &mut AsyncPgConnection,
     transaction: &coland_storage::AuthorityCommitTransaction,
 ) -> PersistenceResult<
-    Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+    Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
 > {
     if crate::authority_commit::is_exact_accepted_event_replay(
         conn,
@@ -918,7 +916,8 @@ pub(crate) async fn validate_prepared_local_account_device_in_connection(
         )
         .await
         .map_err(PgTransactionError::into_persistence)?;
-        let fact = arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(fact);
+        let fact =
+            arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(fact);
         if transaction.producer_signer_fact.as_ref() != Some(&fact) {
             return Err(PersistenceError::Conflict(
                 "Realm Device signer source changed before acceptance".into(),
@@ -927,7 +926,7 @@ pub(crate) async fn validate_prepared_local_account_device_in_connection(
         validate_producer_fact_binding(&transaction.event, &transaction.commit, Some(&fact))?;
         return Ok(None);
     }
-    if let Some(original @ arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AgentRuntime(_)) = transaction.producer_signer_fact.as_ref() {
+    if let Some(original @ arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::AgentRuntime(_)) = transaction.producer_signer_fact.as_ref() {
         let source = transaction.mls_state.as_ref().and_then(|state| state.recovery_source.as_ref())
             .ok_or_else(|| PersistenceError::Conflict("Agent runtime fact requires an admitted recovery".into()))?;
         source.validate_original_binding(&transaction.event, transaction.commit.committed_at, original)
@@ -951,7 +950,16 @@ pub(crate) async fn validate_prepared_local_account_device_in_connection(
             "Account Device signer source changed before acceptance".into(),
         ));
     }
-    if transaction.producer_signer_fact.as_ref().is_some_and(|fact| matches!(fact, arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(_))) {
+    if transaction
+        .producer_signer_fact
+        .as_ref()
+        .is_some_and(|fact| {
+            matches!(
+                fact,
+                arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::Service(_)
+            )
+        })
+    {
         return Ok(None);
     }
     validate_account_device_fact_binding(
@@ -965,7 +973,7 @@ pub(crate) async fn validate_prepared_local_account_device_in_connection(
 pub(crate) fn validate_account_device_fact_binding(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
-    fact: Option<&arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+    fact: Option<&arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
 ) -> PersistenceResult<()> {
     let reject = |e: arkret_wire::WireError| PersistenceError::SchemaViolation(e.to_string());
     match (commit.producer_signer_fact_digest.as_ref(), fact) {
@@ -996,7 +1004,7 @@ pub(crate) async fn retain_prepared_account_device_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
-    fact: &arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+    fact: &arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
 ) -> PersistenceResult<()> {
     validate_account_device_fact_binding(event, commit, Some(fact))?;
     if crate::security_transactions::local_rekey::private_pcr_fact(event, fact) {
@@ -1025,7 +1033,7 @@ pub(crate) async fn retain_prepared_account_device_in_connection(
 }
 
 fn service_fact_outcome(
-    fact: &arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact,
+    fact: &arkret_models_kernel::authority_commit::ServiceHistoricalSignerFact,
     commit: &arkret_wire::StreamCommit,
 ) -> SignerKeyResolution {
     SignerKeyResolution::HistoricalServiceResolved {
@@ -1046,13 +1054,13 @@ fn service_fact_outcome(
 }
 
 fn producer_fact_outcome(
-    fact: &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    fact: &arkret_models_kernel::authority_commit::HistoricalProducerSignerFact,
     commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<SignerKeyResolution> {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     match fact {
         Fact::MembershipCompensation(f) => {
-            use arkret_models_collaboration::authority_commit::CompensationExecutorSignerFact;
+            use arkret_models_kernel::authority_commit::CompensationExecutorSignerFact;
             let basis = f.compensation_basis_digest.clone();
             let reference = arkret_models_identity::HistoricalTargetRef {
                 event_id: commit.event_ref.clone(),
@@ -1145,7 +1153,7 @@ fn producer_fact_outcome(
 pub(crate) fn validate_producer_fact_binding(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
-    fact: Option<&arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+    fact: Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
 ) -> PersistenceResult<()> {
     match (commit.producer_signer_fact_digest.as_ref(), fact) {
         (Some(_), Some(fact)) => {
@@ -1175,7 +1183,7 @@ pub(crate) async fn retain_prepared_service_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
-    fact: &arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact,
+    fact: &arkret_models_kernel::authority_commit::ServiceHistoricalSignerFact,
 ) -> PersistenceResult<()> {
     validate_producer_fact_binding(event, commit, Some(&fact.clone().into()))?;
     retain_outcome_in_connection(conn, event, commit, service_fact_outcome(fact, commit)).await?;
@@ -1193,12 +1201,12 @@ pub(crate) async fn retain_prepared_applet_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
-    fact: &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    fact: &arkret_models_kernel::authority_commit::HistoricalProducerSignerFact,
 ) -> PersistenceResult<()> {
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     if event.kind == arkret_wire::EventKind::RealmGhostCreate {
         if !matches!(fact, Fact::Service(_)) {
             return Err(PersistenceError::Conflict(
@@ -1277,9 +1285,8 @@ pub(crate) async fn producer_source_for_commit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
-) -> PersistenceResult<
-    Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
-> {
+) -> PersistenceResult<Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>>
+{
     if event.kind == arkret_wire::EventKind::RealmCreate
         && matches!(
             arkret_wire::GenesisGovernance::from_genesis(event),
@@ -1294,7 +1301,7 @@ pub(crate) async fn producer_source_for_commit_in_connection(
             None if crate::organization_hosting::has_accepted_source_in_connection(conn, &event_realm_id).await? =>
                 crate::organization_hosting::fact_for_commit_in_connection(conn, event, commit).await?,
             None => None,
-        }.map(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis);
+        }.map(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis);
         validate_producer_fact_binding(event, commit, fact.as_ref())?;
         return Ok(fact);
     }
@@ -1336,7 +1343,7 @@ pub(crate) async fn account_device_source_for_commit_in_connection(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<
-    Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+    Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
 > {
     Ok(
         producer_source_for_commit_in_connection(conn, event, commit)
@@ -1417,7 +1424,7 @@ pub(crate) async fn read_original_in_connection(
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
     let commit: arkret_wire::StreamCommit =
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
-    if (arkret_models_collaboration::authority_commit::uses_compensation_delegation(&event)
+    if (arkret_models_kernel::authority_commit::uses_compensation_delegation(&event)
         || event.actor_id.as_realm_actor_id().is_some()
         || event
             .account_device_producer()
@@ -1451,7 +1458,7 @@ pub(crate) async fn read_original_in_connection(
         &outcome,
         SignerKeyResolution::HistoricalCallServiceResolved { .. }
     ) {
-        use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+        use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
         let Some(fact @ HistoricalProducerSignerFact::CallService(_)) =
             producer_source_for_commit_in_connection(conn, &event, &commit).await?
         else {
@@ -1467,11 +1474,9 @@ pub(crate) async fn read_original_in_connection(
         SignerKeyResolution::HistoricalServiceResolved { .. }
     ) {
         let fact = producer_source_for_commit_in_connection(conn, &event, &commit).await?;
-        let Some(
-            arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(
-                fact,
-            ),
-        ) = fact
+        let Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::Service(
+            fact,
+        )) = fact
         else {
             return Ok(None);
         };
@@ -1597,7 +1602,7 @@ pub(crate) async fn read_self_pcr_in_connection(
             );
             PersistenceError::SchemaViolation(error.to_string())
         })?;
-    commit.verify_commit_id_matches_content().map_err(|error| {
+    commit.validate_content_address().map_err(|error| {
         historical_fact_diagnostic(
             "restricted_self_pcr_read",
             "content_proof_or_fact_validation_failed",
@@ -1763,7 +1768,7 @@ pub(crate) async fn read_self_pcr_in_connection(
                 PersistenceError::SchemaViolation(error.to_string())
             })?;
         provision_commit
-            .verify_commit_id_matches_content()
+            .validate_content_address()
             .map_err(|error| {
                 historical_fact_diagnostic(
                     "restricted_self_pcr_read",
@@ -1974,16 +1979,16 @@ pub(crate) async fn retain_prepared_producer_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
-    fact: &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    fact: &arkret_models_kernel::authority_commit::HistoricalProducerSignerFact,
 ) -> PersistenceResult<()> {
     match fact {
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AccountDevice(
+        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::AccountDevice(
             fact,
         ) => retain_prepared_account_device_in_connection(conn, event, commit, fact).await,
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(
+        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::Service(
             fact,
         ) if !matches!(commit.stream_ref, arkret_wire::StreamRef::RealmControl { .. }) => retain_prepared_service_in_connection(conn, event, commit, fact).await,
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_) => {
+        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_) => {
             validate_producer_fact_binding(event, commit, Some(fact))?;
             retain_outcome_in_connection(conn, event, commit, producer_fact_outcome(fact, commit)?).await?;
             let written = sql_query("UPDATE agent_producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1 AND producer_source_fact IS NULL")
@@ -1994,7 +1999,7 @@ pub(crate) async fn retain_prepared_producer_in_connection(
             }
             Ok(())
         }
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AgentRuntime(runtime) => {
+        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::AgentRuntime(runtime) => {
             validate_producer_fact_binding(event, commit, Some(fact))?;
             let recovery = arkret_event_draft::EventPayloadExt::as_mls_commit(event)
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;

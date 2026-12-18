@@ -1,22 +1,24 @@
 //! Current governance-Station application boundary.
 
 mod mls_roster;
+use arkret_models_applet::exact_current_state::{
+    ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
+};
 use arkret_models_collaboration::authority_commit::{
+    DirectConversationFoundingFederationSubmission, PeerAuthoritySubmitRequestBody,
+    PeerAuthoritySubmitResponseBody, PeerRegisteredAtomicUnit,
+    PeerRegisteredAtomicUnitResponseBody, RegisteredAtomicUnitAdmissionOutcome,
+};
+use arkret_models_kernel::authority_commit::{
     AccountDeviceHistoricalSignerFact, AuthorityForwardBranch,
     AuthorityRealmAuthorityHandoffRequestBody, DirectConversationFoundingAcceptanceOutcome,
-    DirectConversationFoundingFederationSubmission, DirectConversationFoundingUnitSubmission,
-    HistoricalProducerSignerFact, MembershipCompensationAcceptanceOutcome,
-    MembershipCompensationFederationSubmission, MembershipCompensationUnitSubmission,
-    OrdinaryRealmBootstrapAcceptanceOutcome, OrdinaryRealmBootstrapUnitSubmission,
-    PeerAuthorityForwardEventRequestBody, PeerAuthorityForwardMlsRequestBody,
-    PeerAuthorityForwardResponseBody, PeerAuthoritySubmitRequestBody,
-    PeerAuthoritySubmitResponseBody, PeerCommittedReplicationRequestBody,
-    PeerCommittedReplicationResponseBody, PeerRegisteredAtomicUnit,
-    PeerRegisteredAtomicUnitResponseBody, RegisteredAtomicUnitAdmissionOutcome,
+    DirectConversationFoundingUnitSubmission, HistoricalProducerSignerFact,
+    MembershipCompensationAcceptanceOutcome, MembershipCompensationFederationSubmission,
+    MembershipCompensationUnitSubmission, OrdinaryRealmBootstrapAcceptanceOutcome,
+    OrdinaryRealmBootstrapUnitSubmission, PeerAuthorityForwardEventRequestBody,
+    PeerAuthorityForwardMlsRequestBody, PeerAuthorityForwardResponseBody,
+    PeerCommittedReplicationRequestBody, PeerCommittedReplicationResponseBody,
     SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
-};
-use arkret_models_collaboration::exact_current_state::{
-    ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
 };
 use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_wire::{
@@ -130,8 +132,8 @@ pub fn build_signed_realm_state_snapshot(
 fn validate_pcr_genesis_producer_proofs(
     submission: &PcrGenesisAdmissionInput,
 ) -> ServiceResult<()> {
-    use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
     use arkret_models_identity::PrincipalRegistrationAnchor;
+    use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 
     let invalid = |detail: String| ServiceError::SchemaViolation(detail);
     let anchor = arkret_identity::validate_principal_registration_anchor(
@@ -535,7 +537,7 @@ impl AuthorityCommitApplication {
     pub async fn realm_media_service_current(
         &self,
         realm: &arkret_wire::RealmId,
-    ) -> ServiceResult<Option<arkret_models_collaboration::events_payloads::RealmMediaServiceValue>>
+    ) -> ServiceResult<Option<arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue>>
     {
         Ok(self.store().realm_media_service_current(realm).await?)
     }
@@ -683,7 +685,7 @@ impl AuthorityCommitApplication {
         &self,
         event: &arkret_wire::Event,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> ServiceResult<arkret_models_collaboration::authority_commit::RealmDeviceHistoricalSignerFact>
+    ) -> ServiceResult<arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact>
     {
         Ok(self
             .store()
@@ -771,8 +773,7 @@ impl AuthorityCommitApplication {
         event: &Event,
         guard: &coland_storage::AppletEventProducerGuard,
         at: DateTime<Utc>,
-    ) -> ServiceResult<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>
-    {
+    ) -> ServiceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact> {
         Ok(self
             .store()
             .prepare_service_signer_fact(event, guard, at)
@@ -932,7 +933,7 @@ impl AuthorityCommitApplication {
     pub async fn retain_forwarded_submission(
         &self,
         event: &Event,
-        submission: &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+        submission: &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
         at: DateTime<Utc>,
     ) -> ServiceResult<()> {
         self.store()
@@ -955,7 +956,7 @@ impl AuthorityCommitApplication {
     pub async fn advance_forwarded_mls_supplement(
         &self,
         predecessor: &arkret_wire::UuidV7,
-        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardMlsRequestBody,
         at: DateTime<Utc>,
     ) -> ServiceResult<()> {
         Ok(self
@@ -966,7 +967,7 @@ impl AuthorityCommitApplication {
 
     pub async fn retain_forwarded_mls_approval_shortfall(
         &self,
-        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardMlsRequestBody,
         problem: &arkret_wire::problem_details::Problem,
     ) -> ServiceResult<()> {
         Ok(self
@@ -1221,8 +1222,7 @@ impl AuthorityCommitApplication {
         bundles: &[arkret_wire::EndpointAuthBundleEntry],
         local_station: &arkret_wire::DidCoreId,
         received_at: DateTime<Utc>,
-    ) -> ServiceResult<arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus>
-    {
+    ) -> ServiceResult<arkret_models_kernel::authority_commit::AggregateAcceptanceStatus> {
         Ok(self
             .store()
             .materialize_peer_direct_conversation_founding_unit(
@@ -1853,7 +1853,7 @@ impl AuthorityCommitApplication {
                     verification_method,
                 } = &source.attestation.replacement.endpoint =>
             {
-                use arkret_models_collaboration::authority_commit::{
+                use arkret_models_kernel::authority_commit::{
                     AgentRuntimeHistoricalSignerFact, AgentRuntimeHistoricalSignerFactKind,
                 };
                 let endpoint = &source.attestation.replacement;
@@ -1973,13 +1973,13 @@ impl AuthorityCommitApplication {
 
     pub async fn read_realm_actor_material(
         &self,
-        request: &arkret_models_integration::RealmActorMaterialRequestBody,
+        request: &arkret_models_applet::RealmActorMaterialRequestBody,
         caller: &coland_storage::RealmActorMaterialCaller,
         governor: &DidCoreId,
         verification_method: &DidUrl,
         signing_key: &SigningKey,
-    ) -> ServiceResult<arkret_models_integration::RealmActorMaterialResponseBody> {
-        let sign = |body: &arkret_models_integration::RealmActorMaterialSignatureInput| {
+    ) -> ServiceResult<arkret_models_applet::RealmActorMaterialResponseBody> {
+        let sign = |body: &arkret_models_applet::RealmActorMaterialSignatureInput| {
             let signature = arkret_signatures::detached_object::sign_detached_object(
                 body,
                 DetachedSignatureContext::RealmActorMaterial,
@@ -1998,13 +1998,13 @@ impl AuthorityCommitApplication {
 
     pub async fn resolve_applet_ghost(
         &self,
-        query: &arkret_models_integration::AppletGhostLookupQuery,
+        query: &arkret_models_applet::AppletGhostLookupQuery,
         service: &arkret_wire::DidCoreId,
-        document: &arkret_identity::DidDocument,
+        document: &arkret_identity::W3cDidDocument,
         method: &arkret_wire::DidUrl,
         expires_at: chrono::DateTime<chrono::Utc>,
         governor: &arkret_wire::DidCoreId,
-    ) -> ServiceResult<arkret_models_integration::AppletGhostLookupResponseBody> {
+    ) -> ServiceResult<arkret_models_applet::AppletGhostLookupResponseBody> {
         Ok(self
             .store()
             .resolve_applet_ghost(query, service, document, method, expires_at, governor)
@@ -2013,14 +2013,14 @@ impl AuthorityCommitApplication {
 
     pub async fn read_realm_ghost_material(
         &self,
-        request: &arkret_models_integration::RealmGhostMaterialRequestBody,
+        request: &arkret_models_applet::RealmGhostMaterialRequestBody,
         account: &arkret_wire::AccountId,
         expires_at: chrono::DateTime<chrono::Utc>,
         governor: &DidCoreId,
         verification_method: &DidUrl,
         signing_key: &SigningKey,
-    ) -> ServiceResult<arkret_models_integration::RealmGhostMaterialResponseBody> {
-        let sign = |body: &arkret_models_integration::RealmGhostMaterialSignatureInput| {
+    ) -> ServiceResult<arkret_models_applet::RealmGhostMaterialResponseBody> {
+        let sign = |body: &arkret_models_applet::RealmGhostMaterialSignatureInput| {
             arkret_signatures::detached_object::sign_detached_object(
                 body,
                 DetachedSignatureContext::RealmActorMaterial,
@@ -2043,7 +2043,7 @@ impl AuthorityCommitApplication {
         verification_method: &DidUrl,
         signing_key: &SigningKey,
     ) -> ServiceResult<coland_storage::AppletAuthoringCompletion> {
-        let sign = |body: &arkret_models_integration::RealmActorMaterialSignatureInput| {
+        let sign = |body: &arkret_models_applet::RealmActorMaterialSignatureInput| {
             let signature = arkret_signatures::detached_object::sign_detached_object(
                 body,
                 DetachedSignatureContext::RealmActorMaterial,
@@ -2068,7 +2068,7 @@ impl AuthorityCommitApplication {
     pub async fn applet_registration_for_event(
         &self,
         event: &arkret_wire::Event,
-    ) -> ServiceResult<arkret_models_integration::AppletRegistrationPayload> {
+    ) -> ServiceResult<arkret_models_applet::AppletRegistrationPayload> {
         Ok(self.store().applet_registration_for_event(event).await?)
     }
 
@@ -2077,7 +2077,7 @@ impl AuthorityCommitApplication {
         realm: &arkret_wire::RealmId,
         applet: &arkret_wire::AppletId,
         service: &arkret_wire::DidCoreId,
-    ) -> ServiceResult<arkret_models_integration::AppletRegistrationPayload> {
+    ) -> ServiceResult<arkret_models_applet::AppletRegistrationPayload> {
         Ok(self
             .store()
             .applet_registration(realm, applet, service)
@@ -2086,7 +2086,7 @@ impl AuthorityCommitApplication {
 
     pub async fn realm_actor_control_carrier(
         &self,
-        metadata: &arkret_models_integration::RealmActorControlHttpMetadata,
+        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
         governor: &DidCoreId,
     ) -> ServiceResult<coland_storage::AppletControlCarrier> {
         Ok(self
@@ -2098,7 +2098,7 @@ impl AuthorityCommitApplication {
     pub async fn recheck_realm_actor_control(
         &self,
         expected: &coland_storage::AppletControlCarrier,
-        metadata: &arkret_models_integration::RealmActorControlHttpMetadata,
+        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
         signature_expires_at: DateTime<Utc>,
     ) -> ServiceResult<()> {
         Ok(self
@@ -3270,7 +3270,7 @@ impl AuthorityCommitApplication {
         minimum: &coland_storage::RealmStateSnapshotMaterial,
         genesis_original: &(
             arkret_wire::CommittedEventFullView,
-            Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+            Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
         ),
     ) -> ServiceResult<RealmStateSnapshot> {
         coland_storage::enforce_inline_realm_state_snapshot_capacity(snapshot)?;
@@ -3714,7 +3714,7 @@ impl AuthorityCommitApplication {
         session: &arkret_wire::SessionGrantId,
         input: &coland_storage::AccountContentDeliveryInput,
     ) -> ServiceResult<(
-        arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody,
+        arkret_models_kernel::authority_commit::OwnedAgentStreamScanRequestBody,
         Box<dyn coland_storage::HostedAgentHistoryRead>,
     )> {
         Ok(self
@@ -3734,7 +3734,7 @@ impl AuthorityCommitApplication {
     pub async fn observe_project_heads(
         &self,
         governor: &arkret_wire::DidCoreId,
-        response: &arkret_models_collaboration::authority_commit::ProjectHeadFreshness,
+        response: &arkret_models_kernel::authority_commit::ProjectHeadFreshness,
         deadline: std::time::Instant,
     ) -> ServiceResult<()> {
         Ok(self
@@ -3754,7 +3754,7 @@ impl AuthorityCommitApplication {
 
     pub async fn scan_for_remote_owned_agent(
         &self,
-        request: &arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody,
+        request: &arkret_models_kernel::authority_commit::OwnedAgentStreamScanRequestBody,
         peer: &DidCoreId,
         governor: &DidCoreId,
     ) -> ServiceResult<(
@@ -4015,7 +4015,7 @@ impl AuthorityCommitApplication {
 
     pub async fn organization_pcr_governance_change_original(
         &self,
-        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody,
+        request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
         source: &arkret_wire::DidCoreId,
     ) -> ServiceResult<Option<arkret_wire::AuthoritySubmitResponseBody>> {
         Ok(self
@@ -4154,14 +4154,13 @@ impl AuthorityCommitApplication {
             ));
         }
         let source = &request.private_state;
-        let management =
-            arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
-                realm_id: source.realm_id.clone(),
-                governance_generation: source.governance_generation,
-                final_stream_heads_digest: source.final_stream_heads_digest.clone(),
-                nonce: source.nonce.clone(),
-                state_digest: source.state_digest.clone(),
-            };
+        let management = arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest {
+            realm_id: source.realm_id.clone(),
+            governance_generation: source.governance_generation,
+            final_stream_heads_digest: source.final_stream_heads_digest.clone(),
+            nonce: source.nonce.clone(),
+            state_digest: source.state_digest.clone(),
+        };
         self.store()
             .install_handoff_with_private_state(
                 &request.handoff,
@@ -4189,7 +4188,7 @@ impl AuthorityCommitApplication {
         &self,
         request: &RealmAuthorityBundleRequestBody,
         local_service_id: &DidCoreId,
-        current_route_record: serde_json::Value,
+        current_route_record: arkret_wire::AuthenticatedServiceResolution,
         verification_method: DidUrl,
         signing_key: &SigningKey,
         issued_at: DateTime<Utc>,
@@ -4223,7 +4222,7 @@ impl AuthorityCommitApplication {
         &self,
         request: &RealmAuthorityBundleRequestBody,
         local_service_id: &DidCoreId,
-        current_route_record: serde_json::Value,
+        current_route_record: arkret_wire::AuthenticatedServiceResolution,
         verification_method: DidUrl,
         signing_key: &SigningKey,
         issued_at: DateTime<Utc>,
@@ -4274,18 +4273,12 @@ impl AuthorityCommitApplication {
                         "temporarily_unavailable: original Org Genesis source is missing".into(),
                     )
                 })?;
-            if !matches!(
-                &source,
-                HistoricalProducerSignerFact::OrganizationGenesis(_)
-            ) {
+            let HistoricalProducerSignerFact::OrganizationGenesis(source) = source else {
                 return Err(ServiceError::Internal(
                     "Org Genesis has another producer source class".into(),
                 ));
-            }
-            Some(
-                serde_json::to_value(source)
-                    .map_err(|error| ServiceError::Internal(error.to_string()))?,
-            )
+            };
+            Some(source)
         } else {
             None
         };
@@ -4370,10 +4363,14 @@ const AUTHORITY_BUNDLE_CUT_ATTEMPTS: usize = 4;
 fn authority_forward_outcome(
     outcome: AuthoritySubmitResponseBody,
 ) -> ServiceResult<PeerAuthoritySubmitResponseBody> {
-    let outcome = PeerAuthoritySubmitResponseBody::AuthorityForward(PeerAuthorityForwardResponseBody {
-        branch: AuthorityForwardBranch::AuthorityForward,
-        response_body: arkret_models_collaboration::authority_commit::ForwardedAuthorityResponseBody::Ordinary(outcome),
-    });
+    let outcome =
+        PeerAuthoritySubmitResponseBody::AuthorityForward(PeerAuthorityForwardResponseBody {
+            branch: AuthorityForwardBranch::AuthorityForward,
+            response_body:
+                arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::Ordinary(
+                    outcome,
+                ),
+        });
     outcome.validate().map_err(|error| {
         ServiceError::Internal(format!(
             "authority_forward produced an invalid outcome: {error}"
@@ -4403,7 +4400,7 @@ pub trait AuthorityProtocolPort: Send + Sync {
     /// Each implemented domain still owns its source, current and atomic gates.
     async fn submit_managed_device(
         &self,
-        _metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+        _metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         _authority: &coland_storage::AppletManagedDeviceAuthority,
         _request: SelfAuthoritySubmitRequestBody,
     ) -> ServiceResult<SelfAuthoritySubmitResponseBody> {
@@ -4564,13 +4561,13 @@ pub trait AuthorityProtocolPort: Send + Sync {
         peer: &AuthenticatedPeerContext,
         request:Box<arkret_models_collaboration::authority_commit::PeerAuthorityForwardDirectConversationRequestBody>,
     ) -> ServiceResult<
-        arkret_models_collaboration::authority_commit::DirectConversationFoundingAcceptanceOutcome,
+        arkret_models_kernel::authority_commit::DirectConversationFoundingAcceptanceOutcome,
     >;
 
     async fn submit_peer_forward_compensation(
         &self,
         peer: &AuthenticatedPeerContext,
-        request: arkret_models_collaboration::authority_commit::PeerAuthorityForwardCompensationRequestBody,
+        request: arkret_models_kernel::authority_commit::PeerAuthorityForwardCompensationRequestBody,
     ) -> ServiceResult<MembershipCompensationAcceptanceOutcome>;
 
     async fn submit_peer_membership_compensation(
@@ -4625,14 +4622,14 @@ pub trait AuthorityProtocolPort: Send + Sync {
                 let outcome = self.submit_peer_forward_direct(peer, value).await?;
                 PeerAuthoritySubmitResponseBody::AuthorityForward(PeerAuthorityForwardResponseBody {
                     branch: AuthorityForwardBranch::AuthorityForward,
-                    response_body: arkret_models_collaboration::authority_commit::ForwardedAuthorityResponseBody::DirectConversationFounding(Box::new(outcome)),
+                    response_body: arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::DirectConversationFounding(Box::new(outcome)),
                 })
             }
             PeerAuthoritySubmitRequestBody::AuthorityForwardCompensation(value) => {
                 let outcome = self.submit_peer_forward_compensation(peer, value).await?;
                 PeerAuthoritySubmitResponseBody::AuthorityForward(PeerAuthorityForwardResponseBody {
                     branch: AuthorityForwardBranch::AuthorityForward,
-                    response_body: arkret_models_collaboration::authority_commit::ForwardedAuthorityResponseBody::MembershipCompensation(outcome),
+                    response_body: arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::MembershipCompensation(outcome),
                 })
             }
             PeerAuthoritySubmitRequestBody::CommittedReplication(value) => {

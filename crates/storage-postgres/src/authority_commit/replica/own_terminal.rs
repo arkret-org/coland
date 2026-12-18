@@ -1,5 +1,5 @@
 //! Origin-private custody of an authenticated own leave. No canonical replica is installed.
-use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
 use arkret_wire::EventAdmissionSubmission;
 use coland_storage::{CommittedReplica, CommittedReplicaOutcome, CommittedReplicaRole};
 

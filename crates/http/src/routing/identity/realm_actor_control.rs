@@ -1,5 +1,5 @@
 //! Session-free RFC 9421 proof by the exact accepted Realm control method.
-use arkret_models_integration::RealmActorControlHttpMetadata;
+use arkret_models_applet::RealmActorControlHttpMetadata;
 use arkret_signatures::http_signature::{HttpSignatureScenario, SignatureVerificationPolicy};
 use arkret_wire::ServiceOperationId;
 use coland_http::error::AppError;

@@ -1,8 +1,8 @@
 use arkret_identifiers::EventId;
 #[cfg(test)]
-use arkret_models_integration::AppletTransactionStatus;
-use arkret_models_integration::applet_models::AppletEventTransactionRequestBody;
-use arkret_models_integration::{AppletEventRejection, AppletTransactionResponseBody};
+use arkret_models_applet::AppletTransactionStatus;
+use arkret_models_applet::applet_models::AppletEventTransactionRequestBody;
+use arkret_models_applet::{AppletEventRejection, AppletTransactionResponseBody};
 use arkret_wire::CommittedEventRef;
 use coland_http::error::AppError;
 use coland_services::events::{AppletTransactionReplayResult, AppletTransactionReplayState};
@@ -175,7 +175,7 @@ pub(super) async fn require_signal_installation(
     service: &arkret_wire::DidCoreId,
     scope: &arkret_wire::ScopeRef,
 ) -> Result<(), AppError> {
-    use arkret_models_collaboration::applet_installation_authority::{
+    use arkret_models_applet::applet_installation_authority::{
         AppletAuthorityMaterialRequestBody, AppletInstallationCurrentBinding,
     };
     let record = super::record::applet_record(state, applet.as_str(), service.as_str(), scope)
@@ -255,14 +255,14 @@ fn replayed_transaction_outcome(
     existing: AppletTransactionReplayState,
     verified: &VerifiedAppletServiceSignature,
 ) -> Result<AppletTransactionResponseBody, AppError> {
-    let stored: arkret_models_integration::AppletDeliveryAuthenticationRecord =
-        serde_json::from_value(existing.delivery_authentication_record.clone()).map_err(
-            |error| AppError::internal(format!("stored delivery record is invalid: {error}")),
-        )?;
-    let current: arkret_models_integration::AppletDeliveryAuthenticationRecord =
-        serde_json::from_value(verified.delivery_authentication_record.clone()).map_err(
-            |error| AppError::internal(format!("verified delivery record is invalid: {error}")),
-        )?;
+    let stored: arkret_models_applet::AppletDeliveryAuthenticationRecord = serde_json::from_value(
+        existing.delivery_authentication_record.clone(),
+    )
+    .map_err(|error| AppError::internal(format!("stored delivery record is invalid: {error}")))?;
+    let current: arkret_models_applet::AppletDeliveryAuthenticationRecord = serde_json::from_value(
+        verified.delivery_authentication_record.clone(),
+    )
+    .map_err(|error| AppError::internal(format!("verified delivery record is invalid: {error}")))?;
     let stored_digest = stored.stable_digest().map_err(AppError::internal)?;
     let current_digest = current.stable_digest().map_err(AppError::internal)?;
     if stored_digest.as_str() != existing.delivery_authentication_record_digest

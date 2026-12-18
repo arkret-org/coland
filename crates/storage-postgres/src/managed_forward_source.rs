@@ -1,5 +1,6 @@
 //! Exact ordinary Account forward source from the origin locked PCR cut.
 use arkret_models_collaboration::authority_commit::*;
+use arkret_models_kernel::authority_commit::*;
 use arkret_wire::Event;
 use coland_storage::{PersistenceError, PersistenceResult};
 fn invalid(error: impl std::fmt::Display) -> PersistenceError {

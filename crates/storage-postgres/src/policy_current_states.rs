@@ -1,7 +1,9 @@
 //! Same-cut semantic checks and StreamCommit-bound Policy current writers.
 mod welcome_coverage;
 
-use arkret_models_collaboration::events_payloads::{PolicyActionStatePayload, PolicyActionSubject};
+use arkret_models_kernel::events_payloads::registry_state::{
+    PolicyActionStatePayload, PolicyActionSubject,
+};
 use arkret_models_kernel::governance::operation_wire::{PolicySetStatePayload, PolicySetValue};
 use arkret_wire::{
     CapabilityActionId, CurrentRevision, Event, EventKind, PolicyKind, StreamCommit, StreamRef,
@@ -1535,7 +1537,7 @@ pub(crate) async fn admit_in_connection(
                         .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(id.as_str())
                         .get_result::<Stored>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
                     if let Some(previous) = previous {
-                        let value:arkret_models_collaboration::events_payloads::PolicyActionDocument=serde_json::from_value(previous.value).map_err(schema)?;
+                        let value:arkret_models_kernel::events_payloads::registry_state::PolicyActionDocument=serde_json::from_value(previous.value).map_err(schema)?;
                         if value.action != config.value.action
                             || value.policy_scope != config.value.policy_scope
                         {

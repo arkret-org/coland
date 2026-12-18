@@ -15,8 +15,8 @@ pub mod ordinary_realm;
     reason = "This fixture is also compiled by test-support without a circular crate dependency."
 )]
 mod pcr_genesis;
-use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
 use arkret_models_identity::{HistoricalSignerKeyQuerySender, SignerKeyQuerySelector};
+use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
 use arkret_wire::{ActorId, Did, EventKind};
 use coland_storage::{
     AuthorityCommitStore, AuthorityCommitTransaction, DeviceRevocationGateSelector,
@@ -190,7 +190,7 @@ pub fn seal_commit(commit: &mut arkret_wire::StreamCommit, station: &Did) {
         ),
     )
     .unwrap();
-    commit.verify_commit_id_matches_content().unwrap();
+    commit.validate_content_address().unwrap();
     let roundtrip: arkret_wire::StreamCommit =
         serde_json::from_slice(&serde_json::to_vec(commit).unwrap()).unwrap();
     assert_eq!(

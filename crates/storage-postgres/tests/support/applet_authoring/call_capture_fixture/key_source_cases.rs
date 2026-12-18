@@ -52,13 +52,12 @@ pub(super) async fn genesis(
         )),
     );
     let event = fixture.sign_admin(event);
-    let submission =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::with_genesis_material(
-                event.clone(),
-                material.clone(),
-            ),
-        );
+    let submission = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::with_genesis_material(
+            event.clone(),
+            material.clone(),
+        ),
+    );
     let (status, outcome) = realm_native_fixture::boxed_step(|| async {
         fixture
             .admin_post(
@@ -119,7 +118,7 @@ pub(super) async fn advance(
     .unwrap();
     let event = fixture.admin_event(EventKind::MlsCommit, scope.clone(), json!(payload));
     let submission =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::MlsCommit(
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::MlsCommit(
             arkret_wire::MlsCommitSubmission {
                 mls_group_state_material: Some(material.clone()),
                 approval_signatures: None,
@@ -205,7 +204,7 @@ pub(super) async fn reject_start(
     candidate = fixture.sign_admin(candidate);
     let before = footprint(fixture).await;
     let body = json!(
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(candidate)
         )
     );

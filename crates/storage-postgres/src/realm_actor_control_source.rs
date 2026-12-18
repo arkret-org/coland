@@ -1,12 +1,12 @@
 //! Exact accepted Realm control source and original control signatures.
-use arkret_models_collaboration::authority_commit::{
-    HistoricalProducerSignerFact, RealmControlHistoricalSignerFact,
-    RealmControlHistoricalSignerFactKind,
-};
-use arkret_models_identity::PrincipalResolutionProjection;
-use arkret_models_integration::{
+use arkret_models_applet::{
     RealmActorControlResetPayload, RealmActorControlUpdatePayload, RealmActorControlValue,
     RealmActorCreatePayload, RealmActorManagerChangePayload, RealmActorRecoveryBeginPayload,
+};
+use arkret_models_identity::PrincipalResolutionProjection;
+use arkret_models_kernel::authority_commit::{
+    HistoricalProducerSignerFact, RealmControlHistoricalSignerFact,
+    RealmControlHistoricalSignerFactKind,
 };
 use arkret_wire::{ActorId, CommittedEventRef, Event, EventKind, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
@@ -179,7 +179,7 @@ async fn qualify_current_original(
 
 pub(crate) fn native_evidence(
     control: &AcceptedControl,
-) -> PersistenceResult<arkret_models_integration::AppletManagedActorMethodHistoryEvidence> {
+) -> PersistenceResult<arkret_models_applet::AppletManagedActorMethodHistoryEvidence> {
     let event = &control.current_event;
     let field = match event.kind {
         EventKind::RealmActorCreate
@@ -188,7 +188,7 @@ pub(crate) fn native_evidence(
         EventKind::RealmActorControlReset => "published_method_history_evidence",
         _ => return Err(invalid("control writer has no native evidence carrier")),
     };
-    let evidence: arkret_models_integration::AppletManagedActorMethodHistoryEvidence =
+    let evidence: arkret_models_applet::AppletManagedActorMethodHistoryEvidence =
         serde_json::from_value(
             event
                 .payload
@@ -208,7 +208,7 @@ pub(crate) async fn document(
     actor: &ActorId,
     control: &AcceptedControl,
     at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<arkret_identity::DidDocument> {
+) -> PersistenceResult<arkret_identity::W3cDidDocument> {
     let projection = &control.value.resolution;
     let evidence = native_evidence(control)?;
     let (receipt, log_entries, witness_records) = evidence.webvh_material();

@@ -69,21 +69,28 @@ impl Fixture {
             authority_event_ref: authority_ref.clone(),
             authority_generation: 0,
         };
-        let grants = actions.iter().map(|action| {
-            let mut binding = GrantConstraint::applet_authority(
-                package.applet_id.clone(), ActorId::service(package.service_id.clone()),
-                package.registration_epoch.clone(),
-            );
-            if *action == arkret_wire::CapabilityActionId::REALM_GHOST_CREATE {
-                binding.ghost_external_namespace = Some(arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace {
-                    protocol:"fixture".into(), instance_id:"bridge-native".into(),
-                });
-            }
-            InstallCapabilityGrantIntent {
-                actions: vec![(*action).to_owned()],
-                constraints: vec![binding],
-            }
-        }).collect::<Vec<_>>();
+        let grants = actions
+            .iter()
+            .map(|action| {
+                let mut binding = GrantConstraint::applet_authority(
+                    package.applet_id.clone(),
+                    ActorId::service(package.service_id.clone()),
+                    package.registration_epoch.clone(),
+                );
+                if *action == arkret_wire::CapabilityActionId::REALM_GHOST_CREATE {
+                    binding.ghost_external_namespace = Some(
+                        arkret_models_kernel::events_payloads::realm::GhostExternalNamespace {
+                            protocol: "fixture".into(),
+                            instance_id: "bridge-native".into(),
+                        },
+                    );
+                }
+                InstallCapabilityGrantIntent {
+                    actions: vec![(*action).to_owned()],
+                    constraints: vec![binding],
+                }
+            })
+            .collect::<Vec<_>>();
         let intent: AppletInstallIntent = serde_json::from_value(json!({
             "schema": arkret_wire::SchemaId::APPLET_INSTALL_INTENT_V1,
             "target_station_id": self.state.service_core_id(),
@@ -454,7 +461,7 @@ impl Fixture {
                             realm_id: self.realm.clone(),
                         },
                         serde_json::to_value(
-                            arkret_models_collaboration::events_payloads::CapabilityRevokePayload {
+                            arkret_models_kernel::events_payloads::capability::CapabilityRevokePayload {
                                 grant_id: intent.grant_id.clone(),
                                 expected_commit_id: intent.expected_commit_id.clone(),
                                 reason: Some(intent.reason_code.as_str().to_owned()),

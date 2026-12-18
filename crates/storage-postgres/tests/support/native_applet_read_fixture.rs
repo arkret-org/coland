@@ -23,7 +23,7 @@ async fn native_applet_reads(
         .iter()
         .find(|original| original.event.payload.get("actor_id") == Some(&json!(candidate.actor_id)))
         .unwrap();
-    let request = arkret_models_integration::AppletActorResolveRequestBody {
+    let request = arkret_models_applet::AppletActorResolveRequestBody {
         actor_id: candidate.actor_id.clone(),
     };
     let originals = json!({"creation":{"event":original.event,"commit":original.commit},"applet_package":native.package});
@@ -61,13 +61,13 @@ async fn native_applet_reads(
     )
     .unwrap();
     let authorization_ref = arkret_wire::GrantId::from_event_id(&grant.event_id);
-    let identity = arkret_models_collaboration::events_payloads::realm::GhostExternalRef {
+    let identity = arkret_models_kernel::events_payloads::realm::GhostExternalRef {
         protocol: "fixture".into(),
         instance_id: "bridge-native".into(),
         external_user_id: " U-%+1 ".into(),
     };
-    let external = arkret_models_integration::GhostExternalTuple::from(&identity);
-    let payload = arkret_models_collaboration::events_payloads::realm::RealmGhostCreatePayload {
+    let external = arkret_models_applet::GhostExternalTuple::from(&identity);
+    let payload = arkret_models_kernel::events_payloads::realm::RealmGhostCreatePayload {
         applet_id: candidate.applet_id.clone(),
         authorization_ref: authorization_ref.clone(),
         external_ref: identity,
@@ -98,10 +98,10 @@ async fn native_applet_reads(
     ));
     // Creation receipts prove identity but do not attest the current status.
     assert_eq!(actor.realm_ghost_id().realm_id, fixture.realm);
-    let original: arkret_models_collaboration::events_payloads::realm::RealmGhostCreatePayload =
+    let original: arkret_models_kernel::events_payloads::realm::RealmGhostCreatePayload =
         serde_json::from_value(json!(accepted.event.payload)).unwrap();
     assert_eq!(
-        arkret_models_integration::GhostExternalTuple::from(&original.external_ref),
+        arkret_models_applet::GhostExternalTuple::from(&original.external_ref),
         external
     );
     let old = format!(

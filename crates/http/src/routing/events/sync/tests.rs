@@ -1139,14 +1139,13 @@ impl CommittedRealm {
         previous: Option<&arkret_wire::StreamCommit>,
     ) -> coland_storage::AuthorityCommitTransaction {
         let at = event.created_at;
-        let fact: Option<
-            arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-        > = store
-            .authority_commits()
-            .prepare_account_device_signer_fact(&event, at)
-            .await
-            .expect("read the exact admitted native Device source")
-            .map(Into::into);
+        let fact: Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact> =
+            store
+                .authority_commits()
+                .prepare_account_device_signer_fact(&event, at)
+                .await
+                .expect("read the exact admitted native Device source")
+                .map(Into::into);
         assert!(
             fact.is_some(),
             "ordinary Realm fixture must retain its real Device source"
@@ -1187,7 +1186,7 @@ impl CommittedRealm {
         store: &dyn coland_storage::PersistenceStore,
         founder: &coland_test_support::device_authorization_history::DeviceHistoryFixture,
     ) -> Self {
-        use arkret_models_collaboration::authority_commit::{
+        use arkret_models_kernel::authority_commit::{
             OrdinaryRealmBootstrapUnitKind, OrdinaryRealmBootstrapUnitSubmission,
             SelfAuthoritySubmitRequestBody,
         };
@@ -1378,9 +1377,6 @@ async fn admit_sync_revoke_terminal(
     fixture: &mut coland_test_support::pcr_genesis::PcrGenesisFixture,
     target_device_id: &str,
 ) {
-    use arkret_models_collaboration::events_payloads::{
-        ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
-    };
     use arkret_models_crypto::{
         AcceptedSecurityTransactionStep, BackupObjectRef, BackupRotationBinding,
         BackupRotationKind, BackupRotationPlan, PreparedEventUnit,
@@ -1388,6 +1384,9 @@ async fn admit_sync_revoke_terminal(
         SecurityRotationRevokeProposal, SecurityRotationTransactionCreateRequestBody,
         SecurityTransaction, SecurityTransactionAcceptor, SecurityTransactionCreateRequestBody,
         SecurityTransactionStep,
+    };
+    use arkret_models_kernel::events_payloads::key_backup::{
+        ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
     };
     use arkret_wire::{
         BackupId, BackupSeriesId, Base64UrlString, DeviceId, EventKind, Hash, TransactionId,

@@ -1,6 +1,6 @@
 //! Service recovery at one private Realm cut, independent of business grants.
+use arkret_models_applet::*;
 use arkret_models_crypto::DeviceGenerationState;
-use arkret_models_integration::*;
 use arkret_wire::{ActorId, CommittedEventRef, CurrentRevision, Event, EventKind, StreamCommit};
 use coland_storage::{AppletEventProducerGuard, AuthorityCommitTransaction, PersistenceError};
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text};
@@ -93,7 +93,7 @@ pub(crate) async fn replay(
     if original.event != *event {
         return Err(invalid("duplicate_conflict: recovery original differs"));
     }
-    if !matches!(crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(conn, event, &original.commit).await?, Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmRecoveryService(_))) {
+    if !matches!(crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(conn, event, &original.commit).await?, Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmRecoveryService(_))) {
         return Err(invalid("recovery signer original is unavailable"));
     }
     let outcome = arkret_wire::AuthoritySubmitResponseBody::Accepted {

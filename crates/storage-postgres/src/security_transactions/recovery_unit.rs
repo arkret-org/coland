@@ -63,7 +63,7 @@ pub(super) async fn commit_recovery_unit_in_connection(
     let mut generation = None;
     for commit in &write.commits {
         if commit.event.kind == arkret_wire::EventKind::DeviceReanchor {
-            let p: arkret_models_collaboration::events_payloads::DeviceReanchorPayload =
+            let p: arkret_models_kernel::events_payloads::device_identity::DeviceReanchorPayload =
                 serde_json::from_value(
                     serde_json::to_value(&commit.event.payload)
                         .map_err(PersistenceError::database)?,
@@ -71,7 +71,7 @@ pub(super) async fn commit_recovery_unit_in_connection(
                 .map_err(PersistenceError::database)?;
             generation = p.account_generation_cert;
         } else if commit.event.kind == arkret_wire::EventKind::DeviceAuthorize {
-            let p: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+            let p: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
                 serde_json::from_value(
                     serde_json::to_value(&commit.event.payload)
                         .map_err(PersistenceError::database)?,

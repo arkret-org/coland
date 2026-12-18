@@ -241,8 +241,10 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
         history: &arkret_models_identity::AuthenticatedServiceResolution,
     ) -> PersistenceResult<()> {
-        arkret::verify_keypackage_claim_outcome(outcome, history)
-            .map_err(PersistenceError::database)?;
+        arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_outcome(
+            outcome, history,
+        )
+        .map_err(PersistenceError::database)?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             let receipt = &outcome.claim_receipt;
@@ -261,8 +263,10 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .map_err(PersistenceError::database)?;
             let frozen =
                 serde_json::from_value(original.payload).map_err(PersistenceError::database)?;
-            arkret::verify_keypackage_claim_outcome(outcome, &frozen)
-                .map_err(PersistenceError::database)?;
+            arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_outcome(
+                outcome, &frozen,
+            )
+            .map_err(PersistenceError::database)?;
             crate::endpoint_authority::retain_claim_bundles(conn, outcome).await
         })
         .await
@@ -394,8 +398,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     async fn claim_source_for_add(
         &self,
         claim: &arkret_wire::KeypackageClaimId,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::authority_commit::MlsAddClaimSource>>
-    {
+    ) -> PersistenceResult<Option<arkret_models_kernel::authority_commit::MlsAddClaimSource>> {
         let mut conn = pg_conn(&self.pool).await?;
         let rows = sql_query("WITH sources AS (
             SELECT c.outcome, s.claim_issuer_resolution AS history, s.request_body FROM peer_keypackage_claims c
@@ -833,7 +836,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 if matches!(&consumption.request.recipient, arkret_models_crypto::RecipientMlsDurableSigner::RealmDevice { .. }) {
                     return Err(PersistenceError::SchemaViolation("Realm consume requires its native authority".into()).into());
                 }
-                arkret::verify_peer_keypackage_consume_receipt_signature(
+                arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_consume_receipt_signature(
                     consumption.receipt,
                     &consumption.request.recipient_id,
                     consumption.issuer_resolution,

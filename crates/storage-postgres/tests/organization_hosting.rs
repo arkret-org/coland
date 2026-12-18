@@ -130,7 +130,7 @@ impl Fixture {
                     nonce: nonce.clone(),
                 },
                 &governor,
-                serde_json::to_value(route).unwrap(),
+                route,
                 method.clone(),
                 &key,
                 at,
@@ -158,7 +158,7 @@ impl Fixture {
     async fn prepare_h(
         &self,
     ) -> coland_storage::PersistenceResult<
-        arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody,
+        arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
     > {
         self.h
             .prepare_organization_hosting(
@@ -632,7 +632,7 @@ impl DeviceFixture {
     async fn fresh(
         &mut self,
         hosting_owner: bool,
-    ) -> arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody {
+    ) -> arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
         let original = &self.base.native.write.request.event_submission;
         let prepared = if hosting_owner {
             self.base
@@ -662,9 +662,15 @@ impl DeviceFixture {
                 .unwrap(),
             service_resolution_index: 0,
         };
-        let request = arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody::new(
-            original.clone(), None, None, Some(evidence), vec![self.service_resolution.clone()],
-        ).unwrap();
+        let request =
+            arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody::new(
+                original.clone(),
+                None,
+                None,
+                Some(evidence),
+                vec![self.service_resolution.clone()],
+            )
+            .unwrap();
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
         let (_, fact) =
             arkret_identity::organization_pcr_genesis::verify_organization_pcr_genesis_source(
@@ -898,11 +904,9 @@ async fn wrong_host_extra_siblings_or_duplicate_status_cannot_install_an_origina
                 event: original.event.clone(),
                 commit: wrong_g_commit
             },
-            &arkret_models_collaboration::authority_commit::organization_genesis_signer_fact(
-                &bundle
-            )
-            .unwrap()
-            .unwrap(),
+            &arkret_models_kernel::authority_commit::organization_genesis_signer_fact(&bundle)
+                .unwrap()
+                .unwrap(),
         )
         .is_err(),
         "a real other Service signature cannot replace the G selected by finite root votes"
@@ -935,7 +939,7 @@ async fn wrong_host_extra_siblings_or_duplicate_status_cannot_install_an_origina
     );
 }
 
-use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
+use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::*;
 use coland_storage::{
     AccountErasureExecution, AccountErasureExecutionState, PersistenceError, PersistenceResult,
@@ -1144,7 +1148,15 @@ async fn c_erasure_clears_private_peer_source_without_releasing_o_unknown_choice
         let attempt = &after_erasure["authority_forward_attempts"][0];
         assert!(attempt["peer_request_json"].is_null());
         assert!(attempt["terminal_outcome_json"].is_null());
-        assert_eq!(attempt["original_submission_json"], serde_json::to_value(arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(original.clone())).unwrap());
+        assert_eq!(
+            attempt["original_submission_json"],
+            serde_json::to_value(
+                arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+                    original.clone()
+                )
+            )
+            .unwrap()
+        );
         assert_eq!(
             fixture
                 .base

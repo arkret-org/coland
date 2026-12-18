@@ -78,8 +78,7 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
     let producer = event.account_device_producer().unwrap().unwrap();
     let draft = PeerAuthorityForwardEventRequestBody {
         endpoint_auth_bundles: vec![endpoint.clone()],
-        branch:
-            arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+        branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(event.clone()),
         mls_group_state_material: None,
         content_backup_sources: None,
@@ -89,12 +88,11 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
         successor_device_evidence: None,
     };
     let body_digest =
-        arkret_models_collaboration::authority_commit::authority_forward_body_digest(&draft)
-            .unwrap();
+        arkret_models_kernel::authority_commit::authority_forward_body_digest(&draft).unwrap();
     let source = &holder.commits[1];
     let source_event = &source.event_ref;
     let source_commit = source.commit_id.clone();
-    let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+    let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(serde_json::to_value(&holder.events[1].payload).unwrap()).unwrap();
     let device_public = ed25519_dalek::SigningKey::from_bytes(&[0x71; 32])
         .verifying_key()
@@ -213,9 +211,13 @@ fn answer(status: u16, body: serde_json::Value) -> PeerSubmitResponse {
 
 fn forward_outcome(outcome: AuthoritySubmitResponseBody) -> serde_json::Value {
     serde_json::to_value(PeerAuthoritySubmitResponseBody::AuthorityForward(
-        arkret_models_collaboration::authority_commit::PeerAuthorityForwardResponseBody {
-            branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
-            response_body: arkret_models_collaboration::authority_commit::ForwardedAuthorityResponseBody::Ordinary(outcome),
+        arkret_models_kernel::authority_commit::PeerAuthorityForwardResponseBody {
+            branch:
+                arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            response_body:
+                arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::Ordinary(
+                    outcome,
+                ),
         },
     ))
     .unwrap()
@@ -354,7 +356,7 @@ fn forwarded_mls_publication_matches_signed_genesis_and_commit_references() {
     assert_eq!(leaves.len(), 1);
     assert_eq!(leaves[0].actor_id, creator);
     let at = Utc::now();
-    let payload = arkret_models_collaboration::events_payloads::MlsGenesisPayload {
+    let payload = arkret_models_kernel::events_payloads::mls::MlsGenesisPayload {
         cipher_suite: arkret_wire::NonEmptyString::new(
             "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
         )
@@ -362,7 +364,7 @@ fn forwarded_mls_publication_matches_signed_genesis_and_commit_references() {
         group_info_ref: arkret_wire::BlobRef::new(blob_ref(&group_info)).unwrap(),
         ratchet_tree_ref: arkret_wire::BlobRef::new(blob_ref(&tree)).unwrap(),
         creator_leaf_authority:
-            arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority {
+            arkret_models_kernel::events_payloads::mls::MlsGenesisCreatorLeafAuthority {
                 leaf_signature_key_base64url: leaves[0].signature_key.clone(),
                 endpoint: arkret_wire::EndpointId::Device { device_id: device },
                 // This transport test does not install or admit PCR authority.

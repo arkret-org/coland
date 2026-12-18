@@ -94,7 +94,7 @@ fn history_document(did: &str, entries: &[Value]) -> WebvhDocumentRecord {
     let first = &entries[0];
     let last = entries.last().unwrap();
     let head = arkret_canonical::canonical_sha256(last).unwrap();
-    let normalized: arkret_identity::DidDocument =
+    let normalized: arkret_identity::W3cDidDocument =
         serde_json::from_value(last["state"].clone()).unwrap();
     WebvhDocumentRecord {
         did: did.into(),

@@ -33,7 +33,7 @@ pub(crate) async fn accepted_original(
     } else if let Some(attempt) = queued.forward_attempt {
         if attempt.original_submission.as_ref()
             != Some(
-                &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+                &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
                     request.clone(),
                 ),
             )

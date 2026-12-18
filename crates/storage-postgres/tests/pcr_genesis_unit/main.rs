@@ -17,9 +17,6 @@ mod support;
 
 mod principal_resolution_update;
 
-use arkret_models_collaboration::events_payloads::{
-    DeviceAuthorizePayload, device_authorize_payload_digest,
-};
 use arkret_models_crypto::{
     AcceptedSecurityTransactionStep, BackupActiveSeriesPointer, BackupObjectRef,
     BackupRotationBinding, BackupRotationKind, BackupRotationPlan, PreparedEventUnit,
@@ -31,6 +28,9 @@ use arkret_models_crypto::{
 use arkret_models_identity::{
     IdentityBindingPurpose, IdentityCreationControlProofKind, PCR_GENESIS_UNIT_KINDS,
     UnsignedIdentityCreationControlProof, UnsignedIdentityCreationControlProofBody,
+};
+use arkret_models_kernel::events_payloads::device_identity::{
+    DeviceAuthorizePayload, device_authorize_payload_digest,
 };
 use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_wire::{
@@ -439,7 +439,7 @@ async fn founding_device_conflict_rolls_back_both_commits_and_exact_replay_is_st
     let unit = unit(DidCoreId::new(station.station_id.clone()).unwrap());
     unit.validate().unwrap();
     let device_id = serde_json::from_value::<
-        arkret_models_collaboration::events_payloads::DeviceAuthorizePayload,
+        arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload,
     >(serde_json::Value::Object(
         unit.submission
             .genesis_unit
@@ -1008,7 +1008,7 @@ async fn current_principal_survives_index_eviction_and_refuses_missing_typed_cur
 
 #[tokio::test]
 async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
-    use arkret_models_collaboration::events_payloads::DeviceRevokePayload;
+    use arkret_models_kernel::events_payloads::device_identity::DeviceRevokePayload;
     use arkret_wire::StreamCommit;
 
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
@@ -1829,7 +1829,7 @@ impl PointerAuthor {
         generation: u64,
         signing_seed: [u8; 32],
     ) -> serde_json::Value {
-        use arkret_models_collaboration::events_payloads::{
+        use arkret_models_kernel::events_payloads::key_backup::{
             ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
         };
         let unsigned = UnsignedKeyBackupActiveSeries::new(
@@ -2416,7 +2416,7 @@ fn accepted_device_event(
     not_before: chrono::DateTime<chrono::Utc>,
     generation: u64,
 ) -> (DeviceId, arkret_wire::Event) {
-    use arkret_models_collaboration::events_payloads::{
+    use arkret_models_kernel::events_payloads::device_identity::{
         DeviceAuthorizationBindingKind, DeviceOrPrincipalRef,
     };
 
@@ -2706,7 +2706,7 @@ async fn accepted_device_unit_admits_only_a_current_active_approver() {
 
 #[tokio::test]
 async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() {
-    use arkret_models_collaboration::events_payloads::{
+    use arkret_models_kernel::events_payloads::device_identity::{
         DeviceAuthorizationBindingKind, DeviceOrPrincipalRef,
     };
     use coland_storage::{KeyBackupActiveSeriesCommitOutcome, KeyBackupActiveSeriesCommitWrite};
@@ -3368,7 +3368,7 @@ fn with_rotation_step(
 
 #[tokio::test]
 async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
-    use arkret_models_collaboration::events_payloads::{
+    use arkret_models_kernel::events_payloads::device_identity::{
         DeviceAuthorizationBindingKind, DeviceOrPrincipalRef,
     };
     use coland_storage::{
@@ -4640,7 +4640,7 @@ fn accountability_grant_event(
     not_before: chrono::DateTime<chrono::Utc>,
     expires_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> arkret_wire::Event {
-    use arkret_models_collaboration::governance::accountability::AccountabilityGrantPayload;
+    use arkret_models_kernel::governance::accountability::AccountabilityGrantPayload;
     let mut value = serde_json::json!({
         "schema": "ak.schema.accountability_grant.v1",
         "issuer_id": issuer.principal_id,
@@ -4870,7 +4870,7 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
 
     // A guarded delta commits with its derived update members.
     let digest =
-        arkret_models_collaboration::events_payloads::ActorProfileUpdatePayload::state_digest(
+        arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload::state_digest(
             &created.profile,
         )
         .unwrap();
@@ -5910,7 +5910,7 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
             ed25519_dalek::Signer::sign(&birth_key, &birth_signing_bytes).to_bytes(),
         );
         create_payload.birth_anchor_assertion = Some(
-            arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+            arkret_models_kernel::events_payloads::realm::BirthAnchorAssertion {
                 requested_scope_digest: requested_scope_digest.clone(),
                 signature_algorithm: "Ed25519".to_owned(),
                 signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
@@ -6279,7 +6279,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         ed25519_dalek::Signer::sign(&birth_key, &birth_signing_bytes).to_bytes(),
     );
     create_payload.birth_anchor_assertion = Some(
-        arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+        arkret_models_kernel::events_payloads::realm::BirthAnchorAssertion {
             requested_scope_digest: requested_scope_digest.clone(),
             signature_algorithm: "Ed25519".to_owned(),
             signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),

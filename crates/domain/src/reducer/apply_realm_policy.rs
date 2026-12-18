@@ -272,7 +272,7 @@ impl ProjectionState {
 
         let realm_id = operation_realm.to_string();
         let payload = match serde_json::from_value::<
-            arkret_models_collaboration::events_payloads::realm::RealmMediaServicePayload,
+            arkret_models_kernel::events_payloads::realm::RealmMediaServicePayload,
         >(operation.payload.clone())
         {
             Ok(payload) => payload,

@@ -1,7 +1,7 @@
 //! Subject-control-signed Realm Device authorization, committed at one private cut.
-use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
+use arkret_models_applet::{RealmActorDeviceAuthorizationValue, RealmActorRecoveryValue};
 use arkret_models_crypto::DeviceGenerationState;
-use arkret_models_integration::{RealmActorDeviceAuthorizationValue, RealmActorRecoveryValue};
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_wire::{ActorId, EventKind, ScopeRef};
 use coland_storage::{
     AcceptedDeviceAuthorizationOutcome, AuthorityCommitTransaction, AuthorityCommitWriteOutcome,
@@ -168,8 +168,8 @@ pub(crate) async fn admit(
         };
         if !matches!(
             crate::realm_actor_device_revoke::read(conn, actor, &proposal).await?,
-            arkret_models_integration::RealmActorRequestStatus::DeviceRevoke {
-                state: arkret_models_integration::RealmActorDeviceRevocationState::Rejected,
+            arkret_models_applet::RealmActorRequestStatus::DeviceRevoke {
+                state: arkret_models_applet::RealmActorDeviceRevocationState::Rejected,
                 ..
             }
         ) {
@@ -227,7 +227,7 @@ pub(crate) async fn admit(
     .bind::<diesel::sql_types::Timestamptz, _>(commit.committed_at)
     .get_result::<JsonRow>(&mut *conn)
     .await?;
-    let service: arkret_identity::DidDocument = decode(service.value)?;
+    let service: arkret_identity::W3cDidDocument = decode(service.value)?;
     registration
         .manifest
         .registration_epoch_evidence

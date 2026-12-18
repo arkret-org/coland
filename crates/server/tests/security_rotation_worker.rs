@@ -1,6 +1,3 @@
-use arkret_models_collaboration::events_payloads::{
-    ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
-};
 use arkret_models_crypto::{
     AcceptedSecurityTransactionStep as AcceptedStep, BackupObjectRef, BackupRotationBinding,
     BackupRotationKind, BackupRotationPlan, PreparedEventUnit,
@@ -8,6 +5,9 @@ use arkret_models_crypto::{
     SecurityRotationRevokeProposal, SecurityRotationTransactionCreateRequestBody,
     SecurityTransaction, SecurityTransactionAcceptor, SecurityTransactionCreateRequestBody,
     SecurityTransactionStep,
+};
+use arkret_models_kernel::events_payloads::key_backup::{
+    ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
 };
 use arkret_wire::{ActorId, BackupSeriesId, CommittedEventRef, EventKind, Hash, TransactionId};
 use coland_storage::{
@@ -550,7 +550,7 @@ async fn assert_forward_refused_before_effects(fixture: &EraseFixture, expected:
     let event = coland_test_support::device_authorization_history::sign_event(
         fixture.pcr.history.raw_event(
             EventKind::RealmProfile,
-            arkret_models_collaboration::events_payloads::RealmProfile::new(
+            arkret_models_kernel::events_payloads::realm::RealmProfile::new(
                 "refused forwarding attempt",
             )
             .unwrap()

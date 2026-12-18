@@ -248,7 +248,7 @@ async fn load_realm_actors(state: &AppState, record: &mut AppletRecord) -> Resul
         .await
         .map_err(|e| AppError::internal(e.to_string()))?;
     for full in originals {
-        let candidate: arkret_models_integration::RealmActorCreatePayload =
+        let candidate: arkret_models_applet::RealmActorCreatePayload =
             serde_json::from_value(serde_json::json!(full.event.payload))
                 .map_err(|e| AppError::internal(e.to_string()))?;
         let creation_ref = arkret_wire::CommittedEventRef {
@@ -258,7 +258,7 @@ async fn load_realm_actors(state: &AppState, record: &mut AppletRecord) -> Resul
             stream_position: full.commit.stream_position,
         };
         match candidate.actor_role {
-            arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
+            arkret_models_applet::RealmActorCreatePayloadActorRole::Bot => {
                 record.bots.push(super::types::BotActorRecord {
                     bot_actor_id: candidate.actor_id,
                     creation_ref,

@@ -263,7 +263,7 @@ pub(crate) async fn admit(
                 authorization_ref, ..
             } = &position.guard
             {
-                use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+                use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
                 let source =
                     crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
                         conn,

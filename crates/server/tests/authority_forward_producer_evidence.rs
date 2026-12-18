@@ -7,15 +7,15 @@
 //! passed explicitly. The forwarding Station signs and retains evidence from
 //! an accepted PCR genesis.
 
-use arkret_models_collaboration::authority_commit::{
-    AuthorityForwardBranch, MlsGroupStateMaterial, PeerAuthorityForwardEventRequestBody,
-};
 use arkret_models_crypto::{
     DeviceAuthorizationWindow, DeviceStatus, ForwardDeviceProjectionAttestation,
     ForwardDeviceProjectionAttestationCore,
 };
 use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
 use arkret_models_identity::{AuthenticatedServiceResolution, ForwardAccountDeviceSignerEvidence};
+use arkret_models_kernel::authority_commit::{
+    AuthorityForwardBranch, MlsGroupStateMaterial, PeerAuthorityForwardEventRequestBody,
+};
 use arkret_signatures::webvh::{
     ServiceRegistrationInceptionInput, prepare_service_registration_inception,
 };
@@ -233,7 +233,7 @@ fn producer_event(
         },
         account.principal_id,
         account.station_id,
-        arkret_models_collaboration::events_payloads::RealmProfile::new(name)
+        arkret_models_kernel::events_payloads::realm::RealmProfile::new(name)
             .unwrap()
             .to_value()
             .unwrap(),
@@ -296,7 +296,7 @@ fn forward_with_material(
             .clone();
         core.event_authorization.destination_service_id = destination.clone();
         core.event_authorization.forward_body_digest =
-            arkret_models_collaboration::authority_commit::authority_forward_body_digest(&request)
+            arkret_models_kernel::authority_commit::authority_forward_body_digest(&request)
                 .unwrap();
         evidence.device_projection_attestation =
             sign_raw(core.clone(), &method, &signer.signing_key);
@@ -651,7 +651,7 @@ fn forwarding_station_signs_fresh_retained_evidence_the_governance_station_verif
                 },
                 account.principal_id.clone(),
                 account.station_id.clone(),
-                arkret_models_collaboration::events_payloads::RealmProfile::new(name).unwrap().to_value().unwrap(),
+                arkret_models_kernel::events_payloads::realm::RealmProfile::new(name).unwrap().to_value().unwrap(),
                 now() - Duration::seconds(1),
             )
             .unwrap();
@@ -758,7 +758,7 @@ fn forwarding_device_refusal_precedes_the_local_queue_write() {
             ScopeRef::Realm { realm_id },
             fixture.history.account.principal_id.clone(),
             fixture.history.account.station_id.clone(),
-            arkret_models_collaboration::events_payloads::RealmProfile::new(
+            arkret_models_kernel::events_payloads::realm::RealmProfile::new(
                 "unknown device forward",
             )
             .unwrap()
@@ -815,7 +815,7 @@ fn genesis_event(
             "ratchet_tree_ref": format!("ak:blob:{}", arkret_canonical::sha256_digest(tree)),
             // Complete signed endpoint shape for negative Blob vectors; this
             // does not claim a successful PCR/MLS source admission.
-            "creator_leaf_authority": arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority {
+            "creator_leaf_authority": arkret_models_kernel::events_payloads::mls::MlsGenesisCreatorLeafAuthority {
                 leaf_signature_key_base64url: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(SigningKey::from_bytes(&DEVICE_SEED).verifying_key().as_bytes())).unwrap(),
                 endpoint: arkret_wire::EndpointId::Device { device_id: DeviceId::new(DEVICE).unwrap() },
                 authorization_event_ref: core(station, created_at).device_authorize_event_id,
@@ -1152,7 +1152,7 @@ async fn setup_agent_origin_with_gate() -> (
                 .expect("Realm fixture"),
         },
         arkret_wire::ActorId::account(fixture.agent.clone()),
-        arkret_models_collaboration::events_payloads::RealmProfile::new("connected Agent producer")
+        arkret_models_kernel::events_payloads::realm::RealmProfile::new("connected Agent producer")
             .unwrap()
             .to_value()
             .unwrap(),

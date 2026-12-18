@@ -1785,11 +1785,11 @@ mod consent_proof_tests {
         authorizer: &coland_test_support::pcr_genesis::AcceptedDevice,
         source: &arkret_wire::StreamCommit,
     ) {
-        use arkret_models_collaboration::events_payloads::{
-            ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
-        };
         use arkret_models_crypto::security_transaction::*;
         use arkret_models_crypto::{BackupKind, KeyBackup};
+        use arkret_models_kernel::events_payloads::key_backup::{
+            ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
+        };
         use arkret_wire::{BackupId, BackupSeriesId, Base64UrlString, TransactionId};
         use coland_storage::{
             RevokeCommandTerminalWrite, RevokeProposalCommitWrite, SecurityTransactionRecord,

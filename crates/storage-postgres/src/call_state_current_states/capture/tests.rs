@@ -613,9 +613,7 @@ async fn private_capture_commit_binds_original_stop_and_entire_artifact() {
             )
             .bind::<Text, _>(start.require_realm_id().unwrap().as_str())
             .bind::<Jsonb, _>(json!(
-                arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload::new(
-                    2
-                )
+                arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload::new(2)
             ))
             .execute(&mut *other)
             .await

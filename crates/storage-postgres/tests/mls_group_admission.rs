@@ -753,7 +753,7 @@ async fn realm_mls_material_read_authorizes_exact_member_and_target_cut() {
         .await
         .unwrap();
     let event = &genesis.authority_commit.event;
-    let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+    let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
         serde_json::from_value(serde_json::to_value(&event.payload).unwrap()).unwrap();
     let mut request = MlsGroupStateMaterialRequestBody {
         effective_scope: realm_scope(&realm_id),
@@ -870,7 +870,8 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
     let target_history = pcr_genesis::PcrGenesisFixture::new_with(
         historical_claim_issuer_resolution()
             .normalized_did_document
-            .id,
+            .id
+            .clone(),
         device_authorization_history::DeviceHistoryFixtureOptions {
             local_id: "material-target".into(),
             root_seed: [122; 32],
@@ -971,7 +972,7 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
     );
     let target = Box::pin(ordinary_realm::source_request(&pool, target)).await;
     uow.commit_event(target.clone()).await.unwrap();
-    let genesis_payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+    let genesis_payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
         serde_json::from_value(
             serde_json::to_value(&genesis.authority_commit.event.payload).unwrap(),
         )
@@ -1219,7 +1220,7 @@ async fn realm_mls_material_read_rejects_wrong_genesis_ref() {
         .commit_event(target.clone())
         .await
         .unwrap();
-    let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+    let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
         serde_json::from_value(serde_json::to_value(&event.payload).unwrap()).unwrap();
     let mut request = MlsGroupStateMaterialRequestBody {
         effective_scope: realm_scope(&realm_id),
@@ -1287,7 +1288,7 @@ async fn realm_mls_material_read_rejects_target_retention_and_redaction() {
         .await
         .unwrap();
     let event = &genesis.authority_commit.event;
-    let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+    let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
         serde_json::from_value(serde_json::to_value(&event.payload).unwrap()).unwrap();
     let request = MlsGroupStateMaterialRequestBody {
         effective_scope: realm_scope(&realm_id),
@@ -1530,7 +1531,8 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
         &station,
         &historical_claim_issuer_resolution()
             .normalized_did_document
-            .id,
+            .id
+            .clone(),
     )
     .await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
@@ -1867,7 +1869,8 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
             &station,
             &historical_claim_issuer_resolution()
                 .normalized_did_document
-                .id,
+                .id
+                .clone(),
         ))
         .await,
     );
@@ -2451,7 +2454,7 @@ async fn same_station_add_installs_signed_history_atomically() {
     // canonical installation. This storage regression uses the actual accepted
     // Add and its real Welcome; it does not assert peer HTTP authorization.
     {
-        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
         let origin_database = TestDatabase::lease().await;
         let origin_pool = origin_database.pool();
         if let Some(owner) = accepted.event.actual_signer().as_account_id() {
@@ -2809,13 +2812,12 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
                     Some(&allocation),
                 );
                 arkret::verify_keypackage_claim_outcome(&batch, &attestor).unwrap();
-                welcome.claim_source = Some(
-                    arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+                welcome.claim_source =
+                    Some(arkret_models_kernel::authority_commit::MlsAddClaimSource {
                         claim_attestation: batch.claims[0].claim_attestation.clone(),
                         claim_issuer_resolution: attestor.clone(),
                         leaf_allocation: Some(Box::new(allocation)),
-                    },
-                );
+                    });
             }
             commit.authority_commit.welcomes = welcomes;
             commit.authority_commit.recipient_queue_capacity = 4;
@@ -3012,7 +3014,8 @@ async fn mls_retry_base(
         &station,
         &historical_claim_issuer_resolution()
             .normalized_did_document
-            .id,
+            .id
+            .clone(),
     ))
     .await;
     let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit).await;
@@ -3114,7 +3117,7 @@ fn mls_complete_retry_record(
     key: uuid::Uuid,
     outcome: arkret_wire::AuthoritySubmitResponseBody,
 ) -> coland_storage::IdempotencyRecord {
-    use arkret_models_collaboration::authority_commit::{
+    use arkret_models_kernel::authority_commit::{
         SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
     };
     let blobs = &request
@@ -3281,7 +3284,7 @@ async fn ordinary_mls_complete_retry_returns_original_committed_outcome_without_
         .await
         .unwrap();
     let recovered = serde_json::to_value(
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
             recovered,
         ),
     )
@@ -3353,7 +3356,7 @@ async fn ordinary_mls_complete_retry_returns_original_committed_outcome_without_
     );
     let mut wrong_outcome = request.clone();
     wrong_outcome.idempotency.as_mut().unwrap().response_body = serde_json::to_value(
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
             arkret_wire::AuthoritySubmitResponseBody::Accepted {
                 status: arkret_wire::AuthorityCommitStatus::Duplicate,
                 commit: request.authority_commit.commit.clone(),
@@ -3566,9 +3569,7 @@ async fn ordinary_mls_complete_retry_preserves_original_rejected_outcome_without
         .unwrap();
     assert_eq!(replay, first);
     let bytes = arkret_canonical::canonical_json_bytes(
-        &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
-            replay,
-        ),
+        &arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(replay),
     )
     .unwrap();
     assert_eq!(
@@ -3855,7 +3856,8 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
         station,
         &historical_claim_issuer_resolution()
             .normalized_did_document
-            .id,
+            .id
+            .clone(),
     ))
     .await;
     let other_fixture = MlsFixture::new(pool.clone(), &other.head.authority_commit).await;
@@ -4047,7 +4049,8 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
     let founder_history = ordinary_realm::human_profile::fixture_for_did(
         historical_claim_issuer_resolution()
             .normalized_did_document
-            .id,
+            .id
+            .clone(),
         "ordinary-founder",
     );
     assert_eq!(
@@ -4147,7 +4150,11 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
             .await
             .unwrap();
         let body = serde_json::to_value(
-            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(result)).unwrap();
+            arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+                result,
+            ),
+        )
+        .unwrap();
         assert_eq!(
             arkret_canonical::canonical_json_bytes(&body).unwrap(),
             arkret_canonical::canonical_json_bytes(&record.response_body).unwrap()

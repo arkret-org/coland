@@ -980,7 +980,7 @@ pub(crate) async fn install_verified_account_snapshot(
     minimum: &coland_storage::RealmStateSnapshotMaterial,
     genesis_original: Option<&(
         arkret_wire::CommittedEventFullView,
-        Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+        Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     )>,
 ) -> PersistenceResult<arkret_wire::RealmStateSnapshot> {
     let mut conn = SnapshotIssuanceConnection::acquire(pool, &snapshot.realm_id).await?;

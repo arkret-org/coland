@@ -5272,7 +5272,7 @@ fn recipient_claim_source(
     claim_key: &coland_storage::MlsWelcomeClaimLedgerKey,
     authorization_event_ref: &arkret_wire::EventId,
 ) -> (
-    arkret_models_collaboration::authority_commit::MlsAddClaimSource,
+    arkret_models_kernel::authority_commit::MlsAddClaimSource,
     serde_json::Value,
 ) {
     use arkret_models_crypto::{
@@ -5372,7 +5372,7 @@ fn recipient_claim_source(
     let proof = outcome.claims[0].claim_attestation.clone();
     arkret::verify_keypackage_claim_outcome(&outcome, &history).unwrap();
     (
-        arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+        arkret_models_kernel::authority_commit::MlsAddClaimSource {
             claim_attestation: proof,
             claim_issuer_resolution: history,
             leaf_allocation: None,

@@ -8,11 +8,12 @@
 //! signs the four Commits and relays the table's closed refusal as the
 //! `{status="rejected",reason_code}` Event outcome.
 
-use arkret_models_collaboration::authority_commit::{
-    AggregateAcceptanceStatus, DirectConversationFoundingAcceptanceOutcome,
-    DirectConversationFoundingFederationSubmission, DirectConversationFoundingUnitSubmission,
-};
+use arkret_models_collaboration::authority_commit::DirectConversationFoundingFederationSubmission;
 use arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence;
+use arkret_models_kernel::authority_commit::{
+    AggregateAcceptanceStatus, DirectConversationFoundingAcceptanceOutcome,
+    DirectConversationFoundingUnitSubmission,
+};
 use arkret_wire::{AuthorityRejectionStatus, AuthoritySubmitResponseBody, Event};
 use chrono::Utc;
 use coland_services::identity::SessionIdentityState;
@@ -339,10 +340,12 @@ pub(super) async fn submit_peer_direct_conversation_founding(
             .each_ref()
             .map(|item| item.event_submission.clone()),
     };
-    if request.committed_events.iter().any(|item| matches!(
-        item.producer_signer_fact,
-        Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(_))
-    )) {
+    if request.committed_events.iter().any(|item| {
+        matches!(
+            item.producer_signer_fact,
+            Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::Service(_))
+        )
+    }) {
         return Err(ServiceError::protocol(
             arkret_wire::ErrorCode::SignatureInvalid,
             "Direct Conversation founding requires original Account producer sources",

@@ -1,7 +1,7 @@
 //! Session-free managed Device transport identity. Business permission is
 //! checked by each consumer against its authoritative target resources.
 
-use arkret_models_integration::AppletManagedDeviceMetadata;
+use arkret_models_applet::AppletManagedDeviceMetadata;
 use arkret_signatures::http_signature::{HttpSignatureScenario, SignatureVerificationPolicy};
 use arkret_wire::ServiceOperationId;
 use coland_http::error::AppError;

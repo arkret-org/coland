@@ -1,11 +1,11 @@
 //! Native custody uses immutable admission evidence, not an Account Session.
 
-use arkret_models_crypto::{KeyBackup, KeysBackupsReplaceOperationResponseBody};
-use arkret_models_identity::AuthenticatedServiceResolution;
-use arkret_models_integration::{
+use arkret_models_applet::{
     RealmActorBackupGovernanceHistory, RealmActorBackupGovernanceOriginal,
     RealmActorBackupGovernanceTransition,
 };
+use arkret_models_crypto::{KeyBackup, KeysBackupsReplaceOperationResponseBody};
+use arkret_models_identity::AuthenticatedServiceResolution;
 use arkret_wire::{Base64UrlString, Event, StreamCommit};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
@@ -231,8 +231,7 @@ pub(super) async fn head(
     depot: &mut salvo::Depot,
     request: &mut Request,
     query: arkret_models_crypto::RealmActorBackupHeadQuery,
-) -> coland_http::result::GuardedJsonResult<arkret_models_integration::KeysBackupsListResponseBody>
-{
+) -> coland_http::result::GuardedJsonResult<arkret_models_applet::KeysBackupsListResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let device = depot
         .get_typed::<applet_managed_device::VerifiedAppletManagedDevice>()
@@ -254,7 +253,7 @@ pub(super) async fn head(
         .map_err(storage_error)?;
     let _ = request;
     coland_http::result::guarded_json_ok(
-        arkret_models_integration::KeysBackupsListResponseBody::Device(result),
+        arkret_models_applet::KeysBackupsListResponseBody::Device(result),
         Some(guard),
     )
 }
@@ -291,8 +290,7 @@ async fn manager_reader_with_bundle(
     let bundle =
         crate::routing::realm_join::local_authority_bundle(state, &actor.realm_id, &nonce).await?;
     let located = crate::routing::realm_join::verify_served_bundle(state, bundle, &nonce).await?;
-    let current: AuthenticatedServiceResolution =
-        serde_json::from_value(located.bundle.current_route_record.clone()).map_err(unavailable)?;
+    let current: AuthenticatedServiceResolution = located.bundle.current_route_record.clone();
     let mut authority_service_resolutions = vec![current.clone()];
     authority_service_resolutions
         .push(resolution(state, &located.bundle.genesis_commit.signature, &current).await?);
@@ -398,11 +396,10 @@ pub(super) async fn unlock(
     depot: &mut salvo::Depot,
     request: &mut Request,
     path: String,
-    proof: arkret_models_crypto::KeyBackupUnlockProofBody,
-) -> coland_http::result::GuardedJsonResult<arkret_models_integration::KeysBackupsUnlockResponseBody>
-{
+    proof: arkret_models_crypto::KeyBackupUnlockProof,
+) -> coland_http::result::GuardedJsonResult<arkret_models_applet::KeysBackupsUnlockResponseBody> {
     let (id, actor, scope, device_role) = match &proof {
-        arkret_models_crypto::KeyBackupUnlockProofBody::Device(proof) => {
+        arkret_models_crypto::KeyBackupUnlockProof::Device(proof) => {
             proof
                 .validate()
                 .map_err(|error| super::schema_error(error.to_string()))?;
@@ -413,7 +410,7 @@ pub(super) async fn unlock(
                 true,
             )
         }
-        arkret_models_crypto::KeyBackupUnlockProofBody::Manager(proof) => {
+        arkret_models_crypto::KeyBackupUnlockProof::Manager(proof) => {
             proof
                 .validate()
                 .map_err(|error| super::schema_error(error.to_string()))?;
@@ -449,8 +446,7 @@ pub(super) async fn inventory(
     depot: &mut salvo::Depot,
     request: &mut Request,
     query: arkret_models_crypto::RealmActorArchiveInventoryQuery,
-) -> coland_http::result::GuardedJsonResult<arkret_models_integration::KeysBackupsListResponseBody>
-{
+) -> coland_http::result::GuardedJsonResult<arkret_models_applet::KeysBackupsListResponseBody> {
     use arkret_server::{CursorAuthority, CursorBindingContext};
     if depot
         .get_typed::<applet_managed_device::VerifiedAppletManagedDevice>()
@@ -470,8 +466,7 @@ pub(super) async fn inventory(
         .map_err(storage_error)?;
     // The preflight has finished its transaction. Method-native resolution may
     // await network only here, before the original final qualified collector.
-    let current: AuthenticatedServiceResolution =
-        serde_json::from_value(bundle.current_route_record.clone()).map_err(unavailable)?;
+    let current: AuthenticatedServiceResolution = bundle.current_route_record.clone();
     for commit in &commits {
         use arkret_identity::RealmAuthorityKeyDirectory as _;
         if *commit
@@ -583,8 +578,8 @@ pub(super) async fn inventory(
         } else {
             None
         };
-        let result = arkret_models_integration::RealmActorArchiveInventoryPage {
-            purpose: arkret_models_integration::RealmActorArchiveInventoryPagePurpose::Value,
+        let result = arkret_models_applet::RealmActorArchiveInventoryPage {
+            purpose: arkret_models_applet::RealmActorArchiveInventoryPagePurpose::Value,
             realm_actor_id: manifest.realm_actor_id.clone(),
             manager_ref: manifest.manager_ref.clone(),
             archive_revision: manifest.archive_revision,
@@ -637,7 +632,7 @@ pub(super) async fn inventory(
         .await
         .map_err(storage_error)?;
     coland_http::result::guarded_json_ok(
-        arkret_models_integration::KeysBackupsListResponseBody::Manager(result),
+        arkret_models_applet::KeysBackupsListResponseBody::Manager(result),
         Some(guard),
     )
 }

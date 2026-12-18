@@ -11,9 +11,8 @@
 //! anything is written. Any refusal leaves no row behind.
 
 use arkret_models_collaboration::events_payloads::agent::AgentProvisionPayload;
-use arkret_models_collaboration::governance::accountability::{
-    AccountabilityProjection, AccountabilityProjectionProvisionExt as _,
-};
+use arkret_models_collaboration::governance::accountability::AccountabilityProjectionProvisionExt as _;
+use arkret_models_kernel::governance::accountability::AccountabilityProjection;
 use arkret_wire::{EventKind, StreamCommit};
 use coland_storage::{
     AgentProvisionAdmissionOutcome, AgentProvisionAdmissionWrite, AgentProvisionRecord,

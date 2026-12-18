@@ -126,7 +126,7 @@ pub(crate) async fn origin_entry(
 pub(crate) async fn freeze_source(
     conn: &mut AsyncPgConnection,
     submission: &arkret_wire::MlsCommitSubmission,
-    public: &arkret_models_collaboration::authority_commit::MlsGroupStateMaterial,
+    public: &arkret_models_kernel::authority_commit::MlsGroupStateMaterial,
     candidate: &ContentRecoverySource,
 ) -> Result<ContentRecoverySource, PgTransactionError> {
     let event = &submission.commit_event;
@@ -209,7 +209,7 @@ pub(crate) async fn freeze_source(
     let now = chrono::Utc::now();
     crate::authority_commit::queue_event_in_connection(conn, event, now).await?;
     let original =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::MlsCommit(
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::MlsCommit(
             submission.clone(),
         );
     let row=sql_query("INSERT INTO authority_forward_attempts(event_pk,status,attempted_at,original_submission_json,recovery_source_json)

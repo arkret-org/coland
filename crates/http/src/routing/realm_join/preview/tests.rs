@@ -209,7 +209,7 @@ impl GovernedRealm {
         station: &DidCoreId,
         method: arkret_wire::DidUrl,
     ) -> Self {
-        use arkret_models_collaboration::authority_commit::{
+        use arkret_models_kernel::authority_commit::{
             OrdinaryRealmBootstrapUnitKind, OrdinaryRealmBootstrapUnitSubmission,
             SelfAuthoritySubmitRequestBody,
         };

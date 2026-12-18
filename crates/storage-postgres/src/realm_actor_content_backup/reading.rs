@@ -1,11 +1,11 @@
 //! Native predecessor and manager inventory have disjoint disclosure bounds.
 
+use arkret_models_applet::{RealmActorManagerValue, RealmActorRecoveryValue};
 use arkret_models_crypto::{
     BackupActiveSeriesPointer, RealmActorBackupActiveSeriesState, RealmActorBackupHeadEntry,
     RealmActorBackupMetadata, RealmActorBackupSeriesHeadResponseBody,
     RealmActorBackupSeriesHeadResponseBodyPurpose,
 };
-use arkret_models_integration::{RealmActorManagerValue, RealmActorRecoveryValue};
 use arkret_wire::ActorId;
 use coland_storage::{
     PersistenceResult, RealmActorBackupManagerReader, RealmActorBackupPutContext,
@@ -303,7 +303,7 @@ pub(crate) async fn head_for_action(
             &arkret_wire::BackupId::new(format!("ak:backup:{}", row.id)).map_err(unavailable)?,
         )
         .await?;
-        let source: arkret_models_integration::RealmActorContentBackupSource =
+        let source: arkret_models_applet::RealmActorContentBackupSource =
             serde_json::from_value(row.source).map_err(unavailable)?;
         arkret_identity::realm_actor_content_backup::verify_realm_actor_content_backup_source(
             &backup,
@@ -385,7 +385,7 @@ pub(crate) async fn native_head(
 async fn qualified_inventory_in_connection(
     conn: &mut AsyncPgConnection,
     reader: &RealmActorBackupManagerReader,
-) -> PersistenceResult<arkret_models_integration::RealmActorArchiveInventoryManifest> {
+) -> PersistenceResult<arkret_models_applet::RealmActorArchiveInventoryManifest> {
     qualify_manager(conn, reader).await?;
     super::inventory_for_delivery(conn, &ActorId::realm(reader.actor.clone())).await
 }
@@ -395,9 +395,9 @@ async fn qualified_inventory_in_connection(
 /// grants disclosure or validates an inventory. Portable foreign histories in
 /// Backup.native_source retain their independent source verifier.
 fn inventory_original_commits(
-    manifest: &arkret_models_integration::RealmActorArchiveInventoryManifest,
+    manifest: &arkret_models_applet::RealmActorArchiveInventoryManifest,
 ) -> PersistenceResult<Vec<arkret_wire::StreamCommit>> {
-    use arkret_models_integration::RealmActorArchiveInventoryEntry;
+    use arkret_models_applet::RealmActorArchiveInventoryEntry;
     let mut commits = std::collections::BTreeMap::new();
     for entry in &manifest.entries {
         let originals: Vec<_> = match entry {
@@ -411,7 +411,7 @@ fn inventory_original_commits(
         };
         for commit in originals {
             commit
-                .verify_commit_id_matches_content()
+                .validate_content_address()
                 .map_err(|error| unavailable(error.to_string()))?;
             let bytes = arkret_canonical::canonical_json_bytes(commit)
                 .map_err(|error| unavailable(error.to_string()))?;
@@ -509,13 +509,13 @@ fn insert_archive_signature_key(
 }
 
 fn inventory_authority_keys(
-    manifest: &arkret_models_integration::RealmActorArchiveInventoryManifest,
+    manifest: &arkret_models_applet::RealmActorArchiveInventoryManifest,
     reader: &RealmActorBackupManagerReader,
 ) -> PersistenceResult<arkret_identity::RealmAuthorityKeyMap> {
-    use arkret_models_integration::RealmActorArchiveInventoryEntry;
+    use arkret_models_applet::RealmActorArchiveInventoryEntry;
 
     let mut keys = reader.authority_keys.clone();
-    let mut pin = |original: &arkret_models_integration::RealmActorBackupEventMaterial| {
+    let mut pin = |original: &arkret_models_applet::RealmActorBackupEventMaterial| {
         insert_archive_signature_key(
             &mut keys,
             &reader.authority_service_resolutions,
@@ -541,7 +541,7 @@ fn inventory_authority_keys(
 pub(crate) async fn native_inventory(
     pool: &PgPool,
     reader: &RealmActorBackupManagerReader,
-) -> PersistenceResult<arkret_models_integration::RealmActorArchiveInventoryManifest> {
+) -> PersistenceResult<arkret_models_applet::RealmActorArchiveInventoryManifest> {
     let mut held = crate::account_content_delivery::DeliveryGuard::begin(pool).await?;
     let manifest = {
         let conn = held.connection();
@@ -566,7 +566,7 @@ pub(crate) async fn native_inventory(
 pub(crate) async fn native_inventory_delivery(
     pool: &PgPool,
     reader: &RealmActorBackupManagerReader,
-    manifest: &arkret_models_integration::RealmActorArchiveInventoryManifest,
+    manifest: &arkret_models_applet::RealmActorArchiveInventoryManifest,
 ) -> PersistenceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
     let mut held = crate::account_content_delivery::DeliveryGuard::begin(pool).await?;
     let (manager, _) = qualify_manager(held.connection(), reader).await?;

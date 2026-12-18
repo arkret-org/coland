@@ -1,6 +1,6 @@
 //! Bootstrap fixtures use the governor's original durable Genesis and signer.
 
-use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
 use arkret_wire::{CommittedEventFullView, RealmId};
 use coland_storage::AuthorityCommitStore;
 

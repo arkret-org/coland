@@ -13,7 +13,7 @@ pub(crate) async fn apply_account_status(
     conn: &mut AsyncPgConnection,
     record: &AccountStatusRecord,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::events_payloads::realm::{
+    use arkret_models_kernel::events_payloads::realm::{
         AccountDeactivationMemberAction as Action, RealmPolicyBundlePayload,
     };
     if !matches!(
@@ -76,7 +76,7 @@ pub(crate) async fn apply_account_status(
     Ok(())
 }
 
-use arkret_models_collaboration::exact_current_state::{
+use arkret_models_applet::exact_current_state::{
     ExactCurrentStateReadResponseBody as Outcome, MemberCleanupBasisSelector,
 };
 use arkret_wire::{

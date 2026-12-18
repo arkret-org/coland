@@ -6,14 +6,15 @@
 mod http_common;
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::events_payloads::{
-    DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, DeviceReanchorPayload, SignatureMaterial,
-    device_authorize_payload_digest,
-};
 use arkret_models_crypto::*;
 use arkret_models_identity::{
     HistoricalSignerKeyQuerySender, SignerKeyQuerySelector, SignerKeyResolution,
 };
+use arkret_models_kernel::events_payloads::device_identity::{
+    DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, DeviceReanchorPayload,
+    device_authorize_payload_digest,
+};
+use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
 use arkret_wire::*;
 use coland_storage::{
     RecoveryAuthorityContext, RecoveryPolicyPublicationWrite, RecoverySessionLifecycle,
@@ -209,7 +210,7 @@ fn forward_genesis(fixture: &Fixture, replacement: bool) -> Event {
     let history = &fixture.pcr.history;
     let (device, method, seed, authorization) = if replacement {
         let event = &fixture.write.commits[1].event;
-        let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+        let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
             serde_json::from_value(serde_json::to_value(&event.payload).unwrap()).unwrap();
         (
             payload.device_id,
@@ -510,7 +511,7 @@ async fn pending_episode_fences_new_pairing_by_the_actual_replacement_device() {
         ),
     )
     .unwrap();
-    commit.verify_commit_id_matches_content().unwrap();
+    commit.validate_content_address().unwrap();
     let queued_at = commit.committed_at;
     let write = coland_storage::AuthorityCommitTransaction {
         expected_authority: fixture.write.commits[1].expected_authority.clone(),
@@ -794,7 +795,7 @@ async fn fixture_with_damage(
             applet_id: None,
         },
     );
-    let original: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+    let original: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(serde_json::to_value(&pcr.history.events[1].payload).unwrap())
             .unwrap();
     let old = original.account_generation_cert.unwrap();
@@ -1162,7 +1163,7 @@ async fn assert_old_device_fenced(fixture: &Fixture) {
     let event = sign_event(
         fixture.pcr.history.raw_event(
             EventKind::RealmProfile,
-            arkret_models_collaboration::events_payloads::RealmProfile::new("fenced attempt")
+            arkret_models_kernel::events_payloads::realm::RealmProfile::new("fenced attempt")
                 .unwrap()
                 .to_value()
                 .unwrap(),
@@ -1289,7 +1290,7 @@ async fn assert_recovery_original_has_immutable_signer(slot: usize) {
     let account = &fixture.pcr.history.account;
     let target = &fixture.write.commits[slot];
     let authorization = &fixture.write.commits[1];
-    let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+    let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(serde_json::to_value(&authorization.event.payload).unwrap())
             .unwrap();
     let coordinate = |transaction: &coland_storage::AuthorityCommitTransaction| CommittedEventRef {
@@ -1517,7 +1518,7 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
         .commit_recovery_unit(fixture.write.clone())
         .await
         .unwrap();
-    let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+    let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(
             serde_json::to_value(&fixture.write.commits[1].event.payload).unwrap(),
         )

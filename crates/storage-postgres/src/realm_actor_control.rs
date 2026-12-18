@@ -1,5 +1,5 @@
 //! Realm-owned Applet control state, committed with the original Event.
-use arkret_models_integration::RealmActorCreatePayload;
+use arkret_models_applet::RealmActorCreatePayload;
 use arkret_wire::{ActorId, CurrentState, Event, EventKind, ScopeRef, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text};
@@ -131,7 +131,7 @@ pub(crate) async fn optional_current_source(
         .ok_or_else(|| denied("Realm actor required"))?;
     let selector: arkret_wire::CurrentSelector =
         serde_json::from_value(selector).map_err(denied)?;
-    if arkret_models_integration::realm_actor_selector_subject(&selector) != Some(actor) {
+    if arkret_models_applet::realm_actor_selector_subject(&selector) != Some(actor) {
         return Err(denied(
             "private current selector names another complete actor",
         ));
@@ -175,34 +175,33 @@ pub(crate) async fn recovery_service_fact(
     event: &Event,
     guard: &coland_storage::AppletEventProducerGuard,
     at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>
-{
+) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact> {
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    use arkret_models_collaboration::authority_commit::{
+    use arkret_models_kernel::authority_commit::{
         HistoricalProducerSignerFact, RealmRecoveryServiceHistoricalSignerFact,
         RealmRecoveryServiceHistoricalSignerFactKind,
     };
     let target: ActorId = match event.kind {
         EventKind::RealmActorRecoveryBegin => {
-            serde_json::from_value::<arkret_models_integration::RealmActorRecoveryBeginPayload>(
-                json!(event.payload),
-            )
+            serde_json::from_value::<arkret_models_applet::RealmActorRecoveryBeginPayload>(json!(
+                event.payload
+            ))
             .map_err(denied)?
             .target_actor_id
         }
         EventKind::RealmActorControlReset => {
-            serde_json::from_value::<arkret_models_integration::RealmActorControlResetPayload>(
-                json!(event.payload),
-            )
+            serde_json::from_value::<arkret_models_applet::RealmActorControlResetPayload>(json!(
+                event.payload
+            ))
             .map_err(denied)?
             .target_actor_id
         }
         EventKind::KeyBackupActiveSeries => {
-            let record: arkret_models_collaboration::events_payloads::KeyBackupActiveSeries =
+            let record: arkret_models_kernel::events_payloads::key_backup::KeyBackupActiveSeries =
                 serde_json::from_value(json!(event.payload)).map_err(denied)?;
-            arkret_models_collaboration::events_payloads::validate_key_backup_active_series_record(
+            arkret_models_kernel::events_payloads::key_backup::validate_key_backup_active_series_record(
                 &record,
             )
             .map_err(denied)?;
@@ -395,8 +394,8 @@ pub(crate) async fn commit_creation(
     let Some(candidate) = creation(event)? else {
         return Ok(());
     };
-    let rows = arkret_models_integration::realm_actor_creation_current_rows(event, commit)
-        .map_err(denied)?;
+    let rows =
+        arkret_models_applet::realm_actor_creation_current_rows(event, commit).map_err(denied)?;
     sql_query("INSERT INTO realm_actor_creations(realm_id,actor_id,applet_id,request_id,candidate_bytes,event_id,commit_id) VALUES($1,$2,$3,$4,$5,$6,$7)")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
         .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.request_id.as_str())
@@ -433,7 +432,7 @@ pub(crate) async fn write_current(
     let subject = actor
         .as_realm_actor_id()
         .ok_or_else(|| denied("Realm actor required"))?;
-    if arkret_models_integration::realm_actor_selector_subject(&selector) != Some(actor)
+    if arkret_models_applet::realm_actor_selector_subject(&selector) != Some(actor)
         || *commit
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?

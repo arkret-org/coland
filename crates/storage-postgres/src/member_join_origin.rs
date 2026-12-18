@@ -1,5 +1,5 @@
 //! Per-join evidence is written by the accepting transaction alone.
-use arkret_models_collaboration::exact_current_state::{
+use arkret_models_applet::exact_current_state::{
     CurrentMemberJoinOrigin, ExactCurrentState, ExactCurrentStateReadResponseBody as Outcome,
     MemberJoinAttribution as Attribution, MemberJoinMethod as Method, MemberJoinOriginSelector,
     MemberJoinOriginValue,

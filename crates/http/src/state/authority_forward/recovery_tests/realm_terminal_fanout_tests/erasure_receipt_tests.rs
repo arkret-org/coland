@@ -2,7 +2,7 @@
 //! Partial outcomes exercise the notification rail without claiming byte erasure.
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
+use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::*;
 use salvo::prelude::*;
 

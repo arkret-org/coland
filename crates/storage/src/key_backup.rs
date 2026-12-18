@@ -62,7 +62,7 @@ pub struct RealmActorBackupPutContext {
     pub authority: arkret_identity::VerifiedRealmAuthority,
     pub authority_keys: arkret_identity::RealmAuthorityKeyMap,
     pub origin_resolution: arkret_models_identity::AuthenticatedServiceResolution,
-    pub governance_history: arkret_models_integration::RealmActorBackupGovernanceHistory,
+    pub governance_history: arkret_models_applet::RealmActorBackupGovernanceHistory,
     pub max_actor_bytes: u64,
     pub max_realm_bytes: u64,
     pub idempotency_key: String,
@@ -75,7 +75,7 @@ pub struct RealmActorBackupManagerReader {
     pub actor: arkret_wire::RealmActorId,
     pub service_id: arkret_wire::DidCoreId,
     pub verification_method: arkret_wire::DidUrl,
-    pub service_did_document: arkret_identity::DidDocument,
+    pub service_did_document: arkret_identity::W3cDidDocument,
     pub transport_expires_at: chrono::DateTime<Utc>,
     pub authority: arkret_identity::VerifiedRealmAuthority,
     pub authority_keys: arkret_identity::RealmAuthorityKeyMap,
@@ -168,7 +168,7 @@ pub enum KeyBackupUnlockBasis {
     /// checks the original PCR, current authenticated Device and exact PoP.
     CurrentHumanPcrHistory {
         reader: Box<crate::HumanPcrHistoryReader>,
-        proof: Box<arkret_models_crypto::KeyBackupUnlockProof>,
+        proof: Box<arkret_models_crypto::AccountKeyBackupUnlockProof>,
     },
     /// A verified recovery session: the manifest frozen at verification is
     /// the basis, and the session and its policy are rechecked.
@@ -267,9 +267,9 @@ pub trait KeyBackupStore: Send + Sync {
     async fn consume_native_unlock(
         &self,
         _reader: &RealmActorBackupReader,
-        _proof: &arkret_models_crypto::KeyBackupUnlockProofBody,
+        _proof: &arkret_models_crypto::KeyBackupUnlockProof,
     ) -> PersistenceResult<(
-        arkret_models_integration::KeysBackupsUnlockResponseBody,
+        arkret_models_applet::KeysBackupsUnlockResponseBody,
         Box<dyn crate::AccountContentDeliveryGuard>,
     )> {
         Err(crate::PersistenceError::SchemaViolation(
@@ -303,7 +303,7 @@ pub trait KeyBackupStore: Send + Sync {
     async fn native_inventory(
         &self,
         _reader: &RealmActorBackupManagerReader,
-    ) -> PersistenceResult<arkret_models_integration::RealmActorArchiveInventoryManifest> {
+    ) -> PersistenceResult<arkret_models_applet::RealmActorArchiveInventoryManifest> {
         Err(crate::PersistenceError::SchemaViolation(
             "native archive inventory is unavailable".into(),
         ))
@@ -311,7 +311,7 @@ pub trait KeyBackupStore: Send + Sync {
     async fn native_inventory_delivery(
         &self,
         _reader: &RealmActorBackupManagerReader,
-        _manifest: &arkret_models_integration::RealmActorArchiveInventoryManifest,
+        _manifest: &arkret_models_applet::RealmActorArchiveInventoryManifest,
     ) -> PersistenceResult<Box<dyn crate::AccountContentDeliveryGuard>> {
         Err(crate::PersistenceError::SchemaViolation(
             "native archive delivery is unavailable".into(),
@@ -436,7 +436,7 @@ pub trait KeyBackupStore: Send + Sync {
     async fn human_pcr_history_unlock_delivery(
         &self,
         _reader: &crate::HumanPcrHistoryReader,
-        _proof: &arkret_models_crypto::KeyBackupUnlockProof,
+        _proof: &arkret_models_crypto::AccountKeyBackupUnlockProof,
         _holder: &str,
     ) -> PersistenceResult<(
         arkret_models_crypto::KeyBackup,

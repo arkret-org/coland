@@ -191,7 +191,7 @@ impl ProjectionState {
                 // `realm_authority_root_conflict` rather than wrap, saturate
                 // or keep the old value.
                 let Ok(successor_epoch) =
-                    arkret_models_collaboration::events_payloads::realm::RealmOwnerTransferPayload::successor_controller_epoch(
+                    arkret_models_kernel::events_payloads::realm::RealmOwnerTransferPayload::successor_controller_epoch(
                         controller_epoch,
                     )
                 else {
@@ -233,7 +233,7 @@ impl ProjectionState {
                 // this generation is what invalidates every `realm_root`-rooted
                 // delegation at once (`authz/capabilities.md` section 10).
                 if serde_json::from_value::<
-                    arkret_models_collaboration::events_payloads::realm::RealmAuthorityResetPayload,
+                    arkret_models_kernel::events_payloads::realm::RealmAuthorityResetPayload,
                 >(operation.payload.clone())
                 .is_err()
                 {
@@ -245,7 +245,7 @@ impl ProjectionState {
                 // registry note on this kind names `realm_authority_root_conflict`
                 // as the fail-closed verdict.
                 let Ok(successor_generation) =
-                    arkret_models_collaboration::events_payloads::realm::RealmAuthorityResetPayload::successor_authority_generation(
+                    arkret_models_kernel::events_payloads::realm::RealmAuthorityResetPayload::successor_authority_generation(
                         authority_generation,
                     )
                 else {

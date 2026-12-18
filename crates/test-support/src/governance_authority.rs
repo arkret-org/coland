@@ -10,7 +10,7 @@ use arkret_identity::{
     RealmAuthorityFreshness, RealmAuthorityKeyMap, VerifiedRealmAuthority,
     build_authenticated_did_web_service_resolution, verify_realm_authority_bundle,
 };
-use arkret_models_identity::DidDocument;
+use arkret_models_identity::W3cDidDocument;
 use arkret_signatures::PublicKeyMaterial;
 use arkret_signatures::detached_object::sign_detached_object;
 use arkret_wire::{
@@ -58,8 +58,12 @@ fn placeholder_signature(
     }
 }
 
-fn route_record(did: &str, key: &SigningKey, now: DateTime<Utc>) -> serde_json::Value {
-    let document: DidDocument = serde_json::from_value(json!({
+fn route_record(
+    did: &str,
+    key: &SigningKey,
+    now: DateTime<Utc>,
+) -> arkret_wire::AuthenticatedServiceResolution {
+    let document: W3cDidDocument = serde_json::from_value(json!({
         "@context": ["https://www.w3.org/ns/did/v1"],
         "id": did,
         "verificationMethod": [{
@@ -80,16 +84,13 @@ fn route_record(did: &str, key: &SigningKey, now: DateTime<Utc>) -> serde_json::
         }],
     }))
     .expect("fixture route document");
-    serde_json::to_value(
-        build_authenticated_did_web_service_resolution(
-            core_id(did),
-            "station".to_owned(),
-            document,
-            now,
-        )
-        .expect("fixture route resolution"),
+    build_authenticated_did_web_service_resolution(
+        core_id(did),
+        "station".to_owned(),
+        document,
+        now,
     )
-    .expect("fixture route record")
+    .expect("fixture route resolution")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -143,7 +144,7 @@ fn seal_commit(
     )
     .expect("Commit signature");
     commit
-        .verify_commit_id_matches_content()
+        .validate_content_address()
         .expect("fixture Commit content ID");
     commit
 }
@@ -232,7 +233,7 @@ impl GovernanceChain {
         let key_a = SigningKey::from_bytes(&[0xA1; 32]);
         let key_b = SigningKey::from_bytes(&[0xB2; 32]);
         let handoff_id = RealmAuthorityHandoffId::from_digest([0x21; 32]);
-        use arkret_models_collaboration::events_payloads::{
+        use arkret_models_kernel::events_payloads::realm::{
             RealmCreatePayload, RealmGenesis, RealmPurpose,
         };
         let salt = arkret_wire::GenesisSalt::new(arkret_canonical::base64url_encode(

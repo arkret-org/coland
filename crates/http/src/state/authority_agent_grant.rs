@@ -32,7 +32,7 @@ async fn prepare_scope(
     if event.kind != EventKind::CapabilityGrant {
         return Ok(None);
     }
-    let payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+    let payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
         serde_json::from_value(
             serde_json::to_value(&event.payload)
                 .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?,

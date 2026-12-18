@@ -5,11 +5,12 @@
 use std::sync::Arc;
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::events_payloads::{
-    DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, DeviceReanchorPayload, SignatureMaterial,
+use arkret_models_crypto::*;
+use arkret_models_kernel::events_payloads::device_identity::{
+    DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, DeviceReanchorPayload,
     device_authorize_payload_digest,
 };
-use arkret_models_crypto::*;
+use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
 use arkret_wire::*;
 use coland_storage::{
     PersistenceStore, RecoveryAuthorityContext, RecoverySessionLifecycle, RecoverySessionRecord,

@@ -1,6 +1,6 @@
 //! PCR device authorization and generation typed current materialization.
 
-use arkret_models_collaboration::events_payloads::{
+use arkret_models_kernel::events_payloads::device_identity::{
     DeviceAuthorizationBindingKind, DeviceAuthorizePayload, DeviceReanchorPayload,
 };
 use arkret_wire::{AccountId, ActorId, Event, EventKind, StreamCommit, StreamRef};

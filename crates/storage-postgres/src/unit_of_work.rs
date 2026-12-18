@@ -1323,7 +1323,7 @@ pub(crate) async fn commit_parent_membership_current_states(
                 ),
             )
             .await?;
-            let bundle: arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload =
+            let bundle: arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload =
                 serde_json::from_value(payload_value.clone())
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             bundle
@@ -1337,8 +1337,15 @@ pub(crate) async fn commit_parent_membership_current_states(
             .await
             .optional()
             .map_err(PersistenceError::database)?;
-            let previous = previous.map(|row| serde_json::from_value::<arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload>(row.value))
-                .transpose().map_err(PersistenceError::database)?.map_or(0, |bundle| bundle.policy_revision);
+            let previous = previous
+                .map(|row| {
+                    serde_json::from_value::<
+                        arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload,
+                    >(row.value)
+                })
+                .transpose()
+                .map_err(PersistenceError::database)?
+                .map_or(0, |bundle| bundle.policy_revision);
             let expected = previous.checked_add(1).ok_or_else(|| {
                 PersistenceError::Conflict(
                     "policy_revision_rollback: policy revision is exhausted".to_owned(),
@@ -2495,12 +2502,12 @@ pub(crate) async fn commit_applet_record(
 
     let namespace_claims = [
         (
-            arkret_models_integration::AppletNamespaceDomain::Realms,
+            arkret_models_applet::AppletNamespaceDomain::Realms,
             "realms",
             canonical_namespaces.realms,
         ),
         (
-            arkret_models_integration::AppletNamespaceDomain::Handles,
+            arkret_models_applet::AppletNamespaceDomain::Handles,
             "handles",
             canonical_namespaces.handles,
         ),
@@ -2538,7 +2545,7 @@ pub(crate) async fn commit_applet_record(
                 if existing.iter().any(|stored| {
                     stored.domain == *domain_wire
                         && (claim.exclusive || stored.exclusive)
-                        && arkret_models_integration::namespace_patterns_overlap(
+                        && arkret_models_applet::namespace_patterns_overlap(
                             *domain,
                             &claim.pattern,
                             &stored.pattern,
@@ -2607,9 +2614,8 @@ struct PreparedEventSources<'a> {
     realm_organization_proof: Option<&'a coland_storage::RealmOrganizationProofCommit>,
     event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
     prepared_human:
-        Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
-    prepared_service:
-        Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+        Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
+    prepared_service: Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     service_approvals: Vec<crate::approval_admission::QualifiedApproval>,
 }
 
@@ -2938,7 +2944,7 @@ async fn commit_prepared_event_authority(
             )
         })
         .await?;
-        if !arkret_models_collaboration::authority_commit::uses_compensation_delegation(event) {
+        if !arkret_models_kernel::authority_commit::uses_compensation_delegation(event) {
             crate::boxed_future(|| {
                 crate::member_state_admission::admit_member_state_in_connection(
                     conn,
@@ -2987,7 +2993,7 @@ async fn commit_prepared_event_authority(
             )
             .await?;
         }
-        if let Some(fact @ arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::CallService(_)) = prepared_service.as_ref() {
+        if let Some(fact @ arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_)) = prepared_service.as_ref() {
             crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(
                 conn, event, commit, fact,
             )
@@ -3010,7 +3016,7 @@ async fn commit_prepared_event_authority(
                 request.self_producer_guard.as_ref(),
             )
             .await?;
-        } else if let Some(fact @ (arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_))) = request.authority_commit.producer_signer_fact.as_ref() {
+        } else if let Some(fact @ (arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_))) = request.authority_commit.producer_signer_fact.as_ref() {
             crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(conn, event, commit, fact).await?;
         } else {
             crate::agent_producer_signer_keys::retain_in_connection(
@@ -3022,7 +3028,7 @@ async fn commit_prepared_event_authority(
             .await?;
         }
 
-        if let Some(fact @ arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AgentRuntime(_)) = request.authority_commit.producer_signer_fact.as_ref() {
+        if let Some(fact @ arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::AgentRuntime(_)) = request.authority_commit.producer_signer_fact.as_ref() {
             crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(conn, event, commit, fact).await?;
         }
         crate::policy_current_states::commit_in_connection(conn, event, commit).await?;
@@ -3700,7 +3706,7 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
                 )
                 .await?;
                 let mut signer_digest = original.producer_signer_fact_digest.clone();
-                if let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(prepared)) =
+                if let Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(prepared)) =
                     &mut candidate.producer_signer_fact
                 {
                     if signer_digest != Some(prepared.digest().map_err(PersistenceError::database)?) {
@@ -3996,10 +4002,9 @@ async fn commit_one_inner(
         return Ok(());
     }
 
-    let compensation =
-        arkret_models_collaboration::authority_commit::uses_compensation_delegation(event);
+    let compensation = arkret_models_kernel::authority_commit::uses_compensation_delegation(event);
     let prepared_human = if compensation {
-        let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(fact)) = &request.authority_commit.producer_signer_fact else {
+        let Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(fact)) = &request.authority_commit.producer_signer_fact else {
             return Err(PersistenceError::Conflict("membership_compensation_conflict: missing private admission".into()).into());
         };
         crate::authority_commit::membership_compensation::require_private_opening(
@@ -4071,7 +4076,7 @@ async fn commit_one_inner(
         // the signature and then revalidating tenure and the due cut.
         let commit = &request.authority_commit.commit;
         let fact = request.authority_commit.producer_signer_fact.as_ref();
-        use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+        use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
         let public_key = arkret_canonical::base64url_encode(public_key);
         if request.forwarded_agent_producer.is_some()
             || request.applet_producer_guard.is_some()
@@ -4097,7 +4102,7 @@ async fn commit_one_inner(
     {
         // Hosted Call Service originals have a separate digest and no Human
         // signer. Rebuild the full assignment fact under the locks below.
-        use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+        use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
         let fact = request.authority_commit.producer_signer_fact.as_ref();
         if !host.allows(event)
             || request.self_producer_guard.is_some()
@@ -4154,15 +4159,33 @@ async fn commit_one_inner(
                     .unwrap_or(arkret_wire::ErrorCode::SignatureInvalid)
             ))
         })?;
-        if let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AgentRuntime(fact)) = request.authority_commit.producer_signer_fact.as_ref() {
-            let authority = verified.evidence().agent_authority_state_evidence.state.as_ref()
-                .ok_or_else(|| PersistenceError::Conflict("missing verified Agent authorization".into()))?;
-            let key = verified.key().ed25519_bytes().map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        if let Some(
+            arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::AgentRuntime(
+                fact,
+            ),
+        ) = request.authority_commit.producer_signer_fact.as_ref()
+        {
+            let authority = verified
+                .evidence()
+                .agent_authority_state_evidence
+                .state
+                .as_ref()
+                .ok_or_else(|| {
+                    PersistenceError::Conflict("missing verified Agent authorization".into())
+                })?;
+            let key = verified
+                .key()
+                .ed25519_bytes()
+                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             if fact.authorization_event_ref != authority.key_authorization_event.event_id
                 || fact.verification_method != authority.authorization.verification_method
                 || fact.public_key_base64url != arkret_canonical::base64url_encode(key)
-                || fact.actor_id.as_account_id() != Some(verified.account()) {
-                return Err(PersistenceError::Conflict("Agent recovery differs from its verified original signer".into()).into());
+                || fact.actor_id.as_account_id() != Some(verified.account())
+            {
+                return Err(PersistenceError::Conflict(
+                    "Agent recovery differs from its verified original signer".into(),
+                )
+                .into());
             }
         }
     }
@@ -4288,11 +4311,9 @@ fn commit_prepared_event<'a>(
     event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
     outcome: &'a mut EventCommitOutcome,
     prepared_human: Option<
-        arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+        arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     >,
-    prepared_service: Option<
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-    >,
+    prepared_service: Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     service_approvals: Vec<crate::approval_admission::QualifiedApproval>,
 
     mls_checks: &'a mut MlsCommitChecks,
@@ -4322,11 +4343,9 @@ async fn commit_prepared_event_inner(
     event_approvals: Option<&coland_storage::EventApprovalCommit>,
     outcome: &mut EventCommitOutcome,
     prepared_human: Option<
-        arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+        arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     >,
-    prepared_service: Option<
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-    >,
+    prepared_service: Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     service_approvals: Vec<crate::approval_admission::QualifiedApproval>,
 
     mls_checks: &mut MlsCommitChecks,

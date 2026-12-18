@@ -1,7 +1,7 @@
 //! Durable singleton current results established by an ordinary Realm bootstrap.
 
 use arkret_event_draft::EventPayloadExt;
-use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+use arkret_models_kernel::events_payloads::realm::RealmPurpose;
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension as _, RunQueryDsl};

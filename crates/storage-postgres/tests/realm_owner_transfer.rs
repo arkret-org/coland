@@ -66,7 +66,7 @@ async fn reset_refuses_the_numeric_preimage_of_the_actual_canonical_root() {
         let mut predecessor = fixture.request.authority_commit.clone();
         predecessor.event = serde_json::from_value(row.envelope).unwrap();
         predecessor.commit = serde_json::from_value(row.commit_json).unwrap();
-        predecessor.commit.verify_commit_id_matches_content().unwrap();
+        predecessor.commit.validate_content_address().unwrap();
         predecessor.producer_signer_fact = None;
         let reset = ordinary_realm::next_human_request_for_actor(
             &predecessor,

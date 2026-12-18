@@ -300,8 +300,8 @@ async fn signed_peer_single_create_accepts_original_and_cold_replay_without_huma
         assert!(origin.gets.load(std::sync::atomic::Ordering::SeqCst)>=gets+2,
             "first admission must freshly fetch both native origins despite retained history");
         let first: PeerAuthoritySubmitResponseBody = first.take_json().await.unwrap();
-        let PeerAuthoritySubmitResponseBody::AuthorityForward(arkret_models_collaboration::authority_commit::PeerAuthorityForwardResponseBody {
-            response_body: arkret_models_collaboration::authority_commit::ForwardedAuthorityResponseBody::Ordinary(AuthoritySubmitResponseBody::Accepted { commit, .. }), ..
+        let PeerAuthoritySubmitResponseBody::AuthorityForward(arkret_models_kernel::authority_commit::PeerAuthorityForwardResponseBody {
+            response_body: arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::Ordinary(AuthoritySubmitResponseBody::Accepted { commit, .. }), ..
         }) = &first else { panic!("native Organization create was not accepted") };
         assert_eq!(commit.stream_position, 0);
         assert_eq!(commit.governance_generation, 0);
@@ -313,7 +313,7 @@ async fn signed_peer_single_create_accepts_original_and_cold_replay_without_huma
         ).unwrap();
         assert_eq!(commit.producer_signer_fact_digest.as_ref(), Some(&projected.digest().unwrap()));
         let retained = state.authority_commits().producer_signer_fact(event, commit).await.unwrap().unwrap();
-        assert_eq!(retained, arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis(projected));
+        assert_eq!(retained, arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis(projected));
         let fact_bytes = arkret_canonical::canonical_json_bytes(&retained).unwrap();
 
         let rows = sql_fault_matrix::snapshot(&pool).await;
@@ -478,9 +478,9 @@ fn accepted_native_commit(
     response: &PeerAuthoritySubmitResponseBody,
 ) -> &arkret_wire::StreamCommit {
     let PeerAuthoritySubmitResponseBody::AuthorityForward(
-        arkret_models_collaboration::authority_commit::PeerAuthorityForwardResponseBody {
+        arkret_models_kernel::authority_commit::PeerAuthorityForwardResponseBody {
             response_body:
-                arkret_models_collaboration::authority_commit::ForwardedAuthorityResponseBody::Ordinary(
+                arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::Ordinary(
                     AuthoritySubmitResponseBody::Accepted { commit, .. },
                 ),
             ..
@@ -528,36 +528,58 @@ fn live_change(
 
 #[tokio::test]
 async fn finite_service_successor_authenticates_the_actual_service_source_not_the_org_host() {
-    crate::boxed_future(||async {
-        let (state,pool,_lease)=station();
-        let (fixture,_origin,genesis)=actual_http_organization(&state).await;
-        let submission=live_change(&fixture,&genesis);
-        let request=PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
-            arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody::new(
-                submission,None,None,None,Vec::new()).unwrap());
-        let source=arkret_wire::project_did_to_core_id(&arkret_wire::Did::new(&fixture.producer.did).unwrap()).unwrap();
-        assert_ne!(source,state.service_core_id());
-        let before=sql_fault_matrix::snapshot(&pool).await;
-        let mut wrong=submit(&state,&request,true).await;
-        let problem:arkret_wire::Problem=wrong.take_json().await.unwrap();
-        assert_eq!(problem.code(),"failed_precondition");
-        assert_eq!(sql_fault_matrix::snapshot(&pool).await,before);
-        let signer=(arkret_wire::DidUrl::new(&fixture.producer.did_key_id).unwrap(),
-            Arc::new(ed25519_dalek::SigningKey::from_bytes(&fixture.producer.did_key_seed)));
-        let mut response=submit_peer_source(&state,&request,source.as_str(),Some(signer.clone())).await;
-        assert_eq!(response.status_code,Some(StatusCode::OK));
-        let first:PeerAuthoritySubmitResponseBody=response.take_json().await.unwrap();
-        let commit=accepted_native_commit(&first);
-        assert_eq!(commit.stream_position,1);
-        assert_eq!(commit.previous_commit_ref.as_ref(),Some(&genesis.commit_id));
+    crate::boxed_future(|| async {
+        let (state, pool, _lease) = station();
+        let (fixture, _origin, genesis) = actual_http_organization(&state).await;
+        let submission = live_change(&fixture, &genesis);
+        let request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
+            arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody::new(
+                submission,
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        let source = arkret_wire::project_did_to_core_id(
+            &arkret_wire::Did::new(&fixture.producer.did).unwrap(),
+        )
+        .unwrap();
+        assert_ne!(source, state.service_core_id());
+        let before = sql_fault_matrix::snapshot(&pool).await;
+        let mut wrong = submit(&state, &request, true).await;
+        let problem: arkret_wire::Problem = wrong.take_json().await.unwrap();
+        assert_eq!(problem.code(), "failed_precondition");
+        assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
+        let signer = (
+            arkret_wire::DidUrl::new(&fixture.producer.did_key_id).unwrap(),
+            Arc::new(ed25519_dalek::SigningKey::from_bytes(
+                &fixture.producer.did_key_seed,
+            )),
+        );
+        let mut response =
+            submit_peer_source(&state, &request, source.as_str(), Some(signer.clone())).await;
+        assert_eq!(response.status_code, Some(StatusCode::OK));
+        let first: PeerAuthoritySubmitResponseBody = response.take_json().await.unwrap();
+        let commit = accepted_native_commit(&first);
+        assert_eq!(commit.stream_position, 1);
+        assert_eq!(
+            commit.previous_commit_ref.as_ref(),
+            Some(&genesis.commit_id)
+        );
         assert!(commit.producer_signer_fact_digest.is_none());
-        let rows=sql_fault_matrix::snapshot(&pool).await;
-        let mut again=submit_peer_source(&state,&request,source.as_str(),Some(signer)).await;
-        assert_eq!(again.status_code,Some(StatusCode::OK));
-        let again:PeerAuthoritySubmitResponseBody=again.take_json().await.unwrap();
-        assert_eq!(arkret_canonical::canonical_json_bytes(&first).unwrap(),arkret_canonical::canonical_json_bytes(&again).unwrap());
-        assert_eq!(sql_fault_matrix::snapshot(&pool).await,rows);
-    }).await;
+        let rows = sql_fault_matrix::snapshot(&pool).await;
+        let mut again = submit_peer_source(&state, &request, source.as_str(), Some(signer)).await;
+        assert_eq!(again.status_code, Some(StatusCode::OK));
+        let again: PeerAuthoritySubmitResponseBody = again.take_json().await.unwrap();
+        assert_eq!(
+            arkret_canonical::canonical_json_bytes(&first).unwrap(),
+            arkret_canonical::canonical_json_bytes(&again).unwrap()
+        );
+        assert_eq!(sql_fault_matrix::snapshot(&pool).await, rows);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -586,9 +608,9 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
         let submission=organization_change::approve_event(&fixture,authored.into_event(),
             &organization_change::votes(&fixture,created_at+Duration::seconds(1)));
         let mut request=PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
-            arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody {
+            arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
             endpoint_auth_bundles:Vec::new(),
-            service_resolutions:Vec::new(),branch:arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            service_resolutions:Vec::new(),branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission:submission,mls_group_state_material:None,content_backup_sources:None,
                 producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
             });

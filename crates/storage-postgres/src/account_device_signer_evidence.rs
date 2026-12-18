@@ -5,8 +5,8 @@
 //! keys/query row additionally requires the live same-cut generation/status
 //! gate; this archive never upgrades an old root to current authority.
 
-use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
 use arkret_models_identity::AccountDeviceSignerEvidence;
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_wire::{AccountId, CommittedEventRef, DeviceId, SignerEvidenceRef};
 use coland_storage::{
     AccountDeviceSignerEvidenceStore, ConflictCode, ForwardedProducerDeviceEvidence,
@@ -160,7 +160,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
     async fn freeze_human_recovery_forward(
         &self,
         submission: &arkret_wire::MlsCommitSubmission,
-        public: &arkret_models_collaboration::authority_commit::MlsGroupStateMaterial,
+        public: &arkret_models_kernel::authority_commit::MlsGroupStateMaterial,
         candidate: &arkret_models_kernel::content_history::ContentRecoverySource,
     ) -> PersistenceResult<arkret_models_kernel::content_history::ContentRecoverySource> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -277,7 +277,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         commit: &arkret_wire::StreamCommit,
         governance: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+        Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
     > {
         let event_realm_id = event
             .require_realm_id()

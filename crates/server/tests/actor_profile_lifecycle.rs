@@ -7,8 +7,8 @@
 //! as accepted state behind the admission path.
 
 use arkret_identifiers::RealmId;
-use arkret_models_collaboration::events_payloads::ActorProfileUpdatePayload;
 use arkret_models_identity::actor_profile::ActorProfile;
+use arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload;
 use arkret_wire::{ActorProfileId, EventKind, ScopeRef};
 use coland_http::config::AppConfig;
 use coland_http::service;

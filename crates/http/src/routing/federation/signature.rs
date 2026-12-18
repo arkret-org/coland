@@ -439,7 +439,7 @@ fn verified_document_digest(document: &impl serde::Serialize) -> Result<[u8; 32]
 }
 
 fn current_peer_key_from_document(
-    document: &arkret_identity::DidDocument,
+    document: &arkret_identity::W3cDidDocument,
     did: &arkret_wire::Did,
     verification_method: &str,
 ) -> Result<VerifyingKey, String> {
@@ -702,7 +702,7 @@ mod tests {
         let did = arkret_wire::Did::new("did:web:peer.example").unwrap();
         let method = format!("{did}#service-key");
         let key = ed25519_dalek::SigningKey::from_bytes(&[79; 32]).verifying_key();
-        let mut document = arkret_identity::DidDocument {
+        let mut document = arkret_identity::W3cDidDocument {
             id: did.clone(),
             verification_methods: std::collections::BTreeMap::from([(
                 method.clone(),

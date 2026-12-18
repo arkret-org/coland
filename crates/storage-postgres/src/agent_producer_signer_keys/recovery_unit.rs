@@ -1,7 +1,7 @@
 //! Freeze replacement-key history only inside the exact native recovery unit.
 //! Neither a self-signed authorization alone nor later current state is a source.
 
-use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_wire::{ActorId, Base64UrlString, CommittedEventRef, CurrentRevision};
 use coland_storage::{PersistenceError, PersistenceResult, RecoveryUnitCommitWrite};
 

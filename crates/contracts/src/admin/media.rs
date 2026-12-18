@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use arkret_models_collaboration::events_payloads::MediaServiceFocus;
+use arkret_models_kernel::events_payloads::realm::MediaServiceFocus;
 use serde::{Deserialize, Serialize};
 
 /// Blob count and byte total for one grouping key.

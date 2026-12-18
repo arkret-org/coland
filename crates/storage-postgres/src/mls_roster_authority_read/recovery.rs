@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
 use arkret_models_kernel::content_history::ContentRecoverySource;
 use diesel::sql_types::Nullable;
 

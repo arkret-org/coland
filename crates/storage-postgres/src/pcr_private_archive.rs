@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest;
+use arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest;
 use arkret_wire::{AccountId, ActorId, Hash, RealmId};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;

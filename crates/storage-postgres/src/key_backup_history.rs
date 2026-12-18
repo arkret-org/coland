@@ -3,9 +3,9 @@
 
 use arkret_event_draft::EventContentEnvelopesExt as _;
 use arkret_models_crypto::{
-    ContentHistoryBackupAccess, EncryptedEnvelopeEncryptionContext, KeyBackup,
-    KeyBackupUnlockAuthority, KeyBackupUnlockProof, KeysBackupsUnlockChallenge,
-    KeysBackupsUnlockRequestBody, RecoveryMethod, RecoveryPolicy, RecoveryPolicyRef,
+    AccountKeyBackupUnlockProof, ContentHistoryBackupAccess, EncryptedEnvelopeEncryptionContext,
+    KeyBackup, KeyBackupUnlockAuthority, KeysBackupsUnlockChallenge, KeysBackupsUnlockRequestBody,
+    RecoveryMethod, RecoveryPolicy, RecoveryPolicyRef,
 };
 use arkret_wire::{ActorId, StreamRef};
 use coland_storage::{
@@ -298,7 +298,7 @@ pub(crate) async fn qualify(
 pub(crate) async fn verify_proof(
     conn: &mut AsyncPgConnection,
     reader: &HumanPcrHistoryReader,
-    proof: &KeyBackupUnlockProof,
+    proof: &AccountKeyBackupUnlockProof,
     backup: &KeyBackup,
 ) -> PersistenceResult<()> {
     proof.validate().map_err(denied)?;
@@ -376,11 +376,9 @@ pub(crate) async fn verify_proof(
     Ok(())
 }
 
-pub(crate) fn proof_digest(proof: &KeyBackupUnlockProof) -> PersistenceResult<String> {
-    arkret_canonical::canonical_sha256(&KeysBackupsUnlockRequestBody {
-        proof: proof.clone(),
-    })
-    .map_err(PersistenceError::database)
+pub(crate) fn proof_digest(proof: &AccountKeyBackupUnlockProof) -> PersistenceResult<String> {
+    arkret_canonical::canonical_sha256(&KeysBackupsUnlockRequestBody::account(proof.clone()))
+        .map_err(PersistenceError::database)
 }
 
 /// Direct lookup is restricted to one signed private item for this controller.
@@ -497,14 +495,14 @@ pub(crate) async fn require_private_item_access(
 }
 
 struct HistoryDelivery {
-    signer: Option<arkret_models_integration::DepositSignerKey>,
+    signer: Option<arkret_models_applet::DepositSignerKey>,
     held: Box<DeliveryGuard>,
     checked_at: chrono::DateTime<chrono::Utc>,
     expires: chrono::DateTime<chrono::Utc>,
 }
 #[async_trait::async_trait]
 impl AccountContentDeliveryGuard for HistoryDelivery {
-    fn deposit_signer_key(&self) -> Option<&arkret_models_integration::DepositSignerKey> {
+    fn deposit_signer_key(&self) -> Option<&arkret_models_applet::DepositSignerKey> {
         self.signer.as_ref()
     }
     fn permits_handoff(&self) -> bool {
@@ -573,7 +571,7 @@ pub(crate) async fn issue(
 pub(crate) async fn delivery(
     pool: &crate::PgPool,
     reader: &HumanPcrHistoryReader,
-    proof: &KeyBackupUnlockProof,
+    proof: &AccountKeyBackupUnlockProof,
     holder: &str,
 ) -> PersistenceResult<(KeyBackup, Box<dyn AccountContentDeliveryGuard>)> {
     let mut held = DeliveryGuard::begin(pool).await?;

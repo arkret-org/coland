@@ -15,7 +15,7 @@
 //! transition) together.
 
 use arkret_event_draft::EventPayloadExt;
-use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+use arkret_models_kernel::events_payloads::realm::RealmPurpose;
 use arkret_wire::{EventKind, RealmId, ScopeRef, StreamCommit, StreamRef};
 use coland_storage::{
     AgentPcrGenesisAdmissionOutcome, AgentPcrGenesisAdmissionWrite, AuthorityCommitWriteOutcome,
@@ -62,9 +62,9 @@ pub(crate) fn verify_owned_agent_did_key_birth_anchor(
     event: &arkret_wire::Event,
     agent: &arkret_wire::AccountId,
     controller: &arkret_wire::AccountId,
-    genesis: &arkret_models_collaboration::events_payloads::RealmGenesis,
+    genesis: &arkret_models_kernel::events_payloads::realm::RealmGenesis,
     birth_anchor_assertion: Option<
-        &arkret_models_collaboration::events_payloads::BirthAnchorAssertion,
+        &arkret_models_kernel::events_payloads::realm::BirthAnchorAssertion,
     >,
     requested_scope_digest: &arkret_wire::Hash,
 ) -> Result<(), PgTransactionError> {

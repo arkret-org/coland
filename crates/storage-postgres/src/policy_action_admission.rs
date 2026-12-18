@@ -1,5 +1,5 @@
 //! Registry-backed governance approval configuration, never an authority grant.
-use arkret_models_collaboration::events_payloads::PolicyActionDocument;
+use arkret_models_kernel::events_payloads::registry_state::PolicyActionDocument;
 use arkret_wire::CapabilityActionId;
 use coland_storage::{PersistenceError, PersistenceResult};
 use horme::RunQueryDsl;

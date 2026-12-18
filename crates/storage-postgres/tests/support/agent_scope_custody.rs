@@ -208,7 +208,7 @@ async fn prepare_delivery_scope_custody(
         .bind::<Text, _>(endpoint.pcr_realm_id.as_str())
         .get_result::<Genesis>(&mut connection).await.unwrap();
     drop(connection);
-    let genesis: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+    let genesis: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(genesis.payload).unwrap();
     config.trust_domain = genesis.object.trust_domain;
     config.key_store = key_store_config.clone();

@@ -1,8 +1,6 @@
 //! Presign admission against one current Station database snapshot.
 
-use arkret_models_collaboration::exact_current_state::{
-    ModerationAssertionValue, ModerationStateValue,
-};
+use arkret_models_applet::exact_current_state::{ModerationAssertionValue, ModerationStateValue};
 use arkret_models_kernel::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureReceipt, ErasureStorageBoundary, ErasureSubjectKind,
 };

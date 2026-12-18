@@ -4,7 +4,7 @@
 //! originate at the Account Authority and replicate via
 //! `/_arkret/peer/account-status`.
 
-use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
+use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureReceipt, ErasureReceiptPackage, ErasureReceiptProof,
     ErasureScope, ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,

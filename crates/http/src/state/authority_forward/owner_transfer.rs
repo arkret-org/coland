@@ -1,8 +1,8 @@
 //! Original successor evidence acquisition uses the existing authenticated peer lookup.
 
-use arkret_models_collaboration::events_payloads::realm::RealmOwnerTransferPayload;
 use arkret_models_crypto::realm_owner_transfer::RealmOwnerTransferAcceptance;
 use arkret_models_identity::AccountDeviceSignerEvidence;
+use arkret_models_kernel::events_payloads::realm::RealmOwnerTransferPayload;
 use arkret_wire::{Event, EventKind};
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::OwnerTransferSuccessorSource;

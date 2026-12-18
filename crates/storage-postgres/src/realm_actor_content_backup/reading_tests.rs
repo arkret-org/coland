@@ -37,7 +37,7 @@ fn fixture() -> (AuthenticatedServiceResolution, DetachedObjectSignature) {
                 method_proofs: vec![],
             },
         },
-        normalized_did_document: document,
+        normalized_did_document: document.try_into().unwrap(),
     };
     let signature = DetachedObjectSignature {
         verification_method: DidUrl::new(format!("{did}#{multibase}")).unwrap(),
@@ -98,7 +98,9 @@ fn archive_directory_rejects_unknown_issuer_non_station_and_invalid_history() {
         }],
         {
             let mut invalid = history.clone();
-            invalid.normalized_did_document.id = Did::new("did:web:other.example").unwrap();
+            let mut document = serde_json::to_value(&invalid.normalized_did_document).unwrap();
+            document["did"] = serde_json::json!("did:web:other.example");
+            invalid.normalized_did_document = serde_json::from_value(document).unwrap();
             vec![invalid]
         },
     ] {

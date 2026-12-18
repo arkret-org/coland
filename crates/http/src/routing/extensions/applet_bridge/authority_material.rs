@@ -1,5 +1,5 @@
 //! Service-owned dependency material; this read grants no business authority.
-use arkret_models_collaboration::applet_installation_authority::{
+use arkret_models_applet::applet_installation_authority::{
     AppletAuthorityMaterialRequestBody, AppletAuthorityMaterialResponseBody,
 };
 use coland_http::error::AppError;

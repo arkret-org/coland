@@ -1,5 +1,5 @@
 //! Exact adopted Call scope; no home PCR or Sidecar projection becomes a Call authority.
-use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+use arkret_models_kernel::events_payloads::realm::RealmPurpose;
 use arkret_wire::{
     CallId, CommittedEventFullView, Event, EventId, EventKind, RealmId, ScopeRef, StreamCommit,
     StreamRef,

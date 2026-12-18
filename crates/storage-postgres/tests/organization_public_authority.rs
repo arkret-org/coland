@@ -3,7 +3,9 @@
 #[path = "support/organization_origin.rs"]
 mod organization_origin;
 
-use arkret_models_collaboration::authority_commit::OrganizationGenesisSignerFact;
+use arkret_models_kernel::authority_commit::{
+    OrganizationGenesisSignerFact, OrganizationGenesisSignerFactExt as _,
+};
 use arkret_signatures::{Ed25519DetachedJwsSigner, PublicKeyMaterial, SignEventOptions};
 use arkret_wire::*;
 use chrono::Duration;
@@ -120,9 +122,9 @@ fn bundle_for_service(
         realm_id: original.event.require_realm_id().expect("Realm fixture"),
         genesis_event: original.event.clone(),
         genesis_commit: original.commit.clone(),
-        producer_signer_fact: Some(serde_json::to_value(fact).unwrap()),
+        producer_signer_fact: Some(fact.clone()),
         authority_transitions: vec![],
-        current_route_record: serde_json::to_value(resolution).unwrap(),
+        current_route_record: resolution.clone(),
         current_assertion: current,
     };
     let mut keys = arkret_identity::RealmAuthorityKeyMap::new();
@@ -339,7 +341,7 @@ fn another_real_governor_cannot_reseal_the_unchanged_org_selected_genesis() {
             &attacker_key,
         )
         .unwrap();
-        forged.commit.verify_commit_id_matches_content().unwrap();
+        forged.commit.validate_content_address().unwrap();
         arkret_signatures::detached_object::verify_detached_object_signature(
             &forged.commit.signature,
             &arkret_canonical::unsigned_value(&forged.commit, &["signature"]).unwrap(),

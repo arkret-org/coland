@@ -1,8 +1,7 @@
 //! Local operator adapter. This module registers no network route.
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::authority_commit::{
-    PeerAuthorityForwardEventRequestBody, PeerAuthoritySubmitRequestBody,
-};
+use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody;
+use arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_models_kernel::governance::realm_join_intake::{
     AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
 };

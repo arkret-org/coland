@@ -281,7 +281,7 @@ async fn refresh_project_batch(
     governor: &DidCoreId,
     ids: &[RealmId],
 ) -> Result<(), String> {
-    use arkret_models_collaboration::authority_commit::{
+    use arkret_models_kernel::authority_commit::{
         ProjectHead, ProjectHeadBranch, ProjectHeadFreshness, ProjectHeadQuery,
     };
     let query = ProjectHeadQuery {
@@ -860,7 +860,7 @@ async fn verified_account_snapshot(
         coland_storage::RealmStateSnapshotMaterial,
         (
             arkret_wire::CommittedEventFullView,
-            Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+            Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
         ),
     ),
     String,
@@ -1070,7 +1070,7 @@ pub(crate) async fn account_continuation_recoverable(
             if total_bytes > MAX_TOTAL_BYTES {
                 return Err("continuation recovery byte budget exhausted".into());
             }
-            let page: arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody =
+            let page: arkret_models_kernel::authority_commit::PeerStreamScanResponseBody =
                 serde_json::from_slice(&body).map_err(temporary)?;
             page.validate_for_request(&request).map_err(temporary)?;
             if page.committed_events.is_empty() {
@@ -1294,7 +1294,7 @@ pub(crate) async fn verify_foreign_project_history(
     governor: &DidCoreId,
     session: &coland_services::identity::SessionIdentityState,
     local_secret: &str,
-    query: &arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody,
+    query: &arkret_models_kernel::authority_commit::OwnedAgentStreamScanRequestBody,
     guard: &mut dyn coland_storage::HostedAgentHistoryRead,
     archived: Option<&arkret_wire::RealmStateSnapshot>,
 ) -> Result<LocatedRealmAuthority, crate::error::AppError> {
@@ -1446,7 +1446,7 @@ pub(crate) async fn read_foreign_project_page(
     governor: &DidCoreId,
     session: &coland_services::identity::SessionIdentityState,
     local_secret: &str,
-    query: &arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody,
+    query: &arkret_models_kernel::authority_commit::OwnedAgentStreamScanRequestBody,
     guard: &mut dyn coland_storage::HostedAgentHistoryRead,
     archived: Option<&arkret_wire::RealmStateSnapshot>,
 ) -> Result<arkret_wire::StreamScanResponseBody, crate::error::AppError> {
@@ -1953,7 +1953,7 @@ async fn fill_to_head(
             limit: SCAN_PAGE_LIMIT,
         };
         let body = post_peer(state, governance, SCAN_PATH, &request, SCAN_MAX_BYTES).await?;
-        let page: arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody =
+        let page: arkret_models_kernel::authority_commit::PeerStreamScanResponseBody =
             serde_json::from_slice(&body).map_err(temporary)?;
         page.validate_for_request(&request).map_err(temporary)?;
         if page.committed_events.is_empty() {
@@ -2008,7 +2008,7 @@ async fn fill_to_head(
 }
 
 fn require_scanned_snapshot_target(
-    page: &arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody,
+    page: &arkret_models_kernel::authority_commit::PeerStreamScanResponseBody,
     target: Option<&CommitStreamHead>,
 ) -> Result<(), String> {
     let Some(target) = target else {
@@ -2192,7 +2192,7 @@ pub(crate) async fn ensure_forwarded_target(
         if total_bytes > MAX_TOTAL_BYTES {
             return Err("forward recovery byte budget exhausted".into());
         }
-        let page: arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody =
+        let page: arkret_models_kernel::authority_commit::PeerStreamScanResponseBody =
             serde_json::from_slice(&body).map_err(temporary)?;
         page.validate_for_request(&request).map_err(temporary)?;
         verify_scanned_page(state, &event_realm_id, located, &held, &page).await?;
@@ -2393,7 +2393,7 @@ async fn open_forwarded_join(
             if *total_bytes > max_total_bytes {
                 return Err("forward recovery byte budget exhausted".into());
             }
-            let page: arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody =
+            let page: arkret_models_kernel::authority_commit::PeerStreamScanResponseBody =
                 serde_json::from_slice(&body).map_err(temporary)?;
             page.validate_for_request(&request).map_err(temporary)?;
             let mut facts = page.producer_signer_facts.iter();
@@ -2711,7 +2711,7 @@ async fn require_forward_visibility(
 struct ScannedItemEvidence<'a> {
     bundles: &'a [arkret_wire::EndpointAuthBundleEntry],
     producer_signer_fact:
-        Option<&'a arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+        Option<&'a arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
 }
 
 /// Authenticate the complete physical page before retaining its first row.
@@ -2722,7 +2722,7 @@ fn verify_scanned_page<'a>(
     realm_id: &'a RealmId,
     located: &'a mut LocatedRealmAuthority,
     held: &'a StreamCommit,
-    page: &'a arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody,
+    page: &'a arkret_models_kernel::authority_commit::PeerStreamScanResponseBody,
 ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
         let mut previous = held;

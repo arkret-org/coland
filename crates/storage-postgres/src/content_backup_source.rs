@@ -2,8 +2,8 @@
 //! The target governor independently admits the original and its physical blobs.
 
 use arkret_event_draft::EventContentEnvelopesExt as _;
-use arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact;
 use arkret_models_crypto::{ContentBackupSourceDraft, ContentEndpoint};
+use arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact;
 use arkret_wire::{CurrentState, DidCoreId, DidUrl, EndpointId, Event};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
@@ -242,11 +242,10 @@ async fn replica_public_source(
         .material
         .validate_for_request(&request.as_peer_request())
         .map_err(PersistenceError::database)?;
-    let publication =
-        arkret_models_collaboration::authority_commit::MlsGroupStateMaterial::from_bytes(
-            &material.group_info_bytes,
-            &material.ratchet_tree_bytes,
-        );
+    let publication = arkret_models_kernel::authority_commit::MlsGroupStateMaterial::from_bytes(
+        &material.group_info_bytes,
+        &material.ratchet_tree_bytes,
+    );
     let (info, tree) = publication
         .decode_for_event(&original)
         .map_err(PersistenceError::database)?;

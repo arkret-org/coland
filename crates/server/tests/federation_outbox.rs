@@ -20,11 +20,13 @@ use std::sync::{Arc, LazyLock, mpsc};
 use std::time::Duration;
 
 use arkret_models_collaboration::authority_commit::{
-    CommittedEventReplicationOutcome, CommittedEventSubmission, CommittedReplicationBranch,
     PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
-    PeerCommittedReplicationRequestBody, PeerCommittedReplicationResponseBody,
 };
 use arkret_models_identity::ResolutionCommitment;
+use arkret_models_kernel::authority_commit::{
+    CommittedEventReplicationOutcome, CommittedEventSubmission, CommittedReplicationBranch,
+    PeerCommittedReplicationRequestBody, PeerCommittedReplicationResponseBody,
+};
 use arkret_wire::{Did, DidCoreId, ServiceKind, TrustDomainId};
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -1091,8 +1093,12 @@ async fn pg_restart(
     let db = database.db();
     let pool = db.pool.clone().expect("a leased test database has a pool");
     let mut config = outbox_test_config();
-    let database_tag = arkret_canonical::canonical::sha256_bytes_from_slices(&[database.url().as_bytes()]);
-    let database_tag: String = database_tag.iter().map(|byte| format!("{byte:02x}")).collect();
+    let database_tag =
+        arkret_canonical::canonical::sha256_bytes_from_slices(&[database.url().as_bytes()]);
+    let database_tag: String = database_tag
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     config.key_store = coland_http::config::KeyStoreConfig::EncryptedFile {
         path: std::env::temp_dir().join(format!("coland-outbox-hlc-{database_tag}.json")),
         master_key: std::sync::Arc::new(zeroize::Zeroizing::new([19; 32])),
@@ -1581,7 +1587,7 @@ fn fixture_route_evidence(
     base_url: &str,
 ) -> arkret_models_identity::AuthenticatedServiceResolution {
     use arkret_models_identity::*;
-    let document:DidDocument=serde_json::from_value(serde_json::json!({"id":did,"service":[{"id":format!("{did}#station"),"type":"ArkretService","service_kind":"station","serviceEndpoint":base_url}]})).unwrap();
+    let document:W3cDidDocument=serde_json::from_value(serde_json::json!({"id":did,"service":[{"id":format!("{did}#station"),"type":"ArkretService","service_kind":"station","serviceEndpoint":base_url}]})).unwrap();
     let digest = arkret_identity::document_canonical_digest(&document).unwrap();
     let head = digest.to_string();
     let version = format!(
@@ -1591,7 +1597,7 @@ fn fixture_route_evidence(
     AuthenticatedServiceResolution {
         service_id: service_id.clone(),
         service_kind: "station".into(),
-        normalized_did_document: document,
+        normalized_did_document: document.try_into().unwrap(),
         method_history_evidence: ResolutionMethodHistoryEvidence::DidWebDocument {
             boundary: ResolutionMethodEvidenceBoundary {
                 from_method_history_head: head.clone(),

@@ -12,7 +12,7 @@ pub(super) fn validate_capability_grant_body(
     if kind != arkret_wire::event_kind_str::CAPABILITY_GRANT {
         return Ok(());
     }
-    let payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+    let payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
         serde_json::from_value(object.get("payload").cloned().unwrap_or(Value::Null)).map_err(
             |error| {
                 event_validation_error(

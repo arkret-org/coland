@@ -5,7 +5,7 @@ mod device_authorization_history;
 #[path = "support/historical_human.rs"]
 mod historical_human;
 
-use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFactEntry;
+use arkret_models_kernel::authority_commit::HistoricalProducerSignerFactEntry;
 use arkret_wire::{ActorId, DetachedSignatureContext, EventKind, StreamCommitAuthorityRef};
 use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork, SelfProducerCommitGuard};
 use coland_storage_postgres::test_database::TestDatabase;
@@ -388,8 +388,8 @@ fn three_call_only_deadlines_write_terminal_originals() {
 }
 
 async fn call_deadline_terminals_scenario() {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
     use arkret_models_collaboration::events_payloads::call::CallLifecycleState as State;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
     use arkret_wire::{CallId, Did, StreamCommitId};
     use chrono::{DateTime, TimeDelta, Utc};
     use diesel::sql_types::Text;
@@ -1346,7 +1346,7 @@ async fn call_current_handoff_scenario() {
         request
     };
     let mut premature = prepare_timeout(expiry(before_deadline));
-    use arkret_models_collaboration::authority_commit::{
+    use arkret_models_kernel::authority_commit::{
         CallServiceHistoricalSignerFact, CallServiceHistoricalSignerFactKind,
         HistoricalProducerSignerFact,
     };

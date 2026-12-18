@@ -48,7 +48,7 @@ async fn retain_candidate_preview(
     package: &AppletPackage,
     candidate: &RealmActorCreatePayload,
 ) {
-    use arkret_models_integration::{
+    use arkret_models_applet::{
         AppletBotAuthoringRequestBasis as Bot, AppletManagedActorAuthoringRequest as Preview,
     };
     use coland_storage::{AppletAuthoringPreviewRecord, AppletStore};
@@ -108,7 +108,7 @@ async fn retain_candidate_preview(
 fn authority_admission_create(
     candidate: &RealmActorCreatePayload,
     signer: &Ed25519PayloadSigner,
-) -> arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody {
+) -> arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody {
     let event = arkret::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
@@ -116,7 +116,7 @@ fn authority_admission_create(
         signer,
     )
     .unwrap();
-    arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+    arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
         arkret_wire::EventAdmissionSubmission::new(event),
     )
 }
@@ -124,7 +124,7 @@ fn authority_admission_create(
 async fn authority_admission_send(
     fixture: &Fixture,
     package: &AppletPackage,
-    request: &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+    request: &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
 ) -> (StatusCode, Value) {
     fixture
         .service_post(
@@ -195,7 +195,7 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         let (status, value) =
             boxed_step(|| authority_admission_send(&factory.fixture, package, &request)).await;
         assert_eq!(status, StatusCode::OK, "independent Bot creation: {value}");
-        let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        let arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
             submission,
         ) = &request
         else {
@@ -257,9 +257,8 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         StatusCode::OK,
         "Bot DID host is independent of Service host: {value}"
     );
-    let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-        submission,
-    ) = &request
+    let arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(submission) =
+        &request
     else {
         unreachable!()
     };
@@ -284,10 +283,10 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         StatusCode::OK,
         "independently hosted Bot exact retry: {replay}"
     );
-    let replay: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody =
+    let replay: arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody =
         serde_json::from_value(replay).unwrap();
     replay.validate_for_request(&request).unwrap();
-    let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+    let arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
         arkret_wire::AuthoritySubmitResponseBody::Accepted { commit, .. },
     ) = replay
     else {
@@ -345,7 +344,7 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
             "/_arkret/self/events",
             arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1.as_str(),
             &json!(
-                arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+                arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
                     arkret_wire::EventAdmissionSubmission::new(close)
                 )
             ),
@@ -439,7 +438,7 @@ async fn authority_material_survives_service_rotation(
     native: &NativeService,
     install: &AppletInstallResponseBody,
 ) {
-    use arkret_models_collaboration::applet_installation_authority::{
+    use arkret_models_applet::applet_installation_authority::{
         AppletAuthorityMaterialRequestBody, AppletAuthorityMaterialResponseBody,
     };
     let path = arkret_wire::ServiceOperationId::EdgeAppletAuthorityMaterialReadResolveV1
@@ -508,7 +507,7 @@ async fn authority_material_survives_service_rotation(
             "/_arkret/self/events",
             arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1.as_str(),
             &json!(
-                arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+                arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
                     arkret_wire::EventAdmissionSubmission::new(event)
                 )
             ),

@@ -1,7 +1,7 @@
 //! Recording Start pins one actual accepted current MLS state under its native cut.
-use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_collaboration::events_payloads::call::CallRecordingStartPayload;
 use arkret_models_crypto::MlsCommitPayload;
+use arkret_models_kernel::events_payloads::mls::MlsGenesisPayload;
 use arkret_wire::{
     CommittedEventFullView, Event, EventKind, MlsGroupValue, StreamCommit, StreamRef,
 };

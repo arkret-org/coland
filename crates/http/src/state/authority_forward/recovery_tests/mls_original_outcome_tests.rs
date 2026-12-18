@@ -101,7 +101,9 @@ async fn terminal_mls_origin_journal_reopens_original_status_and_refusal_without
  {
     scenario_future(|| async {
         let (state, pool, _lease) = station("https://mls-origin-journal.invalid/".into());
-        let human = scenario_future(|| historical_human::HumanFixture::new(&pool, state.service_did())).await;
+        let human =
+            scenario_future(|| historical_human::HumanFixture::new(&pool, state.service_did()))
+                .await;
         human.admit(&pool).await;
         let session = authenticated_context(&pool, &human).await;
         let store = PgAuthorityCommitStore { pool: pool.clone() };
@@ -120,42 +122,130 @@ async fn terminal_mls_origin_journal_reopens_original_status_and_refusal_without
                     reason_code: "governance_binding_mismatch".into(),
                 }
             };
-            store.retain_forwarded_submission(event, &request, event.created_at).await.unwrap();
-            store.retain_forwarded_outcome(event, &outcome, event.created_at).await.unwrap();
-            let retry = crate::state::authority_managed_device::mls::MlsRequest::from_request(&request).unwrap().unwrap();
-            let mirror = arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(outcome.clone());
-            assert_eq!(retry.retain_outcome(&state, mirror.clone()).await.unwrap(), mirror);
+            store
+                .retain_forwarded_submission(event, &request, event.created_at)
+                .await
+                .unwrap();
+            store
+                .retain_forwarded_outcome(event, &outcome, event.created_at)
+                .await
+                .unwrap();
+            let retry =
+                crate::state::authority_managed_device::mls::MlsRequest::from_request(&request)
+                    .unwrap()
+                    .unwrap();
+            let mirror =
+                arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+                    outcome.clone(),
+                );
+            assert_eq!(
+                retry.retain_outcome(&state, mirror.clone()).await.unwrap(),
+                mirror
+            );
             assert!(retry.replay(&state).await.unwrap().is_some());
-            assert!(state.jobs().prune_expired_idempotency(Utc::now() + Duration::days(31)).await.unwrap() >= 1);
+            assert!(
+                state
+                    .jobs()
+                    .prune_expired_idempotency(Utc::now() + Duration::days(31))
+                    .await
+                    .unwrap()
+                    >= 1
+            );
             assert!(retry.replay(&state).await.unwrap().is_none());
-            let first = store.queued_event(&event.event_id).await.unwrap().unwrap().forward_attempt.unwrap();
+            let first = store
+                .queued_event(&event.event_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .forward_attempt
+                .unwrap();
             assert_eq!(first.terminal_outcome, Some(outcome.clone()));
             assert!(first.peer_request.is_none());
-            store.record_forward_attempt(&event.event_id,
-                coland_storage::ForwardAttemptStatus::TemporarilyUnavailable, None,
-                event.created_at + Duration::days(90)).await.unwrap();
-            assert_eq!(store.queued_event(&event.event_id).await.unwrap().unwrap().forward_attempt.unwrap(), first);
+            store
+                .record_forward_attempt(
+                    &event.event_id,
+                    coland_storage::ForwardAttemptStatus::TemporarilyUnavailable,
+                    None,
+                    event.created_at + Duration::days(90),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .queued_event(&event.event_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forward_attempt
+                    .unwrap(),
+                first
+            );
             let reopened = PgAuthorityCommitStore { pool: pool.clone() };
-            assert!(reopened.committed_event(&event.event_id).await.unwrap().is_none());
-            assert!(state.authority_commits().current_authority(&event.require_realm_id().unwrap()).await.unwrap().is_some());
+            assert!(
+                reopened
+                    .committed_event(&event.event_id)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                state
+                    .authority_commits()
+                    .current_authority(&event.require_realm_id().unwrap())
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
             let original_bytes = arkret_canonical::canonical_json_bytes(&outcome).unwrap();
-            let recovered = recover_forwarded_original(&state, &session, &request).await.unwrap().unwrap();
-            assert_eq!(arkret_canonical::canonical_json_bytes(&recovered).unwrap(), original_bytes);
+            let recovered = recover_forwarded_original(&state, &session, &request)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                arkret_canonical::canonical_json_bytes(&recovered).unwrap(),
+                original_bytes
+            );
             let mut changed = submission.clone();
-            changed.idempotency_key = serde_json::from_value(serde_json::json!(uuid::Uuid::now_v7())).unwrap();
-            assert_eq!(recover_forwarded_original(&state, &session,
-                &SelfAuthoritySubmitRequestBody::MlsCommit(changed)).await.unwrap_err().conflict_code(),
-                Some(coland_storage::ConflictCode::DuplicateConflict));
+            changed.idempotency_key =
+                serde_json::from_value(serde_json::json!(uuid::Uuid::now_v7())).unwrap();
+            assert_eq!(
+                recover_forwarded_original(
+                    &state,
+                    &session,
+                    &SelfAuthoritySubmitRequestBody::MlsCommit(changed)
+                )
+                .await
+                .unwrap_err()
+                .conflict_code(),
+                Some(coland_storage::ConflictCode::DuplicateConflict)
+            );
             if let AuthoritySubmitResponseBody::Accepted { commit, .. } = &outcome {
                 let changed_status = AuthoritySubmitResponseBody::Accepted {
-                    status: AuthorityCommitStatus::Duplicate, commit: commit.clone(),
+                    status: AuthorityCommitStatus::Duplicate,
+                    commit: commit.clone(),
                 };
-                assert_eq!(store.retain_forwarded_outcome(event, &changed_status, event.created_at)
-                    .await.unwrap_err().conflict_code(), Some(coland_storage::ConflictCode::DuplicateConflict));
+                assert_eq!(
+                    store
+                        .retain_forwarded_outcome(event, &changed_status, event.created_at)
+                        .await
+                        .unwrap_err()
+                        .conflict_code(),
+                    Some(coland_storage::ConflictCode::DuplicateConflict)
+                );
             }
-            assert_eq!(reopened.queued_event(&event.event_id).await.unwrap().unwrap().forward_attempt.unwrap(), first);
+            assert_eq!(
+                reopened
+                    .queued_event(&event.event_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forward_attempt
+                    .unwrap(),
+                first
+            );
         }
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -178,7 +268,7 @@ async fn accepted_mls_result_survives_terminal_optional_cache_refusal_but_preser
             AuthoritySubmitResponseBody::Rejected {
                 status: AuthorityRejectionStatus::Rejected, reason_code: "governance_binding_mismatch".into(),
             },
-        ].map(arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary);
+        ].map(arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary);
         let account = &human.pcr.history.account;
         let store = PgAuthorityCommitStore { pool: pool.clone() };
         store.retain_forwarded_submission(&submission.commit_event, &request, submission.commit_event.created_at).await.unwrap();
@@ -191,7 +281,7 @@ async fn accepted_mls_result_survives_terminal_optional_cache_refusal_but_preser
         for outcome in &outcomes {
             assert_eq!(context.retain_outcome(&state, outcome.clone()).await.unwrap(), *outcome);
             assert!(context.replay(&state).await.unwrap().is_none());
-            let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(ordinary) = outcome else { unreachable!() };
+            let arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(ordinary) = outcome else { unreachable!() };
             store.retain_forwarded_outcome(&submission.commit_event, ordinary, Utc::now()).await.unwrap();
         }
         store.record_forward_attempt(&submission.commit_event.event_id,
@@ -215,14 +305,19 @@ async fn accepted_mls_result_survives_terminal_optional_cache_refusal_but_preser
 async fn missing_mls_original_probe_never_admits_an_event_and_preserves_source_binding() {
     scenario_future(|| async {
         let (origin, origin_pool, _origin_lease) = station("https://probe-origin.invalid/".into());
-        let human = scenario_future(|| historical_human::HumanFixture::new(&origin_pool, origin.service_did())).await;
+        let human = scenario_future(|| {
+            historical_human::HumanFixture::new(&origin_pool, origin.service_did())
+        })
+        .await;
         human.admit(&origin_pool).await;
         let _session = authenticated_context(&origin_pool, &human).await;
         let (submission, material) = complete_with_material(&human);
         material.decode_for_event(&submission.commit_event).unwrap();
         let request = PeerAuthorityForwardMlsRequestBody {
-            endpoint_auth_bundles:Vec::new(),
-            service_resolutions:Vec::new(),branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            endpoint_auth_bundles: Vec::new(),
+            service_resolutions: Vec::new(),
+            branch:
+                arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
             mls_submission: submission.clone().for_origin_forward(None),
             mls_group_state_material: material,
             mls_add_claim_sources: None,
@@ -235,26 +330,57 @@ async fn missing_mls_original_probe_never_admits_an_event_and_preserves_source_b
         let (governor, pool, _lease) = station("https://probe-governor.invalid/".into());
         let before = probe_write_footprint(&pool).await;
         let peer = coland_services::authority_commit::AuthenticatedPeerContext {
-            source_service_id: human.pcr.history.account.station_id.clone(), replay_receipt: None,
+            source_service_id: human.pcr.history.account.station_id.clone(),
+            replay_receipt: None,
         };
-        assert!(matches!(admit_forwarded_mls(&governor, &peer, request.clone(), Utc::now()).await,
-            Err(ServiceError::NotFound(_))));
+        assert!(matches!(
+            admit_forwarded_mls(&governor, &peer, request.clone(), Utc::now()).await,
+            Err(ServiceError::NotFound(_))
+        ));
         assert_eq!(probe_write_footprint(&pool).await, before);
         let foreign = coland_services::authority_commit::AuthenticatedPeerContext {
-            source_service_id: governor.service_core_id(), replay_receipt: None,
+            source_service_id: governor.service_core_id(),
+            replay_receipt: None,
         };
-        assert!(matches!(admit_forwarded_mls(&governor, &foreign, request, Utc::now()).await,
-            Err(ServiceError::Conflict(_))));
+        assert!(matches!(
+            admit_forwarded_mls(&governor, &foreign, request, Utc::now()).await,
+            Err(ServiceError::Conflict(_))
+        ));
         assert_eq!(probe_write_footprint(&pool).await, before);
         // A local transport refusal is not a canonical terminal Event and
         // cannot preempt the normal current-producer path after a G miss.
-        let store = PgAuthorityCommitStore { pool: origin_pool.clone() };
+        let store = PgAuthorityCommitStore {
+            pool: origin_pool.clone(),
+        };
         let original = SelfAuthoritySubmitRequestBody::MlsCommit(submission.clone());
-        store.retain_forwarded_submission(&submission.commit_event, &original, submission.commit_event.created_at).await.unwrap();
-        store.record_forward_attempt(&submission.commit_event.event_id,
-            coland_storage::ForwardAttemptStatus::Rejected, Some("device_unauthorized"), Utc::now()).await.unwrap();
-        assert!(crate::state::authority_self_event_unit::exact_replay(&origin, &submission.commit_event).await.unwrap().is_none());
-    }).await;
+        store
+            .retain_forwarded_submission(
+                &submission.commit_event,
+                &original,
+                submission.commit_event.created_at,
+            )
+            .await
+            .unwrap();
+        store
+            .record_forward_attempt(
+                &submission.commit_event.event_id,
+                coland_storage::ForwardAttemptStatus::Rejected,
+                Some("device_unauthorized"),
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            crate::state::authority_self_event_unit::exact_replay(
+                &origin,
+                &submission.commit_event
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+    })
+    .await;
 }
 
 async fn probe_write_footprint(pool: &PgPool) -> serde_json::Value {
@@ -331,7 +457,7 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
         for include_device in [false,true] {
             let request = PeerAuthorityForwardMlsRequestBody {
             endpoint_auth_bundles:Vec::new(),
-            branch:arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 mls_submission:submission.clone().for_origin_forward(None),
                 mls_group_state_material:material.clone(),mls_add_claim_sources: None,content_backup_sources:None,
                 producer_device_evidence:include_device.then(||device.clone()), service_resolutions:if include_device{ordinary.service_resolutions.clone()}else{Vec::new()},

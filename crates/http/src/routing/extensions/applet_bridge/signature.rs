@@ -2,7 +2,7 @@
 //! verification (`applet-integration.md` §7.3.1).
 
 use arkret_canonical as canonical;
-use arkret_models_integration::applet::HttpMessageSignatureAlgorithm;
+use arkret_models_applet::applet::HttpMessageSignatureAlgorithm;
 use arkret_signatures::http_signature::{
     HttpMessageVerificationError, HttpSignatureScenario, SignatureError, SignatureInput,
     SignaturePolicyError, SignatureVerificationPolicy,
@@ -21,7 +21,7 @@ pub(super) struct VerifiedAppletServiceSignature {
     pub(super) delivery_authentication_record: serde_json::Value,
     pub(super) delivery_authentication_record_digest: String,
     pub(super) native_maintenance: Option<NativeBackupMaintenance>,
-    pub(super) authenticated_document: arkret_identity::DidDocument,
+    pub(super) authenticated_document: arkret_identity::W3cDidDocument,
 }
 
 #[derive(Clone, Debug)]
@@ -52,7 +52,7 @@ pub(super) async fn require_authority_material_signature(
         if !inbound_transaction_signature_present(req) { return Err(applet_signature_error_required("Applet authority reads require Service RFC 9421 authentication")); }
         http_signature::reject_content_encoding(req, || applet_signature_error_invalid("signed JSON cannot use Content-Encoding"))?;
         let bytes=req.payload().await.map_err(|e|AppError::json_invalid(e.to_string()))?.to_vec();
-        let body: arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialRequestBody=serde_json::from_slice(&bytes).map_err(|e|AppError::json_invalid(e.to_string()))?;
+        let body: arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody=serde_json::from_slice(&bytes).map_err(|e|AppError::json_invalid(e.to_string()))?;
         body.validate().map_err(|e|AppError::schema_violation(e.to_string()))?;
         let source=applet_required_header(req,"source-service-id")?;
         if applet_required_header(req,"destination-service-id")?!=*state.service_id() { return Err(applet_signature_error_invalid("destination does not identify this Station")); }
@@ -89,7 +89,7 @@ pub(crate) struct VerifiedAppletService {
     pub service_id: arkret_wire::DidCoreId,
     pub verification_method: arkret_wire::DidUrl,
     pub public_key: [u8; 32],
-    pub authenticated_document: arkret_identity::DidDocument,
+    pub authenticated_document: arkret_identity::W3cDidDocument,
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -272,7 +272,7 @@ async fn authority_material_current_service_identity(
     state: &AppState,
     source: &str,
     verification_method: &str,
-) -> Result<(ed25519_dalek::VerifyingKey, arkret_identity::DidDocument), AppError> {
+) -> Result<(ed25519_dalek::VerifyingKey, arkret_identity::W3cDidDocument), AppError> {
     let did = arkret_identity::verification_method_did(verification_method)
         .map_err(|e| applet_signature_error_invalid(e.to_string()))?;
     if arkret_wire::project_did_to_core_id(&did)
@@ -285,7 +285,7 @@ async fn authority_material_current_service_identity(
     // A local Service must prove its published native history as well. The
     // federation transport's fixed station-signing shortcut is not an assertion
     // relationship and must not authorize an Applet material read.
-    let document: arkret_identity::DidDocument =
+    let document: arkret_identity::W3cDidDocument =
         if source == state.service_id() {
             let authenticated =
         crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
@@ -492,7 +492,7 @@ async fn verify_inbound_applet_service_signature(
             "Source-Service-ID header does not match the signed body binding".to_owned(),
         ));
     }
-    let transaction: arkret_models_integration::applet_models::AppletEventTransactionRequestBody =
+    let transaction: arkret_models_applet::applet_models::AppletEventTransactionRequestBody =
         serde_json::from_value(request_body.clone())
             .map_err(|error| AppError::schema_violation(error.to_string()))?;
     transaction
@@ -710,7 +710,7 @@ pub(super) fn applet_delivery_authentication_record_digest(
         "created": signature_input.created,
         "expires": signature_input.expires,
     });
-    let typed: arkret_models_integration::AppletDeliveryAuthenticationRecord =
+    let typed: arkret_models_applet::AppletDeliveryAuthenticationRecord =
         serde_json::from_value(record.clone()).map_err(|error| {
             applet_signature_error_invalid(format!(
                 "invalid delivery authentication record: {error}"

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_identifiers::{DidCoreId, RealmId};
-use arkret_models_collaboration::events_payloads::RealmPurpose;
+use arkret_models_kernel::events_payloads::realm::RealmPurpose;
 use arkret_models_kernel::governance::plaintext_visibility::{
     PlaintextServiceVisibility, PlaintextVisibleService, PlaintextVisibleServicesPayload,
 };

@@ -204,7 +204,7 @@ impl CapabilityGrantState {
 /// The SDK owns the closed current row, complete Actor/subject and revision.
 /// This operator carrier does not replace the registered effective-grants
 /// read required for authorization or relinquish authoring.
-pub use arkret_models_collaboration::exact_current_state::CurrentCapabilityGrant as CapabilitySummary;
+pub use arkret_models_applet::exact_current_state::CurrentCapabilityGrant as CapabilitySummary;
 
 /// Cursor-paginated admin capabilities page.
 #[derive(Clone, Debug, Serialize, Deserialize)]

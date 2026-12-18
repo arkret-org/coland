@@ -94,7 +94,7 @@ pub(super) async fn verify_compensation_executor(
     SelfProducerCommitGuard,
     arkret_signatures::PublicKeyMaterial,
 )> {
-    if !arkret_models_collaboration::authority_commit::uses_compensation_delegation(event)
+    if !arkret_models_kernel::authority_commit::uses_compensation_delegation(event)
         || session.agent_session().is_some()
     {
         return Err(rejected("invalid Account Device compensation execution"));

@@ -51,7 +51,7 @@ pub(super) async fn group_state(
         serde_json::to_value(&published.event.payload).map_err(PersistenceError::database)?;
     let (info_ref, tree_ref) = match published.event.kind {
         arkret_wire::EventKind::MlsGenesis => {
-            let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+            let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
                 serde_json::from_value(value).map_err(PersistenceError::database)?;
             (payload.group_info_ref, payload.ratchet_tree_ref)
         }

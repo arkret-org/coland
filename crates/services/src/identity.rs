@@ -1573,7 +1573,7 @@ pub trait KeyBackupPort: Send + Sync {
     async fn human_pcr_history_unlock_delivery(
         &self,
         _reader: &coland_storage::HumanPcrHistoryReader,
-        _proof: &arkret_models_crypto::KeyBackupUnlockProof,
+        _proof: &arkret_models_crypto::AccountKeyBackupUnlockProof,
         _holder: &str,
     ) -> ServiceResult<(
         arkret_models_crypto::KeyBackup,
@@ -1878,7 +1878,7 @@ impl KeyBackupService {
     pub async fn human_pcr_history_unlock_delivery(
         &self,
         reader: &coland_storage::HumanPcrHistoryReader,
-        proof: &arkret_models_crypto::KeyBackupUnlockProof,
+        proof: &arkret_models_crypto::AccountKeyBackupUnlockProof,
         holder: &str,
     ) -> ServiceResult<(
         arkret_models_crypto::KeyBackup,
@@ -2603,7 +2603,8 @@ pub trait DidDocumentPort: Send + Sync {
 
 #[async_trait]
 pub trait DidResolverPort: arkret_identity::DidResolver + Send + Sync {
-    async fn resolve_did_async(&self, did: &Did) -> Result<arkret_identity::DidDocument, String>;
+    async fn resolve_did_async(&self, did: &Did)
+    -> Result<arkret_identity::W3cDidDocument, String>;
     /// Preserve the complete method-native source for an immutable creation.
     /// Local entries, when present, must never fall back to an external head.
     async fn resolve_retained_service_resolution(
@@ -2668,7 +2669,7 @@ pub trait DidResolverPort: arkret_identity::DidResolver + Send + Sync {
     fn cache_document_state(
         &self,
         document: DidDocumentState,
-    ) -> Result<arkret_identity::DidDocument, String>;
+    ) -> Result<arkret_identity::W3cDidDocument, String>;
 }
 
 fn verify_local_service_history(
@@ -2707,7 +2708,7 @@ pub struct DidService {
 /// Ed25519 method in a decoded DID document. This is the application-layer
 /// trust boundary shared by durable DID commits and HTTP resolver adapters.
 pub fn enforce_formal_did_document_admission(
-    document: &arkret_identity::DidDocument,
+    document: &arkret_identity::W3cDidDocument,
     trust_domain: Option<&TrustDomainId>,
 ) -> Result<(), String> {
     arkret_identity::test_material::enforce_formal_test_material_policy(
@@ -2854,7 +2855,7 @@ impl DidService {
             .map_err(PinnedDidResolutionError::HistoryUnverifiable)
     }
 
-    pub async fn resolve_did(&self, did: &Did) -> Result<arkret_identity::DidDocument, String> {
+    pub async fn resolve_did(&self, did: &Did) -> Result<arkret_identity::W3cDidDocument, String> {
         if let Some(document) = self
             .documents
             .document(did.as_str())
@@ -3041,7 +3042,7 @@ impl DidService {
     pub fn cache_resolved_document_state(
         &self,
         document: DidDocumentState,
-    ) -> Result<arkret_identity::DidDocument, String> {
+    ) -> Result<arkret_identity::W3cDidDocument, String> {
         self.resolver.cache_document_state(document)
     }
 
@@ -3124,7 +3125,7 @@ impl DidService {
         document: DidDocumentState,
         event: DidLogEvent,
     ) -> ServiceResult<ServiceRegistrationCommitResult> {
-        let decoded: arkret_identity::DidDocument =
+        let decoded: arkret_identity::W3cDidDocument =
             serde_json::from_value(document.did_document.clone()).map_err(|error| {
                 ServiceError::SchemaViolation(format!("service DID document is invalid: {error}"))
             })?;
@@ -3152,7 +3153,7 @@ impl DidService {
         document: DidDocumentState,
         event: DidLogEvent,
     ) -> ServiceResult<DidLogCommitResult> {
-        let decoded: arkret_identity::DidDocument =
+        let decoded: arkret_identity::W3cDidDocument =
             serde_json::from_value(document.did_document.clone()).map_err(|error| {
                 ServiceError::SchemaViolation(format!("DID document is invalid: {error}"))
             })?;
@@ -3327,7 +3328,7 @@ mod tests {
         async fn resolve_did_async(
             &self,
             _did: &Did,
-        ) -> Result<arkret_identity::DidDocument, String> {
+        ) -> Result<arkret_identity::W3cDidDocument, String> {
             Err("DID resolver is unused in this test".to_owned())
         }
 
@@ -3358,7 +3359,7 @@ mod tests {
         fn cache_document_state(
             &self,
             _document: DidDocumentState,
-        ) -> Result<arkret_identity::DidDocument, String> {
+        ) -> Result<arkret_identity::W3cDidDocument, String> {
             Err("DID resolver is unused in this test".to_owned())
         }
     }
@@ -3797,7 +3798,7 @@ mod tests {
         let verification_method = format!("{did}#renamed-production-key");
         let seed: [u8; 32] = std::array::from_fn(|index| index as u8);
         let published_key = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
-        let document = arkret_identity::DidDocument {
+        let document = arkret_identity::W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method,

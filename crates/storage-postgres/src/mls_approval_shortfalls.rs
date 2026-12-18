@@ -122,7 +122,7 @@ pub(crate) async fn retain(
     Ok(problem)
 }
 
-use arkret_models_collaboration::authority_commit::{
+use arkret_models_kernel::authority_commit::{
     PeerAuthorityForwardMlsRequestBody, authority_forward_retry_bytes,
 };
 

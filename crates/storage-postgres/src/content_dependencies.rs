@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::{EventContentEnvelopesExt as _, EventPayloadExt as _};
-use arkret_models_collaboration::events_payloads::RealmPurpose;
 use arkret_models_crypto::{
     ContentRootContext, EncryptedEnvelopeEncryptionContext, KeyBackup, SecretStorageItemKind,
 };
+use arkret_models_kernel::events_payloads::realm::RealmPurpose;
 use arkret_wire::{ActorId, CommittedEventRef, Event, EventKind, MlsGroupValue, RealmId};
 use coland_storage::{AuthorityCommitTransaction, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Binary, Jsonb, Text};
@@ -613,8 +613,11 @@ async fn foreign_original_dependencies_in_connection(
             service_resolutions,
         )
         .map_err(|e| invalid(e.to_string()))?;
-    arkret::verify_content_backup_source_signature(source, service_resolutions)
-        .map_err(|e| invalid(e.to_string()))?;
+    arkret_identity::content_backup_source::verify_content_backup_source_signature(
+        source,
+        service_resolutions,
+    )
+    .map_err(|e| invalid(e.to_string()))?;
     let group = &current.group;
     let tracker = arkret_mls::MlsPublicGroupTracker::restore(
         &current.public_state,

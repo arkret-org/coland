@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use arkret_models_integration::AppletRegistrationPayload;
+use arkret_models_applet::AppletRegistrationPayload;
 use arkret_models_kernel::governance::grant_constraint::{
     CapabilitySubject, GrantConstraintKind, GrantConstraintSubkind,
 };
@@ -193,7 +193,7 @@ pub(crate) fn prepare_applet_producer_in_connection<'a>(
     Box<
         dyn std::future::Future<
                 Output = PersistenceResult<
-                    arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+                    arkret_models_kernel::authority_commit::HistoricalProducerSignerFact,
                 >,
             > + Send
             + 'a,
@@ -224,7 +224,7 @@ pub(crate) fn prepare_applet_producer_in_connection<'a>(
 }
 
 type QualifiedAppletProducer = (
-    arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    arkret_models_kernel::authority_commit::HistoricalProducerSignerFact,
     Vec<crate::approval_admission::QualifiedApproval>,
 );
 
@@ -291,13 +291,12 @@ async fn call_media_service_fact(
     guard: &AppletEventProducerGuard,
     at: chrono::DateTime<chrono::Utc>,
     expected_generation: Option<u64>,
-) -> PersistenceResult<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>
-{
-    use arkret_models_collaboration::authority_commit::{
+) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact> {
+    use arkret_models_identity::CallServiceHistoricalSigningKey;
+    use arkret_models_kernel::authority_commit::{
         CallServiceHistoricalSignerFact, CallServiceHistoricalSignerFactKind,
         HistoricalProducerSignerFact,
     };
-    use arkret_models_identity::CallServiceHistoricalSigningKey;
     use arkret_wire::{Base64UrlString, CommittedEventRef, StreamCommit};
     use diesel::sql_types::BigInt;
 
@@ -450,7 +449,7 @@ async fn require_applet_producer_inner(
     )>,
     grants: &BTreeMap<GrantId, arkret_models_kernel::governance::grant_constraint::CapabilityGrant>,
 ) -> PersistenceResult<(
-    arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact,
+    arkret_models_kernel::authority_commit::ServiceHistoricalSignerFact,
     Vec<crate::approval_admission::QualifiedApproval>,
 )> {
     let event_realm_id = event
@@ -617,7 +616,7 @@ async fn require_applet_producer_inner(
     // Account and Service identities.
     let native_service = event.actor_id == service && event.executed_by.is_none();
     if event.kind == EventKind::AppletBridgeError {
-        let payload: arkret_models_integration::AppletBridgeErrorPayload = serde_json::from_value(
+        let payload: arkret_models_applet::AppletBridgeErrorPayload = serde_json::from_value(
             serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(denied)?;
@@ -786,7 +785,7 @@ async fn require_applet_producer_inner(
         creation
             .as_ref()
             .map(|candidate| match candidate.actor_role {
-                arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
+                arkret_models_applet::RealmActorCreatePayloadActorRole::Bot => {
                     arkret_wire::CapabilityActionId::APPLET_BOT_PROVISION
                 }
             })
@@ -808,7 +807,7 @@ async fn require_applet_producer_inner(
             executed_by: Some(service.clone()),
             registration_epoch: Some(registration.registration_epoch.to_string()),
             ghost_external_namespace: ghost.as_ref().map(|ghost| {
-                arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace {
+                arkret_models_kernel::events_payloads::realm::GhostExternalNamespace {
                     protocol: ghost.external_ref.protocol.clone(),
                     instance_id: ghost.external_ref.instance_id.clone(),
                 }
@@ -925,7 +924,7 @@ async fn require_applet_producer_inner(
             stream_position: commit.stream_position,
         })
     };
-    let fact = arkret_models_collaboration::authority_commit::ServiceHistoricalSignerFact {
+    let fact = arkret_models_kernel::authority_commit::ServiceHistoricalSignerFact {
         event_id: event.event_id.clone(),
         actor: service,
         verification_method: proof.verification_method.clone(),
@@ -1247,11 +1246,10 @@ pub(crate) async fn service_for_event(
     event: &Event,
 ) -> PersistenceResult<arkret_wire::DidCoreId> {
     if event.kind == arkret_wire::EventKind::RealmActorManagerChange {
-        let change: arkret_models_integration::RealmActorManagerChangePayload =
-            serde_json::from_value(
-                serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
-            )
-            .map_err(PersistenceError::database)?;
+        let change: arkret_models_applet::RealmActorManagerChangePayload = serde_json::from_value(
+            serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
+        )
+        .map_err(PersistenceError::database)?;
         return Ok(change.new_service_id);
     }
     if let ActorId::Service { service_id } = event.executed_by.as_ref().unwrap_or(&event.actor_id) {
@@ -1264,7 +1262,7 @@ pub(crate) async fn service_for_event(
             serde_json::json!({"kind":"realm_actor_manager","actor_id":event.actor_id}),
         )
         .await?;
-        let manager: arkret_models_integration::RealmActorManagerValue =
+        let manager: arkret_models_applet::RealmActorManagerValue =
             serde_json::from_value(value).map_err(PersistenceError::database)?;
         return Ok(manager.service_id);
     }

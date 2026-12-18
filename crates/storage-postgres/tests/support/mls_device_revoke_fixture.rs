@@ -2,15 +2,15 @@
 //! The prepared backup material is a signed future plan only; this helper
 //! does not claim backup upload, pointer switching, erasure or worker HTTP.
 
-use arkret_models_collaboration::events_payloads::{
-    ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
-};
 use arkret_models_crypto::{
     AcceptedSecurityTransactionStep, BackupObjectRef, BackupRotationBinding, BackupRotationKind,
     BackupRotationPlan, KeyBackup, PreparedEventUnit, SecurityRotationRevokeCommandDecision,
     SecurityRotationRevokeCommandOutcome, SecurityRotationRevokeProposal,
     SecurityRotationTransactionCreateRequestBody, SecurityTransaction, SecurityTransactionAcceptor,
     SecurityTransactionCreateRequestBody, SecurityTransactionStep,
+};
+use arkret_models_kernel::events_payloads::key_backup::{
+    ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
 };
 use arkret_wire::{
     BackupId, BackupSeriesId, Base64UrlString, DetachedSignatureContext, DidUrl, EventKind, Hash,

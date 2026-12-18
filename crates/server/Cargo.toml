@@ -104,7 +104,7 @@ arkret-event-draft = { workspace = true, features = ["test-support"] }
 arkret-mls = { workspace = true, features = ["test-utils"] }
 arkret-models-crypto.workspace = true
 arkret-models-discovery.workspace = true
-arkret-models-integration.workspace = true
+arkret-models-applet.workspace = true
 arkret-policy.workspace = true
 arkret-schema = { workspace = true }
 bs58 = { workspace = true }

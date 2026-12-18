@@ -821,7 +821,7 @@ mod snapshot_evidence_tests {
                 CurrentSelector::RealmInviteLinkDefinition {
                     realm_invite_link_id: link.clone(),
                 },
-                serde_json::to_value(arkret::RealmInviteLinkDefinitionValue {
+                serde_json::to_value(arkret_models_kernel::governance::realm_invite_link::RealmInviteLinkDefinitionValue {
                     public_key,
                     expires_at: at + chrono::Duration::hours(1),
                     max_use_count: 2,
@@ -834,7 +834,7 @@ mod snapshot_evidence_tests {
                 CurrentSelector::RealmInviteLinkLifecycle {
                     realm_invite_link_id: link.clone(),
                 },
-                serde_json::to_value(arkret::RealmInviteLinkLifecycle::Active).unwrap(),
+                serde_json::to_value(arkret_models_kernel::governance::realm_invite_link::RealmInviteLinkLifecycle::Active).unwrap(),
             ),
         ];
         for station in [
@@ -850,11 +850,13 @@ mod snapshot_evidence_tests {
                     realm_invite_link_id: link.clone(),
                     subject_account_id: account.clone(),
                 },
-                serde_json::to_value(arkret::RealmInviteLinkUseRecord {
-                    realm_invite_link_id: link.clone(),
-                    subject_account_id: account,
-                    accept_event_id: event.clone(),
-                })
+                serde_json::to_value(
+                    arkret_models_kernel::governance::realm_invite_link::RealmInviteLinkUseRecord {
+                        realm_invite_link_id: link.clone(),
+                        subject_account_id: account,
+                        accept_event_id: event.clone(),
+                    },
+                )
                 .unwrap(),
             ));
         }

@@ -49,8 +49,8 @@ pub(super) async fn native_business_footprint(fixture: &Fixture) -> Value {
 async fn realm_device_transport_refusals(
     fixture: &Fixture,
     candidate: &RealmActorCreatePayload,
-    original_metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
-    original_request: &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+    original_metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
+    original_request: &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
     original: &coland_storage::CommittedEventRecord,
 ) {
     let authority = fixture
@@ -215,7 +215,7 @@ async fn realm_device_transport_refusals(
 async fn realm_device_physical_expiry_refuses_current_http(
     fixture: &Fixture,
     candidate: &RealmActorCreatePayload,
-    original_request: &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+    original_request: &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
 ) {
     let source = fixture
         .state
@@ -250,7 +250,7 @@ async fn realm_device_physical_expiry_refuses_current_http(
         .unwrap()
         .expect("Device must actually be admitted before expiry");
     assert!(chrono::Utc::now() < expires_at);
-    let metadata = arkret_models_integration::AppletManagedDeviceMetadata {
+    let metadata = arkret_models_applet::AppletManagedDeviceMetadata {
         actor_id: candidate.actor_id.clone(),
         device_id: device,
         authorization_event_id: authority.authorization_ref.event_id,
@@ -338,8 +338,8 @@ async fn realm_creation_writer_failure_rolls_back(
 }
 
 async fn realm_creation_quota_grant(fixture: &Fixture, source: &Event) -> arkret_wire::GrantId {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
-    let mut payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
+    let mut payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
         serde_json::from_value(json!(source.payload)).unwrap();
     payload.grant.constraints.push(
         serde_json::from_value(json!({
@@ -392,7 +392,7 @@ async fn realm_creation_uniqueness_refuses_new_originals(
     original: &coland_storage::CommittedEventRecord,
     manager_archive: &FixtureManagerArchive,
 ) {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     let grant = arkret_wire::GrantId::from_event_id(&original_grant.event_id);
     assert!(
         original_grant.payload["grant"]["constraints"]
@@ -498,11 +498,11 @@ async fn realm_creation_uniqueness_refuses_new_originals(
 async fn realm_device_wrong_possession_is_rejected(
     fixture: &Fixture,
     candidate: &RealmActorCreatePayload,
-    correct: &arkret_models_collaboration::events_payloads::DeviceAuthorizePayload,
+    correct: &arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload,
     metadata: &RealmActorControlHttpMetadata,
     at: chrono::DateTime<chrono::Utc>,
 ) {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     use ed25519_dalek::Signer as _;
     arkret_signatures::verify_realm_device_authorize_possession(correct, &candidate.actor_id)
         .unwrap();
@@ -592,11 +592,11 @@ async fn realm_device_wrong_possession_is_rejected(
 async fn realm_device_noncanonical_expiry_is_rejected(
     fixture: &Fixture,
     candidate: &RealmActorCreatePayload,
-    correct: &arkret_models_collaboration::events_payloads::DeviceAuthorizePayload,
+    correct: &arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload,
     metadata: &RealmActorControlHttpMetadata,
     at: chrono::DateTime<chrono::Utc>,
 ) {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     let mut payload = serde_json::to_value(correct).unwrap();
     let canonical = payload["expires_at"].as_str().unwrap().to_owned();
     // The valid PoP binds this same millisecond. A loose receiver would accept
@@ -604,7 +604,7 @@ async fn realm_device_noncanonical_expiry_is_rejected(
     payload["expires_at"] = json!(format!("{}001Z", canonical.strip_suffix('Z').unwrap()));
     assert!(
         serde_json::from_value::<
-            arkret_models_collaboration::events_payloads::DeviceAuthorizePayload,
+            arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload,
         >(payload.clone())
         .is_err()
     );
@@ -683,7 +683,7 @@ async fn realm_creation_quota_exhaustion(
     grant: &arkret_wire::GrantId,
     manager_archive: &FixtureManagerArchive,
 ) {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     let before = boxed_step(|| native_business_footprint(fixture)).await;
     let counters = before["capability_quota_counters"]
         .as_array()
@@ -768,8 +768,8 @@ async fn realm_profile_control_and_writer_atomicity(
     candidate: &RealmActorCreatePayload,
     creation_commit: &arkret_wire::StreamCommit,
 ) {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
-    use arkret_models_collaboration::events_payloads::ActorProfileCreatePayload;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::events_payloads::actor_profile::ActorProfileCreatePayload;
     use diesel_async::SimpleAsyncConnection as _;
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let payload: ActorProfileCreatePayload = serde_json::from_value(json!({"object": {
@@ -862,7 +862,7 @@ async fn realm_profile_control_and_writer_atomicity(
         StatusCode::OK,
         "exact Profile original recovery: {replay}"
     );
-    let outcome: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody =
+    let outcome: arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody =
         serde_json::from_value(replay).unwrap();
     outcome.validate_for_request(&request).unwrap();
     let recovered = fixture
@@ -891,8 +891,8 @@ async fn realm_profile_update_source_failure_and_cas(
     creation_commit: &arkret_wire::StreamCommit,
     original: &coland_storage::CommittedEventRecord,
 ) {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
-    use arkret_models_collaboration::events_payloads::ActorProfileUpdatePayload;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload;
     use diesel_async::SimpleAsyncConnection as _;
     let make_update = |label: &str| {
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
@@ -1022,7 +1022,7 @@ async fn realm_profile_post(
     fixture: &Fixture,
     candidate: &RealmActorCreatePayload,
     creation_commit: &arkret_wire::StreamCommit,
-    request: &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+    request: &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
 ) -> (StatusCode, Value) {
     let metadata = RealmActorControlHttpMetadata {
         actor_id: candidate.actor_id.clone(),
@@ -1049,9 +1049,7 @@ async fn ghost_external_uniqueness(
     package: &AppletPackage,
     grant: &arkret_wire::GrantId,
 ) {
-    use arkret_models_collaboration::events_payloads::realm::{
-        GhostExternalRef, RealmGhostCreatePayload,
-    };
+    use arkret_models_kernel::events_payloads::realm::{GhostExternalRef, RealmGhostCreatePayload};
 
     let signer = Ed25519PayloadSigner::new(
         applet_service_signing_key(&package.webhook_signature_policy.key_ref),

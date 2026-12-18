@@ -759,7 +759,7 @@ async fn mismatched_sidecar_creator(
 }
 
 async fn select_root_series(pool: &PgPool, fixture: &mut RootFixture) {
-    use arkret_models_collaboration::events_payloads::{
+    use arkret_models_kernel::events_payloads::key_backup::{
         ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
     };
     use coland_storage::{

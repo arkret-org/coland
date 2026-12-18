@@ -1,8 +1,8 @@
 //! One private Profile per Realm actor, signed by its accepted control method.
-use arkret_models_collaboration::events_payloads::{
+use arkret_models_identity::{ActorProfile, AppletInteractionIntent, AppletInteractionMode};
+use arkret_models_kernel::events_payloads::actor_profile::{
     ActorProfileCreatePayload, ActorProfileUpdatePayload,
 };
-use arkret_models_identity::{ActorProfile, AppletInteractionIntent, AppletInteractionMode};
 use arkret_wire::{Event, EventKind, ScopeRef, StreamCommit};
 use coland_storage::{AppletManagedDeviceScopeGuard, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
@@ -21,7 +21,7 @@ pub(crate) struct Admission {
     pub(crate) profile: ActorProfile,
     previous: Option<Value>,
     pub(crate) publish_scope: Option<ScopeRef>,
-    pub(crate) fact: arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    pub(crate) fact: arkret_models_kernel::authority_commit::HistoricalProducerSignerFact,
 }
 impl Admission {
     pub(crate) fn applies_to(&self, event: &Event) -> bool {
@@ -131,7 +131,7 @@ pub(crate) async fn publish_basis(
     .get_result::<JsonRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    let document: arkret_identity::DidDocument =
+    let document: arkret_identity::W3cDidDocument =
         serde_json::from_value(document.value).map_err(denied)?;
     let (_, installation) = crate::applet_device_admission::installation_identity(
         conn,
@@ -281,9 +281,7 @@ pub(crate) async fn prepare_control(
     };
     profile.validate_display_members().map_err(denied)?;
     let kind = match creation.actor_role {
-        arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
-            arkret_wire::ActorKind::Bot
-        }
+        arkret_models_applet::RealmActorCreatePayloadActorRole::Bot => arkret_wire::ActorKind::Bot,
     };
     if profile.actor_id.as_ref() != Some(&event.actor_id)
         || profile.principal_id.is_some()

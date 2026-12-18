@@ -414,7 +414,7 @@ pub(super) fn test_intent<'a>(
 
 #[cfg(test)]
 pub(super) async fn install_test_policy(conn: &mut AsyncPgConnection, i: &CaptureIntent<'_>) {
-    use arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload;
+    use arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload;
     let realm = coordinates(i).1.require_realm_id().unwrap();
     let mut bundle = RealmPolicyBundlePayload::new(1);
     bundle.media_service_decryption_allowed = Some(true);

@@ -1,11 +1,11 @@
 //! The private, event-derived Ghost identity has no independent principal.
-use arkret_models_collaboration::events_payloads::realm::{
-    RealmGhostCreatePayload, RealmGhostStatus, RealmGhostStatusValue,
-};
-use arkret_models_integration::{
+use arkret_models_applet::{
     RealmActorMaterialCurrentEntry, RealmActorMaterialPurpose, RealmGhostMaterial,
     RealmGhostMaterialRequestBody, RealmGhostMaterialResponseBody,
     RealmGhostMaterialSignatureInput, ghost_event_subject,
+};
+use arkret_models_kernel::events_payloads::realm::{
+    RealmGhostCreatePayload, RealmGhostStatus, RealmGhostStatusValue,
 };
 use arkret_wire::{
     AccountId, ActorId, CapabilityActionId, CommitStreamHead, CommittedEventRef, CurrentRevision,
@@ -115,15 +115,15 @@ fn unavailable(error: impl std::fmt::Display) -> PersistenceError {
 
 pub(crate) async fn resolve(
     conn: &mut AsyncPgConnection,
-    query: &arkret_models_integration::AppletGhostLookupQuery,
+    query: &arkret_models_applet::AppletGhostLookupQuery,
     service: &DidCoreId,
-    document: &arkret_identity::DidDocument,
+    document: &arkret_identity::W3cDidDocument,
     method: &arkret_wire::DidUrl,
     expires_at: DateTime<Utc>,
     governor: &DidCoreId,
-) -> PersistenceResult<arkret_models_integration::AppletGhostLookupResponseBody> {
-    use arkret_models_collaboration::events_payloads::GhostExternalNamespace;
-    use arkret_models_integration::{AppletGhostLookupResponseBody, AppletRegistrationPayload};
+) -> PersistenceResult<arkret_models_applet::AppletGhostLookupResponseBody> {
+    use arkret_models_applet::{AppletGhostLookupResponseBody, AppletRegistrationPayload};
+    use arkret_models_kernel::events_payloads::realm::GhostExternalNamespace;
     use arkret_models_kernel::governance::grant_constraint::CapabilitySubject;
     query.validate().map_err(|_| hidden())?;
     let realm = &query.realm_id;
@@ -277,7 +277,7 @@ pub(crate) async fn resolve(
                 .get_result::<JsonRow>(&mut *conn).await.optional().map_err(unavailable)?;
             let status = if let Some(latest) = latest {
                 serde_json::from_value::<
-                    arkret_models_collaboration::events_payloads::realm::RealmGhostStatusSetPayload,
+                    arkret_models_kernel::events_payloads::realm::RealmGhostStatusSetPayload,
                 >(latest.value)
                 .map_err(unavailable)?
                 .status

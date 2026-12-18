@@ -1,6 +1,6 @@
 //! Only the current governing service may advance an automatic closure.
 //! Recompute its decision at acceptance, including any intervening revocation.
-use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
 use arkret_wire::EndpointId;
 use chrono::{DateTime, Utc};
 
@@ -170,7 +170,7 @@ pub(crate) async fn commit_closure(
     }
     source.signer_fact(event, commit.committed_at)?;
     commit
-        .verify_commit_id_matches_content()
+        .validate_content_address()
         .map_err(PersistenceError::database)?;
     let unsigned = arkret_canonical::unsigned_value(commit, &["signature"])
         .map_err(PersistenceError::database)?;

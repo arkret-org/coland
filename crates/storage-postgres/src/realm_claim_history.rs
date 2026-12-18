@@ -120,7 +120,10 @@ pub(crate) async fn retain(
             .ok_or_else(|| invalid("claim outcome absent"))?,
     )
     .map_err(invalid)?;
-    arkret::verify_keypackage_claim_outcome(&outcome, resolution).map_err(invalid)?;
+    arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_outcome(
+        &outcome, resolution,
+    )
+    .map_err(invalid)?;
     if admission.request.target_actor_id.is_none() {
         sql_query("UPDATE keypackage_claim_sources SET claim_issuer_resolution=$3 WHERE source_id=$1 AND claim_request_id=$2")
             .bind::<Text,_>(&attempt.ledger.source_id).bind::<Text,_>(&attempt.ledger.claim_request_id)
@@ -136,7 +139,10 @@ pub(crate) async fn retain(
     if resolution.service_kind != "station" {
         return Err(invalid("claim issuer is not a Station"));
     }
-    arkret::verify_peer_keypackage_claim_receipt_signature(receipt, resolution).map_err(invalid)?;
+    arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_claim_receipt_signature(
+        receipt, resolution,
+    )
+    .map_err(invalid)?;
     crate::realm_management_history::require_issuer(
         conn,
         admission
@@ -180,7 +186,11 @@ pub(crate) async fn read(
     {
         return Err(invalid("frozen history belongs to another claim"));
     }
-    arkret::verify_keypackage_claim_outcome(&outcome, &resolution).map_err(invalid)?;
+    arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_outcome(
+        &outcome,
+        &resolution,
+    )
+    .map_err(invalid)?;
     crate::realm_management_history::require_issuer(
         conn,
         request

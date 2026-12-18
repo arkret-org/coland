@@ -63,7 +63,7 @@ pub(crate) struct DeliveryClockProof {
         CapabilityActionId,
     )>,
     accountability:
-        Vec<Vec<arkret_models_collaboration::governance::accountability::AccountabilityProjection>>,
+        Vec<Vec<arkret_models_kernel::governance::accountability::AccountabilityProjection>>,
     policies: Vec<arkret_models_kernel::governance::operation_wire::Policy>,
     positive_actions: Vec<(
         crate::realm_authorization_cut::RealmAuthorizationCut,
@@ -492,7 +492,7 @@ pub(crate) async fn authorizing_key_scope_in_connection(
     )
     .await?
     .ok_or_else(|| unavailable("qualified Agent genesis source is unavailable"))?;
-    let genesis_payload: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+    let genesis_payload: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(
             serde_json::to_value(&genesis.event.payload).map_err(PersistenceError::database)?,
         )
@@ -728,8 +728,10 @@ async fn direct_delivery_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
 ) -> PersistenceResult<bool> {
-    Ok(crate::account_stream_scan::realm_purpose(conn, realm).await?
-        == Some(arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation))
+    Ok(
+        crate::account_stream_scan::realm_purpose(conn, realm).await?
+            == Some(arkret_models_kernel::events_payloads::realm::RealmPurpose::DirectConversation),
+    )
 }
 
 async fn delivery_reader_in_connection(
@@ -1042,7 +1044,7 @@ async fn acquire_realm_actor_material(
     let (action, target) = request.audit_target().map_err(PersistenceError::database)?;
     let local_cut = if authority.service_id == *station {
         match request {
-            arkret_models_integration::AccountRealmMaterialRequest::Actor(request) => {
+            arkret_models_applet::AccountRealmMaterialRequest::Actor(request) => {
                 crate::realm_actor_material::require_account_audit(
                     held.connection(),
                     request.actor_id(),
@@ -1051,7 +1053,7 @@ async fn acquire_realm_actor_material(
                 )
                 .await?;
             }
-            arkret_models_integration::AccountRealmMaterialRequest::Ghost(request) => {
+            arkret_models_applet::AccountRealmMaterialRequest::Ghost(request) => {
                 crate::realm_ghost::require_account_audit(
                     held.connection(),
                     request.realm_ghost_id(),
@@ -2136,7 +2138,7 @@ async fn revalidate_projection_inputs_in_connection(
                 ));
             }
         }
-        use arkret_models_collaboration::exact_current_state::{
+        use arkret_models_applet::exact_current_state::{
             ExactCurrentState as Entry, ExactCurrentStateReadResponseBody as Outcome,
         };
         let Outcome::Present {
@@ -2768,7 +2770,7 @@ async fn acquire_with_native_reply(
         .collect::<std::collections::BTreeSet<_>>();
     for realm in &candidates {
         let purpose = crate::account_stream_scan::realm_purpose(guard.connection(), realm).await?;
-        use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+        use arkret_models_kernel::events_payloads::realm::RealmPurpose;
         if purpose == Some(RealmPurpose::Sidecar) {
             return Err(unavailable(
                 "no authenticated current governing delivery barrier",
@@ -2843,7 +2845,7 @@ fn require_replicated_mls_delivery_cut<'a>(
     input: &'a coland_storage::AccountContentDeliveryInput,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
     Box::pin(async move {
-        use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+        use arkret_models_kernel::events_payloads::realm::RealmPurpose;
         use arkret_wire::{EndpointId, ScopeRef, StreamRef};
         let denied = || unavailable("no authenticated current governing delivery barrier");
         if (!input.agent_welcome_queue_page && input.exact_event_read.is_none())
@@ -3379,9 +3381,23 @@ async fn acquire_owned_delivery_guard(
         let accountability = sql_query("SELECT value FROM identity_accountability_current_states WHERE subject_id=$1 AND issuer_id=$2 ORDER BY realm_id,scope_set_digest FOR SHARE")
             .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(controller_account_id.principal_id.as_str())
             .load::<ValueRow>(guard.connection()).await.map_err(PersistenceError::database)?;
-        let values = accountability.into_iter().map(|row| serde_json::from_value::<arkret_models_collaboration::governance::accountability::AccountabilityProjection>(row.value)
-            .map_err(PersistenceError::database)).collect::<PersistenceResult<Vec<_>>>()?
-            .into_iter().filter(|value| value.accountability_scope.scopes().contains(&arkret_wire::AccountabilityScopeKind::AgentOperator)).collect::<Vec<_>>();
+        let values = accountability
+            .into_iter()
+            .map(|row| {
+                serde_json::from_value::<
+                    arkret_models_kernel::governance::accountability::AccountabilityProjection,
+                >(row.value)
+                .map_err(PersistenceError::database)
+            })
+            .collect::<PersistenceResult<Vec<_>>>()?
+            .into_iter()
+            .filter(|value| {
+                value
+                    .accountability_scope
+                    .scopes()
+                    .contains(&arkret_wire::AccountabilityScopeKind::AgentOperator)
+            })
+            .collect::<Vec<_>>();
         clock.accountability.push(values);
         let policies = sql_query("SELECT value FROM policy_current_states WHERE value->>'policy_kind'='agent' AND value->>'realm_id'=$1 ORDER BY policy_id")
             .bind::<Text,_>(realm.as_str()).load::<ValueRow>(guard.connection()).await.map_err(PersistenceError::database)?;

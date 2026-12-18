@@ -7,7 +7,7 @@
 //! remain closed until the serving layer can prove the producer and current
 //! authorization at the authority transaction cut.
 
-use arkret_models_collaboration::authority_commit::{
+use arkret_models_kernel::authority_commit::{
     AggregateAcceptanceStatus, AuthorityRealmAuthorityHandoffRequestBody,
     DirectConversationFoundingAcceptanceOutcome, DirectConversationFoundingUnitSubmission,
     OrdinaryRealmBootstrapAcceptanceOutcome, OrdinaryRealmBootstrapUnitSubmission,
@@ -26,11 +26,15 @@ use coland_services::{ServiceError, ServiceResult};
 use super::AppState;
 
 fn ordinary_mls_outcome(
-    outcome: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody,
+    outcome: arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     match outcome {
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(outcome) => Ok(outcome),
-        _ => Err(ServiceError::internal("complete MLS retry stored an aggregate outcome")),
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+            outcome,
+        ) => Ok(outcome),
+        _ => Err(ServiceError::internal(
+            "complete MLS retry stored an aggregate outcome",
+        )),
     }
 }
 
@@ -282,10 +286,10 @@ pub(super) async fn remote_governance(
 impl AuthorityProtocolPort for AppState {
     async fn submit_managed_device(
         &self,
-        metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+        metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         authority: &coland_storage::AppletManagedDeviceAuthority,
-        request: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
-    ) -> ServiceResult<arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody>
+        request: arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
+    ) -> ServiceResult<arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody>
     {
         super::authority_managed_device::submit(self, metadata, authority, request).await
     }
@@ -295,7 +299,7 @@ impl AuthorityProtocolPort for AppState {
         peer: &AuthenticatedPeerContext,
         request:Box<arkret_models_collaboration::authority_commit::PeerAuthorityForwardDirectConversationRequestBody>,
     ) -> ServiceResult<
-        arkret_models_collaboration::authority_commit::DirectConversationFoundingAcceptanceOutcome,
+        arkret_models_kernel::authority_commit::DirectConversationFoundingAcceptanceOutcome,
     > {
         Box::pin(super::authority_direct_conversation::forward::accept(
             self, peer, request,
@@ -306,9 +310,9 @@ impl AuthorityProtocolPort for AppState {
     async fn submit_peer_forward_compensation(
         &self,
         peer: &AuthenticatedPeerContext,
-        request: arkret_models_collaboration::authority_commit::PeerAuthorityForwardCompensationRequestBody,
+        request: arkret_models_kernel::authority_commit::PeerAuthorityForwardCompensationRequestBody,
     ) -> ServiceResult<
-        arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
+        arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
     > {
         super::authority_compensation::peer(self, peer, request).await
     }
@@ -316,18 +320,18 @@ impl AuthorityProtocolPort for AppState {
     async fn submit_self_membership_compensation(
         &self,
         session: &SessionIdentityState,
-        request: arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+        request: arkret_models_kernel::authority_commit::MembershipCompensationUnitSubmission,
     ) -> ServiceResult<
-        arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
+        arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
     > {
         super::authority_compensation::submit_self(self, session, request).await
     }
     async fn submit_peer_membership_compensation(
         &self,
         peer: &AuthenticatedPeerContext,
-        request: arkret_models_collaboration::authority_commit::MembershipCompensationFederationSubmission,
+        request: arkret_models_kernel::authority_commit::MembershipCompensationFederationSubmission,
     ) -> ServiceResult<
-        arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
+        arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
     > {
         super::committed_replication::receive_compensation(self, peer, request).await
     }
@@ -748,11 +752,12 @@ impl AuthorityProtocolPort for AppState {
         }
         if let Some(original) = crate::boxed_future(|| async {
             let submission =
-                arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+                arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
                     request.clone(),
                 );
             super::authority_forward::recover_forwarded_original(self, session, &submission).await
-        }).await?
+        })
+        .await?
         {
             return Ok(original);
         }
@@ -925,7 +930,7 @@ impl AuthorityProtocolPort for AppState {
         session: &SessionIdentityState,
         request: MlsCommitSubmission,
     ) -> ServiceResult<AuthoritySubmitResponseBody> {
-        use arkret_models_collaboration::authority_commit::{
+        use arkret_models_kernel::authority_commit::{
             SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
         };
 
@@ -1039,10 +1044,9 @@ impl AuthorityProtocolPort for AppState {
     async fn submit_peer_committed_replication(
         &self,
         peer: &coland_services::authority_commit::AuthenticatedPeerContext,
-        request: arkret_models_collaboration::authority_commit::PeerCommittedReplicationRequestBody,
-    ) -> ServiceResult<
-        arkret_models_collaboration::authority_commit::PeerCommittedReplicationResponseBody,
-    > {
+        request: arkret_models_kernel::authority_commit::PeerCommittedReplicationRequestBody,
+    ) -> ServiceResult<arkret_models_kernel::authority_commit::PeerCommittedReplicationResponseBody>
+    {
         super::committed_replication::receive(self, peer, request).await
     }
 

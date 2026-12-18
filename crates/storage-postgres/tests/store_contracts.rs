@@ -2214,7 +2214,7 @@ async fn postgres_applet_parent_sources_keep_exact_installation_instances() {
         let applet=arkret_wire::AppletId::new(format!("ak:applet:{}",uuid::Uuid::now_v7())).unwrap();
         let first=ordinary_realm::case_future(||factory.prepare_install(&applet,"instance-target")).await;
         let accepted=ordinary_realm::case_future(||first.commit(&store)).await.unwrap();
-        let first_body:arkret_models_integration::AppletInstallResponseBody=serde_json::from_value(accepted.response_body.clone()).unwrap();
+        let first_body:arkret_models_applet::AppletInstallResponseBody=serde_json::from_value(accepted.response_body.clone()).unwrap();
         let replay=ordinary_realm::case_future(||first.commit(&store)).await.unwrap();
         assert!(replay.replayed);
         assert_eq!(replay.response_body,accepted.response_body);
@@ -2223,14 +2223,14 @@ async fn postgres_applet_parent_sources_keep_exact_installation_instances() {
         let reaffirm=ordinary_realm::case_future(||factory.prepare_install(&applet,"instance-target")).await;
         let accepted=ordinary_realm::case_future(||reaffirm.commit(&store)).await.unwrap();
         assert!(!accepted.replayed);
-        let reaffirm_body:arkret_models_integration::AppletInstallResponseBody=serde_json::from_value(accepted.response_body).unwrap();
+        let reaffirm_body:arkret_models_applet::AppletInstallResponseBody=serde_json::from_value(accepted.response_body).unwrap();
         assert_eq!(reaffirm_body.install_id,first_body.install_id,"continuous safe registration reaffirmation retains the real installation instance");
 
         // A second real scope keeps the global identity active, so the next
         // branch isolates scope close/reinstall rather than global reactivation.
         let keeper=ordinary_realm::case_future(||factory.prepare_install(&applet,"instance-keeper:scope-right")).await;
         let accepted=ordinary_realm::case_future(||keeper.commit(&store)).await.unwrap();
-        let keeper_body:arkret_models_integration::AppletInstallResponseBody=serde_json::from_value(accepted.response_body).unwrap();
+        let keeper_body:arkret_models_applet::AppletInstallResponseBody=serde_json::from_value(accepted.response_body).unwrap();
         assert_ne!(keeper_body.install_id,first_body.install_id);
         let mixed_generic=ordinary_realm::case_future(||factory.registration_only_parent(
             &keeper,&first.effective_scope,
@@ -2248,13 +2248,13 @@ async fn postgres_applet_parent_sources_keep_exact_installation_instances() {
 
         let reinstalled=ordinary_realm::case_future(||factory.prepare_install(&applet,"instance-target")).await;
         let accepted=ordinary_realm::case_future(||reinstalled.commit(&store)).await.unwrap();
-        let reinstalled_body:arkret_models_integration::AppletInstallResponseBody=serde_json::from_value(accepted.response_body).unwrap();
+        let reinstalled_body:arkret_models_applet::AppletInstallResponseBody=serde_json::from_value(accepted.response_body).unwrap();
         assert_eq!(reinstalled_body.registration_epoch,first_body.registration_epoch);
         assert_ne!(reinstalled_body.install_id,first_body.install_id,"same epoch cannot revive a closed installation instance");
         // Read the actual signed historical material after a same-epoch
         // replacement. A current installation at a new I cannot make the old
         // accepted parent active, and governance heads remain Realm-scoped.
-        let old_request=arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialRequestBody {
+        let old_request=arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody {
             effective_scope:first.effective_scope.clone(),
             grant_ids:first_body.capability_grant_refs.clone(),
         };
@@ -2264,10 +2264,10 @@ async fn postgres_applet_parent_sources_keep_exact_installation_instances() {
         old_material.validate_structural().unwrap();
         assert_eq!(old_material.registration.event.event_id,first_body.registration_event_ref);
         assert!(matches!(old_material.current_binding,
-            arkret_models_collaboration::applet_installation_authority::AppletInstallationCurrentBinding::Inactive));
+            arkret_models_applet::applet_installation_authority::AppletInstallationCurrentBinding::Inactive));
         for current in &old_material.current_states {
-            let arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody::Present {
-                effective_stream_head,current_state:arkret_models_collaboration::exact_current_state::ExactCurrentState::CapabilityGrant(_row),..
+            let arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody::Present {
+                effective_stream_head,current_state:arkret_models_applet::exact_current_state::ExactCurrentState::CapabilityGrant(_row),..
             }=current else {panic!("old parent returns its exact Grant current");};
             assert_eq!(effective_stream_head.stream_ref,arkret_wire::StreamRef::Realm{realm_id:first.effective_scope.require_realm_id().unwrap().clone()});
         }
@@ -2290,7 +2290,7 @@ async fn postgres_applet_parent_sources_keep_exact_installation_instances() {
             &keeper_key,target.as_str(),&keeper_record,keeper_closed,at).await.unwrap().updated);
         let mut mixed_ids=keeper_body.capability_grant_refs.clone();
         mixed_ids.push(mixed_generic.clone());
-        let mixed_request=arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialRequestBody {
+        let mixed_request=arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody {
             effective_scope:keeper.effective_scope.clone(),grant_ids:mixed_ids,
         };
         let mixed=ordinary_realm::case_future(||store.authority_material(
@@ -2298,7 +2298,7 @@ async fn postgres_applet_parent_sources_keep_exact_installation_instances() {
         )).await.unwrap();
         mixed.validate_structural().unwrap();
         assert!(matches!(mixed.current_binding,
-            arkret_models_collaboration::applet_installation_authority::AppletInstallationCurrentBinding::Inactive));
+            arkret_models_applet::applet_installation_authority::AppletInstallationCurrentBinding::Inactive));
         assert_eq!(mixed.registration.event.event_id,keeper_body.registration_event_ref);
         let generic=ordinary_realm::case_future(||factory.registration_only_parent(&reinstalled,&keeper.effective_scope)).await;
         let mut expected_sources=std::collections::BTreeMap::new();

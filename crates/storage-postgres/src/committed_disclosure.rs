@@ -423,9 +423,9 @@ fn governing_mls_source(
 }
 
 pub(crate) fn ordinary_agent_read_ceiling(
-    purpose: Option<arkret_models_collaboration::events_payloads::realm::RealmPurpose>,
+    purpose: Option<arkret_models_kernel::events_payloads::realm::RealmPurpose>,
 ) -> bool {
-    use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+    use arkret_models_kernel::events_payloads::realm::RealmPurpose;
     // Independent Direct and control Realms retain their dedicated read source.
     // An unknown role cannot exempt a known Agent from current evidence checks.
     !matches!(
@@ -622,7 +622,7 @@ pub(crate) async fn disclose_to_member_in_connection(
 
 #[cfg(test)]
 mod tests {
-    use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+    use arkret_models_kernel::events_payloads::realm::RealmPurpose;
 
     use super::ordinary_agent_read_ceiling;
 

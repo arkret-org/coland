@@ -109,7 +109,7 @@ async fn original_algorithms(
     {
         return Err(missing());
     }
-    let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+    let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(json!(original.event.payload)).map_err(|_| missing())?;
     if payload.device_id != core.device_id
         || payload.device_public_key_did.as_str() != core.device_signing_key_did.as_str()

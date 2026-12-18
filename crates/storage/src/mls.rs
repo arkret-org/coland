@@ -1007,7 +1007,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
     async fn claim_source_for_add(
         &self,
         claim: &arkret_wire::KeypackageClaimId,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::authority_commit::MlsAddClaimSource>>;
+    ) -> PersistenceResult<Option<arkret_models_kernel::authority_commit::MlsAddClaimSource>>;
     async fn retain_outbound_claim_history(
         &self,
         outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,

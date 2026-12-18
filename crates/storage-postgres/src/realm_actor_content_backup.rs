@@ -1,6 +1,6 @@
 //! Native root custody shares one full-actor lock across its private ledgers.
 
-use arkret_models_integration::{
+use arkret_models_applet::{
     RealmActorArchiveRecipientEntry, RealmActorArchiveRecipientEntryKind,
     RealmActorBackupEventMaterial, RealmActorRecoveryValue,
 };
@@ -60,7 +60,7 @@ pub(crate) async fn current_root_recipient(
         }),
     )
     .await?;
-    let manager: arkret_models_integration::RealmActorManagerValue =
+    let manager: arkret_models_applet::RealmActorManagerValue =
         serde_json::from_value(manager).map_err(unavailable)?;
     if recovery.pending.is_some()
         || manager.binding_ref != manager_ref
@@ -127,7 +127,7 @@ pub(crate) async fn require_recipient_original(
     let original = original_material(conn, reference).await?;
     match original.event.kind {
         arkret_wire::EventKind::RealmActorCreate => {
-            let payload: arkret_models_integration::RealmActorCreatePayload =
+            let payload: arkret_models_applet::RealmActorCreatePayload =
                 serde_json::from_value(json!(original.event.payload)).map_err(unavailable)?;
             if payload.actor_id != *actor
                 || payload.recovery.content_backup_recipient != *descriptor
@@ -143,7 +143,7 @@ pub(crate) async fn require_recipient_original(
             .map_err(unavailable)?;
         }
         arkret_wire::EventKind::RealmActorManagerChange => {
-            let payload: arkret_models_integration::RealmActorManagerChangePayload =
+            let payload: arkret_models_applet::RealmActorManagerChangePayload =
                 serde_json::from_value(json!(original.event.payload)).map_err(unavailable)?;
             if original.event.actor_id != *actor
                 || payload.next_content_backup_recipient != *descriptor
@@ -154,10 +154,10 @@ pub(crate) async fn require_recipient_original(
             }
         }
         arkret_wire::EventKind::RealmActorControlReset => {
-            let payload: arkret_models_integration::RealmActorControlResetPayload =
+            let payload: arkret_models_applet::RealmActorControlResetPayload =
                 serde_json::from_value(json!(original.event.payload)).map_err(unavailable)?;
             let begin = original_material(conn, &payload.recovery_begin_ref).await?;
-            let plan: arkret_models_integration::RealmActorRecoveryBeginPayload =
+            let plan: arkret_models_applet::RealmActorRecoveryBeginPayload =
                 serde_json::from_value(json!(begin.event.payload)).map_err(unavailable)?;
             if begin.event.kind != arkret_wire::EventKind::RealmActorRecoveryBegin
                 || begin.event.actor_id != original.event.actor_id
@@ -199,7 +199,7 @@ pub(crate) async fn require_manager_resume_ready(
         }),
     )
     .await?;
-    let manager: arkret_models_integration::RealmActorManagerValue =
+    let manager: arkret_models_applet::RealmActorManagerValue =
         serde_json::from_value(manager).map_err(unavailable)?;
     let original = original_material(conn, &manager_ref).await?;
     if original.event.kind != arkret_wire::EventKind::RealmActorManagerChange {
@@ -225,10 +225,10 @@ pub(crate) async fn require_manager_resume_ready(
     );
     for entry in &manifest.entries {
         let scope = match entry {
-            arkret_models_integration::RealmActorArchiveInventoryEntry::Series(entry) => {
+            arkret_models_applet::RealmActorArchiveInventoryEntry::Series(entry) => {
                 Some(&entry.effective_scope)
             }
-            arkret_models_integration::RealmActorArchiveInventoryEntry::Backup(entry) => {
+            arkret_models_applet::RealmActorArchiveInventoryEntry::Backup(entry) => {
                 Some(&entry.native_source.admission.effective_scope)
             }
             _ => None,
@@ -413,7 +413,7 @@ pub(crate) async fn retain_current_recipient(
     let declaration = original_material(conn, &reference).await?;
     let recovery_begin = if declaration.event.kind == arkret_wire::EventKind::RealmActorControlReset
     {
-        let payload: arkret_models_integration::RealmActorControlResetPayload =
+        let payload: arkret_models_applet::RealmActorControlResetPayload =
             serde_json::from_value(json!(declaration.event.payload)).map_err(unavailable)?;
         Some(original_material(conn, &payload.recovery_begin_ref).await?)
     } else {

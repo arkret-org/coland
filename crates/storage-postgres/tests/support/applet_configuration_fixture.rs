@@ -2,7 +2,7 @@
 // Account, actual installation transaction and independently hosted Applet.
 pub(super) async fn run_configuration(pool: PgPool) {
     use arkret_bridge_runtime::{ArkretEdge, AuthoringJournal, FileAuthoringStore};
-    use arkret_models_integration::{
+    use arkret_models_applet::{
         AppletConfigurationAdmissionStatus as Admission, AppletConfigurationCommand as Command,
         AppletConfigurationIntent, AppletConfigurationRequestBody,
         AppletConfigurationResponseBody as Outcome, AppletConfigurationSelection,
@@ -213,7 +213,7 @@ pub(super) async fn run_configuration(pool: PgPool) {
         .unwrap();
     assert_eq!(receipts.len(), 1, "one original durable HTTP receipt");
     let receipt: Value = serde_json::from_str(&receipts[0].1).unwrap();
-    let authentication: arkret_models_integration::AppletDeliveryAuthenticationRecord =
+    let authentication: arkret_models_applet::AppletDeliveryAuthenticationRecord =
         serde_json::from_value(receipt["record"].clone()).unwrap();
     assert_eq!(receipt["record"].as_object().unwrap().len(), 14);
     assert_eq!(
@@ -762,7 +762,7 @@ async fn deliver_configuration_completion(
     fixture: &Fixture,
     completion: &coland_storage::AppletAuthoringCompletion,
     delivery: &coland_storage::AppletAuthoringCompletion,
-) -> Result<arkret_models_integration::AppletTransactionResponseBody, String> {
+) -> Result<arkret_models_applet::AppletTransactionResponseBody, String> {
     let http = reqwest::Client::builder()
         .tls_backend_rustls()
         .tls_certs_only(reqwest::Certificate::from_pem_bundle(&native_tls_material().ca).unwrap())
@@ -781,8 +781,8 @@ async fn deliver_configuration_completion(
         ))
         .build()
         .unwrap();
-    let body = arkret_models_integration::AppletTransactionRequestBody::Authoring(Box::new(
-        arkret_models_integration::AppletAuthoringTransactionRequestBody {
+    let body = arkret_models_applet::AppletTransactionRequestBody::Authoring(Box::new(
+        arkret_models_applet::AppletAuthoringTransactionRequestBody {
             applet_id: completion.applet_id.clone(),
             source_id: delivery.source_id.clone(),
             authoring_context: delivery.context.clone().expect("prepared completion"),
@@ -799,7 +799,7 @@ async fn deliver_configuration_completion(
         .await
         .map_err(|e| e.to_string())?;
     match &outcome {
-        arkret_models_integration::AppletTransactionResponseBody::Accepted {
+        arkret_models_applet::AppletTransactionResponseBody::Accepted {
             committed_event_refs,
             rejections,
             retry_after_ms,
@@ -852,10 +852,10 @@ async fn set_fixture_mls_bytes(
 async fn activate_fixture_handoff(
     previous: &Fixture,
     next: &Fixture,
-    manifest: &arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest,
+    manifest: &arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest,
     bytes: &[u8],
 ) {
-    use arkret_models_collaboration::authority_commit::{
+    use arkret_models_kernel::authority_commit::{
         AuthorityRealmAuthorityHandoffRequestBody, HistoricalProducerSignerFactEntry,
     };
     use arkret_wire::*;
@@ -1099,7 +1099,10 @@ async fn activate_fixture_handoff(
     .send(&service(next.state.clone()))
     .await;
     assert_eq!(response.status_code, Some(StatusCode::OK));
-    bundle.current_route_record = response.take_json::<Value>().await.unwrap();
+    bundle.current_route_record = response
+        .take_json::<arkret_wire::AuthenticatedServiceResolution>()
+        .await
+        .unwrap();
     bundle.authority_transitions.push(RealmAuthorityTransition {
         change_event: change.event,
         change_commit: change.commit,
@@ -1167,7 +1170,7 @@ async fn activate_fixture_handoff(
         if full.event.kind != EventKind::MlsGenesis {
             continue;
         }
-        let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+        let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
             serde_json::from_value(serde_json::to_value(&full.event.payload).unwrap()).unwrap();
         for reference in [&payload.group_info_ref, &payload.ratchet_tree_ref] {
             let record = previous
@@ -1288,8 +1291,8 @@ async fn activate_fixture_handoff(
 async fn configuration_handoff_resume(
     previous: &Fixture,
     next: &Fixture,
-    request: &arkret_models_integration::AppletConfigurationRequestBody,
-    manifest: &arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest,
+    request: &arkret_models_applet::AppletConfigurationRequestBody,
+    manifest: &arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest,
     bytes: &[u8],
     pending: &Value,
     completion: &coland_storage::AppletAuthoringCompletion,
@@ -1321,14 +1324,14 @@ async fn configuration_handoff_resume(
             .governance_generation,
         manifest.governance_generation + 1
     );
-    let arkret_models_integration::RealmActorMaterial::Event { event, commit, .. } =
+    let arkret_models_applet::RealmActorMaterial::Event { event, commit, .. } =
         &resumed_delivery.context.as_ref().unwrap().material.material
     else {
         panic!("creation material required")
     };
     assert_eq!(event.event_id, completion.creation_ref.event_id);
     assert_eq!(commit.commit_id, completion.creation_ref.commit_id);
-    let outcome: arkret_models_integration::AppletConfigurationResponseBody =
+    let outcome: arkret_models_applet::AppletConfigurationResponseBody =
         serde_json::from_value(pending.clone()).unwrap();
     let reference = review_for_configuration(next, &outcome).await;
     let candidate = outcome.source_response_body.unwrap().create_event.unwrap();
@@ -1348,7 +1351,7 @@ async fn configuration_handoff_resume(
         "handoff preserves unchanged review pins for independent current revalidation"
     );
     let mut continued = request.clone();
-    continued.command = arkret_models_integration::AppletConfigurationCommand::Recover;
+    continued.command = arkret_models_applet::AppletConfigurationCommand::Recover;
     continued.approval_signatures =
         Some(vec![configuration_review_vote(previous, &review.request)]);
     let path = format!(
@@ -1491,7 +1494,7 @@ async fn cross_station_configuration(
     service: &arkret_wire::DidCoreId,
     scope: &ScopeRef,
 ) {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let (account_station, _server) = boxed_step(|| network_fixture(database.pool())).await;
     for (reader, destination) in [(&account_station, governor), (governor, &account_station)] {
@@ -1572,21 +1575,21 @@ async fn cross_station_configuration(
         "foreign administrator membership: {result}"
     );
     let endpoint = format!("/_arkret/self/applets/{applet}/configuration");
-    let mut request = arkret_models_integration::AppletConfigurationRequestBody {
-        command: arkret_models_integration::AppletConfigurationCommand::Recover,
-        intent: arkret_models_integration::AppletConfigurationIntent {
+    let mut request = arkret_models_applet::AppletConfigurationRequestBody {
+        command: arkret_models_applet::AppletConfigurationCommand::Recover,
+        intent: arkret_models_applet::AppletConfigurationIntent {
             service_id: service.clone(),
             request_id: arkret_wire::new_prefixed_uuid7("ak:request:")
                 .parse()
                 .unwrap(),
             effective_scope: scope.clone(),
-            selection: arkret_models_integration::AppletConfigurationSelection::NewBot {
+            selection: arkret_models_applet::AppletConfigurationSelection::NewBot {
                 display_name: Some("Foreign admin Bot".into()),
             },
         },
         approval_signatures: None,
     };
-    let submit = |request: arkret_models_integration::AppletConfigurationRequestBody| {
+    let submit = |request: arkret_models_applet::AppletConfigurationRequestBody| {
         let station = &account_station;
         let endpoint = endpoint.clone();
         async move {
@@ -1606,7 +1609,7 @@ async fn cross_station_configuration(
         StatusCode::FORBIDDEN,
         "membership is not configuration authority: {refused}"
     );
-    let mut peer = arkret_models_integration::AppletConfigurationPeerRequestBody {
+    let mut peer = arkret_models_applet::AppletConfigurationPeerRequestBody {
         requester_account_id: account_station.pcr.history.account.clone(),
         request: request.clone(),
     };
@@ -1639,7 +1642,7 @@ async fn cross_station_configuration(
     let grant_id = arkret_wire::GrantId::from_event_id(&grant.event_id);
     let grant_event_id = grant.event_id.clone();
     boxed_step(|| configuration_admin_event(governor, grant)).await;
-    request.command = arkret_models_integration::AppletConfigurationCommand::Configure;
+    request.command = arkret_models_applet::AppletConfigurationCommand::Configure;
     let (status, accepted) = boxed_step(|| submit(request.clone())).await;
     assert_eq!(
         status,
@@ -1677,7 +1680,7 @@ async fn cross_station_configuration(
     );
     assert!(!ledger.ingress.to_string().contains(&account_station.token));
     drop(conn);
-    request.command = arkret_models_integration::AppletConfigurationCommand::Recover;
+    request.command = arkret_models_applet::AppletConfigurationCommand::Recover;
     let (status, replay) = boxed_step(|| submit(request.clone())).await;
     assert_eq!(status, StatusCode::OK, "foreign exact recovery: {replay}");
     assert_eq!(accepted, replay);
@@ -1712,7 +1715,7 @@ async fn peer_configuration_post(
     source: &Fixture,
     destination: &Fixture,
     applet: &AppletId,
-    body: &arkret_models_integration::AppletConfigurationPeerRequestBody,
+    body: &arkret_models_applet::AppletConfigurationPeerRequestBody,
     tamper: bool,
 ) -> (StatusCode, Value) {
     let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
@@ -1833,7 +1836,7 @@ async fn configuration_peer_post_wire(
 
 async fn configuration_admin_event(fixture: &Fixture, event: Event) {
     let body = json!(
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(event)
         )
     );
@@ -1877,10 +1880,9 @@ pub(super) async fn handoff_runtime_realm(previous: &Fixture, next: &Fixture) {
             "expected_realm_stream_commit_id":head.commit_id,
             "new_governance_station_id":next.state.service_core_id()}),
     );
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(change.clone()),
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(change.clone()),
+    );
     // Keep client orchestration outside the server's admission stack, exactly
     // as a deployed Account client sending the same signed change would be.
     let (status, outcome) = previous
@@ -1908,7 +1910,7 @@ pub(super) async fn handoff_runtime_realm(previous: &Fixture, next: &Fixture) {
 
 async fn review_for_configuration(
     fixture: &Fixture,
-    outcome: &arkret_models_integration::AppletConfigurationResponseBody,
+    outcome: &arkret_models_applet::AppletConfigurationResponseBody,
 ) -> String {
     use diesel::sql_types::{Jsonb, Text};
     use diesel_async::RunQueryDsl;

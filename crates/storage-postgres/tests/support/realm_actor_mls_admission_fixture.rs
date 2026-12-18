@@ -1339,10 +1339,10 @@ async fn admission_accepted_self_update(
         StatusCode::OK,
         "exact native self-update recovers original Commit: {replay}"
     );
-    let outcome: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody =
+    let outcome: arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody =
         serde_json::from_value(replay).unwrap();
     outcome.validate_for_request(&request).unwrap();
-    let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+    let arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
         arkret_wire::AuthoritySubmitResponseBody::Accepted { commit, .. },
     ) = outcome
     else {

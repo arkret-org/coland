@@ -480,7 +480,7 @@ impl OriginFixture {
             at,
         )
         .unwrap();
-        let authorization: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+        let authorization: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
             serde_json::from_value(
                 serde_json::to_value(&controller.history.events[1].payload).unwrap(),
             )
@@ -586,7 +586,7 @@ impl OriginFixture {
         let birth_sig =
             arkret_canonical::base64url_encode(birth_key.sign(&birth_signing_bytes).to_bytes());
         create_payload.birth_anchor_assertion = Some(
-            arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+            arkret_models_kernel::events_payloads::realm::BirthAnchorAssertion {
                 requested_scope_digest: requested_scope_digest.clone(),
                 signature_algorithm: "Ed25519".to_owned(),
                 signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),

@@ -263,7 +263,7 @@ async fn realm_history_access(
 pub(crate) async fn realm_purpose(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
-) -> PersistenceResult<Option<arkret_models_collaboration::events_payloads::realm::RealmPurpose>> {
+) -> PersistenceResult<Option<arkret_models_kernel::events_payloads::realm::RealmPurpose>> {
     let row = sql_query(
         "SELECT value->'purpose' AS value FROM realm_bootstrap_current_states \
          WHERE realm_id=$1 AND state_family='realm_genesis'",
@@ -1292,7 +1292,7 @@ pub(crate) async fn committed_event_for_member_in_connection(
     {
         return Ok(Read::OutsideOrdinaryRealmStream);
     }
-    use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+    use arkret_models_kernel::events_payloads::realm::RealmPurpose;
     // Authoring an event never substitutes for a verified member Realm.
     if !realm_purpose(conn, &realm_id)
         .await?
@@ -1519,7 +1519,7 @@ pub(crate) async fn scan_stream_for_peer(
                 producer_signer_facts.push(fact);
             }
         }
-        let outcome = arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody {
+        let outcome = arkret_models_kernel::authority_commit::PeerStreamScanResponseBody {
             endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(
                 conn,
                 &committed_events,
@@ -1547,7 +1547,7 @@ pub(crate) async fn project_heads(
     peer: &DidCoreId,
     issuer: &DidCoreId,
 ) -> PersistenceResult<Vec<Option<(u64, arkret_wire::CommitStreamHead)>>> {
-    use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+    use arkret_models_kernel::events_payloads::realm::RealmPurpose;
     #[derive(QueryableByName)]
     struct Head {
         #[diesel(sql_type=BigInt)]

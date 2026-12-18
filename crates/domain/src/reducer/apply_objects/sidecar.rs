@@ -37,14 +37,14 @@ impl ProjectionState {
             };
         };
         let Ok(payload) = serde_json::from_value::<
-            arkret_models_collaboration::events_payloads::RealmCreatePayload,
+            arkret_models_kernel::events_payloads::realm::RealmCreatePayload,
         >(operation.payload.clone()) else {
             return ProjectionEffect::Rejected {
                 reason: "sidecar_create_invalid".to_owned(),
             };
         };
         if payload.object.purpose
-            != arkret_models_collaboration::events_payloads::RealmPurpose::Sidecar
+            != arkret_models_kernel::events_payloads::realm::RealmPurpose::Sidecar
             || payload.object.validate().is_err()
         {
             return ProjectionEffect::Rejected {
@@ -238,7 +238,7 @@ mod tests {
             arkret_identifiers::DidCoreId::new("ak:did_core:web:example.com:users:alice").unwrap(),
             arkret_identifiers::DidCoreId::new("ak:did_core:web:example.com").unwrap(),
         );
-        let genesis = arkret_models_collaboration::events_payloads::RealmGenesis::sidecar(
+        let genesis = arkret_models_kernel::events_payloads::realm::RealmGenesis::sidecar(
             arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned())
                 .unwrap(),
             arkret_identifiers::TrustDomainId::new("ak:trust_domain:sidecar-test".to_owned())
@@ -249,11 +249,11 @@ mod tests {
                 "ak:realm:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw",
             )
             .unwrap(),
-            arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed,
+            arkret_models_kernel::sidecar_types::SidecarEncryptionMode::PlaintextAllowed,
         )
         .unwrap();
         let payload =
-            arkret_models_collaboration::events_payloads::RealmCreatePayload::new(genesis)
+            arkret_models_kernel::events_payloads::realm::RealmCreatePayload::new(genesis)
                 .to_value()
                 .unwrap();
         let mut op = arkret_event_draft::test_support::raw_projected_operation(

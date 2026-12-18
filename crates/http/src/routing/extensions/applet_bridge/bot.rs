@@ -1,8 +1,8 @@
 //! Freeze Bot authoring material under the original configuration intent.
-use arkret_models_collaboration::events_payloads::CapabilityGrantPayload;
-use arkret_models_integration::{
+use arkret_models_applet::{
     AppletBotAuthoringRequestBasis, AppletManagedActorAuthoringRequest, AppletManagedActorPurpose,
 };
+use arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload;
 use arkret_wire::CapabilityActionId;
 use coland_http::error::AppError;
 
@@ -33,9 +33,9 @@ fn authorization(record: &super::types::AppletRecord) -> Result<arkret_wire::Gra
 pub(super) async fn inline_request(
     state: &AppState,
     record: &super::types::AppletRecord,
-    intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
+    intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
 ) -> Result<AppletManagedActorAuthoringRequest, AppError> {
-    let arkret_models_integration::AppletConfigurationSelection::NewBot { display_name } =
+    let arkret_models_applet::AppletConfigurationSelection::NewBot { display_name } =
         &intent.selection
     else {
         return Err(AppError::param_invalid("expected new Bot selection"));

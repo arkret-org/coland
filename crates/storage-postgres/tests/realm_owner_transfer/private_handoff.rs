@@ -1,7 +1,7 @@
 //! Real accepted W1 originals cross the existing private management inventory.
 //! Ordinary prerequisite copying below is test setup, not operational migration.
 
-use arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest;
+use arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest;
 use arkret_wire::{ActorId, EventKind, Hash};
 use coland_storage::EventCommitUnitOfWork as _;
 use coland_storage_postgres::test_database::TestDatabase;

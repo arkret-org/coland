@@ -36,6 +36,28 @@ pub(super) fn check(
     Ok(Some(binding))
 }
 
+/// Local recorder inbox result. The forwarded reply is decoded as the exact
+/// peer authority response or the registered HTTP Problem before persistence.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum CaptureForwardResult {
+    Refused {
+        local_refusal: bool,
+    },
+    Forwarded {
+        event_id: arkret_wire::EventId,
+        status: u16,
+        response: CaptureForwardReply,
+    },
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum CaptureForwardReply {
+    Authority(arkret_models_kernel::authority_commit::PeerAuthorityForwardResponseBody),
+    Problem(arkret_wire::Problem),
+}
+
 // Single-flight, one private deployment inbox per hosted producer. Publish
 // input and consume output by rename. A restart can only retry the same Event.
 pub(crate) fn start(state: &AppState) {
@@ -72,18 +94,26 @@ pub(crate) fn start(state: &AppState) {
                 Ok(value) => value,
                 Err(error) => {
                     tracing::warn!(%error,"capture forward refused");
-                    serde_json::json!({"local_refusal":true})
+                    CaptureForwardResult::Refused {
+                        local_refusal: true,
+                    }
                 }
             };
             let pending = dir.join("result.tmp");
-            if std::fs::write(&pending, result.to_string()).is_ok() {
+            if let Ok(bytes) = serde_json::to_vec(&result)
+                && std::fs::write(&pending, bytes).is_ok()
+            {
                 let _ = std::fs::rename(pending, &output);
             }
         }
     });
 }
 
-async fn forward(state: &AppState, path: &Path, bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
+async fn forward(
+    state: &AppState,
+    path: &Path,
+    bytes: &[u8],
+) -> anyhow::Result<CaptureForwardResult> {
     let policy =
         CaptureHosting::read(path).ok_or_else(|| anyhow::anyhow!("host policy unavailable"))?;
     let binding = CaptureHostCheck {
@@ -130,6 +160,22 @@ async fn forward(state: &AppState, path: &Path, bytes: &[u8]) -> anyhow::Result<
     )
     .await
     .map_err(anyhow::Error::msg)?;
-    let reply: serde_json::Value = serde_json::from_slice(&response.body)?;
-    Ok(serde_json::json!({"event_id":event.event_id,"status":response.status,"response":reply}))
+    let reply = if (200..=299).contains(&response.status) {
+        let reply: arkret_models_kernel::authority_commit::PeerAuthorityForwardResponseBody =
+            serde_json::from_slice(&response.body)?;
+        reply.response_body.validate_shape()?;
+        CaptureForwardReply::Authority(reply)
+    } else {
+        let problem: arkret_wire::Problem = serde_json::from_slice(&response.body)?;
+        anyhow::ensure!(
+            problem.status == response.status,
+            "conflicting forward Problem status"
+        );
+        CaptureForwardReply::Problem(problem)
+    };
+    Ok(CaptureForwardResult::Forwarded {
+        event_id: event.event_id,
+        status: response.status,
+        response: reply,
+    })
 }

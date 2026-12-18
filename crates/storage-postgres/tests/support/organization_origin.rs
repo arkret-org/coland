@@ -1,8 +1,8 @@
 //! Real signed Organization/Service native inputs; construction alone is not acceptance.
 #![allow(dead_code)]
 
-use arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody;
-use arkret_models_collaboration::events_payloads::realm::{RealmGenesis, RealmPurpose};
+use arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody;
+use arkret_models_kernel::events_payloads::realm::{RealmGenesis, RealmPurpose};
 use arkret_signatures::webvh::{
     OrganizationInceptionInput, PrincipalRotationInput, ServiceInceptionInput,
 };
@@ -179,7 +179,7 @@ impl OrganizationFixture {
             transaction:transaction(&event,&governor,at+Duration::seconds(4)),
             request:PeerAuthorityForwardEventRequestBody {
             endpoint_auth_bundles:Vec::new(),
-            service_resolutions:Vec::new(),branch:arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            service_resolutions:Vec::new(),branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission:EventAdmissionSubmission::new(event),mls_group_state_material:None,
                 content_backup_sources:None,producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
             },source_service_id:station,organization_log_entries:entries,organization_witness_records:vec![],
@@ -420,7 +420,7 @@ impl OrganizationFixture {
     pub fn bind_public_source_fact(&mut self) {
         let event = &self.write.request.event_submission.event;
         let document = serde_json::from_value(self.organization_state()).unwrap();
-        let fact = arkret_models_collaboration::authority_commit::OrganizationGenesisSignerFact {
+        let fact = arkret_models_kernel::authority_commit::OrganizationGenesisSignerFact {
             event_id: event.event_id.clone(),
             method_history_evidence: arkret_identity::build_webvh_method_history_evidence(
                 &document,
@@ -438,7 +438,7 @@ impl OrganizationFixture {
             public_key_base64url: None,
         };
         self.sign_candidate_fact(Some(
-            arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis(fact),
+            arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis(fact),
         ));
     }
 
@@ -446,7 +446,7 @@ impl OrganizationFixture {
     /// distinguish the source gate from malformed signatures/Commit identities.
     pub fn sign_candidate_fact(
         &mut self,
-        fact: Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+        fact: Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     ) {
         let mut transaction = signed_transaction(
             &self.write.request.event_submission.event,
@@ -605,7 +605,7 @@ fn signed_transaction(
         &key,
     )
     .unwrap();
-    commit.verify_commit_id_matches_content().unwrap();
+    commit.validate_content_address().unwrap();
     AuthorityCommitTransaction {
         expected_authority: CurrentRealmAuthority {
             realm_id: event.require_realm_id().expect("Realm fixture"),

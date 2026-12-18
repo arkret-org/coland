@@ -13,11 +13,11 @@
 //! quorum-signed update: every publication, rotation and revocation is
 //! signed by one current-generation device.
 
-use arkret_models_collaboration::events_payloads::DeviceAuthorizationBindingKind;
 use arkret_models_crypto::{
     RecoveryMethod, RecoveryPolicy, RecoveryPolicySetPayload, RecoverySignatureAlgorithm,
     recovery_policy_signature_transcript_bytes,
 };
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind;
 use arkret_wire::{ScopeRef, StreamRef};
 use coland_storage::{
     AuthorityCommitWriteOutcome, ConflictCode, PersistenceError, RecoveryPolicyPublicationOutcome,

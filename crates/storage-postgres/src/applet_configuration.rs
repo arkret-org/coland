@@ -1,6 +1,6 @@
 //! The governing Realm's private administrator intent and exact Applet result.
 //! All writers share the Realm authority lock with candidate admission.
-use arkret_models_integration::{
+use arkret_models_applet::{
     AppletConfigurationAdmissionStatus as Admission, AppletConfigurationCommand as Command,
     AppletConfigurationExecutionIntent as Intent,
     AppletConfigurationExecutionResponseBody as Source,
@@ -173,7 +173,7 @@ pub(crate) async fn original_intent(
     governor: &DidCoreId,
     applet: &arkret_wire::AppletId,
     actor: &arkret_wire::ActorId,
-    request: &arkret_models_integration::AppletConfigurationIntent,
+    request: &arkret_models_applet::AppletConfigurationIntent,
     current: &coland_storage::ManagementReviewCurrent,
 ) -> PersistenceResult<Option<Intent>> {
     request.validate().map_err(invalid)?;
@@ -544,7 +544,7 @@ pub(crate) async fn source(
             }),
         )
         .await?;
-        let manager: arkret_models_integration::RealmActorManagerValue =
+        let manager: arkret_models_applet::RealmActorManagerValue =
             serde_json::from_value(manager).map_err(invalid)?;
         if manager.service_id != intent.service_id
             || manager.registration_ref != intent.registration_ref.event_id
@@ -707,7 +707,7 @@ async fn review_intent(
     let intent: Intent = serde_json::from_value(row.intent).map_err(invalid)?;
     let coland_storage::management_review::ManagementReviewTarget::Event { event } =
         &request.target;
-    let candidate: arkret_models_integration::RealmActorCreatePayload =
+    let candidate: arkret_models_applet::RealmActorCreatePayload =
         serde_json::from_value(serde_json::json!(event.payload)).map_err(invalid)?;
     if intent.digest().map_err(invalid)? != reference.intent_digest
         || request.requester_actor_id != arkret_wire::ActorId::service(intent.service_id.clone())
@@ -715,7 +715,7 @@ async fn review_intent(
         || request.management_operation != arkret_wire::ManagementOperation::CreateBot
         || !matches!(
             intent.selection,
-            arkret_models_integration::AppletConfigurationSelection::NewBot { .. }
+            arkret_models_applet::AppletConfigurationSelection::NewBot { .. }
         )
         || candidate.applet_id != intent.applet_id
         || candidate.service_id != intent.service_id

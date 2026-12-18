@@ -1,7 +1,5 @@
 //! Original Realm creation tasks and current-governor material for retry delivery.
-use arkret_models_integration::{
-    AppletManagedActorAuthoringContext, RealmActorMaterialRequestBody,
-};
+use arkret_models_applet::{AppletManagedActorAuthoringContext, RealmActorMaterialRequestBody};
 use arkret_wire::{CommittedEventRef, DidCoreId, Event, Hash, StreamCommit};
 use coland_storage::{
     AppletAuthoringCompletion, PersistenceError, PersistenceResult, RealmActorMaterialCaller,

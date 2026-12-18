@@ -175,12 +175,12 @@ async fn realm_review_footprint(fixture: &Fixture) -> Value {
 fn realm_review_submission(
     event: &Event,
     votes: &[arkret_wire::ApprovalSignature],
-) -> arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody {
+) -> arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody {
     let mut submission = arkret_wire::EventAdmissionSubmission::new(event.clone());
     if !votes.is_empty() {
         submission.approval_signatures = Some(votes.to_vec());
     }
-    arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(submission)
+    arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(submission)
 }
 
 struct RealmReviewFixture {
@@ -359,7 +359,7 @@ async fn realm_review_policy(
 }
 
 async fn realm_review_governance(fixture: &Fixture, action: &str) {
-    use arkret_models_collaboration::events_payloads::{
+    use arkret_models_kernel::events_payloads::registry_state::{
         PolicyActionDocument, PolicyActionStatePayload,
     };
     let payload = PolicyActionStatePayload {
@@ -587,7 +587,7 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
         assert_eq!(boxed_step(|| realm_review_footprint(fixture)).await, before);
         (event, Some((candidate, signer)))
     } else {
-        use arkret_models_collaboration::events_payloads::realm::{
+        use arkret_models_kernel::events_payloads::realm::{
             GhostExternalRef, RealmGhostCreatePayload,
         };
         let package = &context.package;
@@ -1088,7 +1088,7 @@ async fn realm_review_device_submit(
         .unwrap()
         .unwrap();
     let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
-    let metadata = arkret_models_integration::AppletManagedDeviceMetadata {
+    let metadata = arkret_models_applet::AppletManagedDeviceMetadata {
         actor_id: candidate.actor_id.clone(),
         device_id: device.clone(),
         authorization_event_id: authority.authorization_ref.event_id,

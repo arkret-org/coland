@@ -1,13 +1,13 @@
 //! The cut below models an already-qualified native authorization. This unit
 //! tests packet binding and Ed verification, not original governance admission.
 
-use arkret_models_collaboration::events_payloads::{
-    AppletManagedDeviceScope, AppletManagedDeviceScopes,
-};
-use arkret_models_crypto::KeyBackup;
-use arkret_models_integration::{
+use arkret_models_applet::{
     RealmActorArchiveInventoryEntry, RealmActorArchiveInventoryManifest,
     RealmActorContentBackupSource,
+};
+use arkret_models_crypto::KeyBackup;
+use arkret_models_kernel::events_payloads::device_identity::{
+    AppletManagedDeviceScope, AppletManagedDeviceScopes,
 };
 use arkret_wire::{
     Base64UrlString, CapabilityActionId, CommittedEventRef, Did, DidUrl, ServiceOperationId,

@@ -1,5 +1,5 @@
 //! A fresh governing exact read holds the original local credential through delivery.
-use arkret_models_collaboration::exact_current_state::{
+use arkret_models_applet::exact_current_state::{
     ExactCurrentStateReadResponseBody as Outcome, ExactCurrentStateSelector as Selector,
 };
 use arkret_wire::{ResourceSelectorKind as Kind, WireResourceSelector};
@@ -31,7 +31,7 @@ fn object_target(realm: &arkret_wire::RealmId, reference: &str) -> WireResourceS
 }
 
 fn operations(
-    request: &arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody,
+    request: &arkret_models_applet::exact_current_state::ExactCurrentStateReadRequestBody,
     outcome: &Outcome,
 ) -> PersistenceResult<Vec<PrivateDeliveryOperation>> {
     let realm = request
@@ -86,9 +86,7 @@ fn operations(
                 outcome,
                 Outcome::Present {
                     current_state:
-                        arkret_models_collaboration::exact_current_state::ExactCurrentState::Policy(
-                            _
-                        ),
+                        arkret_models_applet::exact_current_state::ExactCurrentState::Policy(_),
                     ..
                 } | Outcome::NeverWritten { .. }
             ) {

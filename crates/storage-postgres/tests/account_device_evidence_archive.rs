@@ -6,9 +6,6 @@
 mod device_history_fixture;
 
 use arkret_identity::build_authenticated_webvh_service_resolution;
-use arkret_models_collaboration::events_payloads::{
-    DeviceAuthorizePayload, device_authorize_payload_digest,
-};
 use arkret_models_crypto::{
     DeviceAuthorizationWindow, DeviceProjectionAttestationCore, DeviceStatus,
 };
@@ -17,6 +14,9 @@ use arkret_models_identity::{
     AccountDeviceSignerEvidence, IdentityBindingPurpose, IdentityCreationControlProofKind,
     PCR_GENESIS_UNIT_KINDS, UnsignedIdentityCreationControlProof,
     UnsignedIdentityCreationControlProofBody,
+};
+use arkret_models_kernel::events_payloads::device_identity::{
+    DeviceAuthorizePayload, device_authorize_payload_digest,
 };
 use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_signatures::device_projection::sign_device_projection_attestation;

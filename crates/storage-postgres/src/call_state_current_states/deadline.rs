@@ -168,7 +168,7 @@ pub(crate) async fn commit(
         ));
     }
     commit
-        .verify_commit_id_matches_content()
+        .validate_content_address()
         .map_err(PersistenceError::database)?;
     let unsigned = arkret_canonical::unsigned_value(commit, &["signature"])
         .map_err(PersistenceError::database)?;

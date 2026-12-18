@@ -1,6 +1,6 @@
 //! Reconstruct the complete native archive from durable first-PUT records.
 
-use arkret_models_integration::{
+use arkret_models_applet::{
     RealmActorArchiveBackupEntry, RealmActorArchiveBackupEntryKind,
     RealmActorArchiveInventoryEntry, RealmActorArchiveInventoryManifest,
     RealmActorArchiveRecipientEntry, RealmActorArchiveRecipientEntryKind,
@@ -147,7 +147,7 @@ async fn collect_inventory(
         .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor))
         .get_results::<SeriesRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for row in series {
-        let source: arkret_models_integration::RealmActorBackupEventMaterial =
+        let source: arkret_models_applet::RealmActorBackupEventMaterial =
             serde_json::from_value(row.source).map_err(unavailable)?;
         let source_ref = arkret_wire::CommittedEventRef {
             event_id: source.event.event_id.clone(),
@@ -155,9 +155,9 @@ async fn collect_inventory(
             stream_ref: source.commit.stream_ref.clone(),
             stream_position: source.commit.stream_position,
         };
-        let record: arkret_models_collaboration::events_payloads::KeyBackupActiveSeries =
+        let record: arkret_models_kernel::events_payloads::key_backup::KeyBackupActiveSeries =
             serde_json::from_value(row.record).map_err(unavailable)?;
-        arkret_models_collaboration::events_payloads::validate_key_backup_active_series_record(
+        arkret_models_kernel::events_payloads::key_backup::validate_key_backup_active_series_record(
             &record,
         )
         .map_err(unavailable)?;
@@ -191,14 +191,14 @@ async fn collect_inventory(
     for row in recipients {
         let reference: arkret_wire::CommittedEventRef =
             serde_json::from_value(row.recipient_ref).map_err(unavailable)?;
-        let declaration: arkret_models_integration::RealmActorBackupEventMaterial =
+        let declaration: arkret_models_applet::RealmActorBackupEventMaterial =
             serde_json::from_value(row.source).map_err(unavailable)?;
         if json!(super::original_material(conn, &reference).await?) != json!(declaration) {
             return Err(unavailable(
                 "native recipient authority differs from its retained immutable original",
             ));
         }
-        let recovery_begin: Option<arkret_models_integration::RealmActorBackupEventMaterial> = row
+        let recovery_begin: Option<arkret_models_applet::RealmActorBackupEventMaterial> = row
             .recovery_begin
             .map(serde_json::from_value)
             .transpose()

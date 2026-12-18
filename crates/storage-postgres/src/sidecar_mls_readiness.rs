@@ -205,7 +205,7 @@ async fn leaf_origin_in_connection(
     use diesel::sql_types::{BigInt, Jsonb};
     if let Some(candidate) = candidate {
         if candidate.event.kind == arkret_wire::EventKind::MlsGenesis {
-            let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+            let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
                 serde_json::from_value(
                     serde_json::to_value(&candidate.event.payload)
                         .map_err(PersistenceError::database)?,
@@ -245,7 +245,7 @@ async fn leaf_origin_in_connection(
                 let Some(issuer) = leaf.actor_id.fixed_route_service_id() else {
                     continue;
                 };
-                if arkret::verify_keypackage_claim_attestation(
+                if arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
                     a,
                     issuer,
                     &source.claim_issuer_resolution,
@@ -297,8 +297,12 @@ async fn leaf_origin_in_connection(
         let Some(issuer) = leaf.actor_id.fixed_route_service_id() else {
             return Ok(None);
         };
-        arkret::verify_keypackage_claim_attestation(&a, issuer, &resolution)
-            .map_err(PersistenceError::database)?;
+        arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
+            &a,
+            issuer,
+            &resolution,
+        )
+        .map_err(PersistenceError::database)?;
         return Ok((a.intended_scope == current.effective_scope
             && a.actor_id == leaf.actor_id
             && a.leaf_signature_key_base64url == leaf.signature_key)
@@ -313,7 +317,7 @@ async fn leaf_origin_in_connection(
     };
     let event: arkret_wire::Event =
         serde_json::from_value(genesis.payload).map_err(PersistenceError::database)?;
-    let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+    let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
         serde_json::from_value(
             serde_json::to_value(event.payload).map_err(PersistenceError::database)?,
         )
@@ -388,21 +392,21 @@ pub(crate) async fn controller_device_ready_in_connection(
     let event: arkret_wire::Event =
         serde_json::from_value(group.envelope).map_err(PersistenceError::database)?;
     let binding = match event.kind {
-        arkret_wire::EventKind::MlsGenesis => serde_json::from_value::<
-            arkret_models_collaboration::events_payloads::MlsGenesisPayload,
-        >(
-            serde_json::to_value(event.payload).map_err(PersistenceError::database)?,
-        )
-        .map_err(PersistenceError::database)?
-        .governance_binding,
-        arkret_wire::EventKind::MlsCommit => serde_json::from_value::<
-            arkret_models_collaboration::events_payloads::MlsCommitPayload,
-        >(
-            serde_json::to_value(event.payload).map_err(PersistenceError::database)?,
-        )
-        .map_err(PersistenceError::database)?
-        .governance_binding()
-        .clone(),
+        arkret_wire::EventKind::MlsGenesis => {
+            serde_json::from_value::<arkret_models_kernel::events_payloads::mls::MlsGenesisPayload>(
+                serde_json::to_value(event.payload).map_err(PersistenceError::database)?,
+            )
+            .map_err(PersistenceError::database)?
+            .governance_binding
+        }
+        arkret_wire::EventKind::MlsCommit => {
+            serde_json::from_value::<arkret_models_kernel::events_payloads::mls::MlsCommitPayload>(
+                serde_json::to_value(event.payload).map_err(PersistenceError::database)?,
+            )
+            .map_err(PersistenceError::database)?
+            .governance_binding()
+            .clone()
+        }
         _ => return Ok(false),
     };
     if binding.effective_scope() != &scope
@@ -554,7 +558,7 @@ pub(crate) async fn consumed_endpoint_in_connection(
         // terminal binding carries the issuer history frozen at consumption.
         let resolution = serde_json::from_value(evidence.consume_issuer_resolution)
             .map_err(PersistenceError::database)?;
-        if arkret::verify_peer_keypackage_consume_receipt_signature(
+        if arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_consume_receipt_signature(
             &receipt,
             &account.station_id,
             &resolution,

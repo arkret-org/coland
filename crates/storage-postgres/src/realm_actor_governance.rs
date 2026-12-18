@@ -1,5 +1,5 @@
 //! Account Device governance commands on the private Realm control stream.
-use arkret_models_integration::*;
+use arkret_models_applet::*;
 use arkret_wire::{ActorId, CommittedEventRef, Event, EventKind, ScopeRef, StreamCommit};
 use coland_storage::{EventApprovalCommit, PersistenceError};
 use serde_json::{Value, json};
@@ -145,19 +145,18 @@ async fn commit_inner(
     }
     // Preparation preserves the original signature list order; reconstruct the exact
     // registered self submission, never a normalized Event-only digest.
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission {
-                recovery_policy_approval: None,
-                mls_group_state_material: None,
-                mls_join_admission_receipt: None,
-                membership_compensation_delegation: None,
-                event: event.clone(),
-                approval_signatures: prepared
-                    .map(|p| p.methods.iter().map(|m| m.signature.clone()).collect()),
-                agent_runtime_key_claim: None,
-            },
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission {
+            recovery_policy_approval: None,
+            mls_group_state_material: None,
+            mls_join_admission_receipt: None,
+            membership_compensation_delegation: None,
+            event: event.clone(),
+            approval_signatures: prepared
+                .map(|p| p.methods.iter().map(|m| m.signature.clone()).collect()),
+            agent_runtime_key_claim: None,
+        },
+    );
     let digest =
         arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&request).map_err(invalid)?)
             .map_err(invalid)?;

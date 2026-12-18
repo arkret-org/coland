@@ -499,7 +499,8 @@ async fn verified_allocation(
     let history = serde_json::from_value(batch.payload["history"].clone()).map_err(invalid)?;
     let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
         serde_json::from_value(batch.payload["outcome"].clone()).map_err(invalid)?;
-    arkret::verify_keypackage_claim_outcome(&outcome, &history).map_err(invalid)?;
+    arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_outcome(&outcome, &history)
+        .map_err(invalid)?;
     let receipt = &outcome.claim_receipt;
     if receipt.source_id.as_str() != source_id
         || receipt.claim_request_id.as_str() != request_id

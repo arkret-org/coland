@@ -218,13 +218,11 @@ pub async fn add_for_identity(
         .unwrap();
     }
     verified.claim = Some(key);
-    verified.claim_source = Some(
-        arkret_models_collaboration::authority_commit::MlsAddClaimSource {
-            claim_attestation: batch.claims[0].claim_attestation.clone(),
-            claim_issuer_resolution: resolution,
-            leaf_allocation: allocation.cloned().map(Box::new),
-        },
-    );
+    verified.claim_source = Some(arkret_models_kernel::authority_commit::MlsAddClaimSource {
+        claim_attestation: batch.claims[0].claim_attestation.clone(),
+        claim_issuer_resolution: resolution,
+        leaf_allocation: allocation.cloned().map(Box::new),
+    });
     request.authority_commit.welcomes = vec![verified];
     request.authority_commit.recipient_queue_capacity = 10;
     (request, package)

@@ -93,7 +93,7 @@ pub(crate) async fn put_native(
         if arkret_canonical::canonical_json_bytes(&arkret_signatures::realm_actor_content_backup::admission_signing_input(&admission).map_err(PersistenceError::database)?).map_err(PersistenceError::database)?
             !=arkret_canonical::canonical_json_bytes(&input).map_err(PersistenceError::database)?
         {return Err(super::unavailable("native admission signer changed its original input").into());}
-        let source=arkret_models_integration::RealmActorContentBackupSource{
+        let source=arkret_models_applet::RealmActorContentBackupSource{
             admission:admission.clone(),device_authorization:super::original_material(conn,&current.authorization_ref).await?,
             origin_resolution:context.origin_resolution.clone(),governance_history:context.governance_history.clone(),
         };
@@ -123,7 +123,7 @@ pub(crate) async fn put_native(
 
 pub(super) async fn require_publication_policy(
     conn: &mut AsyncPgConnection,
-    registration: &arkret_models_integration::AppletRegistrationPayload,
+    registration: &arkret_models_applet::AppletRegistrationPayload,
     actor: &arkret_wire::ActorId,
     scope: &ScopeRef,
     action: arkret_wire::CapabilityActionId,

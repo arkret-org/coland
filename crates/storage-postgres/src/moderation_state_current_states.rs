@@ -76,7 +76,7 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
     commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::exact_current_state::{
+    use arkret_models_applet::exact_current_state::{
         ModerationAssertionValue as Assertion, ModerationStateValue,
     };
     use arkret_models_kernel::events_payloads::moderation::ModerationReviewResolution;

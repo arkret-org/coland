@@ -48,7 +48,7 @@ struct ReadContext {
     checked_at: chrono::DateTime<chrono::Utc>,
     credential_expiry: chrono::DateTime<chrono::Utc>,
     endpoint: AppletManagedDeviceScopeGuard,
-    registration: arkret_models_integration::AppletRegistrationPayload,
+    registration: arkret_models_applet::AppletRegistrationPayload,
     role: ManagedActorRole,
     root: RealmAuthorityRootCurrent,
     grants: BTreeMap<GrantId, CapabilityGrant>,
@@ -746,7 +746,7 @@ async fn operation_context(
         return Err(refused("native read creation belongs to another Applet"));
     }
     let role = match creation.actor_role {
-        arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => ManagedActorRole::Bot,
+        arkret_models_applet::RealmActorCreatePayloadActorRole::Bot => ManagedActorRole::Bot,
     };
     let root=sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1 FOR SHARE")
         .bind::<Text,_>(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<RealmAuthorityRootReadRow>(conn).await.map_err(PersistenceError::database)?;

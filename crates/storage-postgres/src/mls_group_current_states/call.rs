@@ -1,8 +1,8 @@
 //! A call shares the accepted parent stream but never its chat tree or history.
-use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
 use arkret_models_collaboration::events_payloads::call::{
     CallLifecycleState, CallParticipant, CallRosterCurrentValue, CallStateCurrentValue,
 };
+use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
 use arkret_wire::{ActorId, EndpointId, Event, EventId, StreamCommit, StreamCommitId};
 use coland_storage::{
     MlsStateInstallation, PrivatePosition, SelfProducerCommitGuard, VerifiedMlsWelcome,

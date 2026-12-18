@@ -1,6 +1,6 @@
 //! Real Realm Device transport, remote Account keys and accepted MLS writes.
-use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
 use arkret_models_crypto::*;
+use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
 use arkret_models_kernel::governance::grant_constraint::{
     GrantConstraintEffect, GrantConstraintKind, GrantConstraintSubkind, ManagedActorRole,
 };
@@ -808,9 +808,9 @@ pub(super) async fn run(
         StatusCode::OK,
         "accepted Add replay after reservation expiry: {replay}"
     );
-    let replay: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody =
+    let replay: arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody =
         serde_json::from_value(replay).unwrap();
-    let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+    let arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
         arkret_wire::AuthoritySubmitResponseBody::Accepted { commit, .. },
     ) = replay
     else {

@@ -268,7 +268,10 @@ pub(super) async fn capture_source_result(
             }
             let claim = result.claim_outcome.as_ref().is_none_or(|o| {
                 o.claim_receipt.destination_id != issuer
-                    || arkret::verify_keypackage_claim_outcome(o, history).is_ok()
+                    || arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_outcome(
+                        o, history,
+                    )
+                    .is_ok()
             });
             let consume = result.consume_receipt.as_ref().is_none_or(|r| {
                 let own = r
@@ -276,7 +279,7 @@ pub(super) async fn capture_source_result(
                     .kid
                     .as_str()
                     .starts_with(&format!("{}#", history.normalized_did_document.id));
-                !own || arkret::verify_peer_keypackage_consume_receipt_signature(
+                !own || arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_consume_receipt_signature(
                     r, &issuer, history,
                 )
                 .is_ok()
@@ -287,7 +290,7 @@ pub(super) async fn capture_source_result(
                     .kid
                     .as_str()
                     .starts_with(&format!("{}#", history.normalized_did_document.id));
-                !own || arkret::verify_peer_keypackage_terminal_receipt_signature(
+                !own || arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_terminal_receipt_signature(
                     r, &issuer, history,
                 )
                 .is_ok()

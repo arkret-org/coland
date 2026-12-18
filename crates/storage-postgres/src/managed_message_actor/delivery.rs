@@ -58,7 +58,7 @@ pub(super) async fn source(
         {
             return Err(denied("delivery source is not an accepted Realm Grant"));
         }
-        let payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+        let payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
             serde_json::from_value(
                 serde_json::to_value(&original.event.payload)
                     .map_err(PersistenceError::database)?,
@@ -197,7 +197,10 @@ pub(crate) async fn preflight_transaction(
             )
             .await?
             .ok_or_else(|| denied("accepted delivery signer fact unavailable"))?;
-            let arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(service_fact)=&fact else {
+            let arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::Service(
+                service_fact,
+            ) = &fact
+            else {
                 return Err(denied("accepted delivery has a different producer kind"));
             };
             if service_fact.actor != ActorId::service(service.clone())

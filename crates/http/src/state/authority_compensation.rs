@@ -1,9 +1,11 @@
 //! First admission of the designated executor's one-use membership reduction.
 use arkret_models_collaboration::authority_commit::{
+    PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
+};
+use arkret_models_kernel::authority_commit::{
     AggregateAcceptanceStatus, AuthorityForwardBranch, ForwardedAuthorityResponseBody,
     MembershipCompensationAcceptanceOutcome, MembershipCompensationUnitSubmission,
-    PeerAuthorityForwardCompensationRequestBody, PeerAuthoritySubmitRequestBody,
-    PeerAuthoritySubmitResponseBody, authority_forward_body_digest,
+    PeerAuthorityForwardCompensationRequestBody, authority_forward_body_digest,
 };
 use arkret_wire::{ActorId, DidUrl, ErrorCode};
 use coland_services::authority_commit::AuthenticatedPeerContext;
@@ -106,8 +108,11 @@ async fn require_private_originals(
         ));
     }
     let history = station_history(state, issuer).await?;
-    arkret::verify_mls_join_receipt_signature(&original.receipt, &history)
-        .map_err(bad_signature)?;
+    arkret_identity::keypackage_claim_receipt::verify_mls_join_receipt_signature(
+        &original.receipt,
+        &history,
+    )
+    .map_err(bad_signature)?;
     let document =
         arkret_identity::authenticated_service_document_at(&history, issuer, cert.certified_at)
             .map_err(bad_signature)?;

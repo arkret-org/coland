@@ -1,10 +1,11 @@
 //! Origin source publication cannot outrun its discoverable original intent.
 
-use arkret_models_collaboration::authority_commit::{
-    AuthorityForwardBranch, MlsGroupStateMaterial, PeerAuthorityForwardEventRequestBody,
-    PeerAuthoritySubmitRequestBody, authority_forward_body_digest,
-};
+use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody;
 use arkret_models_identity::ForwardAccountDeviceSignerEvidence;
+use arkret_models_kernel::authority_commit::{
+    AuthorityForwardBranch, MlsGroupStateMaterial, PeerAuthorityForwardEventRequestBody,
+    authority_forward_body_digest,
+};
 use arkret_wire::{Did, DidUrl, EventAdmissionSubmission};
 use coland_storage::AccountDeviceSignerEvidenceStore as _;
 use coland_storage_postgres::PgAccountDeviceSignerEvidenceArchive;

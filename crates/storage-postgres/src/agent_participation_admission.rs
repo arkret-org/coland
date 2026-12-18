@@ -402,11 +402,11 @@ async fn governance_component_at_cut(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(unresolved)?;
-    let genesis: arkret_models_collaboration::events_payloads::realm::RealmGenesis =
+    let genesis: arkret_models_kernel::events_payloads::realm::RealmGenesis =
         serde_json::from_value(row.value).map_err(|_| unresolved())?;
     genesis.validate().map_err(|_| unresolved())?;
     if genesis.purpose
-        != arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation
+        != arkret_models_kernel::events_payloads::realm::RealmPurpose::DirectConversation
         || genesis.initial_join_rule != arkret_wire::JoinRule::Closed
         || genesis.initial_history_access != arkret_wire::HistoryAccess::SinceJoin
         || genesis.initial_discoverability != arkret_wire::Discoverability::InviteOnly

@@ -1,5 +1,5 @@
 //! Exact current projection reads at the real native Account and resource cut.
-use arkret_models_collaboration::exact_current_state::{
+use arkret_models_applet::exact_current_state::{
     ExactCurrentState as Entry, ExactCurrentStateReadRequestBody as Request,
     ExactCurrentStateReadResponseBody as Outcome, NeverWrittenExactCurrentSelector,
 };

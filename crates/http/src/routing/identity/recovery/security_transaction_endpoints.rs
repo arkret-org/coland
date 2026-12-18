@@ -1270,7 +1270,7 @@ async fn execute_rotation_erase(
             .filter(|event| event.kind == arkret_wire::EventKind::KeyBackupActiveSeries.as_str())
             .and_then(|event| {
                 serde_json::from_value::<
-                    arkret_models_collaboration::events_payloads::KeyBackupActiveSeries,
+                    arkret_models_kernel::events_payloads::key_backup::KeyBackupActiveSeries,
                 >(event.envelope.get("payload")?.clone())
                 .ok()
             })

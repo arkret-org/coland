@@ -865,7 +865,7 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
             arkret_wire::EventAdmissionSubmission::new(transaction.event.clone());
     }
     unit.exact_request_body = arkret_canonical::canonical_json_bytes(
-        &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(
+        &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(
             unit.submission.clone(),
         ).http_body(),
     )

@@ -1,8 +1,8 @@
 use arkret_models_identity::{
     DidBindingEvidenceKind, DidBindingEvidenceReceipt, DidBindingMethodProof,
-    DidBindingMethodProofKind, DidDocument, PrincipalResolutionProjection,
+    DidBindingMethodProofKind, PrincipalResolutionProjection,
     PrincipalResolutionProjectionAttestationCore, PublicPrincipalResolution,
-    ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
+    ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence, W3cDidDocument,
 };
 use arkret_wire::{AccountId, Did, DidCoreId, Hash};
 use coland_http::error::AppError;
@@ -51,7 +51,7 @@ async fn open_principal_resolution(
 pub(crate) async fn current_public_principal_resolution(
     state: &AppState,
     authority: &AccountId,
-) -> Result<(PublicPrincipalResolution, DidDocument), AppError> {
+) -> Result<(PublicPrincipalResolution, W3cDidDocument), AppError> {
     let record = state
         .persistence()
         .principal_resolution_by_account_id(authority)
@@ -118,7 +118,7 @@ pub(crate) async fn principal_method_history_evidence(
     state: &AppState,
     projection: &PrincipalResolutionProjection,
     require_current: bool,
-) -> Result<(ResolutionMethodHistoryEvidence, DidDocument), AppError> {
+) -> Result<(ResolutionMethodHistoryEvidence, W3cDidDocument), AppError> {
     let did = Did::new(projection.did.to_string())
         .map_err(|error| AppError::internal(format!("stored principal did is invalid: {error}")))?;
     let boundary = ResolutionMethodEvidenceBoundary {
@@ -151,7 +151,7 @@ pub(crate) async fn principal_method_history_evidence(
                     "principal did:webvh commitment is not the current verified method head",
                 ));
             }
-            let document: DidDocument =
+            let document: W3cDidDocument =
                 serde_json::from_value(pinned.document).map_err(|error| {
                     AppError::internal(format!(
                         "resolved principal DID document is invalid: {error}"
@@ -243,7 +243,7 @@ pub(crate) async fn principal_method_history_evidence(
                     format!("current principal DID document is unverifiable: {error}"),
                 )
             })?;
-            let document: DidDocument =
+            let document: W3cDidDocument =
                 serde_json::from_value(serde_json::to_value(resolved).map_err(|error| {
                     AppError::internal(format!("resolved principal DID encode failed: {error}"))
                 })?)
@@ -280,7 +280,7 @@ pub(crate) async fn principal_method_history_evidence(
     }
 }
 
-fn canonical_document_digest(document: &DidDocument) -> Result<Hash, AppError> {
+fn canonical_document_digest(document: &W3cDidDocument) -> Result<Hash, AppError> {
     arkret_identity::document_canonical_digest(document)
         .map_err(|error| AppError::internal(format!("DID document digest failed: {error}")))
 }

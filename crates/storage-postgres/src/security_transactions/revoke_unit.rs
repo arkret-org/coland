@@ -2,7 +2,9 @@
 //! signatures are verified by the admission service before constructing the
 //! unit; this transaction rechecks their exact durable current dependencies.
 
-use arkret_models_collaboration::events_payloads::{DeviceOrPrincipalRef, DeviceRevokePayload};
+use arkret_models_kernel::events_payloads::device_identity::{
+    DeviceOrPrincipalRef, DeviceRevokePayload,
+};
 use arkret_wire::StreamCommit;
 use coland_storage::{
     AuthorityCommitWriteOutcome, ConflictCode, PersistenceError, RevokeCommandTerminalWrite,

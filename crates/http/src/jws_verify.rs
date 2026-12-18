@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use arkret_identifiers::Did;
 #[cfg(test)]
 use arkret_identifiers::Hash;
-use arkret_identity::{DidDocument, DidResolver as _};
+use arkret_identity::{DidResolver as _, W3cDidDocument};
 use coland_services::identity::{
     DID_DOCUMENT_HIGH_RISK_TTL_SECS, DidDocumentFreshness, evaluate_did_document_freshness,
 };
@@ -110,14 +110,14 @@ fn document_for_verification_sync(
     state: &AppState,
     did: &Did,
     verification_method: &str,
-) -> Result<DidDocument, String> {
+) -> Result<W3cDidDocument, String> {
     if did.method() == "key" {
         return arkret_identity::DidKeyResolver::new()
             .resolve_did_document(did)
             .map_err(|error| error.to_string());
     }
     if is_local_station_signing_method(state, did, verification_method) {
-        return Ok(DidDocument {
+        return Ok(W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method.to_owned(),
@@ -131,7 +131,7 @@ fn document_for_verification_sync(
         });
     }
     if let Some(key) = state.federation_peer_verification_method_key(verification_method) {
-        return Ok(DidDocument {
+        return Ok(W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method.to_owned(),
@@ -155,14 +155,14 @@ async fn document_for_verification(
     state: &AppState,
     did: &Did,
     verification_method: &str,
-) -> Result<DidDocument, String> {
+) -> Result<W3cDidDocument, String> {
     if did.method() == "key" {
         return arkret_identity::DidKeyResolver::new()
             .resolve_did_document(did)
             .map_err(|error| error.to_string());
     }
     if is_local_station_signing_method(state, did, verification_method) {
-        return Ok(DidDocument {
+        return Ok(W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method.to_owned(),
@@ -176,7 +176,7 @@ async fn document_for_verification(
         });
     }
     if let Some(key) = state.federation_peer_verification_method_key(verification_method) {
-        return Ok(DidDocument {
+        return Ok(W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method.to_owned(),
@@ -199,8 +199,8 @@ async fn document_for_verification(
 /// (`did-usage-and-verification.md` §6 — one shared verifier layer).
 pub fn decode_pinned_did_document(
     document_value: &serde_json::Value,
-) -> Result<DidDocument, String> {
-    serde_json::from_value::<DidDocument>(document_value.clone())
+) -> Result<W3cDidDocument, String> {
+    serde_json::from_value::<W3cDidDocument>(document_value.clone())
         .map_err(|error| format!("historical DID document decode failed: {error}"))
 }
 
@@ -216,7 +216,7 @@ pub fn verify_jws_with_pinned_document(
     jws: &str,
     verification_method: &str,
     issuer: &str,
-    document: &DidDocument,
+    document: &W3cDidDocument,
 ) -> Result<(), String> {
     let verification_method = arkret_wire::DidUrl::new(verification_method.to_owned())
         .map_err(|error| format!("verification_method is not a DID URL: {error}"))?;
@@ -273,7 +273,7 @@ impl std::fmt::Display for PrincipalAuthorizedJwsError {
 /// not consult the PCR device directory, accepted-binding cache, service
 /// routes, or development fixture keys.
 enum PrincipalVerificationSource {
-    AuthorityDocument(Box<DidDocument>),
+    AuthorityDocument(Box<W3cDidDocument>),
 }
 
 async fn principal_verification_source(
@@ -326,7 +326,7 @@ async fn principal_authorized_device_binding_with_account_authority_async(
 ) -> Result<
     (
         arkret_wire::DidUrl,
-        DidDocument,
+        W3cDidDocument,
         arkret_identity::AcceptedDidBinding,
         VerifiedPrincipalDeviceSignatureBinding,
     ),
@@ -433,7 +433,7 @@ async fn principal_authorized_device_binding_with_account_authority_async(
         ));
     }
 
-    let document = DidDocument {
+    let document = W3cDidDocument {
         id: method_did.clone(),
         verification_methods: BTreeMap::from([(
             verification_method.to_owned(),
@@ -716,7 +716,7 @@ pub fn verify_principal_authorized_event_proof_async<'a>(
             .ok_or_else(|| fail("principal Event signer key is unavailable".to_owned()))?;
         crate::routing::identity::device_signing::decode_ed25519_key(signing_key, "multibase")
             .map_err(|error| fail(format!("principal Event signer key is invalid: {error}")))?;
-        // DidDocument's verification-method convenience index stores the
+        // W3cDidDocument's verification-method convenience index stores the
         // publicKeyMultibase value, not a did:key URL wrapper.
         let signing_key = signing_key
             .strip_prefix("did:key:")
@@ -763,7 +763,7 @@ pub fn verify_principal_authorized_event_proof_async<'a>(
             ));
         }
 
-        let document = DidDocument {
+        let document = W3cDidDocument {
             id: method_did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method.to_owned(),
@@ -856,7 +856,7 @@ fn principal_binding_acceptance(
     state: &AppState,
     did: &Did,
     verification_method: &str,
-    document: &DidDocument,
+    document: &W3cDidDocument,
 ) -> Result<arkret_identity::AcceptedDidBinding, String> {
     if let Err(error) = enforce_selected_document_admission(
         document,
@@ -1012,7 +1012,7 @@ pub async fn resolve_ed25519_pubkey_at(
 }
 
 fn enforce_selected_document_admission(
-    document: &DidDocument,
+    document: &W3cDidDocument,
     verification_method: &str,
     trust_domain: Option<&arkret_wire::TrustDomainId>,
 ) -> Result<(), String> {
@@ -1066,7 +1066,7 @@ pub fn validate_verification_method_controller(
     Ok(())
 }
 
-pub fn resolve_did_document(state: &AppState, did: &Did) -> Result<DidDocument, String> {
+pub fn resolve_did_document(state: &AppState, did: &Did) -> Result<W3cDidDocument, String> {
     let document = state
         .dids()
         .resolver()
@@ -1081,7 +1081,7 @@ pub fn resolve_did_document(state: &AppState, did: &Did) -> Result<DidDocument, 
 pub async fn resolve_did_document_async(
     state: &AppState,
     did: &Did,
-) -> Result<DidDocument, String> {
+) -> Result<W3cDidDocument, String> {
     let document = state
         .dids()
         .resolve_did(did)
@@ -1268,8 +1268,8 @@ mod did_binding_tests {
         assert_eq!(resolved, state.station_verifying_key());
     }
 
-    fn document_for(did: &Did, verification_method: &str, key: &SigningKey) -> DidDocument {
-        DidDocument {
+    fn document_for(did: &Did, verification_method: &str, key: &SigningKey) -> W3cDidDocument {
+        W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method.to_owned(),

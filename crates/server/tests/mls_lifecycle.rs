@@ -28,13 +28,13 @@ mod ordinary_realm;
 use std::sync::Arc;
 
 use arkret_mls::{ArkretMlsGroup, ArkretMlsIdentity, ArkretMlsSigner, MlsPublicGroupTracker};
-use arkret_models_collaboration::authority_commit::{
-    OrdinaryRealmBootstrapUnitKind, OrdinaryRealmBootstrapUnitSubmission,
-    SelfAuthoritySubmitRequestBody,
-};
 use arkret_models_crypto::{
     KeyPackagesClaimQueryRequestBody, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
     KeyPackagesUploadResponseBody, MlsGovernanceBindingPayload,
+};
+use arkret_models_kernel::authority_commit::{
+    OrdinaryRealmBootstrapUnitKind, OrdinaryRealmBootstrapUnitSubmission,
+    SelfAuthoritySubmitRequestBody,
 };
 use arkret_models_kernel::device_messages::{
     DeviceMessagesAcknowledgementRequestBody, DeviceMessagesGetResponseBody, RecipientDelivery,
@@ -332,7 +332,7 @@ fn seal_fixture_commit(state: &AppState, commit: &mut arkret_wire::StreamCommit)
         &key,
     )
     .unwrap();
-    commit.verify_commit_id_matches_content().unwrap();
+    commit.validate_content_address().unwrap();
 }
 
 fn bootstrap(
@@ -514,7 +514,7 @@ async fn native_claim_source(
     outcome: &KeyPackagesClaimResponseBody,
     welcome: &MlsWelcomeDelivery,
     leaf_key: arkret_wire::Base64UrlString,
-) -> arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+) -> arkret_models_kernel::authority_commit::MlsAddClaimSource {
     let mut response = TestClient::get(format!(
         "http://localhost/_arkret/open/services/{}/resolution",
         state.service_core_id()
@@ -897,7 +897,7 @@ async fn mls_lifecycle_body() {
             "cipher_suite": ACTIVE_SUITE,
             "group_info_ref": blob_ref(&group_info),
             "ratchet_tree_ref": blob_ref(&tree),
-            "creator_leaf_authority": arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority {
+            "creator_leaf_authority": arkret_models_kernel::events_payloads::mls::MlsGenesisCreatorLeafAuthority {
                 leaf_signature_key_base64url: arkret_wire::Base64UrlString::new(
                     arkret_canonical::base64url_encode(alice.key.verifying_key().as_bytes()),
                 ).unwrap(),

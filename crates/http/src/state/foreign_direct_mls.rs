@@ -1,7 +1,7 @@
 //! Read-only MLS facts for a hosted participant in a foreign Direct Realm.
 //! Replays public RFC 9420 material; never installs governing admission state.
-use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_crypto::MlsCommitPayload;
+use arkret_models_kernel::events_payloads::mls::MlsGenesisPayload;
 use arkret_models_kernel::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody;
 use arkret_wire::{ActorId, CurrentState, EventKind, MlsGroupValue, RealmId, ScopeRef};
 use coland_storage::ForeignDirectMlsInput;

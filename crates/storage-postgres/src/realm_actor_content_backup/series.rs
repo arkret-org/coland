@@ -1,11 +1,11 @@
 //! Standing-manager scoped series maintenance on the private Realm control stream.
 
+use arkret_models_applet::{RealmActorManagerValue, RealmActorRecoveryValue};
 use arkret_models_collaboration::RealmActorKeyBackupActiveSeriesValue;
-use arkret_models_collaboration::events_payloads::{
+use arkret_models_kernel::events_payloads::key_backup::{
     KeyBackupActiveSeries, key_backup_active_series_head, validate_key_backup_active_series_record,
     validate_key_backup_active_series_transition,
 };
-use arkret_models_integration::{RealmActorManagerValue, RealmActorRecoveryValue};
 use arkret_wire::{ActorId, CurrentSelector, EventKind, ScopeRef, StreamRef};
 use coland_storage::{
     AppletEventProducerGuard, AuthorityCommitWriteOutcome, KeyBackupActiveSeriesCommitOutcome,

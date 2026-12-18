@@ -1,8 +1,10 @@
 //! Atomic Realm Device proposal and terminal effects, independent of Account PCRs.
-use arkret_models_collaboration::events_payloads::{DeviceOrPrincipalRef, DeviceRevokePayload};
-use arkret_models_integration::{
+use arkret_models_applet::{
     RealmActorDeviceAuthorizationValue, RealmActorDeviceRevocationState,
     RealmActorDeviceRevocationStatusTag, RealmActorRequestStatus,
+};
+use arkret_models_kernel::events_payloads::device_identity::{
+    DeviceOrPrincipalRef, DeviceRevokePayload,
 };
 use arkret_wire::{ActorId, CommittedEventRef, Event, EventKind, Hash};
 use coland_storage::{

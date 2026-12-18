@@ -1474,7 +1474,11 @@ mod federation_discovery_tests {
         assert_eq!(document.id, did);
         assert_eq!(
             document.assertion_method,
-            evidence.normalized_did_document.raw_properties["assertionMethod"]
+            evidence
+                .normalized_did_document
+                .to_w3c()
+                .unwrap()
+                .raw_properties["assertionMethod"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -1482,10 +1486,15 @@ mod federation_discovery_tests {
                 .collect::<Vec<_>>()
         );
         let mut changed = transported.clone();
-        changed
-            .normalized_did_document
+        let mut document = changed.normalized_did_document.to_w3c().unwrap();
+        document
             .also_known_as
             .push("https://unverified.example/".into());
+        document.raw_properties.insert(
+            "alsoKnownAs".into(),
+            serde_json::json!(document.also_known_as),
+        );
+        changed.normalized_did_document = document.try_into().unwrap();
         assert!(federation_service_document(&changed, &service_id, at).is_err());
         let other = arkret_wire::DidCoreId::new("ak:did_core:web:other.example").unwrap();
         assert!(federation_service_document(&transported, &other, at).is_err());

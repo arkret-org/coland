@@ -188,7 +188,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
     // An exact, distinct peer also has a real accepted PCR. No directory-only peer.
     let peer = PcrGenesisFixture::new(fixture.state.service_did());
     peer.admit(&fixture.state).await.unwrap();
-    let payload: arkret_models_collaboration::events_payloads::ConsentReplacePayload =
+    let payload: arkret_models_kernel::events_payloads::consent::ConsentReplacePayload =
         serde_json::from_value(json!({
             "peer":{"kind":"actor","actor_id":ActorId::account(peer.history.account.clone())},
             "expected_commit_id":null,"permissions":[{"consent_scope":"invite"}]
@@ -258,7 +258,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
         json!({"consent":accepted_original(&accepted),"holder_genesis":pcr_originals(&fixture.pcr),"peer_genesis":pcr_originals(&peer)}),
     );
 
-    let media: arkret_models_collaboration::events_payloads::RealmMediaServicePayload = serde_json::from_value(json!({
+    let media: arkret_models_kernel::events_payloads::realm::RealmMediaServicePayload = serde_json::from_value(json!({
         "value":{"service_id":fixture.state.service_core_id(),"foci":[{"focus_id":"native-read","focus_kind":"arkret_native",
             "token_endpoint":format!("{base}/_arkret/self/rtc/media-tokens/issue"),"connect_url":base}]}
     })).unwrap();

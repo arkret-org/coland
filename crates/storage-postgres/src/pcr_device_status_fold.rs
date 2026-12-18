@@ -2,7 +2,7 @@
 //! verified same-snapshot input set; this module never reads an empty cache as
 //! evidence of no revocation.
 
-use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use chrono::{DateTime, Utc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

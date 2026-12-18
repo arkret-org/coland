@@ -1,7 +1,7 @@
 //! Finite Organization planned change at one original native authority cut.
 
-use arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_models_identity::AuthenticatedServiceResolution;
+use arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_wire::{
     AuthorityCommitStatus, AuthoritySubmitResponseBody, DidCoreId, Event, RealmId, StreamCommit,
 };
@@ -96,7 +96,7 @@ fn verify_source(
     }
     .validate_shape()
     .map_err(refused)?;
-    commit.verify_commit_id_matches_content().map_err(refused)?;
+    commit.validate_content_address().map_err(refused)?;
     let methods = arkret_identity::organization_pcr_genesis::verify_organization_pcr_governance_change_authority(
         origin, &request.event_submission, entries, witnesses, commit.committed_at,
     ).map_err(authority_error)?;
@@ -110,7 +110,7 @@ fn verify_source(
                 arkret_wire::detached_signature_service_id(&commit.signature).map_err(refused)?;
             arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
                 (evidence, &request.service_resolutions), event, source, &destination,
-                &arkret_models_collaboration::authority_commit::authority_forward_body_digest(request).map_err(refused)?,
+                &arkret_models_kernel::authority_commit::authority_forward_body_digest(request).map_err(refused)?,
                 event.event_id.digest_suite_code().digest_suite(), commit.committed_at,
             ).map_err(authority_error)?;
         }

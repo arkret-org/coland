@@ -284,7 +284,7 @@ pub struct ManagementReviewCurrent {
 #[derive(Clone)]
 pub struct AppletEventReviewCurrent {
     pub realm_id: arkret_wire::RealmId,
-    pub service_did_document: arkret_identity::DidDocument,
+    pub service_did_document: arkret_identity::W3cDidDocument,
 }
 
 impl std::fmt::Debug for ManagementReviewCurrent {

@@ -1,5 +1,5 @@
 //! Account ingress and the governing Station's private configuration execution.
-use arkret_models_integration::{
+use arkret_models_applet::{
     AppletConfigurationAdmissionStatus as Admission, AppletConfigurationCommand as Command,
     AppletConfigurationExecutionIntent as Intent,
     AppletConfigurationExecutionRequestBody as Execution,
@@ -386,7 +386,7 @@ async fn govern(
     let authoring_request = if request.command == Command::Configure
         && matches!(
             intent.selection,
-            arkret_models_integration::AppletConfigurationSelection::NewBot { .. }
+            arkret_models_applet::AppletConfigurationSelection::NewBot { .. }
         ) {
         Some(super::bot::inline_request(state, &record, &intent).await?)
     } else {
@@ -602,7 +602,7 @@ async fn govern(
     .ok_or_else(|| unavailable("current Service authority absent"))?;
     let digest = arkret_wire::Hash::new(
         arkret_canonical::canonical_sha256(
-            &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+            &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
                 submission,
             ),
         )

@@ -119,7 +119,7 @@ fn canonicalize_entries(entries: &mut [Value]) -> PersistenceResult<()> {
         .iter()
         .map(|entry| {
             let dot = serde_json::from_value::<
-                arkret_models_collaboration::exact_current_state::CanonicalEventDot,
+                arkret_models_kernel::exact_current_state::CanonicalEventDot,
             >(entry["tag_id"].clone())
             .map_err(|_| invalid("Agent key current contains an invalid Event dot"))?;
             Ok((dot, entry.clone()))

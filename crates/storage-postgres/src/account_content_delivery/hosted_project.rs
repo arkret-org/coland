@@ -1,5 +1,5 @@
 //! Endpoint-specific home checks before requesting history and handing it off.
-use arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody;
+use arkret_models_kernel::authority_commit::OwnedAgentStreamScanRequestBody;
 use arkret_models_kernel::governance::realm_join_intake::{
     OwnedAgentContentAction, OwnedAgentContentIntent,
 };
@@ -121,7 +121,7 @@ pub(crate) async fn prepare(
         .into_iter()
         .map(|r| {
             serde_json::from_value::<
-                arkret_models_collaboration::governance::accountability::AccountabilityProjection,
+                arkret_models_kernel::governance::accountability::AccountabilityProjection,
             >(r.value)
             .map_err(PersistenceError::database)
         })

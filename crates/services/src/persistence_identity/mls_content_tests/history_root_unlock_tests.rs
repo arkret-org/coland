@@ -31,8 +31,11 @@ fn random() -> arkret_wire::Base64UrlString {
     .unwrap()
 }
 
-fn proof(challenge: &KeysBackupsUnlockChallenge, fixture: &RootFixture) -> KeyBackupUnlockProof {
-    let mut proof = KeyBackupUnlockProof {
+fn proof(
+    challenge: &KeysBackupsUnlockChallenge,
+    fixture: &RootFixture,
+) -> AccountKeyBackupUnlockProof {
+    let mut proof = AccountKeyBackupUnlockProof {
         schema: SchemaId::KEY_BACKUP_UNLOCK_PROOF_V1.into(),
         authority: KeyBackupUnlockAuthority::CurrentDevice {
             challenge_id: challenge.challenge_id.clone(),
@@ -59,11 +62,11 @@ fn proof(challenge: &KeysBackupsUnlockChallenge, fixture: &RootFixture) -> KeyBa
     proof
 }
 
-fn sign(proof: &mut KeyBackupUnlockProof) {
+fn sign(proof: &mut AccountKeyBackupUnlockProof) {
     sign_with(proof, &[81; 32]);
 }
 
-fn sign_with(proof: &mut KeyBackupUnlockProof, seed: &[u8; 32]) {
+fn sign_with(proof: &mut AccountKeyBackupUnlockProof, seed: &[u8; 32]) {
     proof.signature_proof.signature =
         arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             ed25519_dalek::SigningKey::from_bytes(seed)
@@ -76,14 +79,13 @@ fn sign_with(proof: &mut KeyBackupUnlockProof, seed: &[u8; 32]) {
 async fn consume(
     pool: &PgPool,
     reader: &coland_storage::HumanPcrHistoryReader,
-    proof: &KeyBackupUnlockProof,
+    proof: &AccountKeyBackupUnlockProof,
     package: &KeyBackup,
 ) -> coland_storage::PersistenceResult<serde_json::Value> {
     let persistence = PgPersistenceStore::new(pool.clone());
-    let digest = arkret_canonical::canonical_sha256(&KeysBackupsUnlockRequestBody {
-        proof: proof.clone(),
-    })
-    .unwrap();
+    let digest =
+        arkret_canonical::canonical_sha256(&KeysBackupsUnlockRequestBody::account(proof.clone()))
+            .unwrap();
     persistence
         .key_backups()
         .consume_unlock(KeyBackupUnlockCommand {

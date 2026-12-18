@@ -1,10 +1,10 @@
 //! Finite accepted-parent installation source, never a permission evaluator.
 use std::collections::BTreeMap;
 
-use arkret_models_collaboration::events_payloads::{
+use arkret_models_applet::{AppletRegistrationPayload, RealmActorCreatePayloadActorRole};
+use arkret_models_kernel::events_payloads::capability::{
     CapabilityGrantCreateBody, CapabilityGrantPayload, CapabilityRevokePayload,
 };
-use arkret_models_integration::{AppletRegistrationPayload, RealmActorCreatePayloadActorRole};
 use arkret_models_kernel::governance::grant_constraint::{
     CapabilityGrant, CapabilitySubject, GrantConstraintKind, GrantConstraintSubkind,
     IssuerAuthorityRef, ManagedActorRole,

@@ -11,7 +11,7 @@ pub struct SidecarAudienceCut {
     pub participant_authority_digest: arkret_wire::Hash,
     #[serde(with = "arkret_canonical::serde_helpers::uint64_decimal")]
     pub audience_revision: u64,
-    pub encryption_mode: arkret_models_collaboration::sidecar::SidecarEncryptionMode,
+    pub encryption_mode: arkret_models_kernel::sidecar_types::SidecarEncryptionMode,
     pub confirmation_pending: bool,
 }
 

@@ -94,7 +94,7 @@ pub async fn verify_committed_event_receipt_with_source(
     keys: &(dyn RealmAuthorityKeyDirectory + Sync),
     receiver: &DidCoreId,
     digest_suite: DigestSuite,
-    fact: Option<&arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+    fact: Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
 ) -> ServiceResult<ReceivedProducer> {
     let received = verify_non_governance_committed_event(
         event,
@@ -105,8 +105,8 @@ pub async fn verify_committed_event_receipt_with_source(
         receiver,
         digest_suite,
     )?;
-    if arkret_models_collaboration::authority_commit::uses_compensation_delegation(event)
-        && !matches!(fact, Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_))) {
+    if arkret_models_kernel::authority_commit::uses_compensation_delegation(event)
+        && !matches!(fact, Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_))) {
         return Err(ServiceError::protocol(ErrorCode::SignatureInvalid, "membership compensation needs the original Commit-bound executor fact"));
     }
     match (commit.producer_signer_fact_digest.as_ref(), fact) {
@@ -115,14 +115,18 @@ pub async fn verify_committed_event_receipt_with_source(
                 &arkret_wire::CommittedEventFullView { event: event.clone(), commit: commit.clone() },
                 fact, authority, keys, digest_suite,
             ).map_err(|e| ServiceError::protocol(ErrorCode::SignatureInvalid, e))?;
-            return Ok(if matches!(
-                fact,
-                arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(_)
-            ) {
-                ReceivedProducer::GovernanceCommittedService
-            } else {
-                received
-            });
+            return Ok(
+                if matches!(
+                    fact,
+                    arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::Service(
+                        _
+                    )
+                ) {
+                    ReceivedProducer::GovernanceCommittedService
+                } else {
+                    received
+                },
+            );
         }
         (None, None) => {}
         (Some(_), None) => {

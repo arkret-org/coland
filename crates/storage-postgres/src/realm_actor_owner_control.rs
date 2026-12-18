@@ -1,6 +1,6 @@
 //! Owner status and Device generation writes by the current control method.
+use arkret_models_applet::*;
 use arkret_models_crypto::DeviceGenerationState;
-use arkret_models_integration::*;
 use arkret_wire::{CommittedEventRef, EventKind, ScopeRef};
 use coland_storage::{AppletControlCarrier, AuthorityCommitTransaction, PersistenceError};
 use serde_json::json;

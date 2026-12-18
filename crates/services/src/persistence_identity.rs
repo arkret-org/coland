@@ -1081,7 +1081,7 @@ impl crate::identity::KeyBackupPort for PersistenceKeyBackups {
     async fn human_pcr_history_unlock_delivery(
         &self,
         reader: &coland_storage::HumanPcrHistoryReader,
-        proof: &arkret_models_crypto::KeyBackupUnlockProof,
+        proof: &arkret_models_crypto::AccountKeyBackupUnlockProof,
         holder: &str,
     ) -> crate::ServiceResult<(
         arkret_models_crypto::KeyBackup,

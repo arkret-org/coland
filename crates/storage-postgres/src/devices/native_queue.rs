@@ -125,12 +125,12 @@ fn cursor_context(
     operation: &str,
     filter: Option<&str>,
     endpoint: Option<Value>,
-) -> PersistenceResult<arkret::server::CursorBindingContext> {
-    let digest = arkret::server::cursor_filter_digest(
+) -> PersistenceResult<arkret_server::CursorBindingContext> {
+    let digest = arkret_server::cursor_filter_digest(
         &json!({"operation":operation,"filter":filter,"target":endpoint}),
     )
     .map_err(PersistenceError::database)?;
-    Ok(arkret::server::CursorBindingContext::new(
+    Ok(arkret_server::CursorBindingContext::new(
         subject, device, service, digest,
     ))
 }
@@ -139,7 +139,7 @@ async fn continuation(
     endpoint: &AppletManagedDeviceScopeGuard,
     token: &str,
 ) -> PersistenceResult<(i64, SyncCursorRecord)> {
-    use arkret::server::{CursorAuthority, CursorAuthorityError, CursorBindingRecord};
+    use arkret_server::{CursorAuthority, CursorAuthorityError, CursorBindingRecord};
     let now = Utc::now().timestamp_millis();
     let purpose = arkret_wire::cursor::CursorPurpose::Stream;
     let cursor = arkret_wire::cursor::Cursor::decode_for_purpose_at(token, now, &purpose).map_err(

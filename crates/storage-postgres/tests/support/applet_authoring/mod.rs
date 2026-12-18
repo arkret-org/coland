@@ -11,11 +11,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use arkret_identifiers::{AppletId, Did, EventId, Hash, RealmId};
-use arkret_models_collaboration::events_payloads::{
+use arkret_models_applet::applet::*;
+use arkret_models_applet::*;
+use arkret_models_kernel::events_payloads::capability::{
     CapabilityGrantCreateBody, CapabilityGrantPayload,
 };
-use arkret_models_integration::applet::*;
-use arkret_models_integration::*;
 use arkret_models_kernel::governance::grant_constraint::{
     CapabilitySubject, GrantConstraint, IssuerAuthorityRef,
 };
@@ -346,7 +346,7 @@ impl Fixture {
         for (submission, tx) in unit.submission.events.iter_mut().zip(&unit.transactions) {
             submission.event = tx.event.clone();
         }
-        unit.exact_request_body=arkret_canonical::canonical_json_bytes(&arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()).http_body()).unwrap();
+        unit.exact_request_body=arkret_canonical::canonical_json_bytes(&arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()).http_body()).unwrap();
         PgAuthorityCommitStore {
             pool: self.pool.clone(),
         }
@@ -424,10 +424,9 @@ impl Fixture {
             json!(CapabilityGrantPayload { grant }),
         );
         let id = event.event_id.clone();
-        let request =
-            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-                arkret_wire::EventAdmissionSubmission::new(event),
-            );
+        let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+            arkret_wire::EventAdmissionSubmission::new(event),
+        );
         let (status, value) = self
             .admin_post(
                 "/_arkret/self/events",
@@ -778,9 +777,8 @@ fn submission_http_parts(
     body: &Value,
     ordinary_key: Option<&str>,
 ) -> (Vec<u8>, Option<String>) {
-    use arkret_models_collaboration::authority_commit::{
-        PeerAuthoritySubmitRequestBody, SelfAuthoritySubmitRequestBody,
-    };
+    use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     use arkret_wire::ServiceOperationId;
     match operation {
         ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1
@@ -881,7 +879,7 @@ fn signed_applet_package(
     );
     let service_document = applet_service_id_document(&package);
     let registration_epoch_evidence =
-        arkret_models_integration::applet::AppletRegistrationEpochEvidence::from_did_document(
+        arkret_models_applet::applet::AppletRegistrationEpochEvidence::from_did_document(
             &service_document,
             service_method_version_evidence(&package),
         )
@@ -1006,8 +1004,11 @@ fn fixture_applet_service_history(
     .unwrap()
 }
 
-fn applet_service_id_document(package: &AppletPackage) -> arkret_identity::DidDocument {
-    fixture_applet_service_history(package).normalized_did_document
+fn applet_service_id_document(package: &AppletPackage) -> arkret_identity::W3cDidDocument {
+    fixture_applet_service_history(package)
+        .normalized_did_document
+        .to_w3c()
+        .unwrap()
 }
 
 async fn ingest_applet_service_id_document(state: &AppState, package: &AppletPackage) {
@@ -1067,8 +1068,8 @@ fn service_method_version_evidence(package: &AppletPackage) -> AppletDidMethodVe
 
 fn applet_registration_epoch_evidence(
     package: &AppletPackage,
-) -> arkret_models_integration::AppletRegistrationEpochEvidence {
-    arkret_models_integration::AppletRegistrationEpochEvidence::from_did_document(
+) -> arkret_models_applet::AppletRegistrationEpochEvidence {
+    arkret_models_applet::AppletRegistrationEpochEvidence::from_did_document(
         &applet_service_id_document(package),
         service_method_version_evidence(package),
     )
@@ -1419,7 +1420,7 @@ impl AppletAuthoringFactory {
         scope
     }
 
-    fn controller_document(package: &AppletPackage) -> arkret_identity::DidDocument {
+    fn controller_document(package: &AppletPackage) -> arkret_identity::W3cDidDocument {
         let did = Did::new(
             package
                 .proof
@@ -1728,12 +1729,13 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
             StatusCode::OK,
             "registration exact current: {current}"
         );
-        let current: arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody = serde_json::from_value(current).unwrap();
+        let current: arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody =
+            serde_json::from_value(current).unwrap();
         let expected_commit_id = match current {
-            arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody::Present {
-                current_state: arkret_models_collaboration::exact_current_state::ExactCurrentState::AppletRegistration(row), ..
+            arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody::Present {
+                current_state: arkret_models_applet::exact_current_state::ExactCurrentState::AppletRegistration(row), ..
             } => Some(row.revision.commit_id),
-            arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody::NeverWritten { .. } => None,
+            arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody::NeverWritten { .. } => None,
             _ => panic!("wrong registration current family"),
         };
         let registration = json!(
@@ -1784,7 +1786,7 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
                     package.registration_epoch.clone(),
                 );
                 let namespace =
-                    arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace {
+                    arkret_models_kernel::events_payloads::realm::GhostExternalNamespace {
                         protocol: "fixture".into(),
                         instance_id: "bridge-native".into(),
                     };
@@ -2392,7 +2394,7 @@ mod realm_native_fixture {
 
     pub(super) async fn managed_device_post(
         fixture: &Fixture,
-        metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+        metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         method: &DidUrl,
         path: &str,
         operation: arkret_wire::ServiceOperationId,
@@ -2411,7 +2413,7 @@ mod realm_native_fixture {
     )]
     async fn managed_device_post_with_fault(
         fixture: &Fixture,
-        metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+        metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         method: &DidUrl,
         path: &str,
         operation: arkret_wire::ServiceOperationId,
@@ -2527,7 +2529,7 @@ mod realm_native_fixture {
     async fn peer_audit_post(
         source: &Fixture,
         destination: &Fixture,
-        body: &arkret_models_integration::PeerRealmActorMaterialRequestBody,
+        body: &arkret_models_applet::PeerRealmActorMaterialRequestBody,
         tamper: bool,
     ) -> (StatusCode, Value) {
         let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
@@ -2897,13 +2899,13 @@ mod realm_native_fixture {
         candidate: &RealmActorCreatePayload,
         creation_commit: &arkret_wire::StreamCommit,
         key_seed: u8,
-        scopes: &arkret_models_collaboration::events_payloads::AppletManagedDeviceScopes,
+        scopes: &arkret_models_kernel::events_payloads::device_identity::AppletManagedDeviceScopes,
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> arkret_wire::DeviceId {
-        use arkret_models_collaboration::authority_commit::{
+        use arkret_models_kernel::authority_commit::{
             SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
         };
-        use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
+        use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
         use ed25519_dalek::Signer as _;
         let head = fixture
             .state
@@ -3025,7 +3027,7 @@ mod realm_native_fixture {
         device: &arkret_wire::DeviceId,
         installation: &Value,
     ) {
-        use arkret_models_collaboration::authority_commit::{
+        use arkret_models_kernel::authority_commit::{
             SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
         };
         let authority = fixture
@@ -3087,7 +3089,7 @@ mod realm_native_fixture {
         let request = SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(event.clone()),
         );
-        let metadata = arkret_models_integration::AppletManagedDeviceMetadata {
+        let metadata = arkret_models_applet::AppletManagedDeviceMetadata {
             actor_id: candidate.actor_id.clone(),
             device_id: device.clone(),
             authorization_event_id: authority.authorization_ref.event_id,
@@ -3167,7 +3169,7 @@ mod realm_native_fixture {
             content_backup_public_key: &archive_public,
         })
         .unwrap();
-        let document: DidDocument =
+        let document: W3cDidDocument =
             serde_json::from_value(inception.log_entry["state"].clone()).unwrap();
         let head = canonical_sha256(&inception.log_entry).unwrap();
         let evidence = ResolutionMethodHistoryEvidence::WebvhLog {
@@ -3343,7 +3345,7 @@ mod realm_native_fixture {
             )
             .unwrap()
         );
-        let document: DidDocument = serde_json::from_value(state).unwrap();
+        let document: W3cDidDocument = serde_json::from_value(state).unwrap();
         let published = ResolutionMethodHistoryEvidence::WebvhLog {
             boundary: ResolutionMethodEvidenceBoundary {
                 from_method_history_head: creation.initial_resolution.method_history_head.clone(),
@@ -3461,7 +3463,7 @@ mod realm_native_fixture {
         let mut entries = previous.to_vec();
         entries.push(rotation.log_entry);
         let head = canonical_sha256(entries.last().unwrap()).unwrap();
-        let document: DidDocument = serde_json::from_value(state).unwrap();
+        let document: W3cDidDocument = serde_json::from_value(state).unwrap();
         let evidence = ResolutionMethodHistoryEvidence::WebvhLog {
             boundary: ResolutionMethodEvidenceBoundary {
                 from_method_history_head: candidate.initial_resolution.method_history_head.clone(),
@@ -3521,7 +3523,7 @@ mod realm_native_fixture {
         current: &arkret_wire::StreamCommit,
         published: &AppletManagedActorMethodHistoryEvidence,
     ) {
-        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
         let old_method = DidUrl::new(format!(
             "{}#recovered-controller",
             candidate.initial_resolution.did
@@ -3757,8 +3759,8 @@ mod realm_native_fixture {
         candidate: &RealmActorCreatePayload,
         creation: &arkret_wire::StreamCommit,
     ) {
-        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
-        use arkret_models_collaboration::events_payloads::DeviceRevokePayload;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
+        use arkret_models_kernel::events_payloads::device_identity::DeviceRevokePayload;
         use diesel::sql_query;
         use diesel::sql_types::{Jsonb, Text};
         use diesel_async::RunQueryDsl as _;
@@ -4128,7 +4130,7 @@ mod realm_native_fixture {
         native: &NativeService,
         candidate: &RealmActorCreatePayload,
     ) {
-        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
         let completion_before = durable_completion(fixture, &candidate.actor_id).await;
         let persistence = fixture.state.test_persistence();
         let grant_source = persistence
@@ -4338,7 +4340,7 @@ mod realm_native_fixture {
         creation: &arkret_wire::StreamCommit,
         device: &arkret_wire::DeviceId,
     ) {
-        use arkret_models_collaboration::authority_commit::{
+        use arkret_models_kernel::authority_commit::{
             SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
         };
         use diesel::sql_query;
@@ -4786,7 +4788,7 @@ mod realm_native_fixture {
         native: &NativeService,
         candidate: &RealmActorCreatePayload,
     ) {
-        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
         let fixture = &factory.fixture;
         let actor = &candidate.actor_id;
         let completion = fixture
@@ -5017,7 +5019,7 @@ mod realm_native_fixture {
         }
         let head = canonical_sha256(last).unwrap();
         let version = last["versionId"].as_str().unwrap().to_owned();
-        let did_document: DidDocument = serde_json::from_value(document).unwrap();
+        let did_document: W3cDidDocument = serde_json::from_value(document).unwrap();
         let evidence = ResolutionMethodHistoryEvidence::WebvhLog {
             boundary: ResolutionMethodEvidenceBoundary {
                 from_method_history_head: candidate.initial_resolution.method_history_head.clone(),
@@ -5047,7 +5049,7 @@ mod realm_native_fixture {
         let inventory_digest = inventory.inventory_digest().unwrap();
         let offer =
             arkret_identity::realm_actor_backup_handover::sign_realm_actor_backup_handover_offer(
-                arkret_models_integration::RealmActorContentBackupHandoverOfferSignatureInput {
+                arkret_models_applet::RealmActorContentBackupHandoverOfferSignatureInput {
                     realm_actor_id: actor.as_realm_actor_id().unwrap().clone(),
                     manager_ref: manager_ref.clone(),
                     new_service_id: receiving.package.service_id.clone(),
@@ -5069,15 +5071,13 @@ mod realm_native_fixture {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                arkret_models_integration::RealmActorArchiveInventoryEntry::Recipient(entry) => {
-                    Some(
-                        arkret_models_integration::RealmActorContentBackupPrivateRecipientKey {
-                            recipient_ref: entry.recipient_ref.clone(),
-                            content_backup_recipient: entry.content_backup_recipient.clone(),
-                            private_key_base64url: old_private.clone(),
-                        },
-                    )
-                }
+                arkret_models_applet::RealmActorArchiveInventoryEntry::Recipient(entry) => Some(
+                    arkret_models_applet::RealmActorContentBackupPrivateRecipientKey {
+                        recipient_ref: entry.recipient_ref.clone(),
+                        content_backup_recipient: entry.content_backup_recipient.clone(),
+                        private_key_base64url: old_private.clone(),
+                    },
+                ),
                 _ => None,
             })
             .collect();
@@ -5435,10 +5435,10 @@ mod realm_native_fixture {
     async fn governance(
         fixture: &Fixture,
         native: &NativeService,
-        candidate: &arkret_models_integration::RealmActorCreatePayload,
+        candidate: &arkret_models_applet::RealmActorCreatePayload,
         creation: &arkret_wire::StreamCommit,
     ) -> arkret_wire::GrantId {
-        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
         let admin = ActorId::account(fixture.pcr.history.account.clone());
         let permission = fixture.admin_event(EventKind::CapabilityGrant,
             ScopeRef::Realm { realm_id: fixture.realm.clone() }, json!({"grant":{
@@ -5942,7 +5942,7 @@ mod realm_native_fixture {
         fixture: &Fixture,
         account_station: &Fixture,
     ) -> coland_storage::CurrentRealmAuthority {
-        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
         for (reader, destination) in [(account_station, fixture), (fixture, account_station)] {
             let service_id = destination.state.service_core_id();
             let hosted = destination
@@ -6045,7 +6045,7 @@ mod realm_native_fixture {
     }
 
     async fn cross_station_audit(fixture: &Fixture, candidate: &RealmActorCreatePayload) {
-        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
         let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
         let (account_station, _server) = network_fixture(database.pool()).await;
         let authority = join_foreign_project(fixture, &account_station).await;
@@ -6114,7 +6114,7 @@ mod realm_native_fixture {
             StatusCode::OK,
             "audit grant through real fanout admission: {response}"
         );
-        let peer = || arkret_models_integration::PeerRealmActorMaterialRequestBody {
+        let peer = || arkret_models_applet::PeerRealmActorMaterialRequestBody {
             requester_account_id: account_station.pcr.history.account.clone(),
             request: request(),
         };
@@ -6210,10 +6210,8 @@ mod realm_native_fixture {
         };
         let input = coland_storage::AccountContentDeliveryInput {
             realm_actor_material: Some(Box::new((
-                arkret_models_integration::AccountRealmMaterialRequest::Actor(request.clone()),
-                arkret_models_integration::AccountRealmMaterialResponseBody::Actor(
-                    material.clone(),
-                ),
+                arkret_models_applet::AccountRealmMaterialRequest::Actor(request.clone()),
+                arkret_models_applet::AccountRealmMaterialResponseBody::Actor(material.clone()),
                 authority.clone(),
             ))),
             watch_delivery_device: Some(coland_storage::DeviceRevocationGateSelector {
@@ -6237,8 +6235,7 @@ mod realm_native_fixture {
         for fault in ["nonce", "audience", "authority", "device", "expired"] {
             let mut rejected = input.clone();
             let (_, response, authority) = rejected.realm_actor_material.as_deref_mut().unwrap();
-            let arkret_models_integration::AccountRealmMaterialResponseBody::Actor(response) =
-                response
+            let arkret_models_applet::AccountRealmMaterialResponseBody::Actor(response) = response
             else {
                 unreachable!()
             };
@@ -6348,7 +6345,7 @@ mod realm_native_fixture {
 
     async fn independent_management_archive(
         fixture: &Fixture,
-        manifest: &arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest,
+        manifest: &arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest,
         bytes: &[u8],
         archive: &Value,
     ) {
@@ -6565,7 +6562,7 @@ mod realm_native_fixture {
     }
 
     async fn private_management_archive(fixture: &Fixture, has_blob: bool) {
-        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
         let store = PgAuthorityCommitStore {
             pool: fixture.pool.clone(),
         };
@@ -7396,8 +7393,10 @@ mod realm_native_fixture {
                 );
                 event.authorization_ref = Some(grant.clone().into());
                 let event = fixture.sign_admin(event);
-                let body = arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-                    arkret_wire::EventAdmissionSubmission::new(event));
+                let body =
+                    arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+                        arkret_wire::EventAdmissionSubmission::new(event),
+                    );
                 let (status, response) = fixture
                     .admin_post_network(
                         "/_arkret/self/events",
@@ -7533,8 +7532,10 @@ mod realm_native_fixture {
                     .await
                     .unwrap()
                     .unwrap();
-                let request = arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-                    arkret_wire::EventAdmissionSubmission::new(old.event));
+                let request =
+                    arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+                        arkret_wire::EventAdmissionSubmission::new(old.event),
+                    );
                 let material = RealmActorMaterialRequestBody::RequestStatus {
                     actor_id: actor.clone(),
                     request_nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
@@ -7884,7 +7885,7 @@ mod realm_native_fixture {
                     arkret_wire::EventKind::RealmGhostCreate,
                 );
             }
-            use arkret_models_integration::{
+            use arkret_models_applet::{
                 AppletConfigurationAdmissionStatus, AppletConfigurationCommand,
                 AppletConfigurationIntent, AppletConfigurationRequestBody,
                 AppletConfigurationResponseBody, AppletConfigurationSelection,
@@ -8333,7 +8334,7 @@ mod realm_native_fixture {
             let (inventory, ..) =
                 fixture_archive_inventory(&factory.fixture, &native, &actor).await;
             let packet=inventory.entries.iter().find_map(|entry|match entry {
-                arkret_models_integration::RealmActorArchiveInventoryEntry::Backup(entry)=>Some(entry.backup.clone()),_=>None,
+                arkret_models_applet::RealmActorArchiveInventoryEntry::Backup(entry)=>Some(entry.backup.clone()),_=>None,
             }).expect("an accepted root remains in full inventory even with no business Event or local ACK");
             drop(reader);
             drop(device);
@@ -8385,7 +8386,7 @@ mod realm_native_fixture {
                 devices.set_owner_status(
                     &actor,
                     "native-root-cold-repair-pause",
-                    arkret_models_integration::RealmActorStatusSetPayloadState::Paused,
+                    arkret_models_applet::RealmActorStatusSetPayloadState::Paused,
                 )
             })
             .await
@@ -8437,7 +8438,7 @@ mod realm_native_fixture {
                 devices.set_owner_status(
                     &actor,
                     "native-root-cold-repair-resume",
-                    arkret_models_integration::RealmActorStatusSetPayloadState::Active,
+                    arkret_models_applet::RealmActorStatusSetPayloadState::Active,
                 )
             })
             .await
@@ -8470,7 +8471,7 @@ mod realm_native_fixture {
                 .entries
                 .iter()
                 .filter_map(|entry| match entry {
-                    arkret_models_integration::RealmActorArchiveInventoryEntry::Backup(entry) => {
+                    arkret_models_applet::RealmActorArchiveInventoryEntry::Backup(entry) => {
                         Some(&entry.backup)
                     }
                     _ => None,
@@ -9236,7 +9237,7 @@ mod realm_native_fixture {
         }
     }
     pub(super) async fn completion_fixture(pool: PgPool, count: usize) -> CompletionFixture {
-        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
         let (fixture, governor) = boxed_step(|| network_fixture(pool.clone())).await;
         let factory = AppletAuthoringFactory {
             fixture,
@@ -9359,7 +9360,7 @@ mod realm_native_fixture {
     }
 
     pub(super) async fn run_suite(pool: PgPool, suite: NativeSuite) {
-        use arkret_models_collaboration::authority_commit::{
+        use arkret_models_kernel::authority_commit::{
             SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
         };
         let mls = !matches!(suite, NativeSuite::Lifecycle | NativeSuite::GhostIdentity);

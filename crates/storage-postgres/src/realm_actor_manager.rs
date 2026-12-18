@@ -1,6 +1,6 @@
 //! Management handover keeps the Realm identity and transfers native control.
+use arkret_models_applet::*;
 use arkret_models_crypto::DeviceGenerationState;
-use arkret_models_integration::*;
 use arkret_wire::{CommittedEventRef, EventKind};
 use coland_storage::{
     AppletEventProducerGuard, AuthorityCommitTransaction, EventApprovalCommit, PersistenceError,

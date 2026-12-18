@@ -15,13 +15,13 @@ struct FixtureManagerArchiveImport {
     inventory_digest: arkret_wire::Hash,
     handover_digest: arkret_wire::Hash,
     imported_at: chrono::DateTime<chrono::Utc>,
-    plaintext: arkret_models_integration::RealmActorContentBackupHandoverPlaintext,
+    plaintext: arkret_models_applet::RealmActorContentBackupHandoverPlaintext,
 }
 
 impl FixtureManagerArchiveImport {
     fn from_verified(
         identity: &arkret_identity::realm_actor_backup_handover::RealmActorBackupHandoverImportIdentity,
-        plaintext: &arkret_models_integration::RealmActorContentBackupHandoverPlaintext,
+        plaintext: &arkret_models_applet::RealmActorContentBackupHandoverPlaintext,
         imported_at: chrono::DateTime<chrono::Utc>,
     ) -> Self {
         Self {
@@ -214,7 +214,7 @@ pub(super) async fn fixture_archive_inventory(
     service: &NativeService,
     actor: &ActorId,
 ) -> (
-    arkret_models_integration::RealmActorArchiveInventoryManifest,
+    arkret_models_applet::RealmActorArchiveInventoryManifest,
     arkret_identity::VerifiedRealmAuthority,
     arkret_identity::RealmAuthorityKeyMap,
     arkret_models_identity::AuthenticatedServiceResolution,
@@ -271,7 +271,7 @@ pub(super) async fn fixture_archive_inventory(
             }
         }
     };
-    let manifest = arkret_models_integration::RealmActorArchiveInventoryManifest {
+    let manifest = arkret_models_applet::RealmActorArchiveInventoryManifest {
         realm_actor_id: query.realm_actor_id,
         manager_ref,
         archive_revision,
@@ -296,7 +296,7 @@ pub(super) async fn fixture_archive_inventory(
         "this manual fixture has one actual governance Station"
     );
     let resolution: arkret_models_identity::AuthenticatedServiceResolution =
-        serde_json::from_value(bundle.current_route_record.clone()).unwrap();
+        bundle.current_route_record.clone();
     let mut keys = arkret_identity::RealmAuthorityKeyMap::new();
     let mut signatures = vec![
         &bundle.genesis_commit.signature,
@@ -304,7 +304,7 @@ pub(super) async fn fixture_archive_inventory(
     ];
     let mut originals = std::collections::BTreeMap::new();
     for entry in &manifest.entries {
-        use arkret_models_integration::RealmActorArchiveInventoryEntry;
+        use arkret_models_applet::RealmActorArchiveInventoryEntry;
         let commits: Vec<_> = match entry {
             RealmActorArchiveInventoryEntry::Backup(_) => Vec::new(),
             RealmActorArchiveInventoryEntry::Series(entry) => vec![&entry.source.commit],
@@ -323,7 +323,7 @@ pub(super) async fn fixture_archive_inventory(
                 commit.governance_generation, 0,
                 "this manual fixture has only one genuine governor"
             );
-            commit.verify_commit_id_matches_content().unwrap();
+            commit.validate_content_address().unwrap();
             let bytes = arkret_canonical::canonical_json_bytes(commit).unwrap();
             if let Some(original) = originals.insert(commit.commit_id.clone(), bytes.clone()) {
                 assert_eq!(
@@ -384,7 +384,7 @@ pub(super) async fn fixture_archive_inventory(
     );
     let mut originals = Vec::new();
     for entry in &manifest.entries {
-        use arkret_models_integration::RealmActorArchiveInventoryEntry;
+        use arkret_models_applet::RealmActorArchiveInventoryEntry;
         match entry {
             RealmActorArchiveInventoryEntry::Backup(_) => {}
             RealmActorArchiveInventoryEntry::Series(entry) => originals.push(&entry.source),
@@ -442,8 +442,8 @@ pub(super) async fn fixture_select_native_series(
     service: &NativeService,
     actor: &ActorId,
     scope: &ScopeRef,
-) -> arkret_models_collaboration::events_payloads::KeyBackupActiveSeries {
-    use arkret_models_integration::{
+) -> arkret_models_kernel::events_payloads::key_backup::KeyBackupActiveSeries {
+    use arkret_models_applet::{
         RealmActorMaterial, RealmActorMaterialCurrentEntry, RealmActorMaterialRequestBody,
         RealmActorRecoveryValue,
     };
@@ -516,7 +516,7 @@ pub(super) async fn fixture_select_native_series(
         .entries
         .iter()
         .filter_map(|entry| match entry {
-            arkret_models_integration::RealmActorArchiveInventoryEntry::Series(entry)
+            arkret_models_applet::RealmActorArchiveInventoryEntry::Series(entry)
                 if &entry.effective_scope == scope =>
             {
                 Some(&entry.record)
@@ -532,7 +532,7 @@ pub(super) async fn fixture_select_native_series(
     }
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let unsigned =
-        arkret_models_collaboration::events_payloads::UnsignedRealmActorKeyBackupActiveSeries::new(
+        arkret_models_kernel::events_payloads::key_backup::UnsignedRealmActorKeyBackupActiveSeries::new(
             actor.as_realm_actor_id().unwrap().clone(),
             scope.clone(),
             arkret_wire::BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7()))
@@ -588,8 +588,8 @@ pub(super) async fn fixture_select_native_series(
         digest_suite: arkret_canonical::DigestSuite::Sha256,
     };
     let transaction = arkret::VerifiedSubmission::verify(
-        arkret_models_integration::AppletTransactionRequestBody::Events(
-            arkret_models_integration::AppletEventTransactionRequestBody {
+        arkret_models_applet::AppletTransactionRequestBody::Events(
+            arkret_models_applet::AppletEventTransactionRequestBody {
                 applet_id: service.package.applet_id.clone(),
                 source_id: service.package.service_id.clone(),
                 events: vec![event.clone()],
@@ -612,12 +612,12 @@ pub(super) async fn fixture_select_native_series(
     assert!(
         matches!(
             outcome,
-            arkret_models_integration::AppletTransactionResponseBody::Accepted { .. }
+            arkret_models_applet::AppletTransactionResponseBody::Accepted { .. }
         ),
         "{outcome:?}"
     );
     let (accepted, ..) = fixture_archive_inventory(fixture, service, actor).await;
-    assert!(accepted.entries.iter().any(|entry|matches!(entry,arkret_models_integration::RealmActorArchiveInventoryEntry::Series(entry) if json!(entry.record)==json!(record))),"actual HTTP accepted series must be retained with verified original source");
+    assert!(accepted.entries.iter().any(|entry|matches!(entry,arkret_models_applet::RealmActorArchiveInventoryEntry::Series(entry) if json!(entry.record)==json!(record))),"actual HTTP accepted series must be retained with verified original source");
     record
 }
 
@@ -627,7 +627,7 @@ async fn fixture_backup_recovery_toggle(
     enabled: bool,
     grant: Option<&arkret_wire::GrantId>,
 ) -> (arkret_wire::GrantId, CommittedEventRef) {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     let grant = if let Some(grant) = grant {
         grant.clone()
     } else {
@@ -727,7 +727,7 @@ async fn fixture_native_backup_outcomes(
         .entries
         .iter()
         .find_map(|entry| match entry {
-            arkret_models_integration::RealmActorArchiveInventoryEntry::Backup(entry)
+            arkret_models_applet::RealmActorArchiveInventoryEntry::Backup(entry)
                 if entry.backup.device_id.as_ref() == Some(&device.device_id) =>
             {
                 Some(entry)
@@ -801,7 +801,7 @@ async fn fixture_native_backup_outcomes(
         .set_owner_status(
             &device.actor_id,
             "native-root-pause-after-ack",
-            arkret_models_integration::RealmActorStatusSetPayloadState::Paused,
+            arkret_models_applet::RealmActorStatusSetPayloadState::Paused,
         )
         .await
         .unwrap();
@@ -824,7 +824,7 @@ async fn fixture_native_backup_outcomes(
         .set_owner_status(
             &device.actor_id,
             "native-root-explicit-resume-after-ack",
-            arkret_models_integration::RealmActorStatusSetPayloadState::Active,
+            arkret_models_applet::RealmActorStatusSetPayloadState::Active,
         )
         .await
         .unwrap();
@@ -994,7 +994,7 @@ async fn fixture_native_backup_transactions(
             .entries
             .iter()
             .find_map(|entry| match entry {
-                arkret_models_integration::RealmActorArchiveInventoryEntry::Backup(entry) => {
+                arkret_models_applet::RealmActorArchiveInventoryEntry::Backup(entry) => {
                     Some(entry.native_source.governance_history.clone())
                 }
                 _ => None,
@@ -1074,7 +1074,7 @@ async fn fixture_native_archived_head(
     device: &arkret_bridge_runtime::managed_device::ManagedDevice,
     reader: &arkret_bridge_runtime::managed_device::ManagedDeviceReader,
 ) {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     let query = arkret_models_crypto::RealmActorBackupHeadQuery::new(
         device.actor_id.as_realm_actor_id().unwrap().clone(),
     );

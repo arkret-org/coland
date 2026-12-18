@@ -553,7 +553,7 @@ pub(in crate::routing) async fn submit_peer_pcr_genesis(
             format!("invalid PCR genesis relay: {error}"),
         )
     })?;
-    let create_payload: arkret_models_collaboration::events_payloads::RealmCreatePayload = request
+    let create_payload: arkret_models_kernel::events_payloads::realm::RealmCreatePayload = request
         .genesis_unit
         .create()
         .typed_payload::<arkret_wire::event_spec::RealmCreate>()

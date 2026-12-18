@@ -375,7 +375,7 @@ async fn validate_agent_grant_ceiling(
     {
         return Ok(());
     }
-    let payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+    let payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
         serde_json::from_value(operation.payload.clone())
             .map_err(|_| "agent_grant_exceeds_key_scope")?;
     let grant = &payload.grant;

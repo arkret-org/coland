@@ -1,8 +1,8 @@
 async fn signed_project_heads(
     g: &Fixture,
     h: &Fixture,
-) -> arkret_models_collaboration::authority_commit::ProjectHeadFreshness {
-    use arkret_models_collaboration::authority_commit::{
+) -> arkret_models_kernel::authority_commit::ProjectHeadFreshness {
+    use arkret_models_kernel::authority_commit::{
         ProjectHead, ProjectHeadBranch, ProjectHeadFreshness, ProjectHeadQuery,
     };
     let mut realm_ids = vec![g.realm.clone(), h.realm.clone()];
@@ -121,9 +121,7 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
         .await;
     assert_eq!(status, StatusCode::OK, "{response}");
 
-    use arkret_models_collaboration::authority_commit::{
-        ProjectHead, SelfAuthoritySubmitRequestBody,
-    };
+    use arkret_models_kernel::authority_commit::{ProjectHead, SelfAuthoritySubmitRequestBody};
     let owner = &h.pcr.history.account;
     let project = &g.realm;
     let device = &h.pcr.history.founding_device_id;

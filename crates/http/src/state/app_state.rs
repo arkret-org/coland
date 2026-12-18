@@ -320,7 +320,7 @@ pub fn development_demo_genesis_event(
     let created_at = chrono::DateTime::parse_from_rfc3339(DEVELOPMENT_DEMO_GENESIS_CREATED_AT)
         .expect("development demo genesis timestamp")
         .with_timezone(&chrono::Utc);
-    let payload: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+    let payload: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(realm_genesis_payload(
             DEVELOPMENT_DEMO_SUBJECT_DID,
             service_id,
@@ -813,7 +813,7 @@ impl AppState {
                     && stored.did_document.assertion_method.contains(&method.id)
             })
             .ok_or_else(|| "runtime signer is not a current service assertion method".to_owned())?;
-        let normalized_document: arkret_models_identity::DidDocument = serde_json::from_value(
+        let normalized_document: arkret_models_identity::W3cDidDocument = serde_json::from_value(
             serde_json::to_value(&stored.did_document).map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
@@ -1364,7 +1364,7 @@ impl AppState {
         &self,
         document: coland_services::identity::DidDocumentState,
     ) -> Result<(), String> {
-        let decoded: arkret_identity::DidDocument =
+        let decoded: arkret_identity::W3cDidDocument =
             serde_json::from_value(document.did_document.clone())
                 .map_err(|error| format!("peer DID document decode failed: {error}"))?;
         if let Err(error) = crate::test_material_admission::enforce_did_document_admission(
@@ -1480,8 +1480,8 @@ impl AppState {
     pub(crate) fn cache_resolved_did_document(
         &self,
         record: coland_services::identity::DidDocumentState,
-    ) -> Result<arkret_identity::DidDocument, String> {
-        let decoded: arkret_identity::DidDocument =
+    ) -> Result<arkret_identity::W3cDidDocument, String> {
+        let decoded: arkret_identity::W3cDidDocument =
             serde_json::from_value(record.did_document.clone())
                 .map_err(|error| format!("resolved DID document decode failed: {error}"))?;
         if let Err(error) = crate::test_material_admission::enforce_did_document_admission(
@@ -1965,7 +1965,7 @@ impl AppState {
     pub fn test_cache_resolved_webvh_record(
         &self,
         record: coland_services::identity::DidDocumentState,
-    ) -> Result<arkret_identity::DidDocument, String> {
+    ) -> Result<arkret_identity::W3cDidDocument, String> {
         self.dids.cache_resolved_document_state(record)
     }
 

@@ -149,7 +149,7 @@ fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::S
         &key,
     )
     .unwrap();
-    commit.verify_commit_id_matches_content().unwrap();
+    commit.validate_content_address().unwrap();
 }
 
 async fn next(

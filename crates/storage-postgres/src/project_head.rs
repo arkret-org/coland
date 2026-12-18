@@ -1,7 +1,7 @@
 //! A remote head is a short-lived upper bound, never an installed cut.
 use std::sync::LazyLock;
 
-use arkret_models_collaboration::authority_commit::{ProjectHead, ProjectHeadFreshness};
+use arkret_models_kernel::authority_commit::{ProjectHead, ProjectHeadFreshness};
 use arkret_wire::{ActorId, DidCoreId, RealmId, StreamRef};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz, Uuid};
 
@@ -37,7 +37,7 @@ pub(crate) async fn destination(
     realm: &RealmId,
     actor: &ActorId,
 ) -> PersistenceResult<Option<DidCoreId>> {
-    use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+    use arkret_models_kernel::events_payloads::realm::RealmPurpose;
     if crate::account_stream_scan::realm_purpose(conn, realm).await?
         != Some(RealmPurpose::Collaboration)
         || !crate::authority_commit::accepted_current_member_joined_in_connection(

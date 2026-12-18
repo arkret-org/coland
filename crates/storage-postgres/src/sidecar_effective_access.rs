@@ -137,7 +137,7 @@ pub(crate) async fn effective_endpoints_in_connection(
         let binding = match event.kind {
             arkret_wire::EventKind::MlsGenesis => {
                 serde_json::from_value::<
-                    arkret_models_collaboration::events_payloads::MlsGenesisPayload,
+                    arkret_models_kernel::events_payloads::mls::MlsGenesisPayload,
                 >(
                     serde_json::to_value(event.payload).map_err(PersistenceError::database)?
                 )
@@ -145,7 +145,7 @@ pub(crate) async fn effective_endpoints_in_connection(
                 .governance_binding
             }
             arkret_wire::EventKind::MlsCommit => serde_json::from_value::<
-                arkret_models_collaboration::events_payloads::MlsCommitPayload,
+                arkret_models_kernel::events_payloads::mls::MlsCommitPayload,
             >(
                 serde_json::to_value(event.payload).map_err(PersistenceError::database)?,
             )

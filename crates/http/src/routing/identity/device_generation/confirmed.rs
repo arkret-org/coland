@@ -88,7 +88,7 @@ async fn verify_registered_genesis(
     state: &AppState,
     account: &AccountId,
     genesis: &arkret_wire::Event,
-    create: &arkret_models_collaboration::events_payloads::RealmCreatePayload,
+    create: &arkret_models_kernel::events_payloads::realm::RealmCreatePayload,
 ) -> Result<(), String> {
     let initial = create
         .object
@@ -291,7 +291,7 @@ pub(crate) async fn load_confirmed_device_history(
         .typed_payload::<arkret_wire::event_spec::RealmCreate>()
         .map_err(invalid)?;
     if create.object.purpose
-        != arkret_models_collaboration::events_payloads::RealmPurpose::PrincipalControl
+        != arkret_models_kernel::events_payloads::realm::RealmPurpose::PrincipalControl
         || genesis.executed_by.is_some()
     {
         return Err(invalid(

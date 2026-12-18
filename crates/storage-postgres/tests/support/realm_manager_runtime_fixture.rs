@@ -34,7 +34,7 @@ async fn query_managed_actor(
     fixture: &Fixture,
     service: &NativeService,
     actor: &ActorId,
-) -> arkret_http_client::Result<arkret_models_integration::AppletActorView> {
+) -> arkret_http_client::Result<arkret_models_applet::AppletActorView> {
     let client = arkret_http_client::Client::builder(service.package.base_url.parse().unwrap())
         .http_client(native_http_client(std::time::Duration::from_secs(30)))
         .retry(arkret_http_client::RetryConfig::disabled())
@@ -133,7 +133,7 @@ async fn freeze_manager_revoke_request(
         "request":request,"revoke_plan":preview.revoke_plan,
         "outcome":{"operation_id":format!("ak:operation:{}",uuid::Uuid::now_v7()),"revoke_plan_digest":request.revoke_plan_digest,"status":"in_progress","steps":steps,"revoked_refs":[],"rejections":[]},
     });
-    let _: arkret_models_integration::AppletRevokeResponseBody =
+    let _: arkret_models_applet::AppletRevokeResponseBody =
         serde_json::from_value(replacement["revoke_execution"]["outcome"].clone()).unwrap();
     assert!(
         store
@@ -157,7 +157,7 @@ async fn provision_companion_bot(
     scope: &ScopeRef,
     display_name: &str,
 ) -> RealmActorCreatePayload {
-    use arkret_models_integration::{
+    use arkret_models_applet::{
         AppletConfigurationAdmissionStatus, AppletConfigurationCommand, AppletConfigurationIntent,
         AppletConfigurationRequestBody, AppletConfigurationResponseBody,
         AppletConfigurationSelection,
@@ -233,7 +233,7 @@ async fn run_manager_runtime_transfer(
 ) {
     use arkret_bridge_runtime::managed_device::{ManagedDeviceRuntime, ManagementTransferPlan};
     use arkret_bridge_runtime::{ArkretEdge, AuthoringJournal, AuthoringStore, FileAuthoringStore};
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     struct LostManagerReceipt {
         inner: FileAuthoringStore,
         armed: Arc<std::sync::atomic::AtomicBool>,
@@ -358,7 +358,7 @@ async fn run_manager_runtime_transfer(
     assert!(
         original_archive.entries.iter().any(|entry| matches!(
             entry,
-            arkret_models_integration::RealmActorArchiveInventoryEntry::Backup(_)
+            arkret_models_applet::RealmActorArchiveInventoryEntry::Backup(_)
         )),
         "manager handover must transfer an actual accepted root packet, not an empty private archive"
     );
@@ -1206,16 +1206,16 @@ async fn run_manager_runtime_transfer(
         StatusCode::OK,
         "resume the exact saved uninstall request: {body}"
     );
-    let outcome: arkret_models_integration::AppletRevokeResponseBody =
+    let outcome: arkret_models_applet::AppletRevokeResponseBody =
         serde_json::from_value(body).unwrap();
     assert_eq!(
         outcome.status,
-        arkret_models_integration::AppletRevokeSagaStatus::PartiallyCompleted
+        arkret_models_applet::AppletRevokeSagaStatus::PartiallyCompleted
     );
     assert!(outcome.steps.iter().any(|step| matches!(step,
-        arkret_models_integration::AppletRevokeStep::SubmittedEvent(step)
+        arkret_models_applet::AppletRevokeStep::SubmittedEvent(step)
         if step.submitted_event_id == frozen_revoke.event.event_id
-            && step.status == arkret_models_integration::AppletRevokeSubmittedEventStatus::Rejected)));
+            && step.status == arkret_models_applet::AppletRevokeSubmittedEventStatus::Rejected)));
     assert!(
         fixture
             .state

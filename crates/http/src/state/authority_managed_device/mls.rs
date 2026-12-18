@@ -1,5 +1,5 @@
 //! Complete MLS retry identity, shared by HTTP recovery and its Event transaction.
-use arkret_models_collaboration::authority_commit::{
+use arkret_models_kernel::authority_commit::{
     SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
 };
 use arkret_wire::{ActorId, AuthoritySubmitResponseBody, ServiceOperationId, StreamCommit};
@@ -32,9 +32,7 @@ impl MlsRequest {
             && !event.payload.contains_key("recovery_binding");
         let comparison = ordinary
             .then(|| {
-                arkret_models_collaboration::authority_commit::mls_approval_comparison_digest(
-                    submission,
-                )
+                arkret_models_kernel::authority_commit::mls_approval_comparison_digest(submission)
             })
             .transpose()
             .map_err(schema)?;
@@ -49,7 +47,7 @@ impl MlsRequest {
     }
 
     pub(in crate::state) fn from_forwarded(
-        forward: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        forward: &arkret_models_kernel::authority_commit::PeerAuthorityForwardMlsRequestBody,
         source: &arkret_wire::DidCoreId,
     ) -> ServiceResult<Option<Self>> {
         let submission = &forward.mls_submission;
@@ -72,10 +70,8 @@ impl MlsRequest {
             }
             ctx.operation = ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1;
             let static_bytes =
-                arkret_models_collaboration::authority_commit::authority_forward_retry_bytes(
-                    forward,
-                )
-                .map_err(schema)?;
+                arkret_models_kernel::authority_commit::authority_forward_retry_bytes(forward)
+                    .map_err(schema)?;
             // Include the authenticated origin even when the inner Event is
             // signed on behalf of another Actor. A probe omits dynamic evidence.
             let body_hash = arkret_canonical::sha256_digest(static_bytes);

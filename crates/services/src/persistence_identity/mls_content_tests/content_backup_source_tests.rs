@@ -79,7 +79,7 @@ async fn source_from_public_replica(
     let group: arkret_wire::MlsGroupValue =
         serde_json::from_value(stored["value"].clone()).unwrap();
     let genesis = &prepared.request.authority_commit.event;
-    let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+    let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
         serde_json::to_value(&genesis.payload)
             .and_then(serde_json::from_value)
             .unwrap();
@@ -369,8 +369,11 @@ async fn foreign_original_requires_signed_native_custody_without_copying_foreign
         &arkret_wire::DidUrl::new(inception.did_key_id.clone()).unwrap(),
     )
     .await;
-    arkret::verify_content_backup_source_signature(&source.source, &source.service_resolutions)
-        .unwrap();
+    arkret_identity::content_backup_source::verify_content_backup_source_signature(
+        &source.source,
+        &source.service_resolutions,
+    )
+    .unwrap();
     let mut request = Box::pin(ordinary_realm::source_request(
         &governor_pool,
         ordinary_realm::request_for_event(

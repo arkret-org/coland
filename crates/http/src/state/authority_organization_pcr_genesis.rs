@@ -1,8 +1,8 @@
 //! Existing peer ingress for the Organization native one-create unit.
 
 use arkret_event_draft::EventPayloadExt;
-use arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_models_identity::service_identity::ServiceDidEndpoint;
+use arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_wire::{ActorId, AuthoritySubmitResponseBody, Did, DidUrl, ErrorCode};
 use coland_services::authority_commit::AuthenticatedPeerContext;
 use coland_services::{ServiceError, ServiceResult};
@@ -28,7 +28,7 @@ pub(super) async fn native_history(
             .fetch_retained_webvh_history(did)
             .await
             .map_err(unavailable)?;
-    let document: arkret_identity::DidDocument =
+    let document: arkret_identity::W3cDidDocument =
         serde_json::from_value(history.head_state.clone()).map_err(invalid)?;
     let method_evidence = arkret_identity::build_webvh_method_history_evidence(
         &document,
@@ -231,7 +231,10 @@ pub(super) async fn admit_forwarded(
                 error,
             )
         })?;
-    let fact = arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis(fact);
+    let fact =
+        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis(
+            fact,
+        );
     let transaction = state
         .authority_commits()
         .prepare_genesis_transaction_with_signer_fact(

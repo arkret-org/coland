@@ -257,7 +257,7 @@ pub(super) async fn bind_mls_replica_genesis_in_connection(
             if genesis_event_ref.is_some() || has_welcomes {
                 return Err(invalid("Genesis replica carries an extra selector or Welcome").into());
             }
-            let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+            let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
                 serde_json::from_value(
                     serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
                 )
@@ -1323,12 +1323,18 @@ pub(super) async fn install_committed_peer_replica_in_connection(
                 .and_then(Value::as_str)
                 == Some(current_basis.as_str())
         {
-            let original: arkret_models_collaboration::authority_commit::CommittedEventReplicationOutcome =
-                serde_json::from_value(cached.response_body.get("outcome").cloned().ok_or_else(||invalid("peer receipt has no outcome"))?)
-                    .map_err(|error| invalid(error.to_string()))?;
+            let original: arkret_models_kernel::authority_commit::CommittedEventReplicationOutcome =
+                serde_json::from_value(
+                    cached
+                        .response_body
+                        .get("outcome")
+                        .cloned()
+                        .ok_or_else(|| invalid("peer receipt has no outcome"))?,
+                )
+                .map_err(|error| invalid(error.to_string()))?;
             let outcome = match original {
-                arkret_models_collaboration::authority_commit::CommittedEventReplicationOutcome::Stored {} => CommittedReplicaOutcome::Stored,
-                arkret_models_collaboration::authority_commit::CommittedEventReplicationOutcome::Duplicate {} => CommittedReplicaOutcome::Duplicate,
+                arkret_models_kernel::authority_commit::CommittedEventReplicationOutcome::Stored {} => CommittedReplicaOutcome::Stored,
+                arkret_models_kernel::authority_commit::CommittedEventReplicationOutcome::Duplicate {} => CommittedReplicaOutcome::Duplicate,
                 _ => return Err(invalid("peer accepted receipt contains a rejection").into()),
             };
             return Ok((outcome, false));
@@ -1341,8 +1347,8 @@ pub(super) async fn install_committed_peer_replica_in_connection(
     if cached.is_none() {
         let mut original = receipt.clone();
         let wire = match outcome {
-            CommittedReplicaOutcome::Stored => arkret_models_collaboration::authority_commit::CommittedEventReplicationOutcome::Stored {},
-            CommittedReplicaOutcome::Duplicate => arkret_models_collaboration::authority_commit::CommittedEventReplicationOutcome::Duplicate {},
+            CommittedReplicaOutcome::Stored => arkret_models_kernel::authority_commit::CommittedEventReplicationOutcome::Stored {},
+            CommittedReplicaOutcome::Duplicate => arkret_models_kernel::authority_commit::CommittedEventReplicationOutcome::Duplicate {},
         };
         original.response_body["authorization_basis_digest"] = serde_json::json!(
             peer_recipient_basis_digest(
@@ -1800,7 +1806,7 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
     original: &arkret_wire::CommittedEventFullView,
-    fact: Option<&arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+    fact: Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
 ) -> Result<(), PgTransactionError> {
     arkret_models_kernel::governance::realm_join_intake::validate_bootstrap_genesis_original(
         original, fact,

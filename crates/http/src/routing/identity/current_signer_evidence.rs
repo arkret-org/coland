@@ -696,9 +696,7 @@ async fn exact_visible_committed_event(
         return false;
     }
     if record.event.kind == arkret_wire::EventKind::RealmCreate
-        || arkret_models_collaboration::authority_commit::uses_compensation_delegation(
-            &record.event,
-        )
+        || arkret_models_kernel::authority_commit::uses_compensation_delegation(&record.event)
     {
         let Ok(actor) = super::session_actor::validated_session_actor(state, session).await else {
             return false;
@@ -958,7 +956,7 @@ pub(crate) async fn current_agent_endpoint_key(
 pub(super) async fn current_device_projection_document(
     state: &AppState,
     attestation: &arkret_models_crypto::DeviceProjectionAttestation,
-) -> Result<arkret_identity::DidDocument, AppError> {
+) -> Result<arkret_identity::W3cDidDocument, AppError> {
     let unavailable = || AppError::not_found("current signer evidence is unavailable");
     let did =
         arkret_identity::verification_method_did(attestation.proof.verification_method.as_str())
@@ -978,7 +976,7 @@ pub(super) async fn current_device_projection_document(
 
 pub(super) fn verify_current_device_projection(
     attestation: &arkret_models_crypto::DeviceProjectionAttestation,
-    document: &arkret_identity::DidDocument,
+    document: &arkret_identity::W3cDidDocument,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), String> {
     let method = &attestation.proof.verification_method;

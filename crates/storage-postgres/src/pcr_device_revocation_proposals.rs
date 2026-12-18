@@ -1,6 +1,6 @@
 //! Immutable accepted PCR revoke dots and a same-snapshot keyed-set reader.
 
-use arkret_models_collaboration::events_payloads::DeviceRevokePayload;
+use arkret_models_kernel::events_payloads::device_identity::DeviceRevokePayload;
 use arkret_wire::{AccountId, DeviceId, Event, EventKind, StreamCommit, StreamCommitId, StreamRef};
 use diesel::sql_types::{BigInt, Jsonb, Nullable, Text};
 use diesel::{QueryableByName, sql_query};
@@ -41,7 +41,7 @@ pub(crate) struct ConfirmedPcrDeviceCut {
 pub(crate) struct DeviceAuthorizationAtCut {
     pub source_commit_id: StreamCommitId,
     pub event_id: arkret_wire::EventId,
-    pub payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload,
+    pub payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload,
 }
 
 #[derive(QueryableByName)]
@@ -388,7 +388,7 @@ async fn validate_device_cut(
                 "device_id".to_owned(),
                 serde_json::to_value(device_id).map_err(PersistenceError::database)?,
             );
-            let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+            let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
                 serde_json::from_value(value).map_err(|error| {
                     invalid(format!("PCR device authorization is invalid: {error}"))
                 })?;

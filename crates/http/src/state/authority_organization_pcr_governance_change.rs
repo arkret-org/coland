@@ -1,6 +1,6 @@
 //! Existing peer carrier for finite Organization planned handoff admission.
 
-use arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody;
+use arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_wire::{ActorId, AuthoritySubmitResponseBody, ErrorCode};
 use coland_services::authority_commit::AuthenticatedPeerContext;
 use coland_services::{ServiceError, ServiceResult};

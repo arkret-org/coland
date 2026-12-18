@@ -100,7 +100,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
     async fn recheck_applet_managed_device(
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
-        metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+        metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         signature_expires_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         crate::realm_actor_device_authority::recheck_current(
@@ -136,7 +136,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
     async fn recheck_native_backup_put_device(
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
-        metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+        metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         signature_expires_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         crate::realm_actor_device_authority::recheck_backup_put(

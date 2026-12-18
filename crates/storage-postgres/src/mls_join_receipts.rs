@@ -311,8 +311,12 @@ impl crate::PgAuthorityCommitStore {
                     .into())
                 };
             }
-            arkret::verify_mls_join_delegation_author(submission, author_key, chrono::Utc::now())
-                .map_err(|e| invalid(&e.to_string()))?;
+            arkret_identity::mls_join_delegation::verify_mls_join_delegation_author(
+                submission,
+                author_key,
+                chrono::Utc::now(),
+            )
+            .map_err(|e| invalid(&e.to_string()))?;
             sql_query(
                 "UPDATE mls_join_receipt_journals SET compensation_delegation=$3
                 WHERE issuer_station_id=$1 AND admission_id=$2",
@@ -343,9 +347,9 @@ impl crate::PgAuthorityCommitStore {
         join: &arkret_wire::StreamCommitId,
         sign: &(dyn Fn(&[u8]) -> coland_storage::PersistenceResult<String> + Sync),
     ) -> coland_storage::PersistenceResult<
-        arkret_models_collaboration::authority_commit::MembershipCompensationTerminalCertificate,
+        arkret_models_kernel::authority_commit::MembershipCompensationTerminalCertificate,
     > {
-        use arkret_models_collaboration::authority_commit::{
+        use arkret_models_kernel::authority_commit::{
             MembershipCompensationTerminalCertificate as Certificate,
             MembershipCompensationTerminalStatus,
         };

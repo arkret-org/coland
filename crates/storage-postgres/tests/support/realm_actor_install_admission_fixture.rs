@@ -163,10 +163,9 @@ pub(super) async fn install_admission_policy(
         "schema":"ak.schema.policy.v1","id":id,"realm_id":fixture.realm,"policy_kind":"applet","default_effect":"allow","created_by":actor,
         "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
         "rules":[{"rule_id":"native_admission_current_policy","kind":"applet","effect":"deny","applet_target":target,"applet_operations":[operation]}]}}));
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(event.clone()),
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(event.clone()),
+    );
     let (status, value) = boxed_step(|| async {
         fixture
             .admin_post(
@@ -365,9 +364,8 @@ async fn install_admission_exact_material_binding(
     package: &AppletPackage,
     scope: &ScopeRef,
     install: &AppletInstallResponseBody,
-) -> arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialResponseBody
-{
-    use arkret_models_collaboration::applet_installation_authority::{
+) -> arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialResponseBody {
+    use arkret_models_applet::applet_installation_authority::{
         AppletAuthorityMaterialRequestBody, AppletAuthorityMaterialResponseBody,
         AppletInstallationCurrentBinding,
     };
@@ -554,10 +552,9 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
         )
     })
     .await;
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(pending.clone()),
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(pending.clone()),
+    );
     let (status, result) = boxed_step(|| async {
         factory
             .fixture
@@ -659,10 +656,9 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
         &signer,
     )
     .unwrap();
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(original.clone()),
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(original.clone()),
+    );
     let before = boxed_step(|| async { install_admission_footprint(&factory.fixture).await }).await;
     let (status, problem) = boxed_step(|| async {
         factory
@@ -761,10 +757,9 @@ pub(super) async fn policy_blocks_fresh_native_join(
         &signer,
     )
     .unwrap();
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(event.clone()),
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(event.clone()),
+    );
     let (status, value) = boxed_step(|| async {
         fixture
             .service_post(
@@ -838,10 +833,9 @@ pub(super) async fn policy_blocks_fresh_native_join(
     )
     .unwrap();
     let join_event = authored.into_event();
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(join_event.clone()),
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(join_event.clone()),
+    );
     // A distinct accepted identity still joins after both provision sources
     // close. The original subject below is already created and authorized too.
     boxed_step(|| admission_native_endpoint(fixture, package, 93, true, manager_archive)).await;
@@ -952,10 +946,9 @@ pub(super) async fn admission_native_endpoint(
         &signer,
     )
     .unwrap();
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(create.clone()),
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(create.clone()),
+    );
     let (status, value) = boxed_step(|| async {
         fixture
             .service_post(
@@ -1030,10 +1023,9 @@ pub(super) async fn admission_native_endpoint(
         arkret_signatures::SignEventOptions::new().with_created_at(at),
     )
     .unwrap();
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(authored.into_event()),
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(authored.into_event()),
+    );
     let metadata = AppletManagedDeviceMetadata {
         actor_id: candidate.actor_id.clone(),
         device_id: device,
@@ -1066,7 +1058,7 @@ pub(super) async fn admission_native_endpoint(
             let event = fixture.admin_event(EventKind::CapabilityRevoke, ScopeRef::Realm { realm_id: fixture.realm.clone() },
                 json!({"grant_id":grant,"expected_commit_id":current.revision.commit_id,"reason":"stop fresh identity creation only"}));
             let body =
-                arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+                arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
                     arkret_wire::EventAdmissionSubmission::new(event),
                 );
             let (status, value) = boxed_step(|| async {
@@ -1197,10 +1189,9 @@ pub(super) async fn admission_pause_target(fixture: &Fixture, candidate: &RealmA
         actor_id: actor.clone(),
         control_ref,
     };
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(event.clone()),
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(event.clone()),
+    );
     let (status, value) = boxed_step(|| async {
         control_post(
             fixture,

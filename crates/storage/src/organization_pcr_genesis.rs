@@ -4,8 +4,7 @@
 #[derive(Clone, Debug)]
 pub struct OrganizationPcrGenesisAdmissionWrite {
     pub transaction: crate::AuthorityCommitTransaction,
-    pub request:
-        arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody,
+    pub request: arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
     /// Independently authenticated peer source, never read from the wire body.
     pub source_service_id: arkret_wire::DidCoreId,
     pub organization_log_entries: Vec<serde_json::Value>,

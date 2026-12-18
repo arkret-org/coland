@@ -11,12 +11,12 @@
 //! crate that cannot depend on this one (storage-postgres) can include both
 //! files side by side.
 
-use arkret_models_collaboration::events_payloads::{
-    DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, device_authorize_payload_digest,
-};
 use arkret_models_identity::{
     IdentityBindingPurpose, IdentityCreationControlProofKind, PCR_GENESIS_UNIT_KINDS,
     UnsignedIdentityCreationControlProof, UnsignedIdentityCreationControlProofBody,
+};
+use arkret_models_kernel::events_payloads::device_identity::{
+    DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, device_authorize_payload_digest,
 };
 use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_wire::{

@@ -190,8 +190,8 @@ async fn recovery_proofs(
     page: &MlsRosterAuthorityReadResponseBody,
     request: &MlsRosterAuthorityReadRequestBody,
     governor: &DidCoreId,
-) -> Result<Vec<arkret::VerifiedMlsRosterRecoveryRecord>, AppError> {
-    use arkret::MlsRosterRecord;
+) -> Result<Vec<arkret_mls::roster_authority::VerifiedMlsRosterRecoveryRecord>, AppError> {
+    use arkret_models_kernel::mls_roster_authority::MlsRosterRecord;
     let mut proofs = Vec::new();
     let mut authority = None;
     for record in &page.records {
@@ -201,8 +201,9 @@ async fn recovery_proofs(
         else {
             continue;
         };
-        let material_request = arkret::mls_roster_recovery_material_request(record, request)
-            .map_err(|_| unavailable())?;
+        let material_request =
+            arkret_mls::roster_authority::mls_roster_recovery_material_request(record, request)
+                .map_err(|_| unavailable())?;
         let stored = state
             .authority_commits()
             .committed_event(&material_request.group_state_event_id)
@@ -245,7 +246,7 @@ async fn recovery_proofs(
                 .map_err(|_| unavailable())?;
         }
         proofs.push(
-            arkret::verify_mls_roster_recovery_record(
+            arkret_mls::roster_authority::verify_mls_roster_recovery_record(
                 record,
                 &original,
                 &material,
@@ -263,7 +264,7 @@ fn project_member_page(
     request: &MlsRosterAuthorityReadRequestBody,
     authority: &DidCoreId,
     resolution: &arkret_models_identity::AuthenticatedServiceResolution,
-    recoveries: &[arkret::VerifiedMlsRosterRecoveryRecord],
+    recoveries: &[arkret_mls::roster_authority::VerifiedMlsRosterRecoveryRecord],
 ) -> Result<
     arkret_models_kernel::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody,
     AppError,
@@ -289,10 +290,11 @@ fn project_member_page(
         }
     }
     let head = page.manifest.authority_head_commit_event_ref.clone();
-    let projected = arkret::project_mls_self_roster_authority_page_with_recovery(
-        page, request, authority, &head, resolution, recoveries,
-    )
-    .map_err(|_| unavailable())?;
+    let projected =
+        arkret_mls::roster_authority::project_mls_self_roster_authority_page_with_recovery(
+            page, request, authority, &head, resolution, recoveries,
+        )
+        .map_err(|_| unavailable())?;
     Ok(projected)
 }
 
@@ -556,7 +558,7 @@ async fn member_page(
     )
     .await
     .map_err(|_| unavailable())?;
-    arkret::verify_mls_roster_authority_manifest_signature(
+    arkret_mls::roster_authority::verify_mls_roster_authority_manifest_signature(
         &page.manifest,
         &request,
         &authority.service_id,
@@ -733,8 +735,9 @@ async fn complete_member_pages(
             break;
         }
     }
-    let verified = arkret::verify_mls_member_roster_authority_pages(&pages, selector)
-        .map_err(|_| unavailable())?;
+    let verified =
+        arkret_mls::roster_authority::verify_mls_member_roster_authority_pages(&pages, selector)
+            .map_err(|_| unavailable())?;
     Ok((verified, pages))
 }
 
@@ -796,8 +799,10 @@ pub(super) async fn reservation_roster(
         commit: stored.commit,
     };
     let head_request =
-        arkret::mls_roster_head_material_request(&peer, &original).map_err(|_| unavailable())?;
-    let genesis_request = arkret::mls_roster_genesis_material_request(&peer, manifest);
+        arkret_mls::roster_authority::mls_roster_head_material_request(&peer, &original)
+            .map_err(|_| unavailable())?;
+    let genesis_request =
+        arkret_mls::roster_authority::mls_roster_genesis_material_request(&peer, manifest);
     let genesis = super::read_member_group_state_material(state, &genesis_request).await?;
     let head = if head_request == genesis_request {
         None
@@ -806,16 +811,21 @@ pub(super) async fn reservation_roster(
     };
     let mut recoveries = std::collections::BTreeMap::new();
     for record in pages.iter().flat_map(|page| &page.roster.records) {
-        if let arkret::MlsRosterRecord::Recovery { commit_event, .. } = record {
-            let request = arkret::mls_roster_recovery_material_request(record, &peer)
-                .map_err(|_| unavailable())?;
+        if let arkret_models_kernel::mls_roster_authority::MlsRosterRecord::Recovery {
+            commit_event,
+            ..
+        } = record
+        {
+            let request =
+                arkret_mls::roster_authority::mls_roster_recovery_material_request(record, &peer)
+                    .map_err(|_| unavailable())?;
             recoveries.insert(
                 commit_event.event_id.clone(),
                 super::read_member_group_state_material(state, &request).await?,
             );
         }
     }
-    let bindings = arkret::verify_mls_current_roster_bindings(
+    let bindings = arkret_mls::roster_authority::verify_mls_current_roster_bindings(
         &selector,
         &pages,
         &cut,

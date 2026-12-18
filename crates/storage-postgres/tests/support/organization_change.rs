@@ -1,6 +1,6 @@
 //! Real signed inputs only; callers must run the actual native acceptance port.
 #![allow(dead_code)]
-use arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody;
+use arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_signatures::{Ed25519DetachedJwsSigner, SignEventOptions};
 use arkret_wire::*;
 use chrono::{DateTime, Duration, Utc};

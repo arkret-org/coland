@@ -215,7 +215,7 @@ fn bootstrap_unit_with_join_rule_for_station(
     governing_did: Option<&arkret_wire::Did>,
     at: chrono::DateTime<chrono::Utc>,
 ) -> OrdinaryRealmBootstrapCommitUnit {
-    use arkret_models_collaboration::authority_commit::{
+    use arkret_models_kernel::authority_commit::{
         OrdinaryRealmBootstrapUnitKind, OrdinaryRealmBootstrapUnitSubmission,
         SelfAuthoritySubmitRequestBody,
     };
@@ -503,7 +503,9 @@ pub fn request_for_event(
         .cloned()
         .map(|mut fact| {
             fact.event_id = event.event_id.clone();
-            arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AccountDevice(fact)
+            arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::AccountDevice(
+                fact,
+            )
         });
     commit.producer_signer_fact_digest = fact.as_ref().map(|f| f.digest().unwrap());
     seal_final_commit(&mut commit);
@@ -724,7 +726,7 @@ pub fn seal_final_commit(commit: &mut arkret_wire::StreamCommit) {
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
     )
     .unwrap();
-    commit.verify_commit_id_matches_content().unwrap();
+    commit.validate_content_address().unwrap();
 }
 pub async fn source_bootstrap(
     pool: &PgPool,
@@ -752,7 +754,7 @@ pub async fn source_bootstrap(
         unit.submission.events[index] =
             arkret_wire::EventAdmissionSubmission::new(tx.event.clone());
     }
-    unit.exact_request_body = serde_json::to_vec(&arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()).http_body()).unwrap();
+    unit.exact_request_body = serde_json::to_vec(&arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(unit.submission.clone()).http_body()).unwrap();
     unit
 }
 

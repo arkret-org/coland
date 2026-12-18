@@ -127,7 +127,7 @@ pub(super) async fn exercise(
     pool: &PgPool,
     fixture: &mut RootFixture,
     reader: &coland_storage::HumanPcrHistoryReader,
-    previous_proof: &KeyBackupUnlockProof,
+    previous_proof: &AccountKeyBackupUnlockProof,
     seed: &[u8; 32],
     original: &KeyBackup,
     bag: &KeyBackupPlaintext,

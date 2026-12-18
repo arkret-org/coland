@@ -27,7 +27,7 @@ pub fn bot_preview_subject_key(
 pub trait AppletStore: Send + Sync {
     async fn applet_install_authority(
         &self,
-        intent: &arkret_models_integration::AppletInstallIntent,
+        intent: &arkret_models_applet::AppletInstallIntent,
     ) -> PersistenceResult<
         Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>,
     >;
@@ -46,7 +46,7 @@ pub trait AppletStore: Send + Sync {
 
     async fn configuration_review_id(
         &self,
-        _intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
+        _intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
     ) -> PersistenceResult<Option<arkret_wire::RequestId>> {
         Err(super::PersistenceError::Internal(
             "configuration ledger unavailable".into(),
@@ -66,10 +66,9 @@ pub trait AppletStore: Send + Sync {
         _governor: &arkret_wire::DidCoreId,
         _applet: &arkret_wire::AppletId,
         _actor: &arkret_wire::ActorId,
-        _intent: &arkret_models_integration::AppletConfigurationIntent,
+        _intent: &arkret_models_applet::AppletConfigurationIntent,
         _current: &crate::ManagementReviewCurrent,
-    ) -> PersistenceResult<Option<arkret_models_integration::AppletConfigurationExecutionIntent>>
-    {
+    ) -> PersistenceResult<Option<arkret_models_applet::AppletConfigurationExecutionIntent>> {
         Err(super::PersistenceError::Internal(
             "configuration ledger unavailable".into(),
         ))
@@ -78,11 +77,11 @@ pub trait AppletStore: Send + Sync {
     async fn configuration(
         &self,
         _governor: &arkret_wire::DidCoreId,
-        _intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
-        _command: arkret_models_integration::AppletConfigurationCommand,
+        _intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
+        _command: arkret_models_applet::AppletConfigurationCommand,
         _current: &crate::ManagementReviewCurrent,
         _ingress: &crate::AppletConfigurationIngress,
-    ) -> PersistenceResult<arkret_models_integration::AppletConfigurationResponseBody> {
+    ) -> PersistenceResult<arkret_models_applet::AppletConfigurationResponseBody> {
         Err(super::PersistenceError::Internal(
             "configuration ledger unavailable".into(),
         ))
@@ -90,11 +89,11 @@ pub trait AppletStore: Send + Sync {
     async fn retain_configuration_source(
         &self,
         _governor: &arkret_wire::DidCoreId,
-        _intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
-        _source: &arkret_models_integration::AppletConfigurationExecutionResponseBody,
+        _intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
+        _source: &arkret_models_applet::AppletConfigurationExecutionResponseBody,
         _producer: &crate::AppletEventProducerGuard,
         _current: &crate::ManagementReviewCurrent,
-    ) -> PersistenceResult<arkret_models_integration::AppletConfigurationResponseBody> {
+    ) -> PersistenceResult<arkret_models_applet::AppletConfigurationResponseBody> {
         Err(super::PersistenceError::Internal(
             "configuration ledger unavailable".into(),
         ))
@@ -104,10 +103,10 @@ pub trait AppletStore: Send + Sync {
         _applet: &arkret_wire::AppletId,
         _service: &arkret_wire::DidCoreId,
         _station: &arkret_wire::DidCoreId,
-        _request: &arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialRequestBody,
+        _request: &arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody,
     ) -> PersistenceResult<
-        arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialResponseBody,
-    >{
+        arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialResponseBody,
+    > {
         Err(super::PersistenceError::Conflict(
             "failed_precondition: Applet authority material is unavailable".into(),
         ))
@@ -248,7 +247,7 @@ pub struct AppletAuthoringCompletion {
     pub destination_id: arkret_wire::DidCoreId,
     pub endpoint: String,
     pub idempotency_key: String,
-    pub context: Option<arkret_models_integration::AppletManagedActorAuthoringContext>,
+    pub context: Option<arkret_models_applet::AppletManagedActorAuthoringContext>,
     pub delivery_key_digest: Option<arkret_wire::Hash>,
 }
 
@@ -301,7 +300,7 @@ pub fn applet_transaction_replay_select_sql() -> &'static str {
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(untagged)]
 pub enum AppletAdmissionRequest {
-    Install(Box<arkret_models_integration::AppletInstallRequestBody>),
+    Install(Box<arkret_models_applet::AppletInstallRequestBody>),
 }
 
 /// Original candidate and receiver-derived verification material. Pure
@@ -310,10 +309,10 @@ pub enum AppletAdmissionRequest {
 #[derive(Clone, Debug)]
 pub struct AppletAuthoringCandidate {
     pub request: AppletAdmissionRequest,
-    pub package: arkret_models_integration::AppletPackage,
-    pub recomputed_install_plan: Option<arkret_models_integration::AppletInstallPlan>,
-    pub service_did_document: arkret_identity::DidDocument,
-    pub controller_did_document: arkret_identity::DidDocument,
+    pub package: arkret_models_applet::AppletPackage,
+    pub recomputed_install_plan: Option<arkret_models_applet::AppletInstallPlan>,
+    pub service_did_document: arkret_identity::W3cDidDocument,
+    pub controller_did_document: arkret_identity::W3cDidDocument,
     pub station_verification_method: arkret_wire::DidUrl,
     pub station_public_key: [u8; 32],
     pub admin_actor_id: arkret_wire::ActorId,
@@ -321,8 +320,7 @@ pub struct AppletAuthoringCandidate {
     pub request_digest: arkret_wire::Hash,
     pub canonical_request_hash: arkret_wire::Hash,
     pub prior_managed_refs: Vec<arkret_wire::CommittedEventRef>,
-    pub prior_service_signer_evidence:
-        Option<arkret_models_integration::AppletServiceSignerEvidence>,
+    pub prior_service_signer_evidence: Option<arkret_models_applet::AppletServiceSignerEvidence>,
     pub accepted_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -359,7 +357,7 @@ pub type AppletCommitAuthor = std::sync::Arc<
             &super::CurrentRealmAuthority,
             Option<&arkret_wire::CommitStreamHead>,
             chrono::DateTime<chrono::Utc>,
-            Option<&arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+            Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
             Option<&arkret_models_crypto::DeviceProjectionAttestationCore>,
         ) -> PersistenceResult<(
             arkret_wire::StreamCommit,
@@ -402,7 +400,7 @@ pub type AppletResolutionAttester = std::sync::Arc<
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AppletConfigurationIngress {
     pub requester_account_id: arkret_wire::AccountId,
-    pub request: arkret_models_integration::AppletConfigurationRequestBody,
+    pub request: arkret_models_applet::AppletConfigurationRequestBody,
     pub source: AppletConfigurationIngressSource,
 }
 

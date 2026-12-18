@@ -1,14 +1,14 @@
 //! Station-local verification before supplying the two public native selectors.
 
+use arkret_models_applet::{RealmActorManagerValue, RealmActorRecoveryValue};
 use arkret_models_collaboration::RealmActorKeyBackupActiveSeriesValue;
-use arkret_models_collaboration::events_payloads::{
-    KeyBackupActiveSeries, validate_key_backup_active_series_record,
-};
 use arkret_models_crypto::{
     ContentBackupNextPrepareInput, RealmActorBackupAuthorizationBinding,
     RealmActorBackupAuthorizationBindingKind,
 };
-use arkret_models_integration::{RealmActorManagerValue, RealmActorRecoveryValue};
+use arkret_models_kernel::events_payloads::key_backup::{
+    KeyBackupActiveSeries, validate_key_backup_active_series_record,
+};
 use arkret_wire::{CommittedEventRef, CurrentSelector, ScopeRef};
 use coland_storage::{AppletManagedDeviceAuthority, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text};

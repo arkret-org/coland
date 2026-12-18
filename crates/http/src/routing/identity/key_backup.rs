@@ -2,7 +2,7 @@
 
 use arkret_identifiers::{BackupId, EventId};
 use arkret_models_crypto::{
-    BackupKind, KeyBackup, KeyBackupKdfName, KeyBackupRecipientMethod, KeyBackupUnlockProof,
+    AccountKeyBackupUnlockProof, BackupKind, KeyBackup, KeyBackupKdfName, KeyBackupRecipientMethod,
     KeysBackupsDeleteRequestBody, KeysBackupsUnlockRequestBody, RecoveryPolicy,
 };
 use base64::Engine as _;

@@ -281,7 +281,7 @@ pub async fn append_audit_log(
 #[cfg(test)]
 mod tests {
 
-    use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
+    use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
     use arkret_models_kernel::governance::erasure::{
         ErasedClass, ErasureReceiptProof, ErasureScope, ErasureSubject,
     };

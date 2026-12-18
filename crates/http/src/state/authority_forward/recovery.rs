@@ -3,7 +3,7 @@ use arkret_event_draft::EventPayloadExt as _;
 use arkret_mls::{
     MlsGovernanceBindingPublicState, MlsPublicGroupTracker, MlsPublicHandshakeTransition,
 };
-use arkret_models_collaboration::authority_commit::MlsGroupStateMaterial;
+use arkret_models_kernel::authority_commit::MlsGroupStateMaterial;
 use arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody;
 use arkret_wire::{DidCoreId, Event, EventKind, MlsCommitSubmission};
 use coland_services::{ServiceError, ServiceResult};

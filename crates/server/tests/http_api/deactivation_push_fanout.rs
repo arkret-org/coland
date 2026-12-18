@@ -159,7 +159,7 @@ fn gateway_route(base: &str, key: &SigningKey) -> PushGatewayRoute {
     let did = Did::new("did:web:push.deactivation.internal").unwrap();
     let id = arkret_wire::project_did_to_core_id(&did).unwrap();
     let method = format!("{did}#receipt");
-    let document: DidDocument = serde_json::from_value(serde_json::json!({
+    let document: W3cDidDocument = serde_json::from_value(serde_json::json!({
         "id": did,
         "verificationMethod": [{"id":method,"controller":did,"type":"Multikey",
             "publicKeyMultibase":arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes())}],
@@ -176,7 +176,7 @@ fn gateway_route(base: &str, key: &SigningKey) -> PushGatewayRoute {
     let evidence = AuthenticatedServiceResolution {
         service_id: id.clone(),
         service_kind: "push_gateway".to_owned(),
-        normalized_did_document: document,
+        normalized_did_document: document.try_into().unwrap(),
         method_history_evidence: ResolutionMethodHistoryEvidence::DidWebDocument {
             boundary: ResolutionMethodEvidenceBoundary {
                 from_method_history_head: head.clone(),
@@ -445,9 +445,7 @@ fn gateway_receipt(
     source: &DidCoreId,
     key: &SigningKey,
 ) -> arkret_push::PushRegistrationHandoffResponseBody {
-    use arkret_push::{
-        PushRegistrationHandoffResponseBody, PushRegistrationInstallationReceipt,
-    };
+    use arkret_push::{PushRegistrationHandoffResponseBody, PushRegistrationInstallationReceipt};
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut receipt = PushRegistrationInstallationReceipt {
         registration_id: request.registration_id().clone(),

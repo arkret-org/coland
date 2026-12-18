@@ -78,13 +78,15 @@ mod profile_admission_spy {
 }
 
 use arkret_models_collaboration::authority_commit::{
-    AggregateAcceptanceStatus, CommittedEventSubmission,
     DirectConversationFoundingFederationSubmission, PeerAuthoritySubmitRequestBody,
-    PeerRegisteredAtomicUnit, PeerRegisteredAtomicUnitRequestBody, RegisteredAtomicUnitBranch,
+    PeerRegisteredAtomicUnit, PeerRegisteredAtomicUnitRequestBody,
 };
 use arkret_models_collaboration::contact_operations::{ContactRound, GlareConcurrencyAttestation};
 use arkret_models_collaboration::objects::direct_conversation::{
     DirectConversationAuthorizationBasis, DirectConversationFoundingAuthorityEvidence,
+};
+use arkret_models_kernel::authority_commit::{
+    AggregateAcceptanceStatus, CommittedEventSubmission, RegisteredAtomicUnitBranch,
 };
 use arkret_wire::{ActorId, EventId};
 use coland_storage::{

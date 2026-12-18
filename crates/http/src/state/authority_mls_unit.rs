@@ -31,11 +31,11 @@ use arkret_mls::{
     MlsPublicEndpointLeaf, MlsPublicGroupTracker, MlsPublicHandshakeTransition,
     MlsVerifiedAddProposalLeaf,
 };
-use arkret_models_collaboration::authority_commit::{MlsAddClaimSource, MlsGroupStateMaterial};
-use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_crypto::{
     KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody, MlsCommitPayload,
 };
+use arkret_models_kernel::authority_commit::{MlsAddClaimSource, MlsGroupStateMaterial};
+use arkret_models_kernel::events_payloads::mls::MlsGenesisPayload;
 use arkret_models_kernel::events_payloads::mls_proposal_admission::MlsProposalSenderClass;
 use arkret_wire::{
     AuthoritySubmitResponseBody, Base64UrlString, DetachedSignatureContext, EndpointId, Event,
@@ -582,11 +582,15 @@ pub(super) async fn require_own_sidecar_authoring(
 }
 
 fn ordinary_retry_outcome(
-    outcome: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody,
+    outcome: arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     match outcome {
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(outcome) => Ok(outcome),
-        _ => Err(ServiceError::internal("complete MLS retry stored an aggregate outcome")),
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+            outcome,
+        ) => Ok(outcome),
+        _ => Err(ServiceError::internal(
+            "complete MLS retry stored an aggregate outcome",
+        )),
     }
 }
 
@@ -1144,8 +1148,12 @@ async fn verify_welcomes(
         } else {
             &owner
         };
-        arkret::verify_keypackage_claim_attestation(proof, issuer, &source.claim_issuer_resolution)
-            .map_err(|e| ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e))?;
+        arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
+            proof,
+            issuer,
+            &source.claim_issuer_resolution,
+        )
+        .map_err(|e| ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e))?;
         let leaf = unmatched
             .remove(proof.leaf_signature_key_base64url.as_str())
             .ok_or_else(|| {
@@ -1333,8 +1341,11 @@ pub(super) async fn resolve_claim(
             .await
             .map_err(|error| failed_precondition(error.to_string()))?
     };
-    arkret::verify_peer_keypackage_claim_receipt_signature(receipt, &resolution)
-        .map_err(|error| failed_precondition(error.to_string()))?;
+    arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_claim_receipt_signature(
+        receipt,
+        &resolution,
+    )
+    .map_err(|error| failed_precondition(error.to_string()))?;
     let request = &original.unsigned_request();
     let group_id = event.scope_ref.canonical_mls_group_id().map_err(schema)?;
     let target_matches = match (

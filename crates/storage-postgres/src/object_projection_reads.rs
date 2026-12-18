@@ -1441,9 +1441,7 @@ pub(crate) async fn realm_link_list_in_connection(
                 event.event_id.digest_suite_code().digest_suite(),
             )
             .map_err(|_| corrupt())?;
-        commit
-            .verify_commit_id_matches_content()
-            .map_err(|_| corrupt())?;
+        commit.validate_content_address().map_err(|_| corrupt())?;
         let full = arkret_wire::CommittedEventFullView {
             event: event.clone(),
             commit: commit.clone(),

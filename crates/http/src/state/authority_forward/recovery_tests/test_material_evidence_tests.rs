@@ -113,7 +113,7 @@ fn reserved_material_and_identifiers_leave_no_pg_cache_binding_or_auth_state() {
                 [83; 32],
             );
             let now = Utc::now();
-            let document = arkret_identity::DidDocument {
+            let document = arkret_identity::W3cDidDocument {
                 id: did.clone(),
                 verification_methods: BTreeMap::from([(
                     method.to_string(),
@@ -180,7 +180,7 @@ fn reserved_material_and_identifiers_leave_no_pg_cache_binding_or_auth_state() {
         }
         let did = Did::new("did:web:unlisted-positive.company").unwrap();
         let now = Utc::now();
-        let document = arkret_identity::DidDocument {
+        let document = arkret_identity::W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 format!("{did}#runtime-1"),

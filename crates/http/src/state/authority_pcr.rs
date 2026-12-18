@@ -1,8 +1,7 @@
 //! Native PCR forwarding keeps the original device/root proof and atomic unit.
 
-use arkret_models_collaboration::authority_commit::{
-    PeerAuthorityForwardEventRequestBody, PeerAuthoritySubmitRequestBody,
-};
+use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody;
+use arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody;
 use arkret_wire::{
     AuthorityCommitStatus, AuthoritySubmitResponseBody, EventAdmissionSubmission, EventKind,
 };
@@ -268,10 +267,10 @@ async fn submit_account_profile(
     request: &EventAdmissionSubmission,
     holder: &arkret_wire::AccountId,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
-    use arkret_models_collaboration::events_payloads::{
+    use arkret_models_kernel::account_operations::validate_account_profile_submission;
+    use arkret_models_kernel::events_payloads::actor_profile::{
         ActorProfileCreatePayload, ActorProfileUpdatePayload,
     };
-    use arkret_models_kernel::account_operations::validate_account_profile_submission;
     use arkret_wire::ErrorCode;
 
     let event = &request.event;
@@ -431,7 +430,7 @@ pub(crate) async fn submit_from_host(
         .authority_commits()
         .retain_forwarded_submission(
             event,
-            &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+            &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
                 request.clone(),
             ),
             crate::wire::now(),

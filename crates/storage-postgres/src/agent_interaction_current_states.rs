@@ -154,7 +154,7 @@ fn owned_current_source(
                 .digest_suite(),
         )
         .map_err(invalid)?;
-    commit.verify_commit_id_matches_content().map_err(invalid)?;
+    commit.validate_content_address().map_err(invalid)?;
     arkret_schema::validate_event_for_submit(&event).map_err(invalid)?;
     Ok((event, commit))
 }
@@ -284,7 +284,7 @@ async fn require_owned_controller_source(
     let authorization_event: Event = serde_json::from_value(original.envelope).map_err(invalid)?;
     let authorization_commit: StreamCommit =
         serde_json::from_value(original.commit_json).map_err(invalid)?;
-    let authorization: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+    let authorization: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(json!(authorization_event.payload)).map_err(invalid)?;
     if authorization_event.kind != EventKind::DeviceAuthorize
         || authorization_event.actor_id.as_account_id() != Some(controller)
@@ -332,7 +332,7 @@ async fn require_owned_controller_source(
         )
         .map_err(invalid)?;
     authorization_commit
-        .verify_commit_id_matches_content()
+        .validate_content_address()
         .map_err(invalid)?;
     authorization.validate_wire_constraints().map_err(invalid)?;
     let revision = sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.realm_id=$1 AND c.commit_id=$2 AND c.stream_position=$3 AND c.stream_ref=$4")
@@ -370,7 +370,7 @@ async fn require_owned_controller_source(
         )
         .map_err(invalid)?;
     revision_commit
-        .verify_commit_id_matches_content()
+        .validate_content_address()
         .map_err(invalid)?;
     let multibase = authorization
         .device_public_key_did
@@ -649,11 +649,11 @@ async fn owned_provenance(
     let status_pin = json!({"current":status.value,"event":status_event,"commit":status_commit});
     let expected_status = match status_event.kind {
         EventKind::RealmCreate => {
-            let body: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+            let body: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
                 serde_json::from_value(json!(status_event.payload)).map_err(invalid)?;
             body.object.validate().map_err(invalid)?;
             if body.object.purpose
-                != arkret_models_collaboration::events_payloads::realm::RealmPurpose::AgentControl
+                != arkret_models_kernel::events_payloads::realm::RealmPurpose::AgentControl
                 || status_commit.stream_position != 0
                 || status_event
                     .require_realm_id()
@@ -716,11 +716,11 @@ async fn owned_provenance(
             EventKind::AgentProvision => {
                 let body=arkret_models_collaboration::events_payloads::agent::AgentProvisionPayload::try_from(&source).map_err(invalid)?;
                 body.validate_envelope(&source).map_err(invalid)?;
-                arkret_models_collaboration::governance::accountability::AccountabilityProjection::from_provision(&body,source.created_at).map_err(invalid)?
+                arkret_models_kernel::governance::accountability::AccountabilityProjection::from_provision(&body,source.created_at).map_err(invalid)?
             }
             EventKind::IdentityAccountabilityGrant => {
-                let body:arkret_models_collaboration::governance::accountability::AccountabilityGrantPayload=serde_json::from_value(json!(source.payload)).map_err(invalid)?;
-                arkret_models_collaboration::governance::accountability::AccountabilityProjection::from_grant(&body).map_err(invalid)?
+                let body:arkret_models_kernel::governance::accountability::AccountabilityGrantPayload=serde_json::from_value(json!(source.payload)).map_err(invalid)?;
+                arkret_models_kernel::governance::accountability::AccountabilityProjection::from_grant(&body).map_err(invalid)?
             }
             _ => {
                 return Err(denied(
@@ -770,8 +770,9 @@ async fn owned_provenance(
             .load::<LaterAccountability>(&mut *conn).await.map_err(PersistenceError::database)?;
         for later in later {
             let event: Event = serde_json::from_value(later.envelope).map_err(invalid)?;
-            let body:arkret_models_collaboration::governance::accountability::AccountabilityGrantPayload=serde_json::from_value(json!(event.payload)).map_err(invalid)?;
-            let newer=arkret_models_collaboration::governance::accountability::AccountabilityProjection::from_grant(&body).map_err(invalid)?;
+            let body: arkret_models_kernel::governance::accountability::AccountabilityGrantPayload =
+                serde_json::from_value(json!(event.payload)).map_err(invalid)?;
+            let newer=arkret_models_kernel::governance::accountability::AccountabilityProjection::from_grant(&body).map_err(invalid)?;
             if newer.accountability_scope == projected.accountability_scope {
                 return Err(denied(
                     "owned accountability current misses a later accepted writer",
@@ -868,7 +869,7 @@ pub(crate) async fn owned_bootstrap_in_connection(
         || genesis_commit.committed_at > at
         || provision_commit.committed_at > genesis_commit.committed_at
         || create.purpose
-            != arkret_models_collaboration::events_payloads::realm::RealmPurpose::AgentControl
+            != arkret_models_kernel::events_payloads::realm::RealmPurpose::AgentControl
         || create.governance_station_id != agent.station_id
         || arkret_wire::project_did_to_core_id(&initial.did).map_err(invalid)? != agent.principal_id
     {
@@ -885,9 +886,7 @@ pub(crate) async fn owned_bootstrap_in_connection(
                 .digest_suite(),
         )
         .map_err(invalid)?;
-    genesis_commit
-        .verify_commit_id_matches_content()
-        .map_err(invalid)?;
+    genesis_commit.validate_content_address().map_err(invalid)?;
     let provision_ref = arkret_wire::CommittedEventRef {
         event_id: provision_event.event_id.clone(),
         commit_id: provision_commit.commit_id.clone(),

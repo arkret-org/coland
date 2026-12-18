@@ -85,13 +85,13 @@ pub(crate) async fn handshake_event_in_connection(
         return Ok(false);
     };
     let binding = match event.kind {
-        arkret_wire::EventKind::MlsGenesis => serde_json::from_value::<
-            arkret_models_collaboration::events_payloads::MlsGenesisPayload,
-        >(
-            serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
-        )
-        .map_err(PersistenceError::database)?
-        .governance_binding,
+        arkret_wire::EventKind::MlsGenesis => {
+            serde_json::from_value::<arkret_models_kernel::events_payloads::mls::MlsGenesisPayload>(
+                serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
+            )
+            .map_err(PersistenceError::database)?
+            .governance_binding
+        }
         arkret_wire::EventKind::MlsCommit => {
             serde_json::from_value::<arkret_models_crypto::MlsCommitPayload>(
                 serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,

@@ -24,7 +24,7 @@ arkret-identity = { workspace = true, features = ["extension-agent"] }
 arkret-models-collaboration.workspace = true
 arkret-models-crypto.workspace = true
 arkret-models-identity.workspace = true
-arkret-models-integration.workspace = true
+arkret-models-applet.workspace = true
 arkret-policy = { workspace = true, features = ["extension-agent"] }
 arkret-schema.workspace = true
 arkret-wire.workspace = true

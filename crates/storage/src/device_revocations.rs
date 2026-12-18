@@ -163,7 +163,7 @@ pub struct AppletManagedDeviceAuthority {
     pub realm_id: arkret_wire::RealmId,
     pub current_device_generation_ref: u64,
     pub public_key: [u8; 32],
-    pub scopes: arkret_models_collaboration::events_payloads::AppletManagedDeviceScopes,
+    pub scopes: arkret_models_kernel::events_payloads::device_identity::AppletManagedDeviceScopes,
     pub not_before: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub governance_service_id: arkret_wire::DidCoreId,
@@ -191,7 +191,7 @@ pub trait DeviceRevocationStore: Send + Sync {
     async fn recheck_applet_managed_device(
         &self,
         _expected: &AppletManagedDeviceAuthority,
-        _metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+        _metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         _signature_expires_at: DateTime<Utc>,
     ) -> PersistenceResult<AppletManagedDeviceAuthority> {
         Err(PersistenceError::SchemaViolation(
@@ -231,7 +231,7 @@ pub trait DeviceRevocationStore: Send + Sync {
     async fn recheck_native_backup_put_device(
         &self,
         _expected: &AppletManagedDeviceAuthority,
-        _metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+        _metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         _signature_expires_at: DateTime<Utc>,
     ) -> PersistenceResult<AppletManagedDeviceAuthority> {
         Err(PersistenceError::SchemaViolation(

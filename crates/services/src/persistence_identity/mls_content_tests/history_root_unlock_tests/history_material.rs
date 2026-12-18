@@ -1,7 +1,7 @@
 //! PCR control originals and Realm public material after a genuine recovery unit.
 //! The fixture retains public Blob metadata; physical HTTP Blob delivery is separate.
 
-use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
+use arkret_models_kernel::events_payloads::mls::MlsGenesisPayload;
 use arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody;
 use arkret_wire::ActorId;
 use coland_storage::{

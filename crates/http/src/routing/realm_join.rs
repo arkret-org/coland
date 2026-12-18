@@ -131,7 +131,6 @@ pub(crate) async fn local_authority_bundle(
     let route =
         crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
             .await?;
-    let route = serde_json::to_value(route).map_err(unavailable)?;
     let verification_method = state
         .service_verification_method("station-signing")
         .map_err(unavailable)?;

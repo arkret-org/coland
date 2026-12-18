@@ -648,7 +648,7 @@ async fn read_at_cut(
         ));
     }
     let purpose = crate::account_stream_scan::realm_purpose(conn, realm).await?;
-    use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+    use arkret_models_kernel::events_payloads::realm::RealmPurpose;
     let direct = match purpose {
         Some(RealmPurpose::Collaboration) => false,
         Some(RealmPurpose::DirectConversation)

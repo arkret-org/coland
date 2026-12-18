@@ -39,7 +39,7 @@ async fn grant_boundary_assert_rejected(
     assert_eq!(
         outcome,
         AppletTransactionResponseBody::Rejected {
-            rejections: vec![arkret_models_integration::AppletEventRejection {
+            rejections: vec![arkret_models_applet::AppletEventRejection {
                 event_id: Some(event.event_id.clone()),
                 reason_code: arkret_wire::ReasonCode::from_wire(reason),
                 retry_after_ms: None,
@@ -159,8 +159,8 @@ async fn grant_boundary_historical_source(
     package: &AppletPackage,
     event: &Event,
     registration: &EventId,
-) -> arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+) -> arkret_models_kernel::authority_commit::HistoricalProducerSignerFact {
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
     let store = fixture.state.test_persistence();
     let original = store
         .authority_commits()

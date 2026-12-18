@@ -42,10 +42,9 @@ async fn active_revoke_device_submit(
         effective_scope: event.scope_ref.clone(),
     };
     let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(event.clone()),
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(event.clone()),
+    );
     request.validate().unwrap();
     managed_device_post(
         fixture,
@@ -65,7 +64,7 @@ pub(super) async fn run_active_revoke(
     candidate: &RealmActorCreatePayload,
     creation_commit: &arkret_wire::StreamCommit,
 ) {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
     assert!(matches!(candidate.creation_scope, ScopeRef::Realm { .. }));
     let store = PgAppletStore {
         pool: fixture.pool.clone(),
@@ -265,7 +264,7 @@ pub(super) async fn run_active_revoke(
                 EventKind::CapabilityRevoke,
                 candidate.creation_scope.clone(),
                 json!(
-                    arkret_models_collaboration::events_payloads::CapabilityRevokePayload {
+                    arkret_models_kernel::events_payloads::capability::CapabilityRevokePayload {
                         grant_id: intent.grant_id.clone(),
                         expected_commit_id: intent.expected_commit_id.clone(),
                         reason: Some(intent.reason_code.as_str().to_owned()),

@@ -624,13 +624,7 @@ pub(super) async fn get_agent(
             realm_id: record.realm_id,
             grant_digest: None,
         })
-        .map(serde_json::to_value)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            AppError::internal(format!(
-                "agent grant snapshot serialization failed: {error}"
-            ))
-        })?;
+        .collect();
     json_ok(AgentGetResponseBody::Controller(Box::new(view)))
 }
 

@@ -41,8 +41,10 @@ fn validate_key_backup_active_series_structure(operation: &Operation) -> Result<
     // Pointer transitions belong to the exact staged safety Cell during Seal
     // execution. The current live cache is neither the signed basis nor the
     // state after preceding members of this command unit.
-    arkret_models_collaboration::events_payloads::validate_key_backup_active_series_record(&record)
-        .map_err(|error| error.reason_code())
+    arkret_models_kernel::events_payloads::key_backup::validate_key_backup_active_series_record(
+        &record,
+    )
+    .map_err(|error| error.reason_code())
 }
 
 /// strand-and-message.md §9.8.2 — v1 core reactions may only target a

@@ -277,7 +277,7 @@ async fn guard_snapshot_revisions_at_cut(
                                 "Realm action policy requires its own Realm stream",
                             ));
                         }
-                        let document: arkret_models_collaboration::events_payloads::PolicyActionDocument =
+                        let document: arkret_models_kernel::events_payloads::registry_state::PolicyActionDocument =
                             serde_json::from_value(value.clone()).map_err(malformed)?;
                         document.validate().map_err(malformed)?;
                     }
@@ -721,10 +721,8 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
     installed_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     crate::call_state_current_states::validate_capture_current_pairs(entries)?;
-    arkret_models_collaboration::exact_current_state::validate_calendar_current_pairs(
-        realm_id, entries,
-    )
-    .map_err(malformed)?;
+    arkret_models_applet::exact_current_state::validate_calendar_current_pairs(realm_id, entries)
+        .map_err(malformed)?;
     let mut selectors = std::collections::BTreeSet::new();
     for entry in entries {
         let arkret_wire::CurrentState::Value { selector, .. } = entry;
@@ -1028,7 +1026,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
         }
         match selector {
             S::AppletRegistration { applet_id, service_id } => {
-                let registration: arkret_models_integration::AppletRegistrationPayload =
+                let registration: arkret_models_applet::AppletRegistrationPayload =
                     serde_json::from_value(value.clone()).map_err(malformed)?;
                 if registration.applet_id != *applet_id || registration.service_id != *service_id
                     || *source_stream_ref != (arkret_wire::StreamRef::Realm { realm_id: realm_id.clone() }) {
@@ -1219,7 +1217,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                 require_one_current_write(changed)?;
             }
             S::RealmMediaService => {
-                let _:arkret_models_collaboration::events_payloads::RealmMediaServiceValue=serde_json::from_value(value.clone()).map_err(malformed)?;
+                let _:arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue=serde_json::from_value(value.clone()).map_err(malformed)?;
                 let changed=diesel::sql_query("INSERT INTO realm_media_service_current_states(realm_id,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(realm_id) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at WHERE realm_media_service_current_states.source_stream_ref=EXCLUDED.source_stream_ref AND (realm_media_service_current_states.current_stream_position<EXCLUDED.current_stream_position OR (realm_media_service_current_states.current_stream_position=EXCLUDED.current_stream_position AND realm_media_service_current_states.current_commit_id=EXCLUDED.current_commit_id AND realm_media_service_current_states.value=EXCLUDED.value))")
                     .bind::<Text,_>(realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(source_stream_ref).map_err(malformed)?).bind::<Text,_>(row.commit_id).bind::<BigInt,_>(row.stream_position).bind::<Jsonb,_>(value).bind::<Timestamptz,_>(row.updated_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
                 require_one_current_write(changed)?;
@@ -1609,7 +1607,7 @@ pub(crate) async fn advance_in_connection(
             crate::call_state_current_states::write_axes(conn, event, commit, &body, None).await?;
         }
         arkret_wire::EventKind::RealmMediaService => {
-            let body: arkret_models_collaboration::events_payloads::RealmMediaServicePayload =
+            let body: arkret_models_kernel::events_payloads::realm::RealmMediaServicePayload =
                 serde_json::from_value(payload()?).map_err(malformed)?;
             body.value.validate().map_err(malformed)?;
             if event_realm_id
@@ -1761,7 +1759,7 @@ pub(crate) async fn advance_in_connection(
             }
         }
         arkret_wire::EventKind::PolicyAction => {
-            use arkret_models_collaboration::events_payloads::{
+            use arkret_models_kernel::events_payloads::registry_state::{
                 PolicyActionStatePayload, PolicyActionSubject,
             };
             let body: PolicyActionStatePayload =

@@ -489,7 +489,7 @@ pub(super) async fn admin_query_audit(
 fn capability_summary(
     record: &coland_storage::CapabilityGrantCurrentStateRecord,
 ) -> CapabilitySummary {
-    use arkret_models_collaboration::exact_current_state::{
+    use arkret_models_applet::exact_current_state::{
         CapabilityGrantExactCurrentSelector, CapabilityGrantExactCurrentSelectorKind,
     };
     CapabilitySummary {

@@ -7,7 +7,7 @@
 //! current rows, so the summary shares the Commit's transaction and a failed
 //! Commit leaves no summary behind.
 
-use arkret_models_collaboration::events_payloads::realm::RealmProfile;
+use arkret_models_kernel::events_payloads::realm::RealmProfile;
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{Array, BigInt, Bool, Jsonb, Nullable, Text};
 use diesel_async::AsyncPgConnection;

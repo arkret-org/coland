@@ -70,10 +70,9 @@ fn non_event_exact_resource(scope: &ScopeRef) -> arkret_wire::WireResourceSelect
 }
 
 async fn non_event_grant_send(fixture: &Fixture, event: &Event, key: &str) -> (StatusCode, Value) {
-    let request =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(event.clone()),
-        );
+    let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(event.clone()),
+    );
     let body = json!(request);
     boxed_step(|| {
         fixture.admin_post_network(
@@ -91,7 +90,7 @@ fn non_event_grant_accepted_response(
     value: Value,
     expected_status: arkret_wire::AuthorityCommitStatus,
 ) -> arkret_wire::StreamCommit {
-    use arkret_models_collaboration::authority_commit::{
+    use arkret_models_kernel::authority_commit::{
         SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
     };
     let request = SelfAuthoritySubmitRequestBody::Event(

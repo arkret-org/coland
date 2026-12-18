@@ -1020,7 +1020,8 @@ async fn audience_projection(
     effective: &[DidCoreId],
     group: Option<&arkret_wire::MlsGroupValue>,
 ) -> PersistenceResult<AudienceProjection> {
-    use arkret_models_collaboration::sidecar::{SidecarAudienceUnsigned, SidecarEncryptionMode};
+    use arkret_models_collaboration::sidecar::SidecarAudienceUnsigned;
+    use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
     let plaintext =
         group.is_none() && crate::sidecar_current_states::plaintext_confirmed(conn, cut).await?;
     let confirmed = match group {
@@ -1140,7 +1141,7 @@ pub(crate) async fn list_views(
             let access_readiness=if !fresh || sidecar.state!=SidecarState::Active {
                 SidecarAccessReadiness::Failed
             }else if plaintext && !pending {SidecarAccessReadiness::Ready}
-            else if group.is_none() && sidecar.encryption_mode==arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed {
+            else if group.is_none() && sidecar.encryption_mode==arkret_models_kernel::sidecar_types::SidecarEncryptionMode::PlaintextAllowed {
                 SidecarAccessReadiness::Opening
             }else if group.is_some() && !audience_current {
                 SidecarAccessReadiness::Opening

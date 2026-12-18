@@ -1,9 +1,9 @@
 //! Ordinary local endpoints share the same authority cut as recovery/pairing.
 
-use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
 use arkret_models_crypto::{
     KeyPackagesClaimResponseBody, PeerKeyPackageClaimPurpose, PeerKeyPackageRequesterAuthorization,
 };
+use arkret_models_kernel::events_payloads::realm::RealmPurpose;
 use arkret_wire::DidCoreId;
 use coland_storage::{PeerKeyPackageClaimAttempt, PersistenceError, PersistenceResult};
 use diesel::sql_types::Text;

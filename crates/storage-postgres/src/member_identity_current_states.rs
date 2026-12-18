@@ -131,7 +131,7 @@ pub(crate) async fn commit_in_connection(
         .iter()
         .map(|entry| {
             let dot = serde_json::from_value::<
-                arkret_models_collaboration::exact_current_state::CanonicalEventDot,
+                arkret_models_kernel::exact_current_state::CanonicalEventDot,
             >(entry["tag_id"].clone())
             .map_err(|_| invalid("member identity current contains an invalid Event dot"))?;
             Ok((dot, entry.clone()))

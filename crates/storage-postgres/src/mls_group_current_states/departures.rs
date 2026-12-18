@@ -1,5 +1,5 @@
 //! Realm membership loss, scoped admission fences and the first Add after rejoin.
-use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+use arkret_models_kernel::events_payloads::realm::RealmPurpose;
 use arkret_wire::{EndpointId, ScopeRef};
 
 use super::*;

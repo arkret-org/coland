@@ -903,22 +903,21 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
     tables["canonical_events"] = serde_json::json!([{"envelope":f.unit.transactions[0].event}]);
     let archive = serde_json::json!({"format":"postgres-native-v1","holder_account_id":account,"realm_id":tail.require_realm_id().expect("Realm commit").clone(),"tables":tables});
     let bytes = arkret_canonical::canonical_json_bytes(&archive).unwrap();
-    let manifest =
-        arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
-            realm_id: tail.require_realm_id().expect("Realm commit").clone(),
-            governance_generation: 0,
-            final_stream_heads_digest: arkret_wire::Hash::new(
-                arkret_canonical::canonical_sha256(&[arkret_wire::CommitStreamHead {
-                    stream_ref: tail.stream_ref.clone(),
-                    stream_position: tail.stream_position,
-                    commit_id: tail.commit_id.clone(),
-                }])
-                .unwrap(),
-            )
+    let manifest = arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest {
+        realm_id: tail.require_realm_id().expect("Realm commit").clone(),
+        governance_generation: 0,
+        final_stream_heads_digest: arkret_wire::Hash::new(
+            arkret_canonical::canonical_sha256(&[arkret_wire::CommitStreamHead {
+                stream_ref: tail.stream_ref.clone(),
+                stream_position: tail.stream_position,
+                commit_id: tail.commit_id.clone(),
+            }])
             .unwrap(),
-            nonce: arkret_canonical::base64url_encode([9u8; 32]),
-            state_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap(),
-        };
+        )
+        .unwrap(),
+        nonce: arkret_canonical::base64url_encode([9u8; 32]),
+        state_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap(),
+    };
     let error = store
         .import_pcr_private_state(&manifest, &bytes)
         .await
@@ -947,24 +946,21 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         "format":"realm-management-postgres-v1","realm_id":tail.require_realm_id().expect("Realm commit").clone(),"tables":{}
     }))
     .unwrap();
-    let management =
-        arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
-            realm_id: tail
-                .require_realm_id()
-                .expect("Realm commit")
-                .clone()
-                .clone(),
-            governance_generation: 0,
-            final_stream_heads_digest: arkret_wire::Hash::new(
-                arkret_canonical::canonical_sha256(&heads).unwrap(),
-            )
+    let management = arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest {
+        realm_id: tail
+            .require_realm_id()
+            .expect("Realm commit")
+            .clone()
+            .clone(),
+        governance_generation: 0,
+        final_stream_heads_digest: arkret_wire::Hash::new(
+            arkret_canonical::canonical_sha256(&heads).unwrap(),
+        )
+        .unwrap(),
+        nonce: arkret_canonical::base64url_encode([8u8; 32]),
+        state_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(&management_bytes))
             .unwrap(),
-            nonce: arkret_canonical::base64url_encode([8u8; 32]),
-            state_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(
-                &management_bytes,
-            ))
-            .unwrap(),
-        };
+    };
     let new_key = SigningKey::from_bytes(&[0xb2; 32]);
     let mut handoff = arkret_wire::RealmAuthorityHandoff {
         private_state_digest: management.digest().unwrap().to_string(),

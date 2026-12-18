@@ -223,7 +223,7 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
         }
         arkret_wire::EventKind::RealmOwnerTransfer => {
             let payload = serde_json::from_value::<
-                arkret_models_collaboration::events_payloads::realm::RealmOwnerTransferPayload,
+                arkret_models_kernel::events_payloads::realm::RealmOwnerTransferPayload,
             >(serde_json::Value::Object(
                 event.payload.clone().into_iter().collect(),
             ))
@@ -239,13 +239,13 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
                 return Err(conflict("realm_authority_root_conflict"));
             }
             current.controller_actor_id = payload.patch.controller_actor_id;
-            current.controller_epoch = arkret_models_collaboration::events_payloads::realm::RealmOwnerTransferPayload::successor_controller_epoch(current.controller_epoch)
+            current.controller_epoch = arkret_models_kernel::events_payloads::realm::RealmOwnerTransferPayload::successor_controller_epoch(current.controller_epoch)
                 .map_err(|_| conflict("realm_authority_root_conflict"))?;
             current
         }
         arkret_wire::EventKind::RealmAuthorityReset => {
             let payload = serde_json::from_value::<
-                arkret_models_collaboration::events_payloads::realm::RealmAuthorityResetPayload,
+                arkret_models_kernel::events_payloads::realm::RealmAuthorityResetPayload,
             >(serde_json::Value::Object(
                 event.payload.clone().into_iter().collect(),
             ))
@@ -260,7 +260,7 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
             if digest.as_str() != payload.expected_state_digest.as_str() {
                 return Err(conflict("realm_authority_root_conflict"));
             }
-            current.authority_generation = arkret_models_collaboration::events_payloads::realm::RealmAuthorityResetPayload::successor_authority_generation(current.authority_generation)
+            current.authority_generation = arkret_models_kernel::events_payloads::realm::RealmAuthorityResetPayload::successor_authority_generation(current.authority_generation)
                 .map_err(|_| conflict("realm_authority_root_conflict"))?;
             current.authority_event_ref = event.event_id.clone();
             current
@@ -484,7 +484,7 @@ pub(crate) fn require_current_grant_lineage(
 enum CapabilityGrantCurrentMutation {
     Create {
         grant_id: GrantId,
-        body: Box<arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody>,
+        body: Box<arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody>,
     },
     Close {
         grant_id: GrantId,
@@ -508,7 +508,7 @@ fn mutation_for_event(
     match event.kind {
         arkret_wire::EventKind::CapabilityGrant => {
             let payload = serde_json::from_value::<
-                arkret_models_collaboration::events_payloads::CapabilityGrantPayload,
+                arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload,
             >(payload_value())
             .map_err(|error| invalid("Capability Grant", error))?;
             if payload.grant.schema != arkret_wire::SchemaId::CAPABILITY_V1
@@ -531,7 +531,7 @@ fn mutation_for_event(
         }
         arkret_wire::EventKind::CapabilityRevoke => {
             let payload = serde_json::from_value::<
-                arkret_models_collaboration::events_payloads::CapabilityRevokePayload,
+                arkret_models_kernel::events_payloads::capability::CapabilityRevokePayload,
             >(payload_value())
             .map_err(|error| invalid("Capability Revoke", error))?;
             Ok(Some(CapabilityGrantCurrentMutation::Close {
@@ -542,7 +542,7 @@ fn mutation_for_event(
         }
         arkret_wire::EventKind::CapabilityRelinquish => {
             let payload = serde_json::from_value::<
-                arkret_models_collaboration::events_payloads::CapabilityRelinquishPayload,
+                arkret_models_kernel::events_payloads::capability::CapabilityRelinquishPayload,
             >(payload_value())
             .map_err(|error| invalid("Capability Relinquish", error))?;
             Ok(Some(CapabilityGrantCurrentMutation::Close {
@@ -594,7 +594,7 @@ struct RegistrationCurrentRow {
 async fn require_profile_registration_binding(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    body: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+    body: &arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
     rule: &arkret_wire::NonEventGrantAuthorityRule,
 ) -> PersistenceResult<()> {
     let event_realm_id = event
@@ -669,7 +669,7 @@ async fn require_profile_registration_binding(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(exceeds)?;
-    let registration: arkret_models_integration::AppletRegistrationPayload =
+    let registration: arkret_models_applet::AppletRegistrationPayload =
         serde_json::from_value(registration.value).map_err(PersistenceError::database)?;
     let service = ActorId::service(registration.service_id.clone());
     let subject_bound = matches!(
@@ -719,7 +719,7 @@ pub(crate) async fn managed_subject_role(
         serde_json::json!({"kind":"realm_actor_manager","actor_id":subject}),
     )
     .await?;
-    let manager: arkret_models_integration::RealmActorManagerValue =
+    let manager: arkret_models_applet::RealmActorManagerValue =
         serde_json::from_value(manager).map_err(PersistenceError::database)?;
     if issuer != &ActorId::service(manager.service_id)
         || event.applet_id.as_ref() != Some(&provision.applet_id)
@@ -737,7 +737,7 @@ pub(crate) async fn managed_subject_role(
     })
     .await?;
     Ok(Some(match provision.actor_role {
-        arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
+        arkret_models_applet::RealmActorCreatePayloadActorRole::Bot => {
             arkret_models_kernel::governance::grant_constraint::ManagedActorRole::Bot
         }
     }))
@@ -745,7 +745,7 @@ pub(crate) async fn managed_subject_role(
 
 pub(crate) fn validate_managed_sources(
     parents: &[&CapabilityGrant],
-    child: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+    child: &arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
     role: arkret_models_kernel::governance::grant_constraint::ManagedActorRole,
 ) -> PersistenceResult<()> {
     arkret_policy::grant_authority::validate_managed_service_sources(child, parents, role)
@@ -757,7 +757,7 @@ fn materialize_capability_grant<'a>(
     event: &'a arkret_wire::Event,
     commit: &'a arkret_wire::StreamCommit,
     grant_id: GrantId,
-    body: arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+    body: arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = PersistenceResult<CapabilityGrant>> + Send + 'a>,
 > {
@@ -768,7 +768,7 @@ fn materialize_capability_grant<'a>(
 /// Derivation never proves its liveness; the caller must validate accepted
 /// ownership and both exact current join Events at its held admission cut.
 fn owned_authority_root(
-    body: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+    body: &arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
 ) -> PersistenceResult<Option<AuthorityRootRef>> {
     use arkret_wire::CapabilityActionId as Action;
     body.validate_owned_agent_shape()
@@ -835,7 +835,7 @@ fn require_delegable_parent(parent: &CapabilityGrant) -> PersistenceResult<()> {
 fn materialized_grant(
     realm_id: &RealmId,
     grant_id: GrantId,
-    body: arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+    body: arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
     authority_depth: u64,
     authority_root_ref: AuthorityRootRef,
 ) -> CapabilityGrant {
@@ -865,7 +865,7 @@ fn materialized_grant(
 pub(crate) async fn home_verified_grant_controller<'a>(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
-    body: &'a arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+    body: &'a arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
 ) -> PersistenceResult<Option<&'a arkret_wire::AccountId>> {
     let [
         IssuerAuthorityRef::OwnedAgent {
@@ -914,9 +914,7 @@ pub(crate) async fn home_verified_grant_controller<'a>(
     .map_err(PersistenceError::database)?;
     if verified.present
         && crate::account_stream_scan::realm_purpose(conn, realm_id).await?
-            == Some(
-                arkret_models_collaboration::events_payloads::realm::RealmPurpose::Collaboration,
-            )
+            == Some(arkret_models_kernel::events_payloads::realm::RealmPurpose::Collaboration)
     {
         Ok(Some(controller_account_id))
     } else {
@@ -932,7 +930,7 @@ async fn require_agent_current_key_ceiling_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
-    body: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+    body: &arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
     evidence: Option<&coland_storage::VerifiedAgentScopeEvidence>,
 ) -> PersistenceResult<()> {
     let event_realm_id = event
@@ -1014,7 +1012,7 @@ async fn require_direct_agent_grant_scope(
     conn: &mut AsyncPgConnection,
     account: &arkret_wire::AccountId,
     controller_hint: Option<&arkret_wire::AccountId>,
-    body: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+    body: &arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     #[derive(QueryableByName)]
@@ -1122,7 +1120,7 @@ async fn require_direct_agent_grant_scope(
 async fn require_disclosed_grant_scope(
     conn: &mut AsyncPgConnection,
     account: &arkret_wire::AccountId,
-    body: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+    body: &arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
     evidence: &coland_storage::VerifiedAgentScopeEvidence,
 ) -> PersistenceResult<()> {
     let binding = evidence.accepted_binding();
@@ -1364,7 +1362,7 @@ async fn max_authority_lifetime_in_connection(
             .map_err(PersistenceError::database)?
             .map(|row| {
                 serde_json::from_value::<
-                    arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload,
+                    arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload,
                 >(row.value)
                 .map_err(PersistenceError::database)
             })
@@ -1379,7 +1377,7 @@ async fn materialize_capability_grant_inner(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
     grant_id: GrantId,
-    body: arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+    body: arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
 ) -> PersistenceResult<CapabilityGrant> {
     let event_realm_id = event
         .require_realm_id()
@@ -2228,7 +2226,8 @@ mod tests {
         serde_json::from_value(value).expect("valid selector")
     }
 
-    fn owned_body() -> arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody {
+    fn owned_body() -> arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody
+    {
         let controller = arkret_wire::AccountId::new(
             "ak:did_core:web:controller.example".parse().unwrap(),
             "ak:did_core:web:station.example".parse().unwrap(),

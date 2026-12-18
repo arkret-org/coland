@@ -90,9 +90,7 @@ fn full(sidecar: &RealmId, row: &OriginalRow) -> PersistenceResult<CommittedEven
             full.event.event_id.digest_suite_code().digest_suite(),
         )
         .map_err(invalid)?;
-    full.commit
-        .verify_commit_id_matches_content()
-        .map_err(invalid)?;
+    full.commit.validate_content_address().map_err(invalid)?;
     if full.commit.stream_ref
         != (StreamRef::Realm {
             realm_id: sidecar.clone(),

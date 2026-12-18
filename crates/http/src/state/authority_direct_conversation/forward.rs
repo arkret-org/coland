@@ -2,10 +2,12 @@
 //! executes admission. A lost acknowledgement reuses the original signed body.
 
 use arkret_models_collaboration::authority_commit::{
-    AuthorityForwardBranch, DirectConversationFoundingForward, ForwardedAuthorityResponseBody,
-    PeerAuthorityForwardDirectConversationRequestBody, PeerAuthoritySubmitHttpBody,
-    PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
+    DirectConversationFoundingForward, PeerAuthorityForwardDirectConversationRequestBody,
+    PeerAuthoritySubmitHttpBody, PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
     direct_founding_device_forward_body_digest,
+};
+use arkret_models_kernel::authority_commit::{
+    AuthorityForwardBranch, ForwardedAuthorityResponseBody,
 };
 use arkret_wire::{ErrorCode, Hash};
 use coland_services::authority_commit::AuthenticatedPeerContext;

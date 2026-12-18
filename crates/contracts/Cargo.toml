@@ -21,6 +21,7 @@ openapi = [
 ]
 
 [dependencies]
+arkret-models-applet = { workspace = true }
 arkret-models-kernel = { workspace = true }
 arkret-canonical.workspace = true
 arkret-identifiers.workspace = true

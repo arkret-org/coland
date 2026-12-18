@@ -20,7 +20,7 @@ use arkret_models_collaboration::events_payloads::redaction::{
     CrossObjectRedactionPayload, ObjectRedactionAssertionValue, ObjectRedactionCurrentValue,
     ObjectRedactionEntry,
 };
-use arkret_models_collaboration::exact_current_state::CanonicalEventDot;
+use arkret_models_kernel::exact_current_state::CanonicalEventDot;
 use coland_storage::{ConflictCode, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncPgConnection;

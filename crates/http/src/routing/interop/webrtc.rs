@@ -18,14 +18,15 @@
 mod release_probe;
 
 use arkret_identifiers::{CallId, DeviceId, RealmId};
-#[cfg(test)]
-use arkret_models_collaboration::events_payloads::RealmMediaServicePayload;
-use arkret_models_collaboration::events_payloads::RealmMediaServiceValue;
 use arkret_models_collaboration::objects::media::{
     ArkretNativeMediaBackendToken, ArkretNativeMediaPermissions, ArkretNativeMediaTokenPayload,
-    ConsentAdmissionCut, MediaBackendKind, MediaBackendToken, MediaIceConfigurationRequestBody,
+    ConsentAdmissionCut, MediaBackendToken, MediaIceConfigurationRequestBody,
     MediaIceConfigurationResponseBody, MediaIceCredentialType, MediaIceMode, MediaIceServer,
 };
+#[cfg(test)]
+use arkret_models_kernel::events_payloads::realm::RealmMediaServicePayload;
+use arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue;
+use arkret_models_kernel::objects::media_types::MediaBackendKind;
 use arkret_wire::{CapabilityActionId, DidUrl, XExtensionMap};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

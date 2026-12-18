@@ -62,7 +62,7 @@ impl ManagementReviewRequestBody {
     pub fn validate(&self) -> arkret_wire::Result<()> {
         let valid = match (&self.management_operation, &self.target) {
             (ManagementOperation::CreateBot, ManagementReviewTarget::Event { event }) => {
-                serde_json::from_value::<arkret_models_integration::RealmActorCreatePayload>(
+                serde_json::from_value::<arkret_models_applet::RealmActorCreatePayload>(
                     serde_json::json!(&event.payload),
                 )
                 .is_ok_and(|candidate| {
@@ -81,27 +81,28 @@ impl ManagementReviewRequestBody {
                         && candidate.creation_scope == self.effective_scope
                         && matches!(
                             candidate.actor_role,
-                            arkret_models_integration::RealmActorCreatePayloadActorRole::Bot
+                            arkret_models_applet::RealmActorCreatePayloadActorRole::Bot
                         )
                 })
             }
-            (ManagementOperation::MapGhost, ManagementReviewTarget::Event { event }) => event.kind
-                == arkret_wire::EventKind::RealmGhostCreate
-                && matches!(event.actor_id, ActorId::Service { .. })
-                && event.actor_id == self.requester_actor_id
-                && event.executed_by.is_none()
-                && matches!(event.scope_ref, ScopeRef::RealmControl { .. })
-                && event.scope_ref.realm_id() == self.effective_scope.realm_id()
-                && event.producer_proof.is_some()
-                && serde_json::from_value::<
-                    arkret_models_collaboration::events_payloads::realm::RealmGhostCreatePayload,
-                >(serde_json::json!(&event.payload))
-                .is_ok_and(|payload| {
-                    payload.validate().is_ok()
-                        && event.applet_id.as_ref() == Some(&payload.applet_id)
-                        && event.authorization_ref.as_deref()
-                            == Some(payload.authorization_ref.as_str())
-                }),
+            (ManagementOperation::MapGhost, ManagementReviewTarget::Event { event }) => {
+                event.kind == arkret_wire::EventKind::RealmGhostCreate
+                    && matches!(event.actor_id, ActorId::Service { .. })
+                    && event.actor_id == self.requester_actor_id
+                    && event.executed_by.is_none()
+                    && matches!(event.scope_ref, ScopeRef::RealmControl { .. })
+                    && event.scope_ref.realm_id() == self.effective_scope.realm_id()
+                    && event.producer_proof.is_some()
+                    && serde_json::from_value::<
+                        arkret_models_kernel::events_payloads::realm::RealmGhostCreatePayload,
+                    >(serde_json::json!(&event.payload))
+                    .is_ok_and(|payload| {
+                        payload.validate().is_ok()
+                            && event.applet_id.as_ref() == Some(&payload.applet_id)
+                            && event.authorization_ref.as_deref()
+                                == Some(payload.authorization_ref.as_str())
+                    })
+            }
             (ManagementOperation::Join, ManagementReviewTarget::Event { event }) => {
                 event.kind.as_str() == event_kind_str::MEMBER_STATE
             }

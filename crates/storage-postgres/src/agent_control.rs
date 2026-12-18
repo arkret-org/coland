@@ -688,7 +688,7 @@ async fn admit_agent_control_in_connection(
             }
         }
         EventKind::KeyBackupActiveSeries => {
-            use arkret_models_collaboration::events_payloads::{
+            use arkret_models_kernel::events_payloads::key_backup::{
                 KeyBackupActiveSeries, validate_key_backup_active_series_record,
             };
             let record: KeyBackupActiveSeries = serde_json::from_value(payload_value)

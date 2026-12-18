@@ -207,7 +207,7 @@ fn seal_commit(state: &coland_http::state::AppState, commit: &mut arkret_wire::S
         &key,
     )
     .unwrap();
-    commit.verify_commit_id_matches_content().unwrap();
+    commit.validate_content_address().unwrap();
 }
 
 fn run_http_scenario<F: std::future::Future<Output = ()> + 'static>(make: fn() -> F) {

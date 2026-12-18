@@ -9,8 +9,8 @@
 use arkret_models_collaboration::events_payloads::agent::{
     AgentPcrGenesisDeclarationValue, AgentProvisioningValue,
 };
-use arkret_models_collaboration::governance::accountability::AccountabilityProjection;
 use arkret_models_identity::{ActorProfile, AgentSelectorClaimValue};
+use arkret_models_kernel::governance::accountability::AccountabilityProjection;
 use arkret_wire::{AccountId, DidCoreId, Event, RealmId, StreamCommit};
 use async_trait::async_trait;
 
@@ -180,7 +180,7 @@ pub trait ActorProfileStore: Send + Sync {
     /// authority, producer and hosting-source closure, without a new admission.
     async fn organization_pcr_genesis_original(
         &self,
-        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody,
+        request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
         source_service_id: &DidCoreId,
     ) -> PersistenceResult<Option<arkret_wire::AuthoritySubmitResponseBody>>;
 

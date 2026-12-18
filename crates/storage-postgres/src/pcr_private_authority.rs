@@ -554,7 +554,7 @@ async fn accepted_replica_governance(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
 ) -> PersistenceResult<arkret_wire::GenesisGovernance> {
-    use arkret_models_collaboration::events_payloads::realm::{RealmGenesis, RealmPurpose};
+    use arkret_models_kernel::events_payloads::realm::{RealmGenesis, RealmPurpose};
     #[derive(diesel::QueryableByName)]
     struct Genesis {
         #[diesel(sql_type = Jsonb)]

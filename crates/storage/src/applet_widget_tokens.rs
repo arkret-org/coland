@@ -1,7 +1,7 @@
 //! Station-local inventory for independently scoped Applet widget credentials.
 //! These records are internal persistence material, never SessionGrant wire data.
 
-use arkret_models_integration::WidgetTokenScope;
+use arkret_models_applet::WidgetTokenScope;
 use arkret_wire::{AppletId, EventId, Hash, ScopeRef};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

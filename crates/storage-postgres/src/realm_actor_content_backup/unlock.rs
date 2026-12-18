@@ -1,11 +1,11 @@
 //! Single-object native ciphertext release at a current requester cut.
 
+use arkret_models_applet::{KeysBackupsUnlockResponseBody, RealmActorContentBackupSource};
 use arkret_models_crypto::{
-    KeyBackup, KeyBackupUnlockProofBody, RealmActorBackupIssueUnlockChallengeRequestBody,
+    KeyBackup, KeyBackupUnlockProof, RealmActorBackupIssueUnlockChallengeRequestBody,
     RealmActorBackupUnlockChallenge, RealmActorBackupUnlockChallengeKind as Kind,
     RealmActorBackupUnlockChallengePurpose as Purpose,
 };
-use arkret_models_integration::{KeysBackupsUnlockResponseBody, RealmActorContentBackupSource};
 use arkret_wire::{ActorId, BackupId, CommittedEventRef, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult, RealmActorBackupReader};
 use diesel::sql_types::{Jsonb, Nullable, Text};
@@ -202,10 +202,10 @@ pub(crate) async fn issue_native_unlock(
 }
 
 fn proof_coordinates(
-    proof: &KeyBackupUnlockProofBody,
+    proof: &KeyBackupUnlockProof,
 ) -> PersistenceResult<(&BackupId, &ScopeRef, &arkret_wire::Base64UrlString)> {
     match proof {
-        KeyBackupUnlockProofBody::Device(proof) => {
+        KeyBackupUnlockProof::Device(proof) => {
             proof.validate().map_err(unavailable)?;
             Ok((
                 &proof.backup_id,
@@ -213,7 +213,7 @@ fn proof_coordinates(
                 &proof.challenge_id,
             ))
         }
-        KeyBackupUnlockProofBody::Manager(proof) => {
+        KeyBackupUnlockProof::Manager(proof) => {
             proof.validate().map_err(unavailable)?;
             Ok((
                 &proof.backup_id,
@@ -221,7 +221,7 @@ fn proof_coordinates(
                 &proof.challenge_id,
             ))
         }
-        KeyBackupUnlockProofBody::Account(_) => {
+        KeyBackupUnlockProof::CurrentDevice(_) | KeyBackupUnlockProof::RecoverySession(_) => {
             Err(unavailable("Account unlock cannot select native storage"))
         }
     }
@@ -229,7 +229,7 @@ fn proof_coordinates(
 
 fn verify_proof(
     reader: &RealmActorBackupReader,
-    proof: &KeyBackupUnlockProofBody,
+    proof: &KeyBackupUnlockProof,
     challenge: &RealmActorBackupUnlockChallenge,
 ) -> PersistenceResult<()> {
     macro_rules! exact {
@@ -261,7 +261,7 @@ fn verify_proof(
         }};
     }
     let (method, key, bytes, signature) = match (reader, proof) {
-        (RealmActorBackupReader::Device(context), KeyBackupUnlockProofBody::Device(proof)) => {
+        (RealmActorBackupReader::Device(context), KeyBackupUnlockProof::Device(proof)) => {
             proof
                 .validate_for_challenge(challenge)
                 .map_err(unavailable)?;
@@ -288,7 +288,7 @@ fn verify_proof(
                 &proof.signature_proof,
             )
         }
-        (RealmActorBackupReader::Manager(reader), KeyBackupUnlockProofBody::Manager(proof)) => {
+        (RealmActorBackupReader::Manager(reader), KeyBackupUnlockProof::Manager(proof)) => {
             proof
                 .validate_for_challenge(challenge)
                 .map_err(unavailable)?;
@@ -328,7 +328,7 @@ fn verify_proof(
 async fn consume_in_connection(
     conn: &mut AsyncPgConnection,
     reader: &RealmActorBackupReader,
-    proof: &KeyBackupUnlockProofBody,
+    proof: &KeyBackupUnlockProof,
 ) -> PersistenceResult<KeysBackupsUnlockResponseBody> {
     let (id, scope, challenge_id) = proof_coordinates(proof)?;
     let subject = actor(reader);
@@ -374,7 +374,7 @@ async fn consume_in_connection(
             },
         ),
         RealmActorBackupReader::Manager(_) => KeysBackupsUnlockResponseBody::Manager(
-            arkret_models_integration::RealmActorArchiveUnlockResponseBody {
+            arkret_models_applet::RealmActorArchiveUnlockResponseBody {
                 backup,
                 native_source: source,
             },
@@ -397,7 +397,7 @@ async fn consume_in_connection(
 pub(crate) async fn consume_native_unlock(
     pool: &PgPool,
     reader: &RealmActorBackupReader,
-    proof: &KeyBackupUnlockProofBody,
+    proof: &KeyBackupUnlockProof,
 ) -> PersistenceResult<(
     KeysBackupsUnlockResponseBody,
     Box<dyn coland_storage::AccountContentDeliveryGuard>,
@@ -434,13 +434,13 @@ pub(crate) async fn consume_native_unlock(
     // target retained the shared Realm cut while checking current authority.
     super::read_namespace(held.connection(), &subject).await?;
     let references = match proof {
-        KeyBackupUnlockProofBody::Device(p) => (
+        KeyBackupUnlockProof::Device(p) => (
             &p.manager_ref,
             &p.recovery_ref,
             &p.recipient_ref,
             &p.envelope_digest,
         ),
-        KeyBackupUnlockProofBody::Manager(p) => (
+        KeyBackupUnlockProof::Manager(p) => (
             &p.manager_ref,
             &p.recovery_ref,
             &p.recipient_ref,

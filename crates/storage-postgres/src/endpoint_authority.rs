@@ -1,6 +1,6 @@
 //! Immutable projections of accepted user endpoint certificates. All mutations
 //! occur in the PCR event transaction under an account scoped advisory lock.
-use arkret_models_collaboration::events_payloads::{
+use arkret_models_kernel::events_payloads::device_identity::{
     DeviceAuthorizationBindingKind, DeviceAuthorizePayload,
 };
 use arkret_signatures::PublicKeyMaterial;
@@ -29,7 +29,7 @@ mod tests {
 
     #[tokio::test]
     async fn delegated_device_requires_both_fresh_signatures_and_cannot_replay_after_renewal() {
-        use arkret_models_collaboration::events_payloads::DeviceOrPrincipalRef;
+        use arkret_models_kernel::events_payloads::device_identity::DeviceOrPrincipalRef;
 
         use crate::device_authorization_history::{
             DeviceAuthorizationSpec, device, possession_with,
@@ -872,7 +872,7 @@ pub(crate) async fn authorize_device(
             if reconfirmation != survivor {
                 return Err(invalid("wrong device authorization branch for survivor"));
             }
-            if !matches!(&p.authorized_by,arkret_models_collaboration::events_payloads::DeviceOrPrincipalRef::DeviceId(issuer) if issuer==&cert.issuer_device_id)
+            if !matches!(&p.authorized_by,arkret_models_kernel::events_payloads::device_identity::DeviceOrPrincipalRef::DeviceId(issuer) if issuer==&cert.issuer_device_id)
                 || cert.device_generation != p.authorized_generation_ref
                 || ledger.generation()? != p.authorized_generation_ref
                 || cert.not_before != p.not_before
@@ -1443,7 +1443,7 @@ pub(crate) async fn stream_bundles(
     conn: &mut AsyncPgConnection,
     events: &[arkret_wire::CommittedEventView],
 ) -> PersistenceResult<Vec<EndpointAuthBundleEntry>> {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     let mut ids = std::collections::BTreeSet::new();
     for view in events {
         if let arkret_wire::CommittedEventView::Full(full) = view
@@ -1499,11 +1499,11 @@ pub(crate) async fn verify_replica(
 
 pub(crate) async fn verify_replica_endpoint(
     conn: &mut AsyncPgConnection,
-    fact: Option<&arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+    fact: Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     bundle: Option<&EndpointAuthBundleEntry>,
     at: DateTime<Utc>,
 ) -> Result<(), crate::PgTransactionError> {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     let Some((fact, id)) = fact.and_then(|f| Some((f, f.user_bundle_id()?))) else {
         if bundle.is_some() {
             return Err(invalid("unrelated replica endpoint evidence").into());

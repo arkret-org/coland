@@ -1,8 +1,8 @@
 //! One authenticated issuer boundary for own-Station results and accepted roster joins.
-use arkret_models_collaboration::events_payloads::RealmMediaServiceValue;
 use arkret_models_identity::{
     AuthenticatedServiceResolution, ServiceResolutionProjection, ServiceSigningKey,
 };
+use arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue;
 use arkret_wire::ServiceOperationId;
 use coland_services::{ServiceError, ServiceResult};
 

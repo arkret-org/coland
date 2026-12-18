@@ -13,12 +13,12 @@ mod test_material_evidence_tests;
 use std::io::{Read, Write};
 use std::sync::Arc;
 
-use arkret_models_collaboration::authority_commit::{
-    PeerStreamScanResponseBody, SelfAuthoritySubmitRequestBody,
-};
 use arkret_models_identity::ResolutionCommitment;
 use arkret_models_identity::session_credential::{
     SessionGrantDeviceBinding, SessionGrantHolderBinding,
+};
+use arkret_models_kernel::authority_commit::{
+    PeerStreamScanResponseBody, SelfAuthoritySubmitRequestBody,
 };
 use arkret_wire::{
     AccountId, ActorId, Base64UrlString, DidUrl, EventAdmissionSubmission, EventKind,
@@ -124,9 +124,10 @@ async fn foreign_request(
     let event = historical_human::signed_ordinary_event(joining, previous, kind, payload, at);
     let mut request = historical_human::request_for_event(joining, previous, event, at);
 
-    let unsigned = arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody {
-            endpoint_auth_bundles:Vec::new(),
-            service_resolutions:Vec::new(),branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+    let unsigned = arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
+        endpoint_auth_bundles: Vec::new(),
+        service_resolutions: Vec::new(),
+        branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(request.authority_commit.event.clone()),
         content_backup_sources: None,
         producer_device_evidence: None,
@@ -409,10 +410,10 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
             }).await;
             outcome.validate_for_request(&request).unwrap();
             let replay = state.authority().submit_self(&session, request.clone(), &human.unit.exact_request_body).await.unwrap();
-            let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::OrdinaryRealmBootstrap(first) = outcome else {panic!("bootstrap outcome");};
-            let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::OrdinaryRealmBootstrap(replay) = replay else {panic!("bootstrap replay");};
+            let arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::OrdinaryRealmBootstrap(first) = outcome else {panic!("bootstrap outcome");};
+            let arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::OrdinaryRealmBootstrap(replay) = replay else {panic!("bootstrap replay");};
             assert_eq!(first.commits, replay.commits);
-            assert_eq!(replay.status, arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus::Duplicate);
+            assert_eq!(replay.status, arkret_models_kernel::authority_commit::AggregateAcceptanceStatus::Duplicate);
             let accepted = sql_fault_matrix::snapshot(&pool).await;
             let audit = accepted["event_approval_private_audit"].as_array().unwrap();
             assert_eq!(audit.len(), 1);
@@ -438,7 +439,7 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
                 .unwrap();
             assert!(matches!(
                 outcome,
-                arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+                arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
                     arkret_wire::AuthoritySubmitResponseBody::Accepted {
                         status: arkret_wire::AuthorityCommitStatus::Committed,
                         ..
@@ -855,7 +856,7 @@ async fn accepted_forward_witness_recovery_scenario() {
     let root_generation = u64::try_from(root_cut.authority_generation).unwrap();
     let previous = &strand.authority_commit;
     let grant_at = previous.commit.committed_at + Duration::seconds(1);
-    let grant_payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+    let grant_payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
         serde_json::from_value(serde_json::json!({"grant": {
             "schema":"ak.schema.capability.v1",
             "realm_id":previous.event.require_realm_id().unwrap(),
@@ -1550,7 +1551,7 @@ fn seal_service_commit(commit: &mut arkret_wire::StreamCommit, governor: &AppSta
         &ed25519_dalek::SigningKey::from_bytes(&historical_human::station_authority_seed()),
     )
     .unwrap();
-    commit.verify_commit_id_matches_content().unwrap();
+    commit.validate_content_address().unwrap();
 }
 #[tokio::test]
 async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_signed_bootstrap() {
@@ -1711,7 +1712,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
     let root_generation = u64::try_from(root_cut.authority_generation).unwrap();
     let previous = &strand.authority_commit;
     let grant_at = previous.commit.committed_at + Duration::seconds(1);
-    let grant_payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+    let grant_payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
         serde_json::from_value(serde_json::json!({"grant": {
             "schema":"ak.schema.capability.v1",
             "realm_id":previous.event.require_realm_id().unwrap(),
@@ -2482,7 +2483,7 @@ fn accepted_own_leave_scenario(
         let root_generation = u64::try_from(root_cut.authority_generation).unwrap();
         let previous = &strand.authority_commit;
         let grant_at = previous.commit.committed_at + Duration::seconds(1);
-        let grant_payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+        let grant_payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
             serde_json::from_value(serde_json::json!({"grant": {
                 "schema":"ak.schema.capability.v1",
                 "realm_id":previous.event.require_realm_id().unwrap(),
@@ -2603,9 +2604,9 @@ fn accepted_own_leave_scenario(
                 .await
                 .unwrap();
             let forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
-                arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody {
+                arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
             endpoint_auth_bundles:Vec::new(),
-            service_resolutions:terminal.forwarded_producer_evidence.as_ref().unwrap().service_resolutions.clone(),branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            service_resolutions:terminal.forwarded_producer_evidence.as_ref().unwrap().service_resolutions.clone(),branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                     event_submission: original,
                     producer_device_evidence: Some(terminal.forwarded_producer_evidence.as_ref().unwrap().evidence.clone()),
                     producer_agent_evidence: None, successor_device_evidence: None, mls_group_state_material: None, content_backup_sources: None,

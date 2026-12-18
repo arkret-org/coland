@@ -3,7 +3,7 @@ pub(crate) mod private;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::events_payloads::realm::{
+use arkret_models_kernel::events_payloads::realm::{
     RealmAuthorityResetPayload, RealmOwnerTransferPayload, RealmPolicyBundlePayload,
 };
 use arkret_models_kernel::governance::grant_constraint::{
@@ -345,10 +345,10 @@ impl Cut {
             match selector {
                 S::RealmGenesis => {
                     genesis_present = true;
-                    let genesis: arkret_models_collaboration::events_payloads::realm::RealmGenesis =
+                    let genesis: arkret_models_kernel::events_payloads::realm::RealmGenesis =
                         serde_json::from_value(value.clone()).map_err(unavailable)?;
                     genesis.validate().map_err(unavailable)?;
-                    cut.direct=genesis.purpose == arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation;
+                    cut.direct=genesis.purpose == arkret_models_kernel::events_payloads::realm::RealmPurpose::DirectConversation;
                 }
                 S::RealmAuthorityRoot => {
                     cut.snapshot_root_generation = Some(
@@ -474,7 +474,7 @@ impl Cut {
                     authority_event_ref: event.event_id.clone(),
                 });
                 self.direct = event.as_realm_create().map_err(unavailable)?.object.purpose
-                    == arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation;
+                    == arkret_models_kernel::events_payloads::realm::RealmPurpose::DirectConversation;
             }
             EventKind::RealmOwnerTransfer => {
                 let p = event.as_realm_owner_transfer().map_err(unavailable)?;
@@ -1372,7 +1372,7 @@ mod typed_replay_tests {
     // Genesis/root rows. These are parser semantics, not acceptance or signer
     // verification tests; public store and live Signal tests cover those gates.
     fn scope_snapshot(direct: bool, with_policy: bool) -> arkret_wire::RealmStateSnapshot {
-        use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+        use arkret_models_kernel::events_payloads::realm::RealmPurpose;
         let create_ref = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x61; 32]);
         let realm = RealmId::from_event_id(&create_ref);
         let stream = StreamRef::Realm {
@@ -1517,7 +1517,7 @@ mod typed_replay_tests {
         let mut snapshot = scope_snapshot(true, false);
         let arkret_wire::CurrentState::Value { value, .. } = &mut snapshot.current_state_entries[1];
         value["purpose"] = serde_json::to_value(
-            arkret_models_collaboration::events_payloads::realm::RealmPurpose::PrincipalControl,
+            arkret_models_kernel::events_payloads::realm::RealmPurpose::PrincipalControl,
         )
         .unwrap();
         assert!(snapshot_cut(&snapshot).is_err());

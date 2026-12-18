@@ -225,8 +225,13 @@ pub(super) async fn issue_receipt(
     )
     .await
     .map_err(|_| AppError::conflict("device-check issuer history unavailable"))?;
-    arkret::verify_mls_join_device_check(&query, &response, &history, now())
-        .map_err(|_| denied())?;
+    arkret_identity::keypackage_claim_receipt::verify_mls_join_device_check(
+        &query,
+        &response,
+        &history,
+        now(),
+    )
+    .map_err(|_| denied())?;
     let roster = super::mls_roster_read::reservation_roster(state, r).await?;
     let result = {
         let commitment = &command.commitment;

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use arkret_identifiers::DidCoreId;
 use arkret_models_collaboration::authority_commit::{
-    DirectConversationFoundingMissingDependency, DirectConversationFoundingMissingDependencyList,
     PeerAuthoritySubmitRequestBody, PeerRegisteredAtomicUnit,
 };
 use arkret_models_collaboration::objects::direct_conversation::DirectConversationFoundingAuthorityEvidence;
@@ -13,6 +12,9 @@ use arkret_models_kernel::account_lifecycle::{
     AccountStatusResolveRequestBody, AccountStatusResolveResponseBody,
 };
 use arkret_models_kernel::account_status::UnsignedAccountStatusReceipt;
+use arkret_models_kernel::authority_commit::{
+    DirectConversationFoundingMissingDependency, DirectConversationFoundingMissingDependencyList,
+};
 use arkret_models_kernel::principal_operations::{
     PcrGenesisAdmissionInput, PcrGenesisAdmissionResponseBody,
 };

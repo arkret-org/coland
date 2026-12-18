@@ -42,7 +42,7 @@
 
 use std::collections::BTreeMap;
 
-use arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload;
+use arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload;
 use arkret_models_kernel::governance::grant_constraint::{
     CapabilityGrant, CapabilitySubject, GrantConstraintEffect, GrantConstraintKind,
     IssuerAuthorityRef,
@@ -538,9 +538,7 @@ pub(crate) async fn governed_content_intent(
             .await?
             .is_some()
         || crate::account_stream_scan::realm_purpose(conn, realm).await?
-            != Some(
-                arkret_models_collaboration::events_payloads::realm::RealmPurpose::Collaboration,
-            )
+            != Some(arkret_models_kernel::events_payloads::realm::RealmPurpose::Collaboration)
     {
         return Err(denied());
     }
@@ -1958,7 +1956,7 @@ impl RealmAuthorizationCut {
     pub(crate) async fn require_owned_grant_coverage_in_connection(
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        body: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+        body: &arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody,
         at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<()> {
         let event_realm_id = event
@@ -2806,7 +2804,7 @@ impl RealmAuthorizationCut {
         let kind = &event.kind;
         self.require_open_lifecycle(event)?;
         if *kind == EventKind::CapabilityRevoke && event.executed_by.is_none() {
-            let payload: arkret_models_collaboration::events_payloads::CapabilityRevokePayload =
+            let payload: arkret_models_kernel::events_payloads::capability::CapabilityRevokePayload =
                 serde_json::from_value(
                     serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
                 )
@@ -2820,7 +2818,7 @@ impl RealmAuthorizationCut {
             }
         }
         if *kind == EventKind::CapabilityGrant {
-            let payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+            let payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
                 serde_json::from_value(
                     serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
                 )
@@ -3269,7 +3267,7 @@ impl RealmAuthorizationCut {
         event: &arkret_wire::Event,
         commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
-        payload: &arkret_models_integration::RealmActorManagerChangePayload,
+        payload: &arkret_models_applet::RealmActorManagerChangePayload,
     ) -> PersistenceResult<()> {
         let service = ActorId::service(payload.new_service_id.clone());
         let mut cut = Self::read(
@@ -3405,7 +3403,7 @@ impl RealmAuthorizationCut {
         let root_only = arkret_schema::capability_actions_for_event_kind(event.kind.as_str())
             .any(|descriptor| descriptor.root_control_only);
         let owned_grant = if event.kind == EventKind::CapabilityGrant {
-            let payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+            let payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
                 serde_json::from_value(
                     serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
                 )
@@ -3418,21 +3416,22 @@ impl RealmAuthorizationCut {
         } else {
             false
         };
-        let owned_revoke =
-            if event.kind == EventKind::CapabilityRevoke && event.executed_by.is_none() {
-                let payload: arkret_models_collaboration::events_payloads::CapabilityRevokePayload =
+        let owned_revoke = if event.kind == EventKind::CapabilityRevoke
+            && event.executed_by.is_none()
+        {
+            let payload: arkret_models_kernel::events_payloads::capability::CapabilityRevokePayload =
                     serde_json::from_value(
                         serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
                     )
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-                self.grants.get(&payload.grant_id).is_some_and(|grant| {
-                    grant.owned_agent_issuer().is_some_and(|controller| {
-                        event.actor_id.as_account_id() == Some(controller)
-                    })
-                })
-            } else {
-                false
-            };
+            self.grants.get(&payload.grant_id).is_some_and(|grant| {
+                grant
+                    .owned_agent_issuer()
+                    .is_some_and(|controller| event.actor_id.as_account_id() == Some(controller))
+            })
+        } else {
+            false
+        };
         if root_only || owned_grant || owned_revoke || self.profile_authorized() {
             crate::boxed_future(|| {
                 self.require_event_in_connection(conn, event, commit.committed_at)

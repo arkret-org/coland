@@ -13,7 +13,7 @@
 //! unrelated Sidecar streams do not invalidate a confirmed Realm-scope
 //! Strand. No `never_written` answer is inferred from a missing row alone.
 
-use arkret_models_collaboration::exact_current_state::{
+use arkret_models_applet::exact_current_state::{
     CurrentModerationState, CurrentRelation, ExactCurrentState, ExactCurrentStateReadRequestBody,
     ExactCurrentStateReadResponseBody, ExactCurrentStateSelector,
     ModerationStateExactCurrentSelector, ModerationStateValue,
@@ -461,7 +461,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
     issuer: &DidCoreId,
 ) -> Result<SelfExactCurrentRead<ExactCurrentStateReadResponseBody>, PgTransactionError> {
     if let ExactCurrentStateSelector::Sidecar(selector) = &request.selector {
-        use arkret_models_collaboration::exact_current_state::{
+        use arkret_models_applet::exact_current_state::{
             NeverWrittenExactCurrentSelector, SidecarExactCurrentState,
             SidecarExactSelector as Selected, SidecarExactValue, SidecarRowSelector,
         };
@@ -657,7 +657,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         }
         ExactCurrentStateSelector::Sidecar(_) => return Ok(SelfExactCurrentRead::NotFound),
         ExactCurrentStateSelector::AppletRegistration(selector) => {
-            use arkret_models_collaboration::exact_current_state::{
+            use arkret_models_applet::exact_current_state::{
                 CurrentAppletRegistration, NeverWrittenExactCurrentSelector,
             };
             if caller.as_account_id().is_none() {
@@ -708,7 +708,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 .bind::<Text,_>(request_realm_id.as_str()).bind::<Text,_>(selector.applet_id.as_str()).bind::<Text,_>(selector.service_id.as_str())
                 .get_result::<RegistrationRow>(&mut *conn).await.optional()?;
             let outcome = if let Some(row) = row {
-                let payload: arkret_models_integration::AppletRegistrationPayload =
+                let payload: arkret_models_applet::AppletRegistrationPayload =
                     serde_json::from_value(row.value.clone())
                         .map_err(PersistenceError::database)?;
                 if payload.applet_id != selector.applet_id
@@ -758,7 +758,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             return policy_exact_read(conn, request, selector, &caller, generation, head).await;
         }
         ExactCurrentStateSelector::CalendarScheduleSource(selector) => {
-            use arkret_models_collaboration::exact_current_state::CurrentCalendarScheduleSource;
+            use arkret_models_applet::exact_current_state::CurrentCalendarScheduleSource;
             #[derive(QueryableByName)]
             struct CalendarRow {
                 #[diesel(sql_type = Text)]
@@ -838,8 +838,8 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             unreachable!("handled before membership gate")
         }
         ExactCurrentStateSelector::AgentInteraction(selector) => {
+            use arkret_models_applet::exact_current_state::NeverWrittenExactCurrentSelector;
             use arkret_models_collaboration::agent_interaction::CurrentAgentInteraction;
-            use arkret_models_collaboration::exact_current_state::NeverWrittenExactCurrentSelector;
             if !sql_query("SELECT EXISTS(SELECT 1 FROM member_state_current_states m JOIN stream_commits c ON c.realm_id=m.realm_id AND c.commit_id=m.current_commit_id AND c.stream_position=m.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id) AND e.envelope->'payload' ? 'agent_controller_binding') AS present")
                 .bind::<Text,_>(request_realm_id.as_str()).bind::<Text,_>(ActorId::account(selector.agent_account_id.clone()).to_string()).get_result::<ExistsRow>(&mut *conn).await?.present { return Ok(SelfExactCurrentRead::NotFound); }
             let result = crate::agent_interaction_current_states::read_in_connection(
@@ -906,7 +906,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             let outcome=match strand_watch_observation_in_connection(conn,&watch,account,issuer).await? {
                 SelfExactCurrentRead::NotFound=>return Ok(SelfExactCurrentRead::NotFound),
                 SelfExactCurrentRead::Unresolved(reason)=>return Ok(SelfExactCurrentRead::Unresolved(reason)),
-                SelfExactCurrentRead::Answer(WatchCellRead::NeverWritten{selector,governance_generation,stream_head,..})=>ExactCurrentStateReadResponseBody::NeverWritten{selector:arkret_models_collaboration::exact_current_state::NeverWrittenExactCurrentSelector::StrandWatch(selector),governance_generation,effective_stream_head:stream_head},
+                SelfExactCurrentRead::Answer(WatchCellRead::NeverWritten{selector,governance_generation,stream_head,..})=>ExactCurrentStateReadResponseBody::NeverWritten{selector:arkret_models_applet::exact_current_state::NeverWrittenExactCurrentSelector::StrandWatch(selector),governance_generation,effective_stream_head:stream_head},
                 SelfExactCurrentRead::Answer(WatchCellRead::Current{current_state,governance_generation,stream_head,..})=>ExactCurrentStateReadResponseBody::Present{current_state:ExactCurrentState::StrandWatch(current_state),governance_generation,effective_stream_head:stream_head,attribution:None},
             };
             outcome
@@ -983,7 +983,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
 
             governance_generation: generation,
             effective_stream_head: head,
-            selector: arkret_models_collaboration::exact_current_state::NeverWrittenExactCurrentSelector::Relation(selector.clone()),
+            selector: arkret_models_applet::exact_current_state::NeverWrittenExactCurrentSelector::Relation(selector.clone()),
         };
         outcome
             .validate_for_request(request, generation)
@@ -1080,7 +1080,7 @@ async fn relation_scope_head(
 async fn policy_exact_read(
     conn: &mut AsyncPgConnection,
     request: &ExactCurrentStateReadRequestBody,
-    selector: &arkret_models_collaboration::exact_current_state::PolicyExactCurrentSelector,
+    selector: &arkret_models_applet::exact_current_state::PolicyExactCurrentSelector,
     caller: &ActorId,
     generation: u64,
     realm_head: CommitStreamHead,
@@ -1090,7 +1090,7 @@ async fn policy_exact_read(
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?
         .clone();
-    use arkret_models_collaboration::exact_current_state::{
+    use arkret_models_applet::exact_current_state::{
         CurrentPolicy, NeverWrittenExactCurrentSelector,
     };
 
@@ -1197,7 +1197,7 @@ async fn policy_exact_read(
 async fn owned_agent_grant_read(
     conn: &mut AsyncPgConnection,
     request: &ExactCurrentStateReadRequestBody,
-    selector: &arkret_models_collaboration::exact_current_state::CapabilityGrantExactCurrentSelector,
+    selector: &arkret_models_applet::exact_current_state::CapabilityGrantExactCurrentSelector,
     account: &AccountId,
     issuer: &DidCoreId,
 ) -> Result<SelfExactCurrentRead<ExactCurrentStateReadResponseBody>, PgTransactionError> {
@@ -1206,7 +1206,7 @@ async fn owned_agent_grant_read(
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?
         .clone();
-    use arkret_models_collaboration::exact_current_state::CurrentCapabilityGrant;
+    use arkret_models_applet::exact_current_state::CurrentCapabilityGrant;
 
     use crate::capability_grant_current_states::{CapabilityGrantCurrentStateReadRow, decode_row};
     let owner = serde_json::to_value(ActorId::account(account.clone()))
@@ -1384,7 +1384,7 @@ pub(crate) async fn media_service_anchor_for_account(
                 if membership.active_realm_member_revision(realm_id, &caller).is_none() {
                     return Ok(MediaServiceAnchorRead::NotFound);
                 }
-                let value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue =
+                let value: arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 value.validate().map_err(PersistenceError::database)?;
                 return Ok(MediaServiceAnchorRead::Anchored {
@@ -1417,7 +1417,7 @@ pub(crate) async fn media_service_anchor_for_account(
             || (revision.stream_position == realm_head.stream_position && revision.commit_id != realm_head.commit_id) {
             return Err(unavailable().into());
         }
-        let value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue =
+        let value: arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue =
             serde_json::from_value(row.value).map_err(PersistenceError::database)?;
         value.validate().map_err(PersistenceError::database)?;
         Ok(MediaServiceAnchorRead::Anchored { value,revision,generation,realm_head: Box::new(realm_head) })

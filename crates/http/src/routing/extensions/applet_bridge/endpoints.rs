@@ -1,7 +1,6 @@
 //! HTTP endpoint handlers and router assembly for the applet bridge.
 
-use arkret_models_discovery::ServiceDescribe;
-use arkret_models_integration::{
+use arkret_models_applet::{
     AppletCapabilityRevokeIntent, AppletInstallPrepareRequestBody,
     AppletInstallPrepareResponseBody, AppletInstallRequestBody, AppletInstallResponseBody,
     AppletManagedActorAuthoringRequest, AppletManagedMembershipRemoval,
@@ -13,6 +12,7 @@ use arkret_models_integration::{
     AppletRevokeSagaStatus, AppletRevokeStep, AppletRevokeSubmittedEventStatus,
     AppletRevokeSubmittedEventStep, AppletTransactionRequestBody, AppletTransactionResponseBody,
 };
+use arkret_models_discovery::ServiceDescribe;
 use arkret_models_kernel::governance::grant_constraint::{
     CapabilityGrantStatus, CapabilitySubject,
 };
@@ -39,7 +39,7 @@ use super::types::{AppletRecord, COLAND_EDGE_APPLET_ID};
 use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
 
-fn ghost_query(raw: &str) -> Result<arkret_models_integration::AppletGhostLookupQuery, AppError> {
+fn ghost_query(raw: &str) -> Result<arkret_models_applet::AppletGhostLookupQuery, AppError> {
     let invalid = || AppError::param_invalid("invalid exact Ghost query");
     let mut fields = serde_json::Map::new();
     let decode = |part: &str| {
@@ -71,7 +71,7 @@ fn ghost_query(raw: &str) -> Result<arkret_models_integration::AppletGhostLookup
             return Err(invalid());
         }
     }
-    let query: arkret_models_integration::AppletGhostLookupQuery =
+    let query: arkret_models_applet::AppletGhostLookupQuery =
         serde_json::from_value(Value::Object(fields)).map_err(|_| invalid())?;
     query.validate().map_err(|_| invalid())?;
     Ok(query)
@@ -82,7 +82,7 @@ fn ghost_query(raw: &str) -> Result<arkret_models_integration::AppletGhostLookup
 async fn resolve_ghost(
     req: &mut Request,
     depot: &mut Depot,
-) -> JsonResult<arkret_models_integration::AppletGhostLookupResponseBody> {
+) -> JsonResult<arkret_models_applet::AppletGhostLookupResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let verified = super::signature::verify_ghost_lookup(state, req).await?;
     let query = ghost_query(req.uri().query().unwrap_or_default())?;
@@ -358,7 +358,7 @@ pub(super) fn applet_authoring_preview_subject_key(
     request: &AppletManagedActorAuthoringRequest,
 ) -> Result<String, AppError> {
     match &request.basis {
-        arkret_models_integration::AppletManagedActorAuthoringBasis::ProvisionBot(b) => {
+        arkret_models_applet::AppletManagedActorAuthoringBasis::ProvisionBot(b) => {
             coland_storage::bot_preview_subject_key(&b.applet_id, &b.effective_scope, &b.request_id)
         }
     }
@@ -607,7 +607,7 @@ async fn revoke_install_inner(
             for token_ref in &plan.widget_token_refs {
                 steps.push(AppletRevokeStep::LocalEffect(AppletRevokeLocalEffectStep {
                     effect_kind: AppletRevokeLocalEffectKind::WidgetTokenInvalidation,
-                    effect_ref: arkret_models_integration::AppletRevokeLocalEffectRef::new(
+                    effect_ref: arkret_models_applet::AppletRevokeLocalEffectRef::new(
                         token_ref.clone(),
                     )
                     .map_err(|error| AppError::internal(error.to_string()))?,
@@ -761,7 +761,7 @@ async fn revoke_install_inner(
                     });
                 outcome
                     .rejections
-                    .push(arkret_models_integration::AppletScopeRejection {
+                    .push(arkret_models_applet::AppletScopeRejection {
                         requested_scope: Some(submitted_event_id.to_string()),
                         reason_code,
                     });

@@ -27,7 +27,7 @@ pub(super) async fn validate_accountability_profile_policy(
     let kind = kinds::canonical_kind_for_operation(operation);
     let (subject, issuers) = match kind {
         Some(arkret_wire::EventKind::ProfileCreate) => {
-            let create: arkret_models_collaboration::events_payloads::ActorProfileCreatePayload =
+            let create: arkret_models_kernel::events_payloads::actor_profile::ActorProfileCreatePayload =
                 serde_json::from_value(operation.payload.clone())
                     .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
             (
@@ -42,7 +42,7 @@ pub(super) async fn validate_accountability_profile_policy(
             )
         }
         Some(arkret_wire::EventKind::ProfileUpdate) => {
-            let update: arkret_models_collaboration::events_payloads::ActorProfileUpdatePayload =
+            let update: arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload =
                 serde_json::from_value(operation.payload.clone())
                     .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
             let subject = operation.context.sender.signing_principal_id().clone();

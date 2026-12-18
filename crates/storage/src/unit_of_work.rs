@@ -73,7 +73,7 @@ pub struct AccountDataCasCommit {
 #[derive(Clone, Debug)]
 pub struct AppletEventProducerGuard {
     pub capture_host: Option<CaptureHostCheck>,
-    pub service_did_document: arkret_identity::DidDocument,
+    pub service_did_document: arkret_identity::W3cDidDocument,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -263,7 +263,7 @@ pub fn validate_applet_installation_record(record: &serde_json::Value) -> Persis
 /// drifting mirror.
 pub fn applet_namespaces_from_record(
     record: &serde_json::Value,
-) -> PersistenceResult<arkret_models_integration::AppletWireNamespaces> {
+) -> PersistenceResult<arkret_models_applet::AppletWireNamespaces> {
     let namespaces = record
         .pointer("/package/namespaces")
         .cloned()

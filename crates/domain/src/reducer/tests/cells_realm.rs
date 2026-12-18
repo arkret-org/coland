@@ -720,7 +720,7 @@ fn direct_conversation_role_survives_sealed_create_log_reload_via_genesis() {
         .cloned()
         .expect("create writes the realm genesis facet");
     let projected = serde_json::from_value::<
-        arkret_models_collaboration::events_payloads::RealmGenesis,
+        arkret_models_kernel::events_payloads::realm::RealmGenesis,
     >(projected)
     .unwrap();
     arkret_models_collaboration::objects::direct_conversation::DirectConversationRealmRole::validate(
@@ -1272,8 +1272,8 @@ fn agent_initial_resolution() -> arkret_models_identity::ResolutionCommitment {
 fn agent_genesis_activates_the_agent_status_facet_once() {
     let realm_id = "ak:realm:AcCjaDaAwSr00p03dwj9Gz2Aeq-1E2F2dAXTHFzPSdbQ";
     let agent_id = arkret_identifiers::DidCoreId::new("ak:did_core:webvh:z6mkreducertest").unwrap();
-    let genesis = arkret_models_collaboration::events_payloads::RealmGenesis::new(
-        arkret_models_collaboration::events_payloads::RealmPurpose::AgentControl,
+    let genesis = arkret_models_kernel::events_payloads::realm::RealmGenesis::new(
+        arkret_models_kernel::events_payloads::realm::RealmPurpose::AgentControl,
         arkret_wire::GenesisSalt::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned())
             .unwrap(),
         arkret_identifiers::TrustDomainId::new("ak:trust_domain:agent-pcr".to_owned()).unwrap(),
@@ -1286,7 +1286,7 @@ fn agent_genesis_activates_the_agent_status_facet_once() {
         Some(agent_initial_resolution()),
     )
     .unwrap();
-    let payload = arkret_models_collaboration::events_payloads::RealmCreatePayload::new(genesis)
+    let payload = arkret_models_kernel::events_payloads::realm::RealmCreatePayload::new(genesis)
         .to_value()
         .unwrap();
     let mut state = ProjectionState::new();
@@ -1650,7 +1650,7 @@ fn the_bundle_projects_every_registered_component() {
         "preauth": {"consent_required": true},
     });
     serde_json::from_value::<
-        arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload,
+        arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload,
     >(payload.clone())
     .expect("fixture must use the canonical SDK policy-bundle shape");
     let effect = apply_bundle(&mut state, realm_id, payload);

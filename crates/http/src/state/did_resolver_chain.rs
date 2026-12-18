@@ -29,8 +29,8 @@ use std::time::Duration;
 use arkret_egress_policy::OutboundPolicy;
 use arkret_http_client::http_did_resolver::HttpDidResolver;
 use arkret_identity::{
-    CompositeDidResolver, DidDocument, DidKeyResolver, DidResolver, DidWebResolver,
-    DidWebvhResolver, IdentityError, ResolverFailMode, ResolverPolicy,
+    CompositeDidResolver, DidKeyResolver, DidResolver, DidWebResolver, DidWebvhResolver,
+    IdentityError, ResolverFailMode, ResolverPolicy, W3cDidDocument,
     verify_did_webvh_v1_chain_and_witness_bytes,
 };
 use arkret_wire::{Did, Hash};
@@ -100,7 +100,7 @@ const LOCAL_DID_SNAPSHOT_CAPACITY: usize = 4_096;
 #[derive(Clone)]
 struct CachedDidDocument {
     sequence: u64,
-    document: DidDocument,
+    document: W3cDidDocument,
 }
 
 impl ColandDidResolver {
@@ -150,7 +150,7 @@ impl ColandDidResolver {
             .any(|allowed| allowed.eq_ignore_ascii_case(method))
     }
 
-    fn cached_document(&self, did: &Did) -> Option<DidDocument> {
+    fn cached_document(&self, did: &Did) -> Option<W3cDidDocument> {
         if !self.method_allowed(did.method()) {
             return None;
         }
@@ -165,8 +165,8 @@ impl ColandDidResolver {
         did: &Did,
         did_document: Value,
         sequence: u64,
-    ) -> Result<DidDocument, IdentityError> {
-        let document: DidDocument = serde_json::from_value(did_document).map_err(|e| {
+    ) -> Result<W3cDidDocument, IdentityError> {
+        let document: W3cDidDocument = serde_json::from_value(did_document).map_err(|e| {
             IdentityError::Protocol(format!("local DID document decode failed: {e}"))
         })?;
         if &document.id != did {
@@ -208,12 +208,12 @@ impl ColandDidResolver {
     pub(crate) fn cache_application_webvh_record(
         &self,
         record: coland_services::identity::DidDocumentState,
-    ) -> Result<DidDocument, IdentityError> {
+    ) -> Result<W3cDidDocument, IdentityError> {
         let did = Did::new(record.did).map_err(IdentityError::from)?;
         self.document_from_parts(&did, record.did_document, record.sequence)
     }
 
-    pub async fn resolve_did_async(&self, did: &Did) -> Result<DidDocument, IdentityError> {
+    pub async fn resolve_did_async(&self, did: &Did) -> Result<W3cDidDocument, IdentityError> {
         if !self.method_allowed(did.method()) {
             return Err(IdentityError::Protocol("DID method not allowed".to_owned()));
         }
@@ -478,7 +478,7 @@ impl coland_services::identity::DidResolverPort for ColandDidResolver {
         self.local_snapshot.write().remove(did);
     }
 
-    async fn resolve_did_async(&self, did: &Did) -> Result<DidDocument, String> {
+    async fn resolve_did_async(&self, did: &Did) -> Result<W3cDidDocument, String> {
         ColandDidResolver::resolve_did_async(self, did)
             .await
             .map_err(|error| error.to_string())
@@ -606,7 +606,7 @@ impl coland_services::identity::DidResolverPort for ColandDidResolver {
     fn cache_document_state(
         &self,
         document: coland_services::identity::DidDocumentState,
-    ) -> Result<DidDocument, String> {
+    ) -> Result<W3cDidDocument, String> {
         self.cache_application_webvh_record(document)
             .map_err(|error| error.to_string())
     }
@@ -799,7 +799,7 @@ mod tests {
         let verification_method = format!("{did}#control");
         let old_signing_key = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
         let current_signing_key = ed25519_dalek::SigningKey::from_bytes(&[22; 32]);
-        let document = |key: &ed25519_dalek::SigningKey| arkret_identity::DidDocument {
+        let document = |key: &ed25519_dalek::SigningKey| arkret_identity::W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method.clone(),
@@ -1001,7 +1001,7 @@ mod tests {
         let did = Did::new("did:web:cache.example".to_owned()).expect("valid DID");
         let verification_method = format!("{did}#key-1");
         let record = |sequence: u64, key_byte: u8| {
-            let document = DidDocument {
+            let document = W3cDidDocument {
                 id: did.clone(),
                 verification_methods: BTreeMap::from([(
                     verification_method.clone(),
@@ -1046,7 +1046,7 @@ mod tests {
         let did = Did::new("did:web:real-deployment.company".to_owned()).unwrap();
         let verification_method = format!("{did}#renamed-production-key");
         let safe_key = ed25519_dalek::SigningKey::from_bytes(&[91; 32]).verifying_key();
-        let safe_document = DidDocument {
+        let safe_document = W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method.clone(),
@@ -1058,7 +1058,7 @@ mod tests {
         };
         let seed: [u8; 32] = std::array::from_fn(|index| index as u8);
         let published_key = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
-        let document = DidDocument {
+        let document = W3cDidDocument {
             id: did.clone(),
             verification_methods: BTreeMap::from([(
                 verification_method,
@@ -1123,7 +1123,7 @@ mod tests {
         let unlisted_key = ed25519_dalek::SigningKey::from_bytes(&[91; 32]).verifying_key();
         for (did, fragment) in cases {
             let verification_method = format!("{did}#{fragment}");
-            let document = DidDocument {
+            let document = W3cDidDocument {
                 id: did.clone(),
                 verification_methods: BTreeMap::from([(
                     verification_method,
@@ -1164,7 +1164,7 @@ mod tests {
         for index in 0..=LOCAL_DID_SNAPSHOT_CAPACITY {
             let did = Did::new(format!("did:web:cache-{index}.example")).expect("valid DID");
             let document =
-                DidDocument::new(did.clone(), format!("{did}#key-1"), public_key.clone());
+                W3cDidDocument::new(did.clone(), format!("{did}#key-1"), public_key.clone());
             resolver
                 .cache_application_webvh_record(DidDocumentState {
                     did: did.to_string(),

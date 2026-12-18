@@ -416,8 +416,8 @@ async fn boundary_exact_current(
     fixture: &Fixture,
     authority: &coland_storage::AppletManagedDeviceAuthority,
     source: &(arkret_wire::StrandId, EventId),
-) -> arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody {
-    use arkret_models_collaboration::exact_current_state::*;
+) -> arkret_models_applet::exact_current_state::ExactCurrentStateReadRequestBody {
+    use arkret_models_applet::exact_current_state::*;
     let path = format!("/_arkret/self/committed-events/{}", source.1);
     let mut historical = boxed_step(|| {
         boundary_native_response(
@@ -1399,7 +1399,8 @@ async fn boundary_exact_floor_expiry(
     })
     .await;
     assert_eq!(positive.status_code, Some(StatusCode::OK));
-    let positive:arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody=positive.take_json().await.unwrap();
+    let positive: arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody =
+        positive.take_json().await.unwrap();
     let mut prepared = boxed_step(|| {
         boundary_native_response(
             fixture,
@@ -1438,7 +1439,10 @@ async fn boundary_exact_floor_expiry(
         boxed_step(|| obligation_mls_footprint(fixture)).await,
         before
     );
-    assert!(matches!(positive,arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody::Present{..}));
+    assert!(matches!(
+        positive,
+        arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody::Present { .. }
+    ));
 }
 
 #[allow(
@@ -1548,7 +1552,7 @@ async fn boundary_refresh_accepted_human_pcr(human: &mut Fixture) {
             .iter()
             .any(|method| method == expected_method.as_str())
     );
-    let document: arkret_models_identity::DidDocument =
+    let document: arkret_models_identity::W3cDidDocument =
         serde_json::from_value(serde_json::to_value(&stored.did_document).unwrap()).unwrap();
     let commit_key =
         arkret_identity::public_key_material_from_document(&document, &expected_method).unwrap();
@@ -1611,7 +1615,7 @@ async fn boundary_refresh_accepted_human_pcr(human: &mut Fixture) {
             }
         );
         accepted.commit.validate_shape().unwrap();
-        accepted.commit.verify_commit_id_matches_content().unwrap();
+        accepted.commit.validate_content_address().unwrap();
         let suite = accepted
             .event
             .require_realm_id()
@@ -2008,10 +2012,11 @@ async fn boundary_terminal_human_revoke(
     other: &coland_test_support::pcr_genesis::AcceptedDevice,
     writer_phase: &tokio::sync::watch::Sender<&'static str>,
 ) {
-    use arkret_models_collaboration::events_payloads::{
-        ControllerBackupTrustAnchor, DeviceAuthorizePayload, UnsignedKeyBackupActiveSeries,
-    };
     use arkret_models_crypto::*;
+    use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
+    use arkret_models_kernel::events_payloads::key_backup::{
+        ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
+    };
     use coland_storage::*;
     use ed25519_dalek::Signer as _;
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());

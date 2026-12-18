@@ -9,7 +9,7 @@ mod ordinary_realm;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use arkret_models_integration::{AppletTransactionRequestBody, AppletTransactionResponseBody};
+use arkret_models_applet::{AppletTransactionRequestBody, AppletTransactionResponseBody};
 use arkret_signatures::http_signature::{
     HttpSignatureScenario, SignatureVerificationPolicy, verify_signed_http_message,
 };
@@ -58,7 +58,7 @@ async fn durable_completion_retries_real_signed_delivery_before_ack() {
     assert_eq!(expected.source_id, fixture.state.service_core_id());
     let context = expected.context.clone().unwrap();
     context.validate().unwrap();
-    let arkret_models_integration::RealmActorMaterial::Event {
+    let arkret_models_applet::RealmActorMaterial::Event {
         event,
         commit,
         producer_signer_fact,
@@ -77,10 +77,10 @@ async fn durable_completion_retries_real_signed_delivery_before_ack() {
     assert_eq!(context.material.actor_id, expected.actor_id);
     assert!(matches!(
         producer_signer_fact,
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(_)
+        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::Service(_)
     ));
     let body = AppletTransactionRequestBody::Authoring(Box::new(
-        arkret_models_integration::AppletAuthoringTransactionRequestBody {
+        arkret_models_applet::AppletAuthoringTransactionRequestBody {
             applet_id: expected.applet_id.clone(),
             source_id: expected.source_id.clone(),
             authoring_context: context,
@@ -367,7 +367,7 @@ async fn failing_completion_prefix_does_not_starve_a_later_accepted_creation() {
             arkret_wire::DetachedSignatureContext::RealmActorMaterial,
             &arkret_signatures::PublicKeyMaterial::Ed25519Raw { bytes:key.to_bytes().to_vec() },
         ).unwrap();
-        let arkret_models_integration::RealmActorMaterial::Event {event,commit,..}=&body.authoring_context.material.material else { panic!("real accepted creation result") };
+        let arkret_models_applet::RealmActorMaterial::Event {event,commit,..}=&body.authoring_context.material.material else { panic!("real accepted creation result") };
         assert_eq!(commit.event_ref,event.event_id);
         assert_eq!(event.kind,arkret_wire::EventKind::RealmActorCreate);
         *delivered.lock().unwrap().entry(event.event_id.to_string()).or_default()+=1;

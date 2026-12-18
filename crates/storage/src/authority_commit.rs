@@ -68,7 +68,7 @@ pub enum AccountStreamScan {
 /// Peer-only Full disclosure and its original immutable Human sources.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PeerStreamScan {
-    Page(arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody),
+    Page(arkret_models_kernel::authority_commit::PeerStreamScanResponseBody),
     NotAuthorized,
     Unproved(&'static str),
 }
@@ -135,7 +135,7 @@ pub enum MediaServiceAnchorRead {
     NotFound,
     /// A media service assignment was accepted in the visible Realm.
     Anchored {
-        value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue,
+        value: arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue,
         revision: arkret_wire::CurrentRevision,
         generation: u64,
         realm_head: Box<arkret_wire::CommitStreamHead>,
@@ -173,7 +173,7 @@ impl ForwardAttemptStatus {
 #[derive(Clone, Debug)]
 pub struct ForwardMlsApprovalShortfall {
     pub original: arkret_wire::MlsCommitSubmission,
-    pub forward: arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+    pub forward: arkret_models_kernel::authority_commit::PeerAuthorityForwardMlsRequestBody,
     pub problem: arkret_wire::problem_details::Problem,
 }
 
@@ -181,7 +181,7 @@ pub struct ForwardMlsApprovalShortfall {
 pub struct ForwardAttemptRecord {
     /// Exact original submission; this is transport intent, never current state.
     pub original_submission:
-        Option<arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody>,
+        Option<arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody>,
     /// Frozen signed source siblings and complete peer unit, only for exact transport retry.
     pub peer_request:
         Option<Box<arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody>>,
@@ -323,7 +323,7 @@ pub type MembershipCompensationSigner<'a> = &'a (
         dyn Fn(
     &CurrentRealmAuthority,
     Option<&arkret_wire::CommitStreamHead>,
-    &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    &arkret_models_kernel::authority_commit::HistoricalProducerSignerFact,
     DateTime<Utc>,
 ) -> PersistenceResult<StreamCommit>
             + Send
@@ -487,7 +487,7 @@ pub struct AuthorityCommitTransaction {
     pub event: Event,
     pub commit: StreamCommit,
     pub producer_signer_fact:
-        Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+        Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     /// Original keeper source, privately retained with this winning original.
     pub content_backup_source: Option<BoundContentBackupSource>,
     pub mls_state: Option<MlsStateInstallation>,
@@ -533,7 +533,7 @@ pub enum RealmActorMaterialCaller {
         service_id: arkret_wire::DidCoreId,
         verification_method: arkret_wire::DidUrl,
         public_key: [u8; 32],
-        authenticated_document: arkret_identity::DidDocument,
+        authenticated_document: arkret_identity::W3cDidDocument,
         expires_at: DateTime<Utc>,
     },
     Device {
@@ -544,7 +544,7 @@ pub enum RealmActorMaterialCaller {
 
 pub type RealmGhostMaterialSigner<'a> = &'a (
         dyn Fn(
-    &arkret_models_integration::RealmGhostMaterialSignatureInput,
+    &arkret_models_applet::RealmGhostMaterialSignatureInput,
 ) -> PersistenceResult<arkret_wire::DetachedObjectSignature>
             + Send
             + Sync
@@ -552,8 +552,8 @@ pub type RealmGhostMaterialSigner<'a> = &'a (
 
 pub type RealmActorMaterialSigner<'a> = &'a (
         dyn Fn(
-    &arkret_models_integration::RealmActorMaterialSignatureInput,
-) -> PersistenceResult<arkret_models_integration::RealmActorMaterialResponseBody>
+    &arkret_models_applet::RealmActorMaterialSignatureInput,
+) -> PersistenceResult<arkret_models_applet::RealmActorMaterialResponseBody>
             + Send
             + Sync
     );
@@ -647,7 +647,7 @@ pub struct CallDeadlineProducer {
 pub struct AppletManagedDeviceScopeGuard {
     pub authority: crate::AppletManagedDeviceAuthority,
     pub effective_scope: arkret_wire::ScopeRef,
-    pub service_did_document: arkret_identity::DidDocument,
+    pub service_did_document: arkret_identity::W3cDidDocument,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -663,9 +663,8 @@ impl CaptureClosureProducer {
         &self,
         event: &arkret_wire::Event,
         committed_at: DateTime<Utc>,
-    ) -> PersistenceResult<
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-    > {
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
+    {
         SelfProducerCommitGuard::CaptureClosure(Box::new(self.clone()))
             .call_signer_fact(event, committed_at)
     }
@@ -676,10 +675,9 @@ impl SelfProducerCommitGuard {
         &self,
         event: &arkret_wire::Event,
         committed_at: DateTime<Utc>,
-    ) -> PersistenceResult<
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-    > {
-        use arkret_models_collaboration::authority_commit::{
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
+    {
+        use arkret_models_kernel::authority_commit::{
             CallServiceHistoricalSignerFact, CallServiceHistoricalSignerFactKind,
             HistoricalProducerSignerFact,
         };
@@ -747,8 +745,7 @@ impl SelfProducerCommitGuard {
 /// prepared and verified by the service before this storage boundary.
 #[derive(Clone, Debug)]
 pub struct OrdinaryRealmBootstrapCommitUnit {
-    pub submission:
-        arkret_models_collaboration::authority_commit::OrdinaryRealmBootstrapUnitSubmission,
+    pub submission: arkret_models_kernel::authority_commit::OrdinaryRealmBootstrapUnitSubmission,
     pub exact_request_body: Vec<u8>,
     pub transactions: Vec<AuthorityCommitTransaction>,
     /// Signing-time authority prepared by ingress, in the submitted slot order.
@@ -790,7 +787,7 @@ pub struct DirectForwardAdmission {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DirectConversationFoundingCommitUnit {
     pub submission:
-        arkret_models_collaboration::authority_commit::DirectConversationFoundingUnitSubmission,
+        arkret_models_kernel::authority_commit::DirectConversationFoundingUnitSubmission,
     pub transactions: [AuthorityCommitTransaction; 4],
 }
 
@@ -854,7 +851,7 @@ impl DirectConversationFoundingCommitUnit {
     /// Validate all caller-derived coordinates before deciding whether the
     /// authenticated home Station can accept the unit or must forward it.
     pub fn submission_facts(
-        submission: &arkret_models_collaboration::authority_commit::DirectConversationFoundingUnitSubmission,
+        submission: &arkret_models_kernel::authority_commit::DirectConversationFoundingUnitSubmission,
     ) -> arkret_wire::Result<DirectConversationFoundingFacts> {
         use arkret_models_collaboration::objects::direct_conversation::{
             DirectConversationPairKeyParticipant, direct_conversation_pair_key,
@@ -1032,10 +1029,9 @@ impl DirectConversationFoundingCommitUnit {
                 ));
             }
         }
-        arkret_models_collaboration::authority_commit::DirectConversationFoundingAcceptanceOutcome {
+        arkret_models_kernel::authority_commit::DirectConversationFoundingAcceptanceOutcome {
             unit_kind: self.submission.unit_kind,
-            status:
-                arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus::Committed,
+            status: arkret_models_kernel::authority_commit::AggregateAcceptanceStatus::Committed,
             commits: self.commits(),
         }
         .validate()?;
@@ -1140,10 +1136,10 @@ impl OrdinaryRealmBootstrapCommitUnit {
             ));
         }
         match serde_json::from_slice::<
-            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitHttpBody,
+            arkret_models_kernel::authority_commit::SelfAuthoritySubmitHttpBody,
         >(&self.exact_request_body)
         {
-            Ok(arkret_models_collaboration::authority_commit::SelfAuthoritySubmitHttpBody::OrdinaryRealmBootstrap(parsed))
+            Ok(arkret_models_kernel::authority_commit::SelfAuthoritySubmitHttpBody::OrdinaryRealmBootstrap(parsed))
                 if *parsed == self.submission.http_body() => {}
             _ => return Err(arkret_wire::WireError::Protocol(
                 "ordinary Realm bootstrap exact body does not match the submitted unit".to_owned(),
@@ -1189,10 +1185,9 @@ impl OrdinaryRealmBootstrapCommitUnit {
                 ));
             }
         }
-        arkret_models_collaboration::authority_commit::OrdinaryRealmBootstrapAcceptanceOutcome {
+        arkret_models_kernel::authority_commit::OrdinaryRealmBootstrapAcceptanceOutcome {
             unit_kind: self.submission.unit_kind,
-            status:
-                arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus::Committed,
+            status: arkret_models_kernel::authority_commit::AggregateAcceptanceStatus::Committed,
             commits: self
                 .transactions
                 .iter()
@@ -1295,7 +1290,7 @@ pub struct VerifiedMlsWelcome {
     /// Original for a forwarded remote Add, verified and archived at acceptance.
     pub claim_bundle: Option<arkret_wire::EndpointAuthBundleEntry>,
     pub delivery: MlsWelcomeDelivery,
-    pub claim_source: Option<arkret_models_collaboration::authority_commit::MlsAddClaimSource>,
+    pub claim_source: Option<arkret_models_kernel::authority_commit::MlsAddClaimSource>,
     pub claim: Option<MlsWelcomeClaimLedgerKey>,
     /// Required for a locally hosted native package; storage checks the original
     /// package and current PCR/scope facts inside the accepting transaction.
@@ -1547,7 +1542,7 @@ fn validate_mls_installation(
     }
     match event.kind {
         arkret_wire::EventKind::MlsGenesis => {
-            let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+            let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
                 serde_json::from_value(payload).map_err(|error| {
                     arkret_wire::WireError::Protocol(format!(
                         "MLS Genesis Event has no valid payload: {error}"
@@ -1686,7 +1681,7 @@ pub struct CommittedReplica {
     pub event: arkret_wire::Event,
     pub commit: arkret_wire::StreamCommit,
     pub producer_signer_fact:
-        Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+        Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     /// The immutable Genesis selector carried by an authenticated
     /// committed-replication item. A verified scan has no such carrier.
     pub genesis_event_ref: Option<EventId>,
@@ -1737,7 +1732,7 @@ pub struct ReplicaAnchorInstall {
     /// Exact independently verified founding original, retained without replay.
     pub genesis_original: (
         arkret_wire::CommittedEventFullView,
-        Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+        Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     ),
     /// Exact current bootstrap reader join. A pending anchor requires its
     /// original opening; refresh may use another proved hosted current join.
@@ -1759,7 +1754,7 @@ pub struct ReplicaBootstrapInstall {
     pub anchor: ReplicaAnchorInstall,
     pub genesis: arkret_wire::CommittedEventFullView,
     pub producer_signer_fact:
-        Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+        Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
 }
 
 /// Inputs for the same read-only Signal eligibility cut used by every layer.
@@ -1995,13 +1990,13 @@ pub struct AccountContentDeliveryInput {
     pub notifications:
         Vec<arkret_models_collaboration::sync_frames::account_subscribe::NotificationDelta>,
     pub exact_reads: Vec<(
-        arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody,
-        arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+        arkret_models_applet::exact_current_state::ExactCurrentStateReadRequestBody,
+        arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
     )>,
     /// One fresh authenticated governor answer, bound to this local response.
     pub governed_exact_read: Option<(
-        arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody,
-        arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+        arkret_models_applet::exact_current_state::ExactCurrentStateReadRequestBody,
+        arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
         CurrentRealmAuthority,
     )>,
     pub watch_reads: Vec<(crate::WatchCellKey, crate::WatchCellRead)>,
@@ -2017,8 +2012,8 @@ pub struct AccountContentDeliveryInput {
     /// Authenticated exact private material, verified before entering delivery.
     pub realm_actor_material: Option<
         Box<(
-            arkret_models_integration::AccountRealmMaterialRequest,
-            arkret_models_integration::AccountRealmMaterialResponseBody,
+            arkret_models_applet::AccountRealmMaterialRequest,
+            arkret_models_applet::AccountRealmMaterialResponseBody,
             CurrentRealmAuthority,
         )>,
     >,
@@ -2120,7 +2115,7 @@ impl AccountContentDeliveryInput {
 #[async_trait]
 pub trait AccountContentDeliveryGuard: Send {
     /// Available only while handing off a verified original Sidecar deposit.
-    fn deposit_signer_key(&self) -> Option<&arkret_models_integration::DepositSignerKey> {
+    fn deposit_signer_key(&self) -> Option<&arkret_models_applet::DepositSignerKey> {
         None
     }
 
@@ -2206,8 +2201,7 @@ pub struct PrivatePosition {
     pub original: Option<crate::IdempotencyRecord>,
     pub commit: arkret_wire::StreamCommit,
     pub guard: SelfProducerCommitGuard,
-    pub fact:
-        Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+    pub fact: Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
 }
 
 #[async_trait]
@@ -2296,7 +2290,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         _realm: &arkret_wire::RealmId,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::events_payloads::RealmMediaServiceValue>,
+        Option<arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue>,
     > {
         Err(PersistenceError::Conflict(
             "temporarily_unavailable: media service current is not available".to_owned(),
@@ -2444,16 +2438,15 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &Event,
         commit: &StreamCommit,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+        Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
     >;
     /// Read an immutable source-only candidate. Admission repeats this at the locked cut.
     async fn prepare_realm_device_signer_fact(
         &self,
         _event: &arkret_wire::Event,
         _at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<
-        arkret_models_collaboration::authority_commit::RealmDeviceHistoricalSignerFact,
-    > {
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact>
+    {
         Err(PersistenceError::Internal(
             "Realm Device signer source is unavailable".into(),
         ))
@@ -2464,7 +2457,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &Event,
         admitted_at: DateTime<Utc>,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+        Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
     >;
 
     async fn producer_signer_fact(
@@ -2472,7 +2465,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &Event,
         commit: &StreamCommit,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+        Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     > {
         Ok(self
             .account_device_signer_fact(event, commit)
@@ -2493,11 +2486,11 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     async fn read_realm_actor_material(
         &self,
-        request: &arkret_models_integration::RealmActorMaterialRequestBody,
+        request: &arkret_models_applet::RealmActorMaterialRequestBody,
         caller: &RealmActorMaterialCaller,
         governor: &arkret_wire::DidCoreId,
         sign: RealmActorMaterialSigner<'_>,
-    ) -> PersistenceResult<arkret_models_integration::RealmActorMaterialResponseBody> {
+    ) -> PersistenceResult<arkret_models_applet::RealmActorMaterialResponseBody> {
         let _ = (request, caller, governor, sign);
         Err(PersistenceError::Conflict(
             "dependency_missing: private Realm material reader unavailable".into(),
@@ -2506,13 +2499,13 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     async fn resolve_applet_ghost(
         &self,
-        query: &arkret_models_integration::AppletGhostLookupQuery,
+        query: &arkret_models_applet::AppletGhostLookupQuery,
         service: &arkret_wire::DidCoreId,
-        document: &arkret_identity::DidDocument,
+        document: &arkret_identity::W3cDidDocument,
         method: &arkret_wire::DidUrl,
         expires_at: chrono::DateTime<chrono::Utc>,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_models_integration::AppletGhostLookupResponseBody> {
+    ) -> PersistenceResult<arkret_models_applet::AppletGhostLookupResponseBody> {
         let _ = (query, service, document, method, expires_at, governor);
         Err(PersistenceError::Conflict(
             "dependency_missing: Ghost resolution unavailable".into(),
@@ -2521,12 +2514,12 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     async fn read_realm_ghost_material(
         &self,
-        request: &arkret_models_integration::RealmGhostMaterialRequestBody,
+        request: &arkret_models_applet::RealmGhostMaterialRequestBody,
         account: &arkret_wire::AccountId,
         expires_at: chrono::DateTime<chrono::Utc>,
         governor: &arkret_wire::DidCoreId,
         sign: RealmGhostMaterialSigner<'_>,
-    ) -> PersistenceResult<arkret_models_integration::RealmGhostMaterialResponseBody> {
+    ) -> PersistenceResult<arkret_models_applet::RealmGhostMaterialResponseBody> {
         let _ = (request, account, expires_at, governor, sign);
         Err(PersistenceError::Conflict(
             "dependency_missing: private Realm material reader unavailable".into(),
@@ -2549,7 +2542,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn applet_registration_for_event(
         &self,
         event: &arkret_wire::Event,
-    ) -> PersistenceResult<arkret_models_integration::AppletRegistrationPayload> {
+    ) -> PersistenceResult<arkret_models_applet::AppletRegistrationPayload> {
         let _ = event;
         Err(PersistenceError::Conflict(
             "dependency_missing: accepted Applet registration unavailable".into(),
@@ -2561,7 +2554,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         realm: &arkret_wire::RealmId,
         applet: &arkret_wire::AppletId,
         service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_models_integration::AppletRegistrationPayload> {
+    ) -> PersistenceResult<arkret_models_applet::AppletRegistrationPayload> {
         let _ = (realm, applet, service);
         Err(PersistenceError::Conflict(
             "dependency_missing: accepted current Applet registration unavailable".into(),
@@ -2570,7 +2563,7 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     async fn realm_actor_control_carrier(
         &self,
-        metadata: &arkret_models_integration::RealmActorControlHttpMetadata,
+        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
         governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<AppletControlCarrier> {
         let _ = (metadata, governor);
@@ -2582,7 +2575,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn recheck_realm_actor_control(
         &self,
         expected: &AppletControlCarrier,
-        metadata: &arkret_models_integration::RealmActorControlHttpMetadata,
+        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
         signature_expires_at: DateTime<Utc>,
     ) -> PersistenceResult<()> {
         let _ = (expected, metadata, signature_expires_at);
@@ -2595,9 +2588,8 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         event: &Event,
         at: DateTime<Utc>,
-    ) -> PersistenceResult<
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-    > {
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
+    {
         let _ = (event, at);
         Err(crate::PersistenceError::Conflict(
             "dependency_missing: Realm control signer source unavailable".into(),
@@ -2624,9 +2616,8 @@ pub trait AuthorityCommitStore: Send + Sync {
         event: &Event,
         guard: &crate::AppletEventProducerGuard,
         at: DateTime<Utc>,
-    ) -> PersistenceResult<
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-    > {
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
+    {
         let _ = (event, guard, at);
         Err(crate::PersistenceError::Conflict(
             "dependency_missing: Service historical source preparation is unavailable".into(),
@@ -3099,7 +3090,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn retain_forwarded_submission(
         &self,
         event: &Event,
-        submission: &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+        submission: &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
         at: DateTime<Utc>,
     ) -> PersistenceResult<()> {
         let _ = (event, submission, at);
@@ -3164,13 +3155,13 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn advance_forwarded_mls_supplement(
         &self,
         predecessor: &arkret_wire::UuidV7,
-        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardMlsRequestBody,
         at: DateTime<Utc>,
     ) -> PersistenceResult<()>;
 
     async fn retain_forwarded_mls_approval_shortfall(
         &self,
-        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardMlsRequestBody,
         problem: &arkret_wire::problem_details::Problem,
     ) -> PersistenceResult<()>;
 
@@ -3227,7 +3218,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// history again. Reuse of either unit identity with other bytes conflicts.
     async fn ordinary_realm_bootstrap_replay(
         &self,
-        submission: &arkret_models_collaboration::authority_commit::OrdinaryRealmBootstrapUnitSubmission,
+        submission: &arkret_models_kernel::authority_commit::OrdinaryRealmBootstrapUnitSubmission,
         exact_request_body: &[u8],
     ) -> PersistenceResult<Option<Vec<arkret_wire::StreamCommit>>>;
 
@@ -3291,7 +3282,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         bundles: &[arkret_wire::EndpointAuthBundleEntry],
         local_station: &arkret_wire::DidCoreId,
         received_at: DateTime<Utc>,
-    ) -> PersistenceResult<arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus>;
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::AggregateAcceptanceStatus>;
 
     /// Evaluate the Direct Conversation admission table
     /// (contact-and-direct-conversation.md section 8.4) for `event` at one
@@ -3438,7 +3429,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         actor: &arkret_wire::ActorId,
         authority: &CurrentRealmAuthority,
-        terminal: &arkret_models_integration::RealmActorRequestStatus,
+        terminal: &arkret_models_applet::RealmActorRequestStatus,
     ) -> PersistenceResult<()> {
         let _ = (actor, authority, terminal);
         Err(PersistenceError::Conflict(
@@ -3516,18 +3507,18 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     async fn accepted_compensation(
         &self,
-        unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+        unit: &arkret_models_kernel::authority_commit::MembershipCompensationUnitSubmission,
     ) -> PersistenceResult<Option<arkret_wire::StreamCommit>>;
 
     async fn commit_compensation(
         &self,
-        unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+        unit: &arkret_models_kernel::authority_commit::MembershipCompensationUnitSubmission,
         source: &MembershipCompensationExecutorSource,
         local: &arkret_wire::DidCoreId,
         signer: MembershipCompensationSigner<'_>,
         operation: &arkret_wire::OperationId,
     ) -> PersistenceResult<
-        arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
+        arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
     >;
 
     async fn committed_event_by_commit_id(
@@ -4062,7 +4053,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         minimum: &RealmStateSnapshotMaterial,
         genesis_original: &(
             arkret_wire::CommittedEventFullView,
-            Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+            Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
         ),
     ) -> PersistenceResult<RealmStateSnapshot> {
         let _ = (account, issuer, snapshot, minimum, genesis_original);
@@ -4217,7 +4208,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _session: &arkret_wire::SessionGrantId,
         _input: &AccountContentDeliveryInput,
     ) -> PersistenceResult<(
-        arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody,
+        arkret_models_kernel::authority_commit::OwnedAgentStreamScanRequestBody,
         Box<dyn HostedAgentHistoryRead>,
     )> {
         Err(PersistenceError::Conflict(
@@ -4236,7 +4227,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn observe_project_heads(
         &self,
         _governor: &arkret_wire::DidCoreId,
-        _response: &arkret_models_collaboration::authority_commit::ProjectHeadFreshness,
+        _response: &arkret_models_kernel::authority_commit::ProjectHeadFreshness,
         _deadline: std::time::Instant,
     ) -> PersistenceResult<()> {
         Err(PersistenceError::Conflict(
@@ -4259,7 +4250,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// A live account delivery initiated by the authenticated owning Station.
     async fn scan_for_remote_owned_agent(
         &self,
-        _request: &arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody,
+        _request: &arkret_models_kernel::authority_commit::OwnedAgentStreamScanRequestBody,
         _peer: &arkret_wire::DidCoreId,
         _governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<(
@@ -4343,12 +4334,12 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// selector's durable current row from one read cut.
     async fn exact_current_state_for_actor(
         &self,
-        _request: &arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody,
+        _request: &arkret_models_applet::exact_current_state::ExactCurrentStateReadRequestBody,
         _actor: &arkret_wire::ActorId,
         _issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
         SelfExactCurrentRead<
-            arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+            arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
         >,
     > {
         Err(PersistenceError::Internal(
@@ -4358,12 +4349,12 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     async fn exact_current_state_for_account(
         &self,
-        request: &arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody,
+        request: &arkret_models_applet::exact_current_state::ExactCurrentStateReadRequestBody,
         account: &arkret_wire::AccountId,
         issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
         SelfExactCurrentRead<
-            arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+            arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
         >,
     >;
 
@@ -4389,7 +4380,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// independently completed before entering this private store port.
     async fn organization_pcr_governance_change_original(
         &self,
-        _request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody,
+        _request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
         _source: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<Option<arkret_wire::AuthoritySubmitResponseBody>> {
         Ok(None)
@@ -4420,7 +4411,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         handoff: &RealmAuthorityHandoff,
         final_stream_heads: &[CommitStreamHead],
         snapshot: &RealmStateSnapshot,
-        management: &arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest,
+        management: &arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest,
     ) -> PersistenceResult<()> {
         let _ = (handoff, final_stream_heads, snapshot, management);
         Err(PersistenceError::Conflict(
@@ -4575,8 +4566,7 @@ mod mls_installation_tests {
 #[derive(Clone, Debug)]
 pub struct OrganizationPcrGovernanceChangeAdmissionWrite {
     pub transaction: AuthorityCommitTransaction,
-    pub request:
-        arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody,
+    pub request: arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
     pub source_service_id: arkret_wire::DidCoreId,
     pub organization_log_entries: Vec<serde_json::Value>,
     pub organization_witness_records: Vec<serde_json::Value>,

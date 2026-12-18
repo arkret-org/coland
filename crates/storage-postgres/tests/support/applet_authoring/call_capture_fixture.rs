@@ -1,11 +1,13 @@
 //! Call capture through real installed Service signing and peer admission.
 use arkret_models_collaboration::authority_commit::{
-    ForwardedAuthorityResponseBody, HistoricalProducerSignerFact,
-    PeerAuthorityForwardEventRequestBody, PeerAuthoritySubmitRequestBody,
-    PeerAuthoritySubmitResponseBody,
+    PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
 };
 use arkret_models_collaboration::objects::blob::{
     BlobStorageEncryption, BlobStorageEncryptionScheme, BlobVisibility,
+};
+use arkret_models_kernel::authority_commit::{
+    ForwardedAuthorityResponseBody, HistoricalProducerSignerFact,
+    PeerAuthorityForwardEventRequestBody,
 };
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel_async::RunQueryDsl;
@@ -242,7 +244,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
         .await;
     }
     let start_submission =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(start.clone()),
         );
     let (start_status, start_outcome) = realm_native_fixture::boxed_step(|| async {

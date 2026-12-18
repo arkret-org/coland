@@ -1,5 +1,5 @@
 //! Private exact material at one locked Realm cut, with no member-history fallback.
-use arkret_models_integration::*;
+use arkret_models_applet::*;
 use arkret_wire::{ActorId, CurrentSelector, CurrentState, StreamCommit, StreamRef};
 use coland_storage::{PersistenceError, PersistenceResult, RealmActorMaterialCaller};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};

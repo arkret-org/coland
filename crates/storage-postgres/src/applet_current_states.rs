@@ -2,7 +2,7 @@
 //! The specialized authoring admission owns service proofs and closed-unit guards.
 
 mod source;
-use arkret_models_integration::AppletRegistrationPayload;
+use arkret_models_applet::AppletRegistrationPayload;
 use arkret_wire::{Event, EventKind, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;

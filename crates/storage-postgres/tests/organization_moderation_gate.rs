@@ -5,7 +5,7 @@
 )]
 mod ordinary_realm;
 
-use arkret_models_collaboration::{RealmOrganizationPayload, SignatureMaterial};
+use arkret_models_kernel::events_payloads::{RealmOrganizationPayload, SignatureMaterial};
 use base64::Engine as _;
 use coland_storage::{
     AuthorityCommitStore, EventCommitUnitOfWork, RealmOrganizationStatementStore,
@@ -48,7 +48,7 @@ fn organization_request(
         }] = reference.into();
     }
     let mut payload: RealmOrganizationPayload = serde_json::from_value(raw).unwrap();
-    let bytes = arkret_models_collaboration::realm_organization_statement_signing_bytes(
+    let bytes = arkret_models_kernel::events_payloads::realm_organization_statement_signing_bytes(
         &previous.event.require_realm_id().expect("Realm fixture"),
         &payload,
     )

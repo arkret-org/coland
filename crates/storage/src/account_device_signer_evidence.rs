@@ -22,7 +22,7 @@ pub struct ForwardedProducerDeviceEvidence {
     pub evidence: arkret_models_identity::ForwardAccountDeviceSignerEvidence,
     pub service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
     pub producer_signer_fact:
-        arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+        arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     pub evidence_ref: SignerEvidenceRef,
 }
 
@@ -31,7 +31,7 @@ impl ForwardedProducerDeviceEvidence {
     pub fn new(
         evidence: arkret_models_identity::ForwardAccountDeviceSignerEvidence,
         service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
-        producer_signer_fact: arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+        producer_signer_fact: arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     ) -> PersistenceResult<Self> {
         let evidence_ref = forwarded_producer_device_evidence_ref(&evidence, &service_resolutions)?;
         Ok(Self {
@@ -106,7 +106,7 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
     async fn freeze_human_recovery_forward(
         &self,
         _submission: &arkret_wire::MlsCommitSubmission,
-        _public: &arkret_models_collaboration::authority_commit::MlsGroupStateMaterial,
+        _public: &arkret_models_kernel::authority_commit::MlsGroupStateMaterial,
         _candidate: &arkret_models_kernel::content_history::ContentRecoverySource,
     ) -> PersistenceResult<arkret_models_kernel::content_history::ContentRecoverySource> {
         Err(PersistenceError::Conflict(
@@ -136,7 +136,7 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
         commit: &arkret_wire::StreamCommit,
         governance: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+        Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
     >;
 
     async fn get_forward(

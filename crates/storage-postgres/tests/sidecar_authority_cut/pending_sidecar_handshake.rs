@@ -63,7 +63,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
             .unwrap()
             .is_some()
     );
-    let original_genesis: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+    let original_genesis: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = original_genesis.object.initial_resolution.unwrap().did;
     let delegation = genesis.event.event_id.to_string();

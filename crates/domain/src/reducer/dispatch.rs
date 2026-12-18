@@ -332,7 +332,7 @@ fn apply_realm_governance_station_change_dispatch(
     _hlc: &ServerHlc,
 ) -> ProjectionEffect {
     let payload = match serde_json::from_value::<
-        arkret_models_collaboration::events_payloads::RealmGovernanceStationChangePayload,
+        arkret_models_kernel::events_payloads::realm::RealmGovernanceStationChangePayload,
     >(op.payload.clone())
     {
         Ok(payload) => payload,

@@ -195,7 +195,7 @@ async fn commit_in_connection_inner(
             conn, event, commit, prepared,
         )
         .await?;
-        let payload: arkret_models_collaboration::events_payloads::RealmMediaServicePayload =
+        let payload: arkret_models_kernel::events_payloads::realm::RealmMediaServicePayload =
             serde_json::from_value(
                 serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
             )
@@ -563,7 +563,7 @@ async fn call_is_first_leg_bootstrap_eligible(
     if &original.event.actor_id != caller_actor {
         return Ok(false);
     }
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     let Some(source) = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
         conn,
         &original.event,
@@ -616,7 +616,7 @@ async fn media_decryption_enabled(
     .map_err(PersistenceError::database)?
     .map(|row| {
         serde_json::from_value::<
-            arkret_models_collaboration::events_payloads::realm::RealmPolicyBundlePayload,
+            arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload,
         >(row.value)
     })
     .transpose()
@@ -804,7 +804,7 @@ pub(crate) async fn check_media_service_decryption_gate_in_connection(
 pub(crate) async fn media_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
-) -> PersistenceResult<Option<arkret_models_collaboration::events_payloads::RealmMediaServiceValue>>
+) -> PersistenceResult<Option<arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue>>
 {
     #[derive(QueryableByName)]
     struct ValueRow {
@@ -970,8 +970,7 @@ async fn read_before_in_connection(
         .await
         .map_err(PersistenceError::database)?
         .generation;
-    if purpose
-        == arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation
+    if purpose == arkret_models_kernel::events_payloads::realm::RealmPurpose::DirectConversation
         && generation != 0
     {
         return Ok(None);
@@ -1308,9 +1307,9 @@ async fn commit_state(
             || !media.as_ref().is_some_and(|value| {
                 value.foci.iter().any(|focus| {
                     focus.focus_id.as_str() == proof.focus_id
-                    && focus.connect_url.as_str() == proof.connect_url
-                    && focus.focus_kind
-                        == arkret_models_collaboration::objects::media::MediaBackendKind::Livekit
+                        && focus.connect_url.as_str() == proof.connect_url
+                        && focus.focus_kind
+                            == arkret_models_kernel::objects::media_types::MediaBackendKind::Livekit
                 })
             })
         {
@@ -1820,7 +1819,7 @@ pub(crate) async fn release_in_connection(
             f.focus_id.as_str() == request.focus_id
                 && (livekit_join.is_none()
                     || f.focus_kind
-                        == arkret_models_collaboration::objects::media::MediaBackendKind::Livekit)
+                        == arkret_models_kernel::objects::media_types::MediaBackendKind::Livekit)
         })
         || cut
             .focus

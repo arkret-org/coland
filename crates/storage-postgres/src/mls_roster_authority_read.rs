@@ -4,8 +4,8 @@
 pub(crate) mod installation;
 mod recovery;
 
-use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_crypto::MlsCommitPayload;
+use arkret_models_kernel::events_payloads::mls::MlsGenesisPayload;
 use arkret_models_kernel::mls_roster_authority::{
     MlsRosterAuthorityReadRequestBody, MlsRosterRecord,
 };
@@ -479,7 +479,7 @@ pub(crate) async fn original_facts(
             .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         else { return Ok(unavailable()); };
         let Ok(source) = serde_json::from_value::<
-            arkret_models_collaboration::authority_commit::MlsAddClaimSource,
+            arkret_models_kernel::authority_commit::MlsAddClaimSource,
         >(source.payload) else {
             return Ok(unavailable());
         };
@@ -488,7 +488,7 @@ pub(crate) async fn original_facts(
             .actor_id
             .fixed_route_service_id()
             .unwrap_or(&claim.issuer_station_id);
-        if arkret::verify_keypackage_claim_attestation(
+        if arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
             &claim,
             issuer,
             &source.claim_issuer_resolution,
@@ -561,7 +561,7 @@ pub(crate) async fn original_facts(
         }
     }
     for record in &records {
-        use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+        use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
         let id = match record {
             MlsRosterRecord::Genesis { .. } => None,
             MlsRosterRecord::Add {

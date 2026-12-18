@@ -633,7 +633,7 @@ pub(crate) async fn identity_submit_did_operation(
         expires_at: submitted_at,
         updated_at: submitted_at,
     };
-    let admitted_document: arkret_identity::DidDocument = serde_json::from_value(document)
+    let admitted_document: arkret_identity::W3cDidDocument = serde_json::from_value(document)
         .map_err(|error| {
             crate::app_error!(SchemaViolation, format!("DID document is invalid: {error}"),)
         })?;

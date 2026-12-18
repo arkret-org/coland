@@ -34,11 +34,11 @@ mod ordinary_realm;
 #[allow(dead_code)]
 mod pcr_genesis;
 
-use arkret_models_collaboration::authority_commit::{
-    DirectConversationFoundingUnitKind, DirectConversationFoundingUnitSubmission,
-};
 use arkret_models_collaboration::contact_operations::{
     ContactProducerSigner, ContactRoundEvidenceBundle,
+};
+use arkret_models_kernel::authority_commit::{
+    DirectConversationFoundingUnitKind, DirectConversationFoundingUnitSubmission,
 };
 use arkret_wire::{AccountId, ActorId, DidCoreId, DidUrl, EventKind, Hash, RealmId};
 use coland_storage::{
@@ -114,7 +114,7 @@ struct Pair {
     founder_signing_seed: [u8; 32],
     founder_guard: SelfProducerCommitGuard,
     founder_leaf_authority:
-        arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority,
+        arkret_models_kernel::events_payloads::mls::MlsGenesisCreatorLeafAuthority,
     peer: AccountId,
     peer_method: DidUrl,
     peer_signing_seed: [u8; 32],
@@ -1250,13 +1250,13 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
     // evidence nor any founding receipt or coordinate, and the outcome
     // carries no receipt.
     let carrier = serde_json::to_value(
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::DirectConversationFounding(
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::DirectConversationFounding(
             unit.submission.clone(),
         ),
     )
     .unwrap();
     serde_json::from_value::<
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
     >(carrier.clone())
     .expect("the exact carrier parses");
     for (member, value) in [
@@ -1270,7 +1270,7 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
         injected[member] = value;
         assert!(
             serde_json::from_value::<
-                arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+                arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
             >(injected)
             .is_err(),
             "{member} is not a member of the self founding carrier"
@@ -1334,7 +1334,8 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
     let realm = realm_of(&unit);
-    let live = coland_services::projection::ProjectionService::new("dm-live-test", &[1; 32]).unwrap();
+    let live =
+        coland_services::projection::ProjectionService::new("dm-live-test", &[1; 32]).unwrap();
     let operations = unit
         .transactions
         .iter()
@@ -1368,7 +1369,9 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
             .is_some()
     );
     for _ in 0..2 {
-        let projection = coland_services::projection::ProjectionService::new("dm-restart-test", &[1; 32]).unwrap();
+        let projection =
+            coland_services::projection::ProjectionService::new("dm-restart-test", &[1; 32])
+                .unwrap();
         let persistence = PgPersistenceStore::new(pool.clone());
         projection
             .hydrate_from_persistence(&persistence, &CanonicalHydrationAdapter, [realm.clone()])
@@ -1403,7 +1406,9 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
         1
     );
     drop(conn);
-    let projection = coland_services::projection::ProjectionService::new("damaged-dm-restart", &[1; 32]).unwrap();
+    let projection =
+        coland_services::projection::ProjectionService::new("damaged-dm-restart", &[1; 32])
+            .unwrap();
     let error = projection
         .hydrate_from_persistence(
             &PgPersistenceStore::new(pool),
@@ -1591,7 +1596,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
     let profile_spy = FoundingProfileAdmissionSpy::watch(&realm_id);
     assert_eq!(
         refuse().await.unwrap(),
-        arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus::Committed,
+        arkret_models_kernel::authority_commit::AggregateAcceptanceStatus::Committed,
     );
     assert_eq!(
         profile_spy.hits(),
@@ -2261,7 +2266,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         ed25519_dalek::Signer::sign(&birth_key, &birth_signing_bytes).to_bytes(),
     );
     create_payload.birth_anchor_assertion = Some(
-        arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+        arkret_models_kernel::events_payloads::realm::BirthAnchorAssertion {
             requested_scope_digest: requested_scope_digest.clone(),
             signature_algorithm: "Ed25519".to_owned(),
             signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
@@ -2860,17 +2865,14 @@ async fn assert_direct_handoff_refused(
     )
     .unwrap();
     let heads = snapshot.visible_stream_heads.clone();
-    let management =
-        arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
-            realm_id: realm.clone(),
-            governance_generation: 0,
-            final_stream_heads_digest: Hash::new(
-                arkret_canonical::canonical_sha256(&heads).unwrap(),
-            )
+    let management = arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest {
+        realm_id: realm.clone(),
+        governance_generation: 0,
+        final_stream_heads_digest: Hash::new(arkret_canonical::canonical_sha256(&heads).unwrap())
             .unwrap(),
-            nonce: arkret_canonical::base64url_encode([7u8; 32]),
-            state_digest: fixture_hash('5'),
-        };
+        nonce: arkret_canonical::base64url_encode([7u8; 32]),
+        state_digest: fixture_hash('5'),
+    };
     let old_signature = ordinary_realm::signature(
         &arkret_wire::project_did_to_core_id(station_did).unwrap(),
         at,
@@ -3370,7 +3372,7 @@ async fn sourced_cited_at(
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
     )
     .unwrap();
-    commit.verify_commit_id_matches_content().unwrap();
+    commit.validate_content_address().unwrap();
     request
 }
 
@@ -3415,8 +3417,8 @@ fn with_group(
 fn founder_leaf_authority(
     fixture: &pcr_genesis::PcrGenesisFixture,
     selector: &coland_storage::DeviceRevocationGateSelector,
-) -> arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority {
-    arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority {
+) -> arkret_models_kernel::events_payloads::mls::MlsGenesisCreatorLeafAuthority {
+    arkret_models_kernel::events_payloads::mls::MlsGenesisCreatorLeafAuthority {
         leaf_signature_key_base64url: arkret_wire::Base64UrlString::new(
             arkret_canonical::base64url_encode(
                 ed25519_dalek::SigningKey::from_bytes(
@@ -3770,7 +3772,7 @@ async fn assert_direct_replica_governance_fixed(
             commit.signature.verification_method.as_str(),
             format!("{}#authority", pair.station_did)
         );
-        commit.verify_commit_id_matches_content().unwrap();
+        commit.validate_content_address().unwrap();
         arkret_signatures::detached_object::verify_detached_object_signature(
             &commit.signature,
             &arkret_canonical::unsigned_value(commit, &["signature"]).unwrap(),
@@ -3894,7 +3896,7 @@ async fn assert_direct_governance_fixed(
     genesis: &arkret_wire::EventId,
     activation: bool,
 ) {
-    use arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest;
+    use arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest;
     use arkret_wire::DetachedSignatureContext as Context;
     let store = pair.store();
     let realm = &head.event.require_realm_id().expect("Realm fixture");
@@ -5240,7 +5242,9 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
                 .snapshot()
                 .await
                 .unwrap();
-        let projection = coland_services::projection::ProjectionService::new("topic-watch-restart", &[1; 32]).unwrap();
+        let projection =
+            coland_services::projection::ProjectionService::new("topic-watch-restart", &[1; 32])
+                .unwrap();
         projection
             .hydrate_from_persistence(&persistence, &CanonicalHydrationAdapter, [realm_id.clone()])
             .await
@@ -5439,8 +5443,8 @@ async fn exercise_bound_direct_deadline(
     head: &AuthorityCommitTransaction,
     binding: &arkret_wire::EventId,
 ) {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
     use arkret_models_collaboration::events_payloads::call::CallLifecycleState;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
     use arkret_wire::{CallId, ScopeRef};
     use serde_json::json;
 

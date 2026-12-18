@@ -274,7 +274,7 @@ async fn full_endpoint_rolls_back_an_earlier_batch_item_and_both_idempotency_led
 /// no row; the Station's PCR status admits only the accepted device.
 #[tokio::test]
 async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
-    use arkret_models_collaboration::events_payloads::{
+    use arkret_models_kernel::events_payloads::device_identity::{
         DeviceAuthorizationBindingKind, DeviceOrPrincipalRef,
     };
     use coland_storage::DeviceRevocationStore;
@@ -691,7 +691,7 @@ impl CommittedAgent {
                 &requested_scope,
             )
             .unwrap();
-        let controller_genesis: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+        let controller_genesis: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
             serde_json::from_value(serde_json::to_value(&controller.events[0].payload).unwrap())
                 .unwrap();
         let genesis_salt =
@@ -732,7 +732,7 @@ impl CommittedAgent {
             ed25519_dalek::Signer::sign(&birth_key, &birth_signing_bytes).to_bytes(),
         );
         create.birth_anchor_assertion = Some(
-            arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+            arkret_models_kernel::events_payloads::realm::BirthAnchorAssertion {
                 requested_scope_digest: requested_scope_digest.clone(),
                 signature_algorithm: "Ed25519".to_owned(),
                 signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
@@ -1720,7 +1720,7 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             controller_actor.clone(),
             arkret_wire::ActorId::account(agent.agent_account.clone()),
         ] {
-            use arkret_models_collaboration::events_payloads::{
+            use arkret_models_kernel::events_payloads::capability::{
                 CapabilityGrantCreateBody, CapabilityGrantPayload,
             };
             use arkret_models_kernel::governance::grant_constraint::{
@@ -1812,7 +1812,7 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
         let mls =
             mls_public_fixture::MlsFixture::new(pool.clone(), &discussion.head.authority_commit)
                 .await;
-        let genesis_payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+        let genesis_payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
             serde_json::from_value(mls.genesis_payload(&realm_id, at)).unwrap();
         let creator_leaf_authority = &genesis_payload.creator_leaf_authority;
         creator_leaf_authority.validate().unwrap();

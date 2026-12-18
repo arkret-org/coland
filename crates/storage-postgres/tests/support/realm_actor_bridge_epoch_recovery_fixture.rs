@@ -135,7 +135,7 @@ async fn bridge_epoch_deliveries(fixture: &Fixture, package: &AppletPackage) -> 
 }
 
 pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
-    use arkret_models_collaboration::events_payloads::CapabilityRevokePayload;
+    use arkret_models_kernel::events_payloads::capability::CapabilityRevokePayload;
     use arkret_models_kernel::governance::grant_constraint::{
         GrantConstraintKind, GrantConstraintSubkind,
     };
@@ -452,10 +452,9 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
             reason: Some("business parent closed before key rotation".into()),
         }),
     );
-    let close =
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(close),
-        );
+    let close = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(close),
+    );
     let (status, value) = boxed_step(|| async {
         fixture
             .admin_post_network(
@@ -472,7 +471,7 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
         StatusCode::OK,
         "real A business-parent revocation: {value}"
     );
-    let closed: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody =
+    let closed: arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody =
         serde_json::from_value(value).unwrap();
     closed.validate_for_request(&close).unwrap();
 

@@ -1,10 +1,10 @@
 //! Durable exchange controls at one accepted native Sidecar cut.
 
 use arkret_models_collaboration::events_payloads::sidecar::SidecarExchangeControlPayload;
-use arkret_models_collaboration::exact_current_state::CanonicalEventDot;
 use arkret_models_collaboration::sidecar::{
     SidecarExchangeControlAssertion, SidecarExchangeControlsValue,
 };
+use arkret_models_kernel::exact_current_state::CanonicalEventDot;
 use arkret_wire::{Event, EventKind, StreamCommit, StreamRef};
 use coland_storage::{ConflictCode, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};

@@ -149,9 +149,8 @@ fn signed_audit_source(
             typed.scope.realm_id.as_ref(),
             Some(&previous.event.require_realm_id().expect("Realm fixture"))
         );
-        let arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger::Event {
-            event_id,
-        } = &typed.trigger
+        let arkret_models_kernel::events_payloads::event_wire::ErasureTrigger::Event { event_id } =
+            &typed.trigger
         else {
             panic!("terminal audit fixture must bind an Event trigger");
         };
@@ -229,7 +228,7 @@ fn signed_audit_source(
 }
 
 fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json::Value {
-    use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
+    use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
     use arkret_models_kernel::governance::erasure::{
         ErasureAttemptOutcome, ErasureReceipt, ErasureReceiptProof, ErasureScope,
         ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,

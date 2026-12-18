@@ -34,7 +34,7 @@ pub(crate) async fn require_revoke_member_current_in_connection(
         .await
         .map_err(PersistenceError::database)?;
     for row in rows {
-        let request: arkret_models_integration::AppletRevokeRequestBody = serde_json::from_value(
+        let request: arkret_models_applet::AppletRevokeRequestBody = serde_json::from_value(
             row.record
                 .pointer("/revoke_execution/request")
                 .cloned()
@@ -156,7 +156,7 @@ pub struct PgAppletStore {
 impl AppletStore for PgAppletStore {
     async fn applet_install_authority(
         &self,
-        intent: &arkret_models_integration::AppletInstallIntent,
+        intent: &arkret_models_applet::AppletInstallIntent,
     ) -> PersistenceResult<
         Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>,
     > {
@@ -210,7 +210,7 @@ impl AppletStore for PgAppletStore {
 
     async fn configuration_review_id(
         &self,
-        intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
+        intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
     ) -> PersistenceResult<Option<arkret_wire::RequestId>> {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -233,10 +233,9 @@ impl AppletStore for PgAppletStore {
         governor: &arkret_wire::DidCoreId,
         applet: &arkret_wire::AppletId,
         actor: &arkret_wire::ActorId,
-        intent: &arkret_models_integration::AppletConfigurationIntent,
+        intent: &arkret_models_applet::AppletConfigurationIntent,
         current: &coland_storage::ManagementReviewCurrent,
-    ) -> PersistenceResult<Option<arkret_models_integration::AppletConfigurationExecutionIntent>>
-    {
+    ) -> PersistenceResult<Option<arkret_models_applet::AppletConfigurationExecutionIntent>> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -252,11 +251,11 @@ impl AppletStore for PgAppletStore {
     async fn configuration(
         &self,
         governor: &arkret_wire::DidCoreId,
-        intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
-        command: arkret_models_integration::AppletConfigurationCommand,
+        intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
+        command: arkret_models_applet::AppletConfigurationCommand,
         current: &coland_storage::ManagementReviewCurrent,
         ingress: &coland_storage::AppletConfigurationIngress,
-    ) -> PersistenceResult<arkret_models_integration::AppletConfigurationResponseBody> {
+    ) -> PersistenceResult<arkret_models_applet::AppletConfigurationResponseBody> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -272,11 +271,11 @@ impl AppletStore for PgAppletStore {
     async fn retain_configuration_source(
         &self,
         governor: &arkret_wire::DidCoreId,
-        intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
-        source: &arkret_models_integration::AppletConfigurationExecutionResponseBody,
+        intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
+        source: &arkret_models_applet::AppletConfigurationExecutionResponseBody,
         producer: &coland_storage::AppletEventProducerGuard,
         current: &coland_storage::ManagementReviewCurrent,
-    ) -> PersistenceResult<arkret_models_integration::AppletConfigurationResponseBody> {
+    ) -> PersistenceResult<arkret_models_applet::AppletConfigurationResponseBody> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -294,10 +293,10 @@ impl AppletStore for PgAppletStore {
         applet: &arkret_wire::AppletId,
         service: &arkret_wire::DidCoreId,
         station: &arkret_wire::DidCoreId,
-        request: &arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialRequestBody,
+        request: &arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody,
     ) -> PersistenceResult<
-        arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialResponseBody,
-    >{
+        arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialResponseBody,
+    > {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
@@ -528,7 +527,7 @@ impl AppletStore for PgAppletStore {
             if expected.get("revoke_execution")!=replacement.get("revoke_execution")
                 && expected.pointer("/revoke_execution/outcome/operation_id") != replacement.pointer("/revoke_execution/outcome/operation_id")
                 && let Some(plan)=replacement.pointer("/revoke_execution/revoke_plan") {
-                    let plan:arkret_models_integration::AppletRevokePlan=serde_json::from_value(plan.clone()).map_err(PersistenceError::database)?;
+                    let plan:arkret_models_applet::AppletRevokePlan=serde_json::from_value(plan.clone()).map_err(PersistenceError::database)?;
                     if matches!(plan.revoke_mode,arkret_wire::AppletRevokeMode::RevokeAll|arkret_wire::AppletRevokeMode::RevokeWidgetOnly) {
                         let install=coland_storage::AppletWidgetInstallSelector {
                             applet_id:plan.applet_id,effective_scope:plan.effective_scope,registration_epoch:plan.registration_epoch,
@@ -873,7 +872,7 @@ pub(crate) async fn existing_transaction_replay(
 }
 
 fn validate_delivery_binding(record: &AppletTransactionReplayRecord) -> PersistenceResult<()> {
-    let typed: arkret_models_integration::AppletDeliveryAuthenticationRecord =
+    let typed: arkret_models_applet::AppletDeliveryAuthenticationRecord =
         serde_json::from_value(record.delivery_authentication_record.clone())
             .map_err(PersistenceError::database)?;
     let digest = typed.stable_digest().map_err(PersistenceError::database)?;
@@ -882,8 +881,7 @@ fn validate_delivery_binding(record: &AppletTransactionReplayRecord) -> Persiste
         || typed.idempotency_key != record.idempotency_key
         || typed.operation_id
             != arkret_wire::ServiceOperationId::EdgeAppletTransactionCommandSubmitV1
-        || typed.direction
-            != arkret_models_integration::AppletDeliveryDirection::AppletToArkretInbound
+        || typed.direction != arkret_models_applet::AppletDeliveryDirection::AppletToArkretInbound
     {
         return Err(PersistenceError::Conflict(
             "schema_violation: delivery record and stable replay binding disagree".to_owned(),
@@ -925,7 +923,7 @@ mod tests {
             "created": 1_790_000_000,
             "expires": 1_790_000_300,
         });
-        let typed: arkret_models_integration::AppletDeliveryAuthenticationRecord =
+        let typed: arkret_models_applet::AppletDeliveryAuthenticationRecord =
             serde_json::from_value(delivery_authentication_record.clone()).unwrap();
         let delivery_authentication_record_digest = typed.stable_digest().unwrap().to_string();
         let record = AppletTransactionReplayRecord {
@@ -992,7 +990,7 @@ mod tests {
         let mut changed_key = fresh.clone();
         changed_key.delivery_authentication_record["verification_key_digest"] =
             serde_json::json!(format!("sha256:{}", "d".repeat(64)));
-        let typed: arkret_models_integration::AppletDeliveryAuthenticationRecord =
+        let typed: arkret_models_applet::AppletDeliveryAuthenticationRecord =
             serde_json::from_value(changed_key.delivery_authentication_record.clone()).unwrap();
         changed_key.delivery_authentication_record_digest =
             typed.stable_digest().unwrap().to_string();
@@ -1022,8 +1020,8 @@ mod tests {
             );
         }
         let complete = serde_json::to_value(
-            arkret_models_integration::AppletTransactionResponseBody::Rejected {
-                rejections: vec![arkret_models_integration::AppletEventRejection {
+            arkret_models_applet::AppletTransactionResponseBody::Rejected {
+                rejections: vec![arkret_models_applet::AppletEventRejection {
                     event_id: None,
                     reason_code: arkret_wire::ReasonCode::from_wire("applet_revoked"),
                     retry_after_ms: None,

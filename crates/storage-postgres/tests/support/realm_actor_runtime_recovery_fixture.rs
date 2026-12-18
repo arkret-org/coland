@@ -150,7 +150,7 @@ async fn run_native_runtime_recovery<F>(
     let originals = boxed_step(|| runtime_recovery_authorizations(fixture, actor)).await;
     assert_eq!(originals.len(), 1, "the actual Station accepted one Device");
     let original = originals.into_iter().next().unwrap();
-    let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+    let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(json!(original.event.payload)).unwrap();
     assert_eq!(original.event.actor_id, *actor);
     let accepted = boxed_step(|| native_business_footprint(fixture)).await;

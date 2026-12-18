@@ -1,10 +1,10 @@
 //! Native episode identity is frozen by the accepted replacement transaction.
 
-use arkret_models_collaboration::events_payloads::{
-    DeviceAuthorizationBindingKind, DeviceAuthorizePayload,
-};
 use arkret_models_crypto::{
     ContentEndpoint, ContentRecoveryPreparation, ContentRecoveryPreparationState,
+};
+use arkret_models_kernel::events_payloads::device_identity::{
+    DeviceAuthorizationBindingKind, DeviceAuthorizePayload,
 };
 use arkret_wire::{ActorId, CommittedEventRef, EndpointId, EventId};
 use coland_storage::{

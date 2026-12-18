@@ -1,12 +1,12 @@
 //! Accepted KeyBackup pointer projection and same-snapshot PCR head read.
 
-use arkret_models_collaboration::events_payloads::{
-    KeyBackupActiveSeries, validate_key_backup_active_series_record,
-    validate_key_backup_active_series_transition,
-};
 use arkret_models_crypto::{
     BackupActiveSeriesPointer, BackupActiveSeriesState, BackupKind,
     derive_key_backup_active_series_current_key,
+};
+use arkret_models_kernel::events_payloads::key_backup::{
+    KeyBackupActiveSeries, validate_key_backup_active_series_record,
+    validate_key_backup_active_series_transition,
 };
 use arkret_wire::{AccountId, ActorId, DeviceId, Event, StreamCommit, StreamRef};
 use diesel::sql_types::{BigInt, Jsonb, Nullable, Text, Timestamptz};
@@ -124,7 +124,7 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
         .transpose()?;
     let prior_head = prior
         .as_ref()
-        .map(arkret_models_collaboration::events_payloads::key_backup_active_series_head)
+        .map(arkret_models_kernel::events_payloads::key_backup::key_backup_active_series_head)
         .transpose()
         .map_err(|error| invalid(error.to_string()))?;
     validate_key_backup_active_series_transition(prior_head.as_ref(), &record)

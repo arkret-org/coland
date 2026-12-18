@@ -16,7 +16,7 @@ mod pcr_genesis;
 #[path = "../support/sql_fault_matrix.rs"]
 mod sql_fault_matrix;
 
-use arkret_models_collaboration::authority_commit::{
+use arkret_models_kernel::authority_commit::{
     OrdinaryRealmBootstrapUnitKind, OrdinaryRealmBootstrapUnitSubmission,
     SelfAuthoritySubmitRequestBody,
 };
@@ -234,7 +234,7 @@ async fn damage_hydration_mirror(
 
 #[tokio::test]
 async fn owned_agent_exact_current_is_issuer_only_even_after_membership_ends() {
-    use arkret_models_collaboration::exact_current_state::{
+    use arkret_models_applet::exact_current_state::{
         ExactCurrentState, ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
     };
     use coland_storage::SelfExactCurrentRead;
@@ -4174,7 +4174,7 @@ async fn realm_root_authority_event_ref(
 /// inferred from absence.
 #[tokio::test]
 async fn self_current_reads_answer_only_the_provable_cut() {
-    use arkret_models_collaboration::exact_current_state::{
+    use arkret_models_applet::exact_current_state::{
         ExactCurrentState, ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
     };
     use coland_storage::{
@@ -7549,7 +7549,7 @@ fn seal_request_fact(mut request: EventCommitRequest) -> EventCommitRequest {
 
 #[tokio::test]
 async fn relation_exact_current_checks_membership_and_source_integrity() {
-    use arkret_models_collaboration::exact_current_state::{
+    use arkret_models_applet::exact_current_state::{
         ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
     };
     use coland_storage::SelfExactCurrentRead;

@@ -7,8 +7,8 @@
 //! leaves no backup, Event, Commit, pointer or step behind and a replay reads
 //! the first result.
 
-use arkret_models_collaboration::events_payloads::KeyBackupActiveSeries;
 use arkret_models_crypto::{BackupKind, KeyBackup, SecurityTransactionStep};
+use arkret_models_kernel::events_payloads::key_backup::KeyBackupActiveSeries;
 use arkret_wire::{AccountId, ActorId, DeviceId, RealmId};
 use coland_storage::{
     ConflictCode, KeyBackupActiveSeriesCommitOutcome, KeyBackupActiveSeriesCommitWrite,

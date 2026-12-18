@@ -23,7 +23,7 @@ async fn applet_protocol_describe_smoke() {
 
     // applet-integration.md 7 fixes the ping response fields; there is no
     // free-form `ok` flag to assert.
-    let ping: arkret_models_integration::AppletPingResponseBody =
+    let ping: arkret_models_applet::AppletPingResponseBody =
         TestClient::get("http://server/_arkret/edge/applets/ping")
             .send(&app)
             .await

@@ -606,9 +606,9 @@ impl KeyBackupStore for PgKeyBackupStore {
     async fn consume_native_unlock(
         &self,
         reader: &coland_storage::RealmActorBackupReader,
-        proof: &arkret_models_crypto::KeyBackupUnlockProofBody,
+        proof: &arkret_models_crypto::KeyBackupUnlockProof,
     ) -> PersistenceResult<(
-        arkret_models_integration::KeysBackupsUnlockResponseBody,
+        arkret_models_applet::KeysBackupsUnlockResponseBody,
         Box<dyn coland_storage::AccountContentDeliveryGuard>,
     )> {
         crate::realm_actor_content_backup::consume_native_unlock(&self.pool, reader, proof).await
@@ -631,13 +631,13 @@ impl KeyBackupStore for PgKeyBackupStore {
     async fn native_inventory(
         &self,
         reader: &coland_storage::RealmActorBackupManagerReader,
-    ) -> PersistenceResult<arkret_models_integration::RealmActorArchiveInventoryManifest> {
+    ) -> PersistenceResult<arkret_models_applet::RealmActorArchiveInventoryManifest> {
         crate::realm_actor_content_backup::native_inventory(&self.pool, reader).await
     }
     async fn native_inventory_delivery(
         &self,
         reader: &coland_storage::RealmActorBackupManagerReader,
-        manifest: &arkret_models_integration::RealmActorArchiveInventoryManifest,
+        manifest: &arkret_models_applet::RealmActorArchiveInventoryManifest,
     ) -> PersistenceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
         crate::realm_actor_content_backup::native_inventory_delivery(&self.pool, reader, manifest)
             .await
@@ -883,7 +883,7 @@ impl KeyBackupStore for PgKeyBackupStore {
     async fn human_pcr_history_unlock_delivery(
         &self,
         reader: &coland_storage::HumanPcrHistoryReader,
-        proof: &arkret_models_crypto::KeyBackupUnlockProof,
+        proof: &arkret_models_crypto::AccountKeyBackupUnlockProof,
         holder: &str,
     ) -> PersistenceResult<(
         arkret_models_crypto::KeyBackup,

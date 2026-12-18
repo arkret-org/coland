@@ -29,7 +29,7 @@ pub(crate) fn enforce_ed25519_admission(
 }
 
 pub(crate) fn enforce_did_document_admission(
-    document: &arkret_identity::DidDocument,
+    document: &arkret_identity::W3cDidDocument,
     trust_domain: Option<&TrustDomainId>,
 ) -> Result<(), String> {
     coland_services::identity::enforce_formal_did_document_admission(document, trust_domain)

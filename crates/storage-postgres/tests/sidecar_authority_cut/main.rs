@@ -248,7 +248,7 @@ async fn source_candidate(
         ),
     )
     .unwrap();
-    tx.commit.verify_commit_id_matches_content().unwrap();
+    tx.commit.validate_content_address().unwrap();
 }
 
 async fn accepted_controller(
@@ -335,7 +335,7 @@ async fn try_submit_sidecar_mls(
     pool: &coland_storage_postgres::PgPool,
     request: &coland_storage::EventCommitRequest,
 ) -> coland_storage::PersistenceResult<()> {
-    use arkret_models_collaboration::authority_commit::{
+    use arkret_models_kernel::authority_commit::{
         SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
     };
     let tx = &request.authority_commit;
@@ -928,7 +928,7 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
             .unwrap()
             .is_some()
     );
-    let original_genesis: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+    let original_genesis: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = original_genesis.object.initial_resolution.unwrap().did;
     let delegation = genesis.event.event_id.to_string();
@@ -1376,9 +1376,9 @@ async fn confirm_welcome_audience(
 ) -> coland_storage::AuthorityCommitTransaction {
     use arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload;
     use arkret_models_collaboration::sidecar::{
-        SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN, SidecarEncryptionMode,
-        SidecarParticipantAuthorityPreimage,
+        SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN, SidecarParticipantAuthorityPreimage,
     };
+    use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
     let expected_audience_revision = {
         use diesel_async::RunQueryDsl;
         #[derive(diesel::QueryableByName)]
@@ -2449,7 +2449,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             ));
             let original_genesis = pending.committed_event(&base.genesis_event_ref)
                 .await.unwrap().unwrap();
-            let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+            let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
                 serde_json::from_value(serde_json::to_value(&original_genesis.event.payload).unwrap()).unwrap();
             let material = arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody {
                  effective_scope: scope.clone(),
@@ -4163,7 +4163,7 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
     let parent = realm.transactions.last().unwrap();
     let realm_id = &parent.event.require_realm_id().expect("Realm fixture");
     let (agent, genesis, _) = provision_owned_agent(&pool, &principal).await;
-    let original_genesis: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+    let original_genesis: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = original_genesis.object.initial_resolution.unwrap().did;
     let delegation = genesis.event.event_id.to_string();
@@ -5020,7 +5020,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         ),
     )
     .unwrap();
-    commit.verify_commit_id_matches_content().unwrap();
+    commit.validate_content_address().unwrap();
 
     let private_write_before = agent_mode_footprint(&pool, realm_id).await;
     assert!(
@@ -5971,7 +5971,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         Some(&content_scope),
     )
     .await;
-    let payload: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+    let payload: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = payload.object.initial_resolution.unwrap().did;
     let key_at = arkret_canonical::normalize_timestamp_canonical(

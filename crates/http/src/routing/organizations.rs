@@ -182,11 +182,12 @@ pub(crate) async fn prepare_realm_organization_proof(
     if event.kind != arkret_wire::EventKind::RealmOrganization {
         return Ok(None);
     }
-    let payload: arkret_models_collaboration::RealmOrganizationPayload = serde_json::from_value(
-        serde_json::to_value(&event.payload)
-            .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?,
-    )
-    .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
+    let payload: arkret_models_kernel::events_payloads::RealmOrganizationPayload =
+        serde_json::from_value(
+            serde_json::to_value(&event.payload)
+                .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?,
+        )
+        .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
     arkret_policy::verify_realm_organization_statement(
         &payload,
         &event.require_realm_id().map_err(|_| "realm_required")?,
@@ -195,7 +196,7 @@ pub(crate) async fn prepare_realm_organization_proof(
     )
     .map_err(|_| "organization_statement_unverified")?;
     if payload.authorization.issuer_role
-        != arkret_models_collaboration::RealmOrganizationIssuerRole::Organization
+        != arkret_models_kernel::events_payloads::RealmOrganizationIssuerRole::Organization
         || payload.authorization.issuer_id != payload.organization_id
         || payload.authorization.signed_at > event.created_at
     {
@@ -218,7 +219,7 @@ pub(crate) async fn prepare_realm_organization_proof(
     .await
     .map_err(|_| "organization_statement_unverified")?;
     use base64::Engine as _;
-    let arkret_models_collaboration::SignatureMaterial::NonEmptyString(encoded) =
+    let arkret_models_kernel::events_payloads::SignatureMaterial::NonEmptyString(encoded) =
         &payload.authorization.proof
     else {
         return Err("organization_statement_unverified");
@@ -228,11 +229,12 @@ pub(crate) async fn prepare_realm_organization_proof(
         .map_err(|_| "organization_statement_unverified")?;
     let signature = ed25519_dalek::Signature::from_slice(&bytes)
         .map_err(|_| "organization_statement_unverified")?;
-    let transcript = arkret_models_collaboration::realm_organization_statement_signing_bytes(
-        &event.require_realm_id().map_err(|_| "realm_required")?,
-        &payload,
-    )
-    .map_err(|_| "organization_statement_unverified")?;
+    let transcript =
+        arkret_models_kernel::events_payloads::realm_organization_statement_signing_bytes(
+            &event.require_realm_id().map_err(|_| "realm_required")?,
+            &payload,
+        )
+        .map_err(|_| "organization_statement_unverified")?;
     key.verify_strict(&transcript, &signature)
         .map_err(|_| "organization_statement_unverified")?;
     Ok(Some(coland_storage::RealmOrganizationProofCommit {

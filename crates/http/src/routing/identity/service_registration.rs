@@ -73,7 +73,7 @@ pub(crate) async fn ensure(
         expires_at: issued_at,
         updated_at: issued_at,
     };
-    let admitted_document: arkret_identity::DidDocument =
+    let admitted_document: arkret_identity::W3cDidDocument =
         serde_json::from_value(document.did_document.clone()).map_err(|error| {
             crate::app_error!(
                 SchemaViolation,

@@ -1,7 +1,7 @@
 //! Activation of a pre-imported, planned authority migration. The wire body
 //! never substitutes for the complete private durable state transfer.
 
-use arkret_models_collaboration::authority_commit::AuthorityRealmAuthorityHandoffRequestBody;
+use arkret_models_kernel::authority_commit::AuthorityRealmAuthorityHandoffRequestBody;
 use arkret_wire::{DetachedSignatureContext, RealmAuthorityHandoff};
 use coland_services::authority_commit::AuthenticatedPeerContext;
 use coland_services::{ServiceError, ServiceResult};
@@ -39,7 +39,7 @@ fn require_transferable_genesis(
     genesis: &arkret_wire::Event,
     realm: &arkret_wire::RealmId,
 ) -> ServiceResult<()> {
-    let payload: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+    let payload: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(serde_json::to_value(&genesis.payload).map_err(refused)?)
             .map_err(refused)?;
     payload.object.validate().map_err(refused)?;
@@ -70,14 +70,13 @@ fn validate_handoff_admission(
     // Keep absent/invalid mandatory new-admission material a schema failure.
     request.handoff.validate_shape().map_err(refused)?;
     let source = &request.private_state;
-    let management =
-        arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
-            realm_id: source.realm_id.clone(),
-            governance_generation: source.governance_generation,
-            final_stream_heads_digest: source.final_stream_heads_digest.clone(),
-            nonce: source.nonce.clone(),
-            state_digest: source.state_digest.clone(),
-        };
+    let management = arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest {
+        realm_id: source.realm_id.clone(),
+        governance_generation: source.governance_generation,
+        final_stream_heads_digest: source.final_stream_heads_digest.clone(),
+        nonce: source.nonce.clone(),
+        state_digest: source.state_digest.clone(),
+    };
     management
         .validate_handoff(&request.handoff)
         .map_err(refused)?;
@@ -211,8 +210,7 @@ pub(crate) async fn install(
         // The accepted chain supplies the new governor's authenticated locator.
         // Install it through ordinary discovery, including Describe binding and
         // rollback checks, before the old Station starts forwarding requests.
-        let inline = serde_json::from_value(request.authority_bundle.current_route_record.clone())
-            .map_err(refused)?;
+        let inline = request.authority_bundle.current_route_record.clone();
         state
             .service_route_resolver()
             .map_err(key_unavailable)?
@@ -239,7 +237,7 @@ async fn require_imported_mls_public_material(
     state: &AppState,
     originals: &[arkret_wire::CommittedEventFullView],
 ) -> ServiceResult<()> {
-    use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
+    use arkret_models_kernel::events_payloads::mls::MlsGenesisPayload;
     use arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody;
 
     for full in originals {
@@ -377,9 +375,8 @@ async fn native_genesis_key(
     full: &arkret_wire::CommittedEventFullView,
     originals: &[arkret_wire::CommittedEventFullView],
 ) -> ServiceResult<Option<Vec<u8>>> {
-    use arkret_models_collaboration::events_payloads::{
-        DeviceAuthorizePayload, RealmCreatePayload, RealmPurpose,
-    };
+    use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
+    use arkret_models_kernel::events_payloads::realm::{RealmCreatePayload, RealmPurpose};
     if full.commit.stream_position > 1
         || !matches!(full.commit.stream_ref, arkret_wire::StreamRef::Realm { .. })
     {
@@ -429,11 +426,12 @@ async fn native_genesis_key(
         serde_json::from_value(serde_json::to_value(&authorize.event.payload).map_err(refused)?)
             .map_err(refused)?;
     let suite = create.event.event_id.digest_suite_code().digest_suite();
-    let digest = arkret_models_collaboration::events_payloads::device_authorize_payload_digest(
-        &serde_json::to_value(&authorize.event.payload).map_err(refused)?,
-        suite,
-    )
-    .map_err(signature_refused)?;
+    let digest =
+        arkret_models_kernel::events_payloads::device_identity::device_authorize_payload_digest(
+            &serde_json::to_value(&authorize.event.payload).map_err(refused)?,
+            suite,
+        )
+        .map_err(signature_refused)?;
     if descriptor.founding_authorize_payload_digest != digest
         || descriptor.device_id != device.device_id
         || descriptor.device_public_key_did != device.device_public_key_did
@@ -450,8 +448,8 @@ async fn native_genesis_key(
         .initial_resolution
         .as_ref()
         .ok_or_else(|| key_unavailable("native PCR inception is unavailable"))?;
-    if device.authorization_binding_kind != arkret_models_collaboration::events_payloads::DeviceAuthorizationBindingKind::RegistrationAnchor
-        || !matches!(&device.authorized_by, arkret_models_collaboration::events_payloads::DeviceOrPrincipalRef::Principal(principal) if principal == create.event.actor_id.signing_principal_id())
+    if device.authorization_binding_kind != arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::RegistrationAnchor
+        || !matches!(&device.authorized_by, arkret_models_kernel::events_payloads::device_identity::DeviceOrPrincipalRef::Principal(principal) if principal == create.event.actor_id.signing_principal_id())
         || authorize.event.producer_proof.as_ref().is_none_or(|proof| proof.verification_method.as_str() != format!("{}#{}", resolution.did, descriptor.device_id)) {
         return Err(signature_refused("founding authorization does not bind the native root and device method"));
     }

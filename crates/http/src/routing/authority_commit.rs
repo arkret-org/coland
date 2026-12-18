@@ -4,7 +4,7 @@
 //! contributes the self and peer stream scans and the open authority bundle.
 //! Planned handoff installs only a complete, verified frozen migration cut.
 
-use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
 use arkret_wire::{ErrorCode, RealmAuthorityBundleRequestBody, StreamScanRequestBody};
 use coland_services::{ServiceError, ServiceResult};
 use salvo::http::StatusCode;
@@ -192,7 +192,7 @@ async fn parse_self_submission(
     res: &mut Response,
 ) -> Option<(SelfAuthoritySubmitRequestBody, Vec<u8>)> {
     let (request, bytes) = parse_exact_closed_body::<
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitHttpBody,
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitHttpBody,
     >(req, res)
     .await?;
     let key = match single_idempotency_key(req) {
@@ -799,14 +799,12 @@ pub(crate) async fn submit_self(req: &mut Request, depot: &Depot, res: &mut Resp
         };
         trace_submission_refusal("authority_dispatch", kind_class, actor_class, Some(error));
     }
-    if let Ok(
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
-            arkret_wire::AuthoritySubmitResponseBody::Accepted {
-                status: arkret_wire::AuthorityCommitStatus::Committed,
-                ..
-            },
-        ),
-    ) = &result
+    if let Ok(arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+        arkret_wire::AuthoritySubmitResponseBody::Accepted {
+            status: arkret_wire::AuthorityCommitStatus::Committed,
+            ..
+        },
+    )) = &result
     {
         let event_id = match &request {
             SelfAuthoritySubmitRequestBody::Event(submission) => {
@@ -954,7 +952,7 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
             if recovery {
                 use coland_services::identity::DidResolverPort as _;
                 let publication = if event.kind == arkret_wire::EventKind::RealmActorControlReset {
-                    let payload: arkret_models_integration::RealmActorControlResetPayload =
+                    let payload: arkret_models_applet::RealmActorControlResetPayload =
                         serde_json::from_value(serde_json::json!(event.payload))
                             .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
                     let (_, entries, _) =
@@ -1017,7 +1015,7 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
             }
         };
         let outcome =
-            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+            arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
                 outcome,
             );
         outcome
@@ -1129,13 +1127,13 @@ async fn submit_applet_control(
                 let next_resolution =
                     if submission.event.kind == arkret_wire::EventKind::RealmActorManagerChange {
                         serde_json::from_value::<
-                            arkret_models_integration::RealmActorManagerChangePayload,
+                            arkret_models_applet::RealmActorManagerChangePayload,
                         >(serde_json::json!(submission.event.payload))
                         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?
                         .next_resolution
                     } else {
                         serde_json::from_value::<
-                            arkret_models_integration::RealmActorControlUpdatePayload,
+                            arkret_models_applet::RealmActorControlUpdatePayload,
                         >(serde_json::json!(submission.event.payload))
                         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?
                         .next_resolution
@@ -1162,10 +1160,9 @@ async fn submit_applet_control(
             let (manager, prepared) = if submission.event.kind
                 == arkret_wire::EventKind::RealmActorManagerChange
             {
-                let target =
-                    coland_storage::management_review::ManagementReviewTarget::Event {
-                        event: Box::new(submission.event.clone()),
-                    };
+                let target = coland_storage::management_review::ManagementReviewTarget::Event {
+                    event: Box::new(submission.event.clone()),
+                };
                 let current = crate::routing::extensions::applet_bridge::prepare_event_current(
                     app_state, &target,
                 )
@@ -1236,7 +1233,7 @@ async fn submit_applet_control(
             }
         };
         let outcome =
-            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+            arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
                 outcome,
             );
         outcome
@@ -1913,7 +1910,7 @@ async fn peer_scan_stream(req: &mut Request, depot: &mut Depot, res: &mut Respon
         Ok(peer) => peer,
         Err(error) => return error.write(req, depot, res).await,
     };
-    use arkret_models_collaboration::authority_commit::PeerStreamScanRequestBody;
+    use arkret_models_kernel::authority_commit::PeerStreamScanRequestBody;
     let Some((body, raw)) = parse_exact_closed_body::<PeerStreamScanRequestBody>(req, res).await
     else {
         return;
@@ -1936,7 +1933,7 @@ async fn peer_scan_stream(req: &mut Request, depot: &mut Depot, res: &mut Respon
             scan
         }
         PeerStreamScanRequestBody::HeadFreshness(query) => {
-            use arkret_models_collaboration::authority_commit::{
+            use arkret_models_kernel::authority_commit::{
                 ProjectHead, ProjectHeadFreshnessUnsigned, ProjectHeadStatus,
             };
             no_store(res);
@@ -2062,7 +2059,7 @@ async fn peer_handoff(req: &mut Request, depot: &mut Depot, res: &mut Response) 
         Err(error) => return error.write(req, depot, res).await,
     };
     let Some(request) = parse_closed_body::<
-        arkret_models_collaboration::authority_commit::AuthorityRealmAuthorityHandoffRequestBody,
+        arkret_models_kernel::authority_commit::AuthorityRealmAuthorityHandoffRequestBody,
     >(req, res)
     .await
     else {

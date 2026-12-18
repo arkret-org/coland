@@ -41,7 +41,7 @@ async fn ordinary_message_and_owner_transfer_do_not_reverse_the_primary_source_l
         let mut previous = fixture.request.authority_commit.clone();
         previous.event = serde_json::from_value(predecessor.envelope).unwrap();
         previous.commit = serde_json::from_value(predecessor.commit_json).unwrap();
-        previous.commit.verify_commit_id_matches_content().unwrap();
+        previous.commit.validate_content_address().unwrap();
         previous.producer_signer_fact = None;
         let strand = strand.value["default_strand_id"].as_str().unwrap().parse().unwrap();
         let ordinary = ordinary_realm::next_human_request_for_actor(

@@ -1,5 +1,5 @@
 //! Current subject-control transport identity after RFC 9421 verification.
-use arkret_models_integration::RealmActorControlHttpMetadata;
+use arkret_models_applet::RealmActorControlHttpMetadata;
 use arkret_wire::DidCoreId;
 use coland_storage::{AppletControlCarrier, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Text};

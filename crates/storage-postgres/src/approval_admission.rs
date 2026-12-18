@@ -112,7 +112,7 @@ pub(crate) fn validate_bootstrap_candidate(
     for submitted in &mut original.events {
         submitted.approval_signatures = None;
     }
-    let original = arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(original).http_body();
+    let original = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(original).http_body();
     let digest =
         arkret_canonical::canonical_sha256(&original).map_err(|e| error("schema_violation", e))?;
     let methods = validate_candidate_with_operation_digest(

@@ -149,7 +149,7 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
         (&p1, &first_outcome.registration_event_ref),
         (&p2, &second_outcome.registration_event_ref),
     ] {
-        let request=arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialRequestBody {
+        let request=arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody {
             effective_scope:scope.clone(),grant_ids:vec![parent.clone()],
         };
         let (status, value) = boxed_step(|| async {
@@ -169,13 +169,16 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
             StatusCode::OK,
             "each exact original remains independently readable: {value}"
         );
-        let material:arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialResponseBody=serde_json::from_value(value).unwrap();
+        let material:arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialResponseBody=serde_json::from_value(value).unwrap();
         material.validate_for_request(&applet, &request).unwrap();
         assert_eq!(&material.registration.event.event_id, registration);
     }
-    let material_request=json!(arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialRequestBody {
-        effective_scope:scope.clone(),grant_ids:vec![p1.clone(),p2.clone()],
-    });
+    let material_request = json!(
+        arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody {
+            effective_scope: scope.clone(),
+            grant_ids: vec![p1.clone(), p2.clone()],
+        }
+    );
     let (status, problem) = boxed_step(|| {
         fixture.service_post(
             package,
@@ -266,7 +269,7 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
         event: accepted_child.event,
         commit: accepted_child.commit,
     };
-    let arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(
+    let arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::Service(
         current_signer,
     ) = &fact
     else {

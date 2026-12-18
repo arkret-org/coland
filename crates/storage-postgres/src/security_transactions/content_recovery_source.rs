@@ -3,8 +3,8 @@
 //! No caller-supplied receipt, current DID document, live recovery session or
 //! current factor substitutes for the original accepted two-Event unit.
 
-use arkret_models_collaboration::events_payloads::DeviceAuthorizationBindingKind;
 use arkret_models_crypto::SecurityTransactionCreateRequestBody;
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind;
 use arkret_wire::{
     CommittedEventRef, Event, EventId, RealmId, RecoveryCompletionAttestation, StreamCommit,
 };
@@ -88,9 +88,7 @@ pub(super) async fn original_in_scope(
     {
         return Err(unavailable("original bytes or covering Commit disagree"));
     }
-    commit
-        .verify_commit_id_matches_content()
-        .map_err(unavailable)?;
+    commit.validate_content_address().map_err(unavailable)?;
     Ok((event, commit))
 }
 

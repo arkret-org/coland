@@ -1,7 +1,7 @@
 //! Stable accepted successor witnesses in the existing private handoff digest.
 
-use arkret_models_collaboration::events_payloads::RealmOwnerTransferPayload;
 use arkret_models_identity::AccountDeviceSignerEvidence;
+use arkret_models_kernel::events_payloads::realm::RealmOwnerTransferPayload;
 use arkret_wire::{CommittedEventFullView, EventId, EventKind, StreamCommitId};
 use diesel::sql_types::Binary;
 use serde::{Deserialize, Serialize};
@@ -35,9 +35,7 @@ fn verify_original(
                 .digest_suite(),
         )
         .map_err(invalid)?;
-    full.commit
-        .verify_commit_id_matches_content()
-        .map_err(invalid)?;
+    full.commit.validate_content_address().map_err(invalid)?;
     if full.event.kind != EventKind::RealmOwnerTransfer
         || &full
             .event

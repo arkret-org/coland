@@ -57,7 +57,7 @@ async fn receive(
     event: &Event,
     commit: &StreamCommit,
     continuity: CommitContinuity<'_>,
-    fact: Option<&arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+    fact: Option<&arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
 ) -> Result<ReceivedProducer, ServiceError> {
     let store = receiver.test_persistence();
     let fact = fact.cloned().map(Into::into);
@@ -107,11 +107,11 @@ async fn assert_nothing_written(receiver: &AppState, event: &Event) {
 fn seal_fact(
     chain: &GovernanceChain,
     event: &Event,
-    source: &arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+    source: &arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     signer: GovernanceSigner,
 ) -> (
     StreamCommit,
-    arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+    arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
 ) {
     let mut fact = source.clone();
     fact.event_id = event.event_id.clone();
@@ -123,7 +123,7 @@ fn seal_fact(
 #[test]
 fn non_governance_service_receipt_verifies_frozen_source_and_fails_closed_without_it() {
     runtime().block_on(async {
-        use arkret_models_collaboration::authority_commit::{
+        use arkret_models_kernel::authority_commit::{
             HistoricalProducerSignerFact, ServiceHistoricalSignerFact,
         };
         let receiver = coland_test_support::app_state_with_postgres_governance(

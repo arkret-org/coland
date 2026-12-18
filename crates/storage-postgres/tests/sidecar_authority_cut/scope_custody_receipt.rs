@@ -1,10 +1,10 @@
 //! Real producer/PoP/intent persistence; imported receipt fixtures are excluded.
 
-use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::account_status::{
     AccountStatusReceipt, AccountStatusRecord, UnsignedAccountStatusReceipt,
     UnsignedAccountStatusRecord,
 };
+use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureReceipt, ErasureReceiptPackage, ErasureReceiptProof,
     ErasureScope, ErasureStorageBoundary, ErasureSubject, ErasureSubjectKind,

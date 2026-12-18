@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use arkret_identifiers::RealmId;
-use arkret_models_collaboration::events_payloads::RealmMediaServicePayload;
+use arkret_models_kernel::events_payloads::realm::RealmMediaServicePayload;
 use coland_contracts::admin::{
     AdminMediaBucket, AdminMediaByActorList, AdminMediaStatistics, AdminMediaUsageView,
     AdminRealmMediaService,

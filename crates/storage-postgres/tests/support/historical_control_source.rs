@@ -248,7 +248,7 @@ impl HistoricalControlStation {
             original.event.actual_signer().as_account_id(),
             Some(controller)
         );
-        let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+        let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
             serde_json::from_value(serde_json::to_value(&original.event.payload).unwrap()).unwrap();
         assert_eq!(payload.device_id, *device);
         let at: DateTime<Utc> = transaction.commit.committed_at;
@@ -440,7 +440,7 @@ pub async fn stage_registered_signed_candidate(
         .await
         .unwrap()
         .unwrap();
-    let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+    let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(serde_json::to_value(&full.event.payload).unwrap()).unwrap();
     let key = arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
         value: payload

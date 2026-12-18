@@ -1,10 +1,10 @@
 //! Original native Account Device roots, frozen with their acceptance Commit.
-use arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact;
-use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
 use arkret_models_crypto::{
     DeviceAuthorizationWindow, DeviceProjectionAttestationCore, DeviceStatus,
 };
 use arkret_models_identity::AccountDeviceSignerEvidence;
+use arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact;
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_wire::{DidCoreId, DidKey, Event, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};

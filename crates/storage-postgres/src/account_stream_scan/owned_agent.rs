@@ -1,5 +1,5 @@
 //! Governance-side account disclosure on a live request from the owning Station.
-use arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody;
+use arkret_models_kernel::authority_commit::OwnedAgentStreamScanRequestBody;
 use arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef;
 use arkret_models_kernel::governance::operation_wire::{
     AgentPolicyOperation, Policy, PolicyResourceKind, PolicyResourceSelector,

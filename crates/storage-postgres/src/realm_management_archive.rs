@@ -2,7 +2,7 @@
 //! Ordinary Realm originals and projections must be installed independently.
 //! This module is deliberately absent from member and peer read surfaces.
 
-use arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest;
+use arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest;
 use arkret_wire::{Hash, RealmId};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{Array, BigInt, Jsonb, Text};
@@ -466,7 +466,7 @@ async fn validate_blob_uploads(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
 ) -> PersistenceResult<()> {
-    use arkret_models_integration::RealmActorDeviceAuthorizationValue;
+    use arkret_models_applet::RealmActorDeviceAuthorizationValue;
     use arkret_wire::{ActorId, CommittedEventFullView, CommittedEventRef, ScopeRef};
     let rows = sql_query("SELECT jsonb_build_object('binding',to_jsonb(u),'blob',to_jsonb(b),'event',e.envelope,'commit',c.commit_json) AS value FROM realm_actor_blob_uploads u LEFT JOIN blobs b ON b.id=u.blob_ref LEFT JOIN stream_commits c ON c.commit_id=u.authorization_ref->>'commit_id' LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE u.effective_scope->>'realm_id'=$1")
         .bind::<Text,_>(realm.as_str()).get_results::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -487,7 +487,7 @@ async fn validate_blob_uploads(
         original.validate_shape().map_err(invalid)?;
         let authorization =
             RealmActorDeviceAuthorizationValue::from_event(&original.event).map_err(invalid)?;
-        let payload: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+        let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
             serde_json::from_value(json!(original.event.payload)).map_err(invalid)?;
         let actual = CommittedEventRef {
             event_id: original.event.event_id.clone(),
@@ -540,7 +540,7 @@ async fn validate_mls_retry_source(
     realm: &RealmId,
     row: &Value,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody;
     use arkret_wire::{AuthorityCommitStatus, AuthoritySubmitResponseBody, Event, EventKind};
     let pk = row["source_event_pk"]
         .as_i64()

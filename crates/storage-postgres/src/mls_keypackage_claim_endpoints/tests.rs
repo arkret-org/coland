@@ -36,7 +36,7 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
                 method_proofs: vec![],
             },
         },
-        normalized_did_document: document,
+        normalized_did_document: document.try_into().unwrap(),
     };
     let device = DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000001").unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
@@ -215,11 +215,15 @@ fn remote_device_delivery_requires_original_signature_generation_and_real_leaf()
         .expires_at += chrono::Duration::seconds(1);
     assert!(remote_device_window(&claim, &[changed]).is_err());
     let mut changed = evidence.clone();
-    changed
+    let mut document = changed
         .issuer_resolution
         .normalized_did_document
+        .to_w3c()
+        .unwrap();
+    document
         .raw_properties
         .insert("assertionMethod".into(), serde_json::json!([]));
+    changed.issuer_resolution.normalized_did_document = document.try_into().unwrap();
     assert!(remote_device_window(&claim, &[changed]).is_err());
     let mut changed = claim.clone();
     changed.device_authorize_event_id = Some(EventId::from_digest(

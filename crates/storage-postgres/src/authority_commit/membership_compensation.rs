@@ -1,5 +1,5 @@
 //! Private source lookup and admission at the current governor.
-use arkret_models_collaboration::authority_commit::{
+use arkret_models_kernel::authority_commit::{
     AggregateAcceptanceStatus, AuthorityForwardBranch, CompensationExecutorSignerFact,
     CompensationStationSigner, HistoricalProducerSignerFact,
     MembershipCompensationAcceptanceOutcome, MembershipCompensationOpening,

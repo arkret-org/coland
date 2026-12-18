@@ -1,4 +1,4 @@
-use arkret_models_identity::{AuthenticatedServiceResolution, DidDocument};
+use arkret_models_identity::{AuthenticatedServiceResolution, W3cDidDocument};
 use arkret_wire::DidCoreId;
 use chrono::Utc;
 use coland_http::error::AppError;
@@ -62,7 +62,7 @@ pub(crate) async fn current_authenticated_service_resolution(
         .stored_service_identity()
         .await
         .map_err(|e| crate::app_error!(ServiceIdentityProviderUnavailable, e))?;
-    let normalized_document: DidDocument =
+    let normalized_document: W3cDidDocument =
         serde_json::from_value(serde_json::to_value(&stored.did_document).map_err(|error| {
             AppError::internal(format!("service DID document encoding failed: {error}"))
         })?)

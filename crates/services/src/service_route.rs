@@ -298,8 +298,8 @@ mod tests {
 
     use arkret_models_identity::{
         AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
-        DidDocument, ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
-        ServiceMethodState,
+        ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence, ServiceMethodState,
+        W3cDidDocument,
     };
     use async_trait::async_trait;
     use coland_storage::{PersistenceResult, ServiceRouteStoredKey};
@@ -398,7 +398,7 @@ mod tests {
         let did = arkret_wire::Did::new("did:web:peer.production.example".to_owned()).unwrap();
         let service_id = arkret_wire::project_did_to_core_id(&did).unwrap();
         let base_url = "https://peer.production.example/";
-        let document: DidDocument = serde_json::from_value(serde_json::json!({
+        let document: W3cDidDocument = serde_json::from_value(serde_json::json!({
             "id": did,
             "service": [{
                 "id": format!("{did}#station"),
@@ -417,7 +417,7 @@ mod tests {
         let evidence = AuthenticatedServiceResolution {
             service_id: service_id.clone(),
             service_kind: "station".to_owned(),
-            normalized_did_document: document,
+            normalized_did_document: document.try_into().unwrap(),
             method_history_evidence: ResolutionMethodHistoryEvidence::DidWebDocument {
                 boundary: ResolutionMethodEvidenceBoundary {
                     from_method_history_head: head.clone(),

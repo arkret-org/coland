@@ -1,6 +1,6 @@
 //! Native root eligibility and the immutable finite successor source.
 
-use arkret_models_collaboration::events_payloads::realm::RealmOwnerTransferPayload;
+use arkret_models_kernel::events_payloads::realm::RealmOwnerTransferPayload;
 use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, ActorId, Event, EventKind, RealmId, StreamCommit};
 use coland_storage::{

@@ -12,9 +12,7 @@ use std::time::Duration;
 
 use arkret_models_collaboration::SignalStreamFrame;
 use arkret_models_collaboration::authority_commit::{
-    CommittedEventReplicationOutcome, CommittedEventSubmission, CommittedReplicationBranch,
     PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
-    PeerCommittedReplicationRequestBody, PeerCommittedReplicationResponseBody,
 };
 use arkret_models_collaboration::sync_frames::account_subscribe::{
     AccountSubscribeFrame, AccountSubscribeFrameKind,
@@ -24,6 +22,10 @@ use arkret_models_collaboration::sync_frames::committed_event_subscribe::{
 };
 use arkret_models_collaboration::sync_frames::websocket::{
     WebSocketDrainMarker, WebSocketServerFrame,
+};
+use arkret_models_kernel::authority_commit::{
+    CommittedEventReplicationOutcome, CommittedEventSubmission, CommittedReplicationBranch,
+    PeerCommittedReplicationRequestBody, PeerCommittedReplicationResponseBody,
 };
 use arkret_wire::websocket_binding::WEBSOCKET_SUBPROTOCOL;
 use arkret_wire::{DidCoreId, EventId, RealmId, ScopeRef, StreamCommitId};
@@ -751,7 +753,8 @@ fn test_state_over_db(database: &TestDatabase, config: AppConfig) -> AppState {
         config,
         AppStateRuntime {
             persistence,
-            projections: coland_services::projection::ProjectionService::new("fixture", &[1; 32]).unwrap(),
+            projections: coland_services::projection::ProjectionService::new("fixture", &[1; 32])
+                .unwrap(),
             realm_directory: coland_http::state::build_realm_directory(
                 &AppConfig::test_default(),
                 &commitment.did,

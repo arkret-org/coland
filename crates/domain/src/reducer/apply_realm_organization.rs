@@ -33,7 +33,7 @@
 //! `threshold_quorum` statements (no `delegation_ref`) project directly.
 
 use arkret_event_draft::ProjectedEventOperation as Operation;
-use arkret_models_collaboration::{
+use arkret_models_kernel::events_payloads::{
     RealmOrganizationControlScope, RealmOrganizationPayload, SignatureMaterial,
 };
 use arkret_policy::{NoDelegationResolver, verify_realm_organization_statement};
@@ -273,7 +273,7 @@ fn proof_digest(proof: &SignatureMaterial) -> Option<String> {
 }
 
 fn relationship_str(payload: &RealmOrganizationPayload) -> &'static str {
-    use arkret_models_collaboration::RealmOrganizationRelationship as R;
+    use arkret_models_kernel::events_payloads::RealmOrganizationRelationship as R;
     match payload.relationship {
         R::Owner => "owner",
         R::Governance => "governance",
@@ -283,7 +283,7 @@ fn relationship_str(payload: &RealmOrganizationPayload) -> &'static str {
 }
 
 fn issuer_role_str(payload: &RealmOrganizationPayload) -> &'static str {
-    use arkret_models_collaboration::RealmOrganizationIssuerRole as Role;
+    use arkret_models_kernel::events_payloads::RealmOrganizationIssuerRole as Role;
     match payload.authorization.issuer_role {
         Role::Organization => "organization",
         Role::GovernanceService => "governance_service",
@@ -317,7 +317,7 @@ fn control_scopes_str(payload: &RealmOrganizationPayload) -> Vec<String> {
 mod tests {
     use arkret_event_draft::ProjectedEventOperation as Operation;
     use arkret_identifiers::{DidCoreId, OperationId, RealmId};
-    use arkret_models_collaboration::RealmOrganizationControlScope as Scope;
+    use arkret_models_kernel::events_payloads::RealmOrganizationControlScope as Scope;
     use serde_json::{Value, json};
 
     use super::*;

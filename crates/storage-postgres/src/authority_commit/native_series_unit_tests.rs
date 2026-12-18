@@ -10,13 +10,13 @@ fn original_transaction() -> AuthorityCommitTransaction {
         "/../../../arkret/spec/v1/artifacts/fixtures/realm-actor-content-backup-fixture.json"
     )))
     .unwrap();
-    let manifest: arkret_models_integration::RealmActorArchiveInventoryManifest =
+    let manifest: arkret_models_applet::RealmActorArchiveInventoryManifest =
         serde_json::from_value(fixture["archive_inventory"].clone()).unwrap();
     let original = manifest
         .entries
         .into_iter()
         .find_map(|entry| match entry {
-            arkret_models_integration::RealmActorArchiveInventoryEntry::Series(entry) => {
+            arkret_models_applet::RealmActorArchiveInventoryEntry::Series(entry) => {
                 Some(entry.source)
             }
             _ => None,

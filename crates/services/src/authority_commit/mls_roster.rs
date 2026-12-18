@@ -380,12 +380,12 @@ fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
         } = record
             && (!claims.insert(claim_attestation.claim_id.as_str())
                 || record.validate_shape().is_err()
-                || arkret::verify_mls_claim_add_proposal(
+                || arkret_mls::roster_authority::verify_mls_claim_add_proposal(
                     proposal_wire_base64url,
                     claim_attestation,
                 )
                 .is_err()
-                || arkret::verify_keypackage_claim_attestation(
+                || arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
                     claim_attestation,
                     &claim_attestation.issuer_station_id,
                     claim_issuer_resolution,
@@ -430,7 +430,7 @@ fn page_bundles(
     records: &[MlsRosterRecord],
     entries: &[arkret_wire::EndpointAuthBundleEntry],
 ) -> Vec<arkret_wire::EndpointAuthBundleEntry> {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     let mut chosen = std::collections::BTreeMap::new();
     for entry in entries {
         let id = &entry.endpoint_auth_bundle_id;
@@ -538,7 +538,7 @@ fn partition_pages(
                 .map_err(|e| internal(e.to_string()))?
                 .len()
                 <= MAX_PAGE_BYTES
-                && arkret::mls_self_roster_authority_page_encoded_size(&page)
+                && arkret_mls::roster_authority::mls_self_roster_authority_page_encoded_size(&page)
                     .map_err(|e| internal(e.to_string()))?
                     <= MAX_PAGE_BYTES)
         };
@@ -822,7 +822,7 @@ fn sign_selected(
         .map_err(|error| internal(error.to_string()))?
         .len()
         > MAX_PAGE_BYTES
-        || arkret::mls_self_roster_authority_page_encoded_size(&page)
+        || arkret_mls::roster_authority::mls_self_roster_authority_page_encoded_size(&page)
             .map_err(|error| internal(error.to_string()))?
             > MAX_PAGE_BYTES
     {
@@ -891,7 +891,7 @@ mod tests {
                     method_proofs: vec![],
                 },
             },
-            normalized_did_document: document,
+            normalized_did_document: document.try_into().unwrap(),
         };
         let genesis = event(11);
         let commit = event(12);
@@ -1183,7 +1183,7 @@ mod tests {
             )
             .unwrap(),
         );
-        arkret::verify_mls_roster_authority_pages(
+        arkret_mls::roster_authority::verify_mls_roster_authority_pages(
             std::slice::from_ref(&selected),
             &request,
             &issuer,
@@ -1211,7 +1211,7 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(full.manifest.signature, selected.manifest.signature);
-        arkret::verify_mls_roster_authority_pages(
+        arkret_mls::roster_authority::verify_mls_roster_authority_pages(
             &[full],
             &request,
             &issuer,
@@ -1258,13 +1258,15 @@ mod tests {
             ..
         } = &mut facts.records[1]
         {
-            claim_issuer_resolution
+            let mut document = claim_issuer_resolution
                 .normalized_did_document
-                .raw_properties
-                .insert(
-                    "roster_padding".to_owned(),
-                    serde_json::Value::String(padding),
-                );
+                .to_w3c()
+                .unwrap();
+            document.raw_properties.insert(
+                "roster_padding".to_owned(),
+                serde_json::Value::String(padding),
+            );
+            claim_issuer_resolution.normalized_did_document = document.try_into().unwrap();
         }
         assert!(
             arkret_canonical::canonical_json_bytes(&facts.records[1])
@@ -1299,13 +1301,15 @@ mod tests {
             ..
         } = &mut changed.records[2]
         {
-            claim_issuer_resolution
+            let mut document = claim_issuer_resolution
                 .normalized_did_document
-                .raw_properties
-                .insert(
-                    "roster_padding".to_owned(),
-                    serde_json::Value::String("y".repeat(1_100_000)),
-                );
+                .to_w3c()
+                .unwrap();
+            document.raw_properties.insert(
+                "roster_padding".to_owned(),
+                serde_json::Value::String("y".repeat(1_100_000)),
+            );
+            claim_issuer_resolution.normalized_did_document = document.try_into().unwrap();
         }
         assert!(matches!(
             sign_page(&request, &issuer, &method, &key, now, changed).unwrap(),
@@ -1319,13 +1323,15 @@ mod tests {
             ..
         } = &mut oversized.records[1]
         {
-            claim_issuer_resolution
+            let mut document = claim_issuer_resolution
                 .normalized_did_document
-                .raw_properties
-                .insert(
-                    "roster_padding".to_owned(),
-                    serde_json::Value::String("z".repeat(MAX_PAGE_BYTES)),
-                );
+                .to_w3c()
+                .unwrap();
+            document.raw_properties.insert(
+                "roster_padding".to_owned(),
+                serde_json::Value::String("z".repeat(MAX_PAGE_BYTES)),
+            );
+            claim_issuer_resolution.normalized_did_document = document.try_into().unwrap();
         }
         request.cursor = None;
         assert!(matches!(

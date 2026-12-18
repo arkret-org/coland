@@ -2,8 +2,8 @@
 
 use std::future::Future;
 
-use arkret::PushRegisterDeviceRequestBody;
 use arkret_identifiers::PushTargetId;
+use arkret_push::PushRegisterDeviceRequestBody;
 use arkret_wire::{AccountId, DidCoreId, Hash, WebOrigin};
 use coland_storage::{
     PushRegistrationHandoffIntentRecord, PushRegistrationHandoffIntentStatus,
@@ -38,10 +38,10 @@ where
         ..RevokeRetryReport::default()
     };
     for intent in intents {
-        let is_awaiting_revoke = intent
-            .request()
-            .is_ok_and(|request| request.state() == arkret::PushRegistrationHandoffState::Revoked)
-            && intent.status == PushRegistrationHandoffIntentStatus::AwaitingReceipt;
+        let is_awaiting_revoke = intent.request().is_ok_and(|request| {
+            request.state() == arkret_push::PushRegistrationHandoffState::Revoked
+        }) && intent.status
+            == PushRegistrationHandoffIntentStatus::AwaitingReceipt;
         if !is_awaiting_revoke {
             report.failed += 1;
             continue;
@@ -113,7 +113,7 @@ pub enum ActivePushRegistrationPlan {
     ReturnVerified(PushRegistrationHandoffIntentRecord),
     ReplayPending(PushRegistrationHandoffIntentRecord),
     Create {
-        predecessor: Option<arkret::PushRegistrationId>,
+        predecessor: Option<arkret_push::PushRegistrationId>,
     },
 }
 
@@ -126,7 +126,7 @@ pub fn plan_active_push_registration(
         return Ok(ActivePushRegistrationPlan::Create { predecessor: None });
     };
     let request = existing.request()?;
-    if request.state() == arkret::PushRegistrationHandoffState::Revoked {
+    if request.state() == arkret_push::PushRegistrationHandoffState::Revoked {
         return match existing.status {
             PushRegistrationHandoffIntentStatus::AwaitingReceipt => {
                 Ok(ActivePushRegistrationPlan::RetireBeforeCreate(existing))
@@ -163,8 +163,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use arkret::PushRegistrationHandoffRequestBody;
     use arkret_identifiers::PushTargetId;
+    use arkret_push::PushRegistrationHandoffRequestBody;
     use arkret_wire::{AccountId, DeviceId, DidCoreId};
     use chrono::{DateTime, Utc};
     use coland_storage::PushRegistrationHandoffRouteLocator;

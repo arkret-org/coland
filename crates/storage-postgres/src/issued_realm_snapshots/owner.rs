@@ -306,7 +306,7 @@ pub(crate) fn verify_create_commit(
 ) -> PersistenceResult<()> {
     let commit = &create.commit;
     commit
-        .verify_commit_id_matches_content()
+        .validate_content_address()
         .map_err(|_| undisclosable("creation commit identity is invalid"))?;
     if commit.governance_generation != 0 || commit.signature.created_at != commit.committed_at {
         return Err(undisclosable("invalid private creation receipt"));
@@ -410,16 +410,15 @@ pub(crate) async fn creation_signer(
                 "the retained signing fact differs from its authorized device source",
             ));
         }
-        let fact =
-            arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
-                endpoint_auth_bundle_id: endpoint_auth_bundle_id.clone(),
-                event_id: create.event.event_id.clone(),
-                actor: create.event.actor_id.clone(),
-                device_id: device.device_id,
-                verification_method: proof.verification_method.clone(),
-                key: key.clone(),
-                accepted_at: *accepted_at,
-            };
+        let fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
+            endpoint_auth_bundle_id: endpoint_auth_bundle_id.clone(),
+            event_id: create.event.event_id.clone(),
+            actor: create.event.actor_id.clone(),
+            device_id: device.device_id,
+            verification_method: proof.verification_method.clone(),
+            key: key.clone(),
+            accepted_at: *accepted_at,
+        };
         arkret_identity::account_device_signer_evidence::verify_historical_account_device_event_signature(&create.event,&fact,create.event.event_id.digest_suite_code().digest_suite()).map_err(|_|undisclosable("private create owner signature is invalid"))?;
     }
     Ok(resolved)

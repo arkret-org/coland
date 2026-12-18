@@ -162,7 +162,7 @@ pub(super) fn validate_key_backup_unlock_proof_shape(
     session_device_id: &str,
     backup: &Value,
 ) -> Result<(), AppError> {
-    let proof = serde_json::from_value::<KeyBackupUnlockProof>(proof.clone())
+    let proof = serde_json::from_value::<AccountKeyBackupUnlockProof>(proof.clone())
         .map_err(|error| schema_error(format!("invalid key backup unlock proof: {error}")))?;
     proof
         .validate()
@@ -233,7 +233,7 @@ pub(super) async fn verify_key_backup_unlock_proof(
         session.require_human_device_id(),
         backup,
     )?;
-    let typed: KeyBackupUnlockProof =
+    let typed: AccountKeyBackupUnlockProof =
         serde_json::from_value(proof.clone()).map_err(|error| schema_error(error.to_string()))?;
     let now = Utc::now();
     if typed.service_id != state.service_core_id()

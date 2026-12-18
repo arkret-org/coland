@@ -1,8 +1,8 @@
 //! Realm Device ingress, without a Session or Service producer substitution.
-use arkret_models_collaboration::authority_commit::{
+use arkret_models_applet::AppletManagedDeviceMetadata;
+use arkret_models_kernel::authority_commit::{
     SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
 };
-use arkret_models_integration::AppletManagedDeviceMetadata;
 use arkret_wire::EventKind;
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::{

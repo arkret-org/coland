@@ -1,7 +1,7 @@
 //! A byte-bound successor source candidate, never an authorization verdict.
 
-use arkret_models_collaboration::events_payloads::realm::RealmOwnerTransferPayload;
 use arkret_models_identity::AccountDeviceSignerEvidence;
+use arkret_models_kernel::events_payloads::realm::RealmOwnerTransferPayload;
 use arkret_wire::{Event, EventKind};
 
 use crate::{PersistenceError, PersistenceResult};

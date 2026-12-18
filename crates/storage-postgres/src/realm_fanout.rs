@@ -28,9 +28,9 @@
 
 use std::collections::BTreeMap;
 
-use arkret_models_collaboration::authority_commit::{
-    CommittedEventSubmission, CommittedReplicationBranch, PeerAuthoritySubmitRequestBody,
-    PeerCommittedReplicationRequestBody,
+use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody;
+use arkret_models_kernel::authority_commit::{
+    CommittedEventSubmission, CommittedReplicationBranch, PeerCommittedReplicationRequestBody,
 };
 use coland_storage::{
     FederationOutboxRecord, PersistenceError, PersistenceResult, RealmFanoutAuthorityWitness,
@@ -241,7 +241,7 @@ async fn accepted_mls_genesis_for_fanout(
     })?;
     let genesis: arkret_wire::Event =
         serde_json::from_value(genesis.envelope).map_err(PersistenceError::database)?;
-    let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+    let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
         serde_json::from_value(Value::Object(genesis.payload.clone().into_iter().collect()))
             .map_err(PersistenceError::database)?;
     if genesis.event_id != group.genesis_event_ref
@@ -888,43 +888,45 @@ pub(crate) async fn plan_realm_fanout_in_connection(
         item.join_admission_receipt_digest = winning
             .as_ref()
             .and_then(|(recipient, digest)| (recipient == &station).then(|| digest.clone()));
-        let request =
-            if arkret_models_collaboration::authority_commit::uses_compensation_delegation(event) {
-                use arkret_models_collaboration::authority_commit::{
-                    MembershipCompensationFederationSubmission, MembershipCompensationUnitKind,
-                    PeerRegisteredAtomicUnit, PeerRegisteredAtomicUnitRequestBody,
-                    RegisteredAtomicUnitBranch,
-                };
-                PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(
-                    PeerRegisteredAtomicUnitRequestBody {
-                        branch: RegisteredAtomicUnitBranch::RegisteredAtomicUnit,
-                        endpoint_auth_bundles: Vec::new(),
-                        unit: PeerRegisteredAtomicUnit::MembershipCompensation(
-                            MembershipCompensationFederationSubmission {
-                                unit_kind: MembershipCompensationUnitKind::MembershipCompensation,
-                                committed_event: item,
-                            },
-                        ),
-                    },
-                )
-            } else {
-                PeerAuthoritySubmitRequestBody::CommittedReplication(
-                    PeerCommittedReplicationRequestBody {
-                        endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(
-                            conn,
-                            &[arkret_wire::CommittedEventView::Full(
-                                arkret_wire::CommittedEventFullView {
-                                    event: event.clone(),
-                                    commit: commit.clone(),
-                                },
-                            )],
-                        )
-                        .await?,
-                        branch: CommittedReplicationBranch::CommittedReplication,
-                        replications: vec![item],
-                    },
-                )
+        let request = if arkret_models_kernel::authority_commit::uses_compensation_delegation(event)
+        {
+            use arkret_models_collaboration::authority_commit::{
+                PeerRegisteredAtomicUnit, PeerRegisteredAtomicUnitRequestBody,
             };
+            use arkret_models_kernel::authority_commit::{
+                MembershipCompensationFederationSubmission, MembershipCompensationUnitKind,
+                RegisteredAtomicUnitBranch,
+            };
+            PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(
+                PeerRegisteredAtomicUnitRequestBody {
+                    branch: RegisteredAtomicUnitBranch::RegisteredAtomicUnit,
+                    endpoint_auth_bundles: Vec::new(),
+                    unit: PeerRegisteredAtomicUnit::MembershipCompensation(
+                        MembershipCompensationFederationSubmission {
+                            unit_kind: MembershipCompensationUnitKind::MembershipCompensation,
+                            committed_event: item,
+                        },
+                    ),
+                },
+            )
+        } else {
+            PeerAuthoritySubmitRequestBody::CommittedReplication(
+                PeerCommittedReplicationRequestBody {
+                    endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(
+                        conn,
+                        &[arkret_wire::CommittedEventView::Full(
+                            arkret_wire::CommittedEventFullView {
+                                event: event.clone(),
+                                commit: commit.clone(),
+                            },
+                        )],
+                    )
+                    .await?,
+                    branch: CommittedReplicationBranch::CommittedReplication,
+                    replications: vec![item],
+                },
+            )
+        };
         request
             .validate()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;

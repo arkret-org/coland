@@ -450,7 +450,7 @@ pub(crate) async fn native_join_authority(
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<arkret_wire::RealmId> {
     use arkret_models_collaboration::events_payloads::agent::AgentProvisioningValue;
-    use arkret_models_collaboration::governance::accountability::AccountabilityProjection;
+    use arkret_models_kernel::governance::accountability::AccountabilityProjection;
 
     let provisioning = sql_query(
         "SELECT p.value FROM agent_provisioning_current_states p \

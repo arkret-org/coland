@@ -83,8 +83,8 @@ async fn post_original_completion(
 }
 
 fn completion_wire_bytes(task: &coland_storage::AppletAuthoringCompletion) -> Vec<u8> {
-    let body = arkret_models_integration::AppletTransactionRequestBody::Authoring(Box::new(
-        arkret_models_integration::AppletAuthoringTransactionRequestBody {
+    let body = arkret_models_applet::AppletTransactionRequestBody::Authoring(Box::new(
+        arkret_models_applet::AppletAuthoringTransactionRequestBody {
             applet_id: task.applet_id.clone(),
             source_id: task.source_id.clone(),
             authoring_context: task
@@ -138,7 +138,7 @@ async fn actual_completion_receiver<F>(
         .unwrap();
     let bytes = completion_wire_bytes(&prepared);
     let expected = json!(
-        arkret_models_integration::AppletTransactionResponseBody::Accepted {
+        arkret_models_applet::AppletTransactionResponseBody::Accepted {
             committed_event_refs: vec![],
             rejections: vec![],
             retry_after_ms: None,

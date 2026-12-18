@@ -334,7 +334,7 @@ async fn controller_rejoin_case() {
         .unwrap()
         .unwrap();
     assert!(cut.desired_agents.is_empty());
-    let binding: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+    let binding: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
         serde_json::from_value(
             serde_json::to_value(&fixture.genesis.authority_commit.event.payload).unwrap(),
         )

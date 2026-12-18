@@ -145,7 +145,7 @@ async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result
         return Ok(());
     };
     if source.claim_attestation != *p
-        || arkret::verify_keypackage_claim_attestation(
+        || arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
             p,
             &p.issuer_station_id,
             &source.claim_issuer_resolution,
@@ -223,8 +223,13 @@ async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result
             .await
             .map_err(|_| AppError::internal("authenticated governance key history unavailable"))?
     };
-    arkret::verify_mls_claim_finality(&proof, p, &located.authority, &history)
-        .map_err(|e| AppError::internal(e.to_string()))?;
+    arkret_identity::keypackage_claim_receipt::verify_mls_claim_finality(
+        &proof,
+        p,
+        &located.authority,
+        &history,
+    )
+    .map_err(|e| AppError::internal(e.to_string()))?;
     state
         .persistence()
         .retain_claim_finality(&proof, &history, &serde_json::json!(located.bundle))

@@ -1,14 +1,14 @@
 //! Exact Service-owned Applet authority material at one read-only MVCC cut.
-use arkret_models_collaboration::applet_installation_authority::{
+use arkret_models_applet::AppletRegistrationPayload;
+use arkret_models_applet::applet_installation_authority::{
     AppletAuthorityMaterialRequestBody, AppletAuthorityMaterialResponseBody, AppletCommittedEvent,
     AppletInstallationCurrentBinding,
 };
-use arkret_models_collaboration::events_payloads::CapabilityGrantPayload;
-use arkret_models_collaboration::exact_current_state::{
+use arkret_models_applet::exact_current_state::{
     CapabilityGrantExactCurrentSelector, CapabilityGrantExactCurrentSelectorKind,
     CurrentCapabilityGrant, ExactCurrentState, ExactCurrentStateReadResponseBody,
 };
-use arkret_models_integration::AppletRegistrationPayload;
+use arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload;
 use arkret_models_kernel::governance::grant_constraint::{
     CapabilitySubject, GrantConstraintKind, GrantConstraintSubkind,
 };
@@ -123,7 +123,9 @@ async fn portable(
         )
         .await?;
     let producer_signer_fact = match original_fact {
-        Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(fact)) => Some(fact),
+        Some(
+            arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(fact),
+        ) => Some(fact),
         _ => None,
     };
     let full = AppletCommittedEvent {
@@ -418,7 +420,7 @@ async fn current_binding(
     if source_installation.is_some_and(|id| install["install_id"].as_str() != Some(id)) {
         return Ok(AppletInstallationCurrentBinding::Inactive);
     }
-    let package: arkret_models_integration::AppletPackage = decode(install["package"].clone())?;
+    let package: arkret_models_applet::AppletPackage = decode(install["package"].clone())?;
     if package.applet_id != *applet || install["effective_scope"] != serde_json::json!(scope) {
         return Err(unavailable());
     }
@@ -471,7 +473,7 @@ async fn current_binding(
     .optional()
     .map_err(PersistenceError::database)?
     .ok_or_else(unavailable)?;
-    let document: arkret_identity::DidDocument = decode(document.value)?;
+    let document: arkret_identity::W3cDidDocument = decode(document.value)?;
     if registration
         .manifest
         .registration_epoch_evidence

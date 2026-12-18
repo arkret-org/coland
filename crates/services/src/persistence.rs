@@ -282,10 +282,10 @@ impl PersistenceHandle {
         applet: &arkret_wire::AppletId,
         service: &arkret_wire::DidCoreId,
         station: &arkret_wire::DidCoreId,
-        request: &arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialRequestBody,
+        request: &arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialRequestBody,
     ) -> PersistenceResult<
-        arkret_models_collaboration::applet_installation_authority::AppletAuthorityMaterialResponseBody,
-    >{
+        arkret_models_applet::applet_installation_authority::AppletAuthorityMaterialResponseBody,
+    > {
         self.persistence
             .applets()
             .authority_material(applet, service, station, request)
@@ -620,8 +620,7 @@ impl PersistenceHandle {
     pub async fn claim_source_for_add(
         &self,
         claim: &arkret_wire::KeypackageClaimId,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::authority_commit::MlsAddClaimSource>>
-    {
+    ) -> PersistenceResult<Option<arkret_models_kernel::authority_commit::MlsAddClaimSource>> {
         self.persistence
             .mls_key_packages()
             .claim_source_for_add(claim)
@@ -640,7 +639,7 @@ impl PersistenceHandle {
     pub async fn freeze_human_recovery_forward(
         &self,
         submission: &arkret_wire::MlsCommitSubmission,
-        public: &arkret_models_collaboration::authority_commit::MlsGroupStateMaterial,
+        public: &arkret_models_kernel::authority_commit::MlsGroupStateMaterial,
         candidate: &arkret_models_kernel::content_history::ContentRecoverySource,
     ) -> PersistenceResult<arkret_models_kernel::content_history::ContentRecoverySource> {
         self.persistence
@@ -676,7 +675,7 @@ impl PersistenceHandle {
         commit: &arkret_wire::StreamCommit,
         governance: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+        Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
     > {
         self.persistence
             .account_device_signer_evidence()
@@ -814,7 +813,7 @@ impl PersistenceHandle {
 
     pub async fn organization_pcr_genesis_original(
         &self,
-        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody,
+        request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
         source: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<Option<arkret_wire::AuthoritySubmitResponseBody>> {
         self.persistence
@@ -1356,7 +1355,7 @@ impl PersistenceHandle {
     pub async fn recheck_applet_managed_device(
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
-        metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+        metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         signature_expires_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         self.persistence
@@ -1447,7 +1446,7 @@ impl PersistenceHandle {
     pub async fn native_backup_inventory(
         &self,
         reader: &coland_storage::RealmActorBackupManagerReader,
-    ) -> PersistenceResult<arkret_models_integration::RealmActorArchiveInventoryManifest> {
+    ) -> PersistenceResult<arkret_models_applet::RealmActorArchiveInventoryManifest> {
         self.persistence
             .key_backups()
             .native_inventory(reader)
@@ -1456,7 +1455,7 @@ impl PersistenceHandle {
     pub async fn native_backup_inventory_delivery(
         &self,
         reader: &coland_storage::RealmActorBackupManagerReader,
-        manifest: &arkret_models_integration::RealmActorArchiveInventoryManifest,
+        manifest: &arkret_models_applet::RealmActorArchiveInventoryManifest,
     ) -> PersistenceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
         self.persistence
             .key_backups()
@@ -1503,9 +1502,9 @@ impl PersistenceHandle {
     pub async fn consume_native_backup_unlock(
         &self,
         reader: &coland_storage::RealmActorBackupReader,
-        proof: &arkret_models_crypto::KeyBackupUnlockProofBody,
+        proof: &arkret_models_crypto::KeyBackupUnlockProof,
     ) -> PersistenceResult<(
-        arkret_models_integration::KeysBackupsUnlockResponseBody,
+        arkret_models_applet::KeysBackupsUnlockResponseBody,
         Box<dyn coland_storage::AccountContentDeliveryGuard>,
     )> {
         self.persistence
@@ -1660,7 +1659,7 @@ impl PersistenceHandle {
         device_authorization: &coland_storage::DeviceRevocationGateSelector,
         client_input_digest: &arkret_wire::Hash,
         submission: &coland_storage::ActorPrivateEventSubmission,
-        request: &arkret::PushRegistrationHandoffRequestBody,
+        request: &arkret_push::PushRegistrationHandoffRequestBody,
         session_revocation_ref: Option<&str>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> crate::ServiceResult<coland_storage::PushRegistrationHandoffIntentWrite> {
@@ -1757,9 +1756,9 @@ impl PersistenceHandle {
     pub async fn commit_verified_push_registration_handoff_receipt(
         &self,
         source_station_id: &arkret_wire::DidCoreId,
-        registration_id: &arkret::PushRegistrationId,
+        registration_id: &arkret_push::PushRegistrationId,
         expected_request_digest: &arkret_wire::Hash,
-        receipt: &arkret::PushRegistrationInstallationReceipt,
+        receipt: &arkret_push::PushRegistrationInstallationReceipt,
         now: chrono::DateTime<chrono::Utc>,
     ) -> crate::ServiceResult<coland_storage::PushRegistrationHandoffReceiptWrite> {
         Ok(self
@@ -1780,11 +1779,11 @@ impl PersistenceHandle {
         &self,
         source_station_id: &arkret_wire::DidCoreId,
         local_route: &coland_storage::PushRegistrationHandoffRouteLocator,
-        registration_id: &arkret::PushRegistrationId,
+        registration_id: &arkret_push::PushRegistrationId,
         expected_request_digest: &arkret_wire::Hash,
-        receipt: &arkret::PushRegistrationInstallationReceipt,
+        receipt: &arkret_push::PushRegistrationInstallationReceipt,
         authorization: &coland_storage::DeviceRevocationGateSelector,
-        registration: &arkret::PushRegistrationRecord,
+        registration: &arkret_push::PushRegistrationRecord,
         session_revocation_ref: Option<&str>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> crate::ServiceResult<coland_storage::PushRegistrationHandoffReceiptWrite> {
@@ -2361,7 +2360,7 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
     async fn recheck_native_backup_put_device(
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
-        metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+        metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         signature_expires_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         self.persistence
@@ -2384,7 +2383,7 @@ impl coland_storage::DeviceRevocationStore for PersistenceHandle {
     async fn recheck_applet_managed_device(
         &self,
         expected: &coland_storage::AppletManagedDeviceAuthority,
-        metadata: &arkret_models_integration::AppletManagedDeviceMetadata,
+        metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
         signature_expires_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
         self.persistence

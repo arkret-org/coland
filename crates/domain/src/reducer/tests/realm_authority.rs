@@ -19,11 +19,11 @@ fn root_digest(state: &ProjectionState) -> String {
 }
 
 fn transfer_operation(expected_state_digest: String) -> Operation {
-    use arkret_models_collaboration::events_payloads::realm::RealmOwnerTransferPayload;
     use arkret_models_crypto::realm_owner_transfer::{
         RealmOwnerTransferAcceptanceIntent, RealmOwnerTransferPatch,
         RealmOwnerTransferUnsignedPayload,
     };
+    use arkret_models_kernel::events_payloads::realm::RealmOwnerTransferPayload;
     use arkret_signatures::realm_owner_transfer::{
         sign_realm_owner_transfer_acceptance, verify_realm_owner_transfer_acceptance,
     };

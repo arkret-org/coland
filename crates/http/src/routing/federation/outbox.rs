@@ -697,9 +697,10 @@ fn peer_event_application_failure(
         return None;
     }
     use arkret_models_collaboration::authority_commit::{
-        CommittedEventReplicationOutcome, PeerAuthoritySubmitRequestBody,
-        PeerAuthoritySubmitResponseBody, RegisteredAtomicUnitAdmissionOutcome,
+        PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
+        RegisteredAtomicUnitAdmissionOutcome,
     };
+    use arkret_models_kernel::authority_commit::CommittedEventReplicationOutcome;
 
     let Ok(request) = serde_json::from_str::<PeerAuthoritySubmitRequestBody>(request_body) else {
         return Some("invalid_peer_event_request");
@@ -831,9 +832,9 @@ fn peer_event_partial_retry(
         return None;
     }
     use arkret_models_collaboration::authority_commit::{
-        CommittedEventReplicationOutcome, PeerAuthoritySubmitRequestBody,
-        PeerAuthoritySubmitResponseBody,
+        PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
     };
+    use arkret_models_kernel::authority_commit::CommittedEventReplicationOutcome;
     let mut request: PeerAuthoritySubmitRequestBody = serde_json::from_str(request_body).ok()?;
     let outcome: PeerAuthoritySubmitResponseBody = serde_json::from_str(response_body).ok()?;
     outcome.validate_for_request(&request).ok()?;
@@ -2640,7 +2641,7 @@ mod tests {
         );
         let body = serde_json::to_string(
             &arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
-                arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody::new(
+                arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody::new(
                     arkret_wire::EventAdmissionSubmission::new(event),
                     None,
                     None,

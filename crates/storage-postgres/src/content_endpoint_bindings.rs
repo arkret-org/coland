@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
 use arkret_models_crypto::ContentEndpoint;
+use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
 use arkret_wire::{EndpointId, MlsGroupValue};
 use coland_storage::{AuthorityCommitTransaction, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Nullable, Text};

@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
 use arkret_models_crypto::ContentEndpoint;
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_wire::{ActorId, EndpointId, EventId};
 use coland_storage::{PersistenceError, PersistenceResult, RecoveryUnitCommitWrite};
 use diesel::sql_types::{Jsonb, Nullable, Text};

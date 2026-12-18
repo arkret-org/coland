@@ -2258,7 +2258,7 @@ fn disclose_proved_rows(
                 }
         }
     });
-    arkret_models_collaboration::exact_current_state::validate_calendar_current_pairs(
+    arkret_models_applet::exact_current_state::validate_calendar_current_pairs(
         &material.realm_id,
         &material.current_state_entries,
     )
@@ -2406,7 +2406,7 @@ fn disclose_proved_rows(
                 )?;
             }
             CurrentSelector::RealmMediaService => {
-                let descriptor: arkret_models_collaboration::events_payloads::RealmMediaServiceValue =
+                let descriptor: arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 descriptor.validate().map_err(PersistenceError::database)?;
             }
@@ -2428,7 +2428,7 @@ fn disclose_proved_rows(
                 applet_id,
                 service_id,
             } => {
-                let registration: arkret_models_integration::AppletRegistrationPayload =
+                let registration: arkret_models_applet::AppletRegistrationPayload =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 if registration.applet_id != *applet_id || registration.service_id != *service_id {
                     return Err(rejected(
@@ -2472,7 +2472,7 @@ fn disclose_proved_rows(
                 organization_id,
                 relationship,
             } => {
-                let statement: arkret_models_collaboration::events_payloads::realm::RealmOrganizationPayload =
+                let statement: arkret_models_kernel::events_payloads::realm::RealmOrganizationPayload =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 if statement.organization_id != *organization_id
                     || statement.relationship != *relationship
@@ -2484,7 +2484,7 @@ fn disclose_proved_rows(
             }
             CurrentSelector::ModerationState { .. } => {
                 serde_json::from_value::<
-                    arkret_models_collaboration::exact_current_state::ModerationStateValue,
+                    arkret_models_applet::exact_current_state::ModerationStateValue,
                 >(value.clone())
                 .map_err(PersistenceError::database)?;
             }
@@ -2727,7 +2727,7 @@ fn disclose_proved_rows(
             CurrentSelector::PolicyAction {
                 subject: arkret_wire::PolicyActionSelector::RealmAction { .. },
             } => {
-                let _: arkret_models_collaboration::events_payloads::PolicyActionDocument =
+                let _: arkret_models_kernel::events_payloads::registry_state::PolicyActionDocument =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
             }
             CurrentSelector::MlsGroup { scope_ref } => {

@@ -253,8 +253,12 @@ async fn verified_original(
         receipt.consumed_at,
     )
     .await?;
-    arkret::verified_keypackage_consume_signing_key(receipt, &history.service_id, &history)
-        .map_err(PersistenceError::database)
+    arkret_identity::keypackage_claim_receipt::verified_keypackage_consume_signing_key(
+        receipt,
+        &history.service_id,
+        &history,
+    )
+    .map_err(PersistenceError::database)
 }
 
 /// Export and import run this same check under the frozen Realm cut. Start

@@ -1130,7 +1130,7 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
 
 #[tokio::test]
 async fn relation_exact_current_proves_first_assignment_and_preserves_station_identity() {
-    use arkret_models_collaboration::exact_current_state::{
+    use arkret_models_applet::exact_current_state::{
         ExactCurrentState, ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
     };
     use coland_storage::SelfExactCurrentRead;

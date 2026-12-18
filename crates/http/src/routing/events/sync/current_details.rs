@@ -1142,9 +1142,8 @@ mod tests {
 
     #[test]
     fn fixed_business_head_tracks_authority_changes_but_ignores_resigning() {
-        use arkret_models_collaboration::sidecar::{
-            SidecarAudienceUnsigned, SidecarEncryptionMode,
-        };
+        use arkret_models_collaboration::sidecar::SidecarAudienceUnsigned;
+        use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
         let hash = |seed| arkret_wire::Hash::new(arkret_canonical::sha256_digest(&[seed])).unwrap();
         let mut current = SidecarAudienceUnsigned {
             realm_id: realm(1),

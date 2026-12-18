@@ -7,12 +7,12 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use arkret_mls::{ArkretMlsGroup, ArkretMlsIdentity, ArkretMlsSigner, MlsPublicGroupTracker};
-use arkret_models_collaboration::events_payloads::{
-    MlsGenesisCreatorLeafAuthority, MlsGenesisPayload,
-};
 use arkret_models_crypto::{
     MlsCommitEnvelope, MlsCommitPayload, MlsEndpointIdentity, MlsGovernanceBindingPayload,
     MlsGroupStateRecord, MlsKeyPackageRecord,
+};
+use arkret_models_kernel::events_payloads::mls::{
+    MlsGenesisCreatorLeafAuthority, MlsGenesisPayload,
 };
 use arkret_wire::{
     ActorId, BlobRef, CommittedEventFullView, DeviceId, EndpointId, EventId, EventKind,

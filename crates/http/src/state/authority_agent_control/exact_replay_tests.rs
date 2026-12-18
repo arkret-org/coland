@@ -199,7 +199,7 @@ impl Fixture {
             ed25519_dalek::Signer::sign(&birth_key, &birth_signing_bytes).to_bytes(),
         );
         create_payload.birth_anchor_assertion = Some(
-            arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+            arkret_models_kernel::events_payloads::realm::BirthAnchorAssertion {
                 requested_scope_digest: requested_scope_digest.clone(),
                 signature_algorithm: "Ed25519".to_owned(),
                 signature: arkret_wire::Base64UrlString::new(birth_sig).unwrap(),
@@ -310,7 +310,7 @@ impl Fixture {
         .await
         .unwrap()
         .unwrap();
-        let p: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+        let p: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
             serde_json::from_value(serde_json::to_value(&original.event.payload).unwrap()).unwrap();
         let root = arkret_models_identity::AccountDeviceSignerEvidence {
             device_projection_attestation:
@@ -565,7 +565,7 @@ async fn complete_database_digest(pool: &PgPool) -> serde_json::Value {
 
 #[tokio::test]
 async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effects() {
-    use arkret_models_collaboration::authority_commit::{
+    use arkret_models_kernel::authority_commit::{
         ManagementPrivateHandoffManifest, PeerAuthorityForwardEventRequestBody,
     };
     use arkret_wire::{

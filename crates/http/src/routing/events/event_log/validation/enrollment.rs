@@ -154,7 +154,8 @@ fn device_authorization_invalid(message: impl Into<String>) -> EventValidationEr
 
 #[cfg(test)]
 mod realm_device_enrollment_isolation_tests {
-    use arkret_models_collaboration::events_payloads::{DeviceAuthorizePayload, SignatureMaterial};
+    use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
+    use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
     use ed25519_dalek::{Signer as _, SigningKey};
 
     use super::*;

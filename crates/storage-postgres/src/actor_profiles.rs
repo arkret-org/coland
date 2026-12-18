@@ -13,13 +13,13 @@
 //! Commit rather than racing it, and the admission instant is the accepting
 //! Commit's `committed_at` (`zh/models/actor.md` section 3.3.1).
 
-use arkret_models_collaboration::events_payloads::{
+use arkret_models_identity::ActorProfile;
+use arkret_models_kernel::events_payloads::actor_profile::{
     ActorProfileCreatePayload, ActorProfileUpdatePayload,
 };
-use arkret_models_collaboration::governance::accountability::{
+use arkret_models_kernel::governance::accountability::{
     AccountabilityGrantPayload, AccountabilityProjection,
 };
-use arkret_models_identity::ActorProfile;
 use arkret_wire::{AccountId, DidCoreId, Event, EventKind, ScopeRef, StreamCommit, StreamRef};
 use coland_storage::{
     AccountabilityGrantAdmissionOutcome, AccountabilityGrantAdmissionWrite,
@@ -1053,7 +1053,7 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
 
     async fn organization_pcr_genesis_original(
         &self,
-        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody,
+        request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
         source: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<Option<arkret_wire::AuthoritySubmitResponseBody>> {
         let mut conn = pg_conn(&self.pool)

@@ -1,5 +1,5 @@
 //! The closed local Applet authoring aggregate; no generic batch admission.
-use arkret_models_integration::AppletRegistrationEpochEvidence;
+use arkret_models_applet::AppletRegistrationEpochEvidence;
 use arkret_wire::{
     ActorId, CommitStreamHead, DidUrl, Event, EventKind, RealmId, ScopeRef, StreamCommit, StreamRef,
 };
@@ -166,7 +166,7 @@ pub(crate) fn validate_input(
         let _ = &mut expected_resource;
         let mut unique_actions = std::collections::BTreeSet::new();
         for e in &basis.capability_grant_events {
-            let payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+            let payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
                 decode(serde_json::to_value(&e.payload).map_err(rejected)?)?;
             let g = payload.grant;
             if g.issuer_id!=input.admin_actor_id || g.realm_id.as_ref()!=Some(basis.effective_scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?) || !matches!(g.subject,arkret_models_kernel::governance::grant_constraint::CapabilitySubject::Actor(ref actor) if actor==&applet_grant_subject(input)) || g.resources!=vec![expected_resource.clone()] || g.actions.is_empty() || g.constraints.iter().filter(|c|c.constraint_kind==arkret_models_kernel::governance::grant_constraint::GrantConstraintKind::AuthorityControl && c.constraint_subkind==Some(arkret_models_kernel::governance::grant_constraint::GrantConstraintSubkind::AppletAuthority) && c.applet_id.as_ref()==Some(&input.package.applet_id) && c.executed_by.as_ref()==Some(&ActorId::service(input.package.service_id.clone())) && c.registration_epoch.as_ref()==Some(&input.package.registration_epoch)).count()!=1 {return Err(rejected("staged grant immutable authority binding differs"));}
@@ -192,7 +192,7 @@ pub(crate) fn validate_input(
             .package
             .to_registration(
                 &epoch,
-                serde_json::from_value::<arkret_models_integration::AppletRegistrationPayload>(
+                serde_json::from_value::<arkret_models_applet::AppletRegistrationPayload>(
                     serde_json::to_value(&basis.registration_event.payload).map_err(rejected)?,
                 )
                 .map_err(rejected)?
@@ -768,7 +768,7 @@ fn validate_finalized_refs(
 ) -> PersistenceResult<()> {
     match &input.request {
         coland_storage::AppletAdmissionRequest::Install(body) => {
-            let outcome: arkret_models_integration::AppletInstallResponseBody =
+            let outcome: arkret_models_applet::AppletInstallResponseBody =
                 decode(response.clone())?;
             let grants = body
                 .authoring_request_basis

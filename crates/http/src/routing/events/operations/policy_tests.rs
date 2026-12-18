@@ -164,10 +164,10 @@ fn signed_device_authorize_payload(
     device_signer: &SigningKey,
     signing_key: &SigningKey,
 ) -> arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload {
-    use arkret_models_collaboration::events_payloads::{
-        DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, SignatureMaterial,
+    use arkret_models_kernel::events_payloads::device_identity::{
+        DeviceAuthorizationBindingKind, DeviceAuthorizePayload, DeviceOrPrincipalRef,
     };
-    use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
+    use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
 
     let device_public_key = format!(
         "did:key:{}",
@@ -861,7 +861,7 @@ fn signed_accountability_grant(
     if let Some(expires_at) = expires_at {
         value["expires_at"] = json!(expires_at);
     }
-    let mut grant: arkret_models_collaboration::governance::accountability::AccountabilityGrantPayload =
+    let mut grant: arkret_models_kernel::governance::accountability::AccountabilityGrantPayload =
         serde_json::from_value(value).unwrap();
     grant.proof.payload_digest = Some(grant.payload_digest().unwrap());
     grant.proof.jws = Some(

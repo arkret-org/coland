@@ -1,6 +1,6 @@
 //! One physical Account-private erasure and its original signed completion.
 
-use arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger;
+use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureStorageBoundary, ErasureSubjectKind,
 };

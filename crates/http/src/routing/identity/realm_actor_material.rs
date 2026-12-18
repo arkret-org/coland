@@ -1,5 +1,5 @@
 //! Exact private Realm actor material; callers cannot select another identity.
-use arkret_models_integration::RealmActorMaterialRequestBody;
+use arkret_models_applet::RealmActorMaterialRequestBody;
 use coland_http::error::AppError;
 use salvo::prelude::*;
 
@@ -42,7 +42,7 @@ async fn read_material(
     state: &AppState,
     req: &mut Request,
     depot: &Depot,
-) -> Result<arkret_models_integration::RealmActorMaterialResponseBody, AppError> {
+) -> Result<arkret_models_applet::RealmActorMaterialResponseBody, AppError> {
     let operation = arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1;
     if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
         != Some(operation)
@@ -106,7 +106,7 @@ pub(super) async fn supply(
     state: &AppState,
     request: &RealmActorMaterialRequestBody,
     caller: &coland_storage::RealmActorMaterialCaller,
-) -> Result<arkret_models_integration::RealmActorMaterialResponseBody, AppError> {
+) -> Result<arkret_models_applet::RealmActorMaterialResponseBody, AppError> {
     let method = arkret_wire::DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
             state.service_did().as_str(),

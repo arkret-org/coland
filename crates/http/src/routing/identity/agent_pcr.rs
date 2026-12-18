@@ -79,7 +79,7 @@ pub(crate) fn verify_owned_agent_birth_anchor_assertion(
         .as_realm_create()
         .map_err(|error| schema_error(format!("Agent PCR genesis payload is invalid: {error}")))?;
     if payload.object.purpose
-        != arkret_models_collaboration::events_payloads::RealmPurpose::AgentControl
+        != arkret_models_kernel::events_payloads::realm::RealmPurpose::AgentControl
     {
         return Err(schema_error(
             "owned Agent birth anchor requires purpose=agent_control",
@@ -639,7 +639,7 @@ pub(crate) async fn qualified_agent_scope_binding_at(
         .event
         .verify_event_id_matches_content_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
         .map_err(|error| schema_error(error.to_string()))?;
-    let genesis_payload: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+    let genesis_payload: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(
             serde_json::to_value(&genesis.event.payload)
                 .map_err(|error| schema_error(error.to_string()))?,
@@ -869,7 +869,7 @@ fn validate_agent_pcr_genesis_effect(
             "agent_pcr_genesis_identity_mismatch",
         ));
     }
-    let genesis: arkret_models_collaboration::events_payloads::RealmCreatePayload =
+    let genesis: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
         serde_json::from_value(serde_json::to_value(&event.payload).map_err(|error| {
             schema_error(format!("Agent PCR payload encoding failed: {error}"))
         })?)
@@ -909,7 +909,7 @@ pub(crate) fn validate_agent_pcr_genesis_object(
 ) -> Result<(), AppError> {
     RealmId::new(expected_realm_id.to_owned())
         .map_err(|error| schema_error(format!("Agent PCR Realm id is invalid: {error}")))?;
-    let genesis: arkret_models_collaboration::events_payloads::RealmGenesis =
+    let genesis: arkret_models_kernel::events_payloads::realm::RealmGenesis =
         serde_json::from_value(object.clone())
             .map_err(|error| schema_error(format!("Agent PCR genesis is invalid: {error}")))?;
     genesis
@@ -926,7 +926,7 @@ pub(crate) fn validate_agent_pcr_genesis_object(
         .as_str()
         != agent_id
         || genesis.purpose
-            != arkret_models_collaboration::events_payloads::RealmPurpose::AgentControl
+            != arkret_models_kernel::events_payloads::realm::RealmPurpose::AgentControl
         || genesis.trust_domain.as_str() != trust_domain
         || genesis.security_class != arkret_wire::SecurityClass::HighAssurance
         || genesis.initial_history_access != arkret_wire::HistoryAccess::SinceJoin
@@ -1428,7 +1428,7 @@ mod tests {
         )
         .unwrap();
         payload.birth_anchor_assertion = Some(
-            arkret_models_collaboration::events_payloads::BirthAnchorAssertion {
+            arkret_models_kernel::events_payloads::realm::BirthAnchorAssertion {
                 requested_scope_digest: scope_digest.clone(),
                 signature_algorithm: "Ed25519".to_owned(),
                 signature: arkret_wire::Base64UrlString::new(sig).unwrap(),

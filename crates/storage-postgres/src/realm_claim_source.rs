@@ -134,7 +134,10 @@ async fn validate_result(
             || receipt.destination_id != request.service_binding.destination_id
             || !histories.iter().any(|history| {
                 history.service_kind == "station"
-                    && arkret::verify_keypackage_claim_outcome(outcome, history).is_ok()
+                    && arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_outcome(
+                        outcome, history,
+                    )
+                    .is_ok()
             })
         {
             return Err(invalid("claim binding or historical signature differs"));
@@ -213,7 +216,7 @@ async fn validate_result(
             || (claim.last_resort == Some(true)
                 && consume.consumed_at >= outcome.claim_receipt.expires_at)
             || !histories.iter().any(|h| {
-                arkret::verify_peer_keypackage_consume_receipt_signature(consume, &issuer, h)
+                arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_consume_receipt_signature(consume, &issuer, h)
                     .is_ok()
             })
         {
@@ -227,7 +230,7 @@ async fn validate_result(
             || terminal.source_id != request.service_binding.source_id
             || terminal.destination_id != request.service_binding.destination_id
             || !histories.iter().any(|h| {
-                arkret::verify_peer_keypackage_terminal_receipt_signature(terminal, &issuer, h)
+                arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_terminal_receipt_signature(terminal, &issuer, h)
                     .is_ok()
             })
         {

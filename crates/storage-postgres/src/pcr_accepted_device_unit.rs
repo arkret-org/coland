@@ -12,7 +12,7 @@
 //! Event, its Commit, the typed device authorization and the local device
 //! mirror become visible together or not at all.
 
-use arkret_models_collaboration::events_payloads::{
+use arkret_models_kernel::events_payloads::device_identity::{
     DeviceAuthorizationBindingKind, DeviceAuthorizePayload, DeviceOrPrincipalRef,
 };
 use arkret_wire::{CommittedEventRef, ScopeRef, StreamRef};

@@ -272,7 +272,7 @@ pub(super) async fn start(
     let direct = scope::eligible_realm(conn, &event_realm_id, commit.governance_generation)
         .await?
         .ok_or_else(|| conflict("ineligible call scope"))?
-        == arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation;
+        == arkret_models_kernel::events_payloads::realm::RealmPurpose::DirectConversation;
     if direct
         && !matches!(
             payload.capture_producer,
@@ -789,7 +789,7 @@ async fn require_endpoint_signer(
     commit: &StreamCommit,
     producer: &CaptureProducer,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     use arkret_wire::EndpointId;
     let CaptureProducer::ParticipantEndpoint { actor_id, endpoint } = producer else {
         return Err(invalid("Expected a participant capture"));
@@ -887,7 +887,7 @@ async fn require_capture_failure_producer(
     commit: &StreamCommit,
     start: &CallRecordingStartPayload,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     let CaptureProducer::MediaService { service_id } = &start.capture_producer else {
         return require_endpoint_signer(conn, event, commit, &start.capture_producer).await;
     };
@@ -1132,7 +1132,7 @@ async fn require_ready_producer(
     opening: &CallRecordingStartPayload,
     produced_by: &CaptureProducer,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     if produced_by != &opening.capture_producer {
         return Err(conflict("Capture producer changed"));
     }
@@ -1205,12 +1205,14 @@ async fn require_capture_initiator(
         true
     } else {
         match &commit.stream_ref {
-            StreamRef::Realm { realm_id } => {
-                scope::eligible_realm(conn, realm_id, commit.governance_generation)
-                    .await?
-                    .ok_or_else(|| conflict("ineligible call scope"))?
-                    == arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation
-            }
+            StreamRef::Realm { realm_id } => scope::eligible_realm(
+                conn,
+                realm_id,
+                commit.governance_generation,
+            )
+            .await?
+            .ok_or_else(|| conflict("ineligible call scope"))?
+                == arkret_models_kernel::events_payloads::realm::RealmPurpose::DirectConversation,
             _ => return Err(conflict("unsupported call parent")),
         }
     };
@@ -1250,19 +1252,20 @@ async fn require_capture_initiator(
         serde_json::from_value(source.envelope).map_err(PersistenceError::database)?;
     let source_commit: StreamCommit =
         serde_json::from_value(source.commit_json).map_err(PersistenceError::database)?;
-    let original: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+    let original: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
         serde_json::from_value(json!(source_event.payload)).map_err(PersistenceError::database)?;
-    let current_body = arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody {
-        schema: cited.schema.clone(),
-        realm_id: cited.realm_id.clone(),
-        issuer_id: cited.issuer_id.clone(),
-        subject: cited.subject.clone(),
-        actions: cited.actions.clone(),
-        resources: cited.resources.clone(),
-        constraints: cited.constraints.clone(),
-        issued_at: cited.issued_at,
-        issuer_authority_refs: cited.issuer_authority_refs.clone(),
-    };
+    let current_body =
+        arkret_models_kernel::events_payloads::capability::CapabilityGrantCreateBody {
+            schema: cited.schema.clone(),
+            realm_id: cited.realm_id.clone(),
+            issuer_id: cited.issuer_id.clone(),
+            subject: cited.subject.clone(),
+            actions: cited.actions.clone(),
+            resources: cited.resources.clone(),
+            constraints: cited.constraints.clone(),
+            issued_at: cited.issued_at,
+            issuer_authority_refs: cited.issuer_authority_refs.clone(),
+        };
     if source_event.kind != EventKind::CapabilityGrant
         || source_event
             .require_realm_id()

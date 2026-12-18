@@ -489,7 +489,7 @@ fn original_application(
 
 #[tokio::test]
 async fn organization_commit_rejects_missing_or_other_source_even_with_a_real_governor_signature() {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
     let lease = TestDatabase::lease().await;
     let pool = lease.pool();
     let mut fixture = OrganizationFixture::new(false, true);
@@ -513,11 +513,7 @@ async fn organization_commit_rejects_missing_or_other_source_even_with_a_real_go
     )));
     let different = fixture.write.clone();
     for write in [missing, different] {
-        write
-            .transaction
-            .commit
-            .verify_commit_id_matches_content()
-            .unwrap();
+        write.transaction.commit.validate_content_address().unwrap();
         arkret_signatures::detached_object::verify_detached_object_signature(
             &write.transaction.commit.signature,
             &arkret_canonical::unsigned_value(&write.transaction.commit, &["signature"]).unwrap(),
@@ -540,7 +536,7 @@ async fn organization_commit_rejects_missing_or_other_source_even_with_a_real_go
 #[tokio::test]
 async fn public_bundle_and_cold_reader_project_the_one_atomic_native_source_without_another_fact_row()
  {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
     use arkret_wire::*;
     use chrono::Duration;
     for (delegated, quorum) in [(false, false), (false, true), (true, false)] {
@@ -627,17 +623,14 @@ async fn public_bundle_and_cold_reader_project_the_one_atomic_native_source_with
             .authority_bundle(
                 &request,
                 &fixture.write.source_service_id,
-                serde_json::to_value(&route).unwrap(),
+                route.clone(),
                 method.clone(),
                 &key,
                 at,
             )
             .await
             .unwrap();
-        assert_eq!(
-            bundle.producer_signer_fact,
-            Some(serde_json::to_value(&projected).unwrap())
-        );
+        assert_eq!(bundle.producer_signer_fact, Some(projected.clone()));
         assert_eq!(bundle.genesis_commit, commit);
         let mut keys = arkret_identity::RealmAuthorityKeyMap::new();
         for time in [
@@ -685,7 +678,7 @@ async fn public_bundle_and_cold_reader_project_the_one_atomic_native_source_with
                 .authority_bundle(
                     &request,
                     &fixture.write.source_service_id,
-                    serde_json::to_value(route).unwrap(),
+                    route.clone(),
                     method,
                     &key,
                     at

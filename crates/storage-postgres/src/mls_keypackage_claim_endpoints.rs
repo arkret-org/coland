@@ -1,11 +1,11 @@
 //! Current local claim endpoints, derived from their accepted SDK originals.
 #[cfg(test)]
 mod tests;
-use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
 use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
 use arkret_models_crypto::{
     KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody, PeerKeyPackageRequesterAuthorization,
 };
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_wire::{
     AccountId, ActorId, CommittedEventRef, DeviceId, DidCoreId, DidUrl, EventId, EventKind, RealmId,
 };

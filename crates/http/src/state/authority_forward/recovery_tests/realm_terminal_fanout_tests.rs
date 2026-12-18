@@ -2,8 +2,10 @@
 //! Only the already-authorized opening anchor is installed as a precondition.
 //! The checked-in outbox CA is explicitly trusted; TLS verification stays enabled.
 use arkret_models_collaboration::authority_commit::{
-    CommittedEventReplicationOutcome, CommittedEventSubmission, CommittedReplicationBranch,
     PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
+};
+use arkret_models_kernel::authority_commit::{
+    CommittedEventReplicationOutcome, CommittedEventSubmission, CommittedReplicationBranch,
     PeerCommittedReplicationRequestBody,
 };
 use diesel_async::RunQueryDsl as _;

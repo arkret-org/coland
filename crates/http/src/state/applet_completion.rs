@@ -1,7 +1,7 @@
 //! At-least-once delivery of the exact accepted Applet authoring context.
 
 use arkret_http_client::{Client, HttpMessageSigner, RetryConfig};
-use arkret_models_integration::{
+use arkret_models_applet::{
     AppletAuthoringTransactionRequestBody, AppletTransactionRequestBody, AppletTransactionStatus,
 };
 use coland_storage::AppletAuthoringCompletion;

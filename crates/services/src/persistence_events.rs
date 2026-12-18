@@ -366,7 +366,7 @@ impl crate::events::AppletPort for PersistenceEventReader {
 
     async fn configuration_review_id(
         &self,
-        intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
+        intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
     ) -> crate::ServiceResult<Option<arkret_wire::RequestId>> {
         Ok(self.0.applets().configuration_review_id(intent).await?)
     }
@@ -387,9 +387,9 @@ impl crate::events::AppletPort for PersistenceEventReader {
         governor: &arkret_wire::DidCoreId,
         applet: &arkret_wire::AppletId,
         actor: &arkret_wire::ActorId,
-        intent: &arkret_models_integration::AppletConfigurationIntent,
+        intent: &arkret_models_applet::AppletConfigurationIntent,
         current: &coland_storage::ManagementReviewCurrent,
-    ) -> crate::ServiceResult<Option<arkret_models_integration::AppletConfigurationExecutionIntent>>
+    ) -> crate::ServiceResult<Option<arkret_models_applet::AppletConfigurationExecutionIntent>>
     {
         Ok(self
             .0
@@ -400,11 +400,11 @@ impl crate::events::AppletPort for PersistenceEventReader {
     async fn configuration(
         &self,
         governor: &arkret_wire::DidCoreId,
-        intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
-        command: arkret_models_integration::AppletConfigurationCommand,
+        intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
+        command: arkret_models_applet::AppletConfigurationCommand,
         current: &coland_storage::ManagementReviewCurrent,
         ingress: &coland_storage::AppletConfigurationIngress,
-    ) -> crate::ServiceResult<arkret_models_integration::AppletConfigurationResponseBody> {
+    ) -> crate::ServiceResult<arkret_models_applet::AppletConfigurationResponseBody> {
         Ok(self
             .0
             .applets()
@@ -414,11 +414,11 @@ impl crate::events::AppletPort for PersistenceEventReader {
     async fn retain_configuration_source(
         &self,
         governor: &arkret_wire::DidCoreId,
-        intent: &arkret_models_integration::AppletConfigurationExecutionIntent,
-        source: &arkret_models_integration::AppletConfigurationExecutionResponseBody,
+        intent: &arkret_models_applet::AppletConfigurationExecutionIntent,
+        source: &arkret_models_applet::AppletConfigurationExecutionResponseBody,
         producer: &coland_storage::AppletEventProducerGuard,
         current: &coland_storage::ManagementReviewCurrent,
-    ) -> crate::ServiceResult<arkret_models_integration::AppletConfigurationResponseBody> {
+    ) -> crate::ServiceResult<arkret_models_applet::AppletConfigurationResponseBody> {
         Ok(self
             .0
             .applets()
@@ -499,7 +499,7 @@ impl crate::events::AppletPort for PersistenceEventReader {
     }
     async fn applet_install_authority(
         &self,
-        intent: &arkret_models_integration::AppletInstallIntent,
+        intent: &arkret_models_applet::AppletInstallIntent,
     ) -> crate::ServiceResult<
         Option<arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef>,
     > {

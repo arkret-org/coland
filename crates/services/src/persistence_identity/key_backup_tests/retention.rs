@@ -50,7 +50,7 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
     );
     let digest = arkret_canonical::sha256_digest(b"retained profile avatar");
     let reference = format!("ak:blob:{digest}");
-    let payload: arkret_models_collaboration::events_payloads::ActorProfileCreatePayload = serde_json::from_value(json!({"object":{
+    let payload: arkret_models_kernel::events_payloads::actor_profile::ActorProfileCreatePayload = serde_json::from_value(json!({"object":{
         "principal_id":fixture.pcr.history.account.principal_id,"actor_kind":"user","display_name":"Recovery fixture","avatar_blob_ref":reference
     }})).unwrap();
     let event = fixture.pcr.history.event(

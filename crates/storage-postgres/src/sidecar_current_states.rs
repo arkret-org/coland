@@ -1,12 +1,11 @@
 //! Home-station private stream genesis, retries and versioned context updates.
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::sidecar::{
-    Sidecar, SidecarEncryptionMode, SidecarParticipantAuthorityCut,
-};
+use arkret_models_collaboration::sidecar::{Sidecar, SidecarParticipantAuthorityCut};
 use arkret_models_collaboration::sidecar_operations::{
     SidecarContextRef, SidecarEnsureJournalEntry, SidecarEnsureResponseBody,
 };
+use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
 use arkret_wire::{Event, EventKind, RealmId, ScopeRef, StreamCommit, StreamRef};
 use coland_storage::{ConflictCode, PersistenceError, PersistenceResult, PrivatePosition};
 use diesel::sql_query;
@@ -1061,7 +1060,7 @@ async fn audience_at(
     if cut.desired_agents.is_empty() {
         return Ok(true);
     }
-    use arkret_models_collaboration::sidecar::SidecarEncryptionMode;
+    use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
     let stream = StreamRef::Realm {
         realm_id: cut.realm_id.clone(),
     };
@@ -1108,7 +1107,7 @@ async fn validate_control<'a>(
     checked_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<&'a [arkret_models_collaboration::sidecar::SidecarParticipantAuthorityAgent]>
 {
-    use arkret_models_collaboration::sidecar::SidecarEncryptionMode;
+    use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
     let stream = &position.commit.stream_ref;
     match event.kind {
         EventKind::SidecarPermissionSet => {

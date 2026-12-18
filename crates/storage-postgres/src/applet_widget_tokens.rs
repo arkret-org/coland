@@ -1,5 +1,5 @@
 //! Host-local widget inventory, serialized with the exact installation fence.
-use arkret_models_integration::AppletInstallRequestBody;
+use arkret_models_applet::AppletInstallRequestBody;
 use chrono::{DateTime, Utc};
 use coland_storage::{
     AppletWidgetInstallSelector, AppletWidgetTokenGateSelector, AppletWidgetTokenInvalidation,
@@ -159,7 +159,7 @@ pub(crate) async fn issue(
     if pending_revoke(&current) || record.invalidated_at.is_some() {
         return Err(denied("widget issuance is fenced by a pending revoke"));
     }
-    arkret_models_integration::AppletRevokeLocalEffectRef::new(record.token_ref.clone())
+    arkret_models_applet::AppletRevokeLocalEffectRef::new(record.token_ref.clone())
         .map_err(PersistenceError::database)?;
     if !record.token_ref.starts_with("ak:widget_token:") {
         return Err(denied("widget token reference has the wrong kind"));

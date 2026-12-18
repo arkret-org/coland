@@ -49,14 +49,14 @@ async fn historical_method_key(
         ));
     }
     let service = arkret_wire::project_did_to_core_id(&did).map_err(unavailable)?;
-    let document: arkret_identity::DidDocument = if service
+    let document: arkret_identity::W3cDidDocument = if service
         == bundle.current_assertion.current_service_id
     {
         // The nonce-bound bundle already carries complete portable native
         // evidence. Reverify it and select the original method at signed_at;
         // an old DID URL must not become a new network dependency after moving.
         let resolution: arkret_models_identity::AuthenticatedServiceResolution =
-            serde_json::from_value(bundle.current_route_record.clone()).map_err(unavailable)?;
+            bundle.current_route_record.clone();
         arkret_identity::authenticated_service_document_at(&resolution, &service, signed_at)
             .map_err(unavailable)?
     } else {

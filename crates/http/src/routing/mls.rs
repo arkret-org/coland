@@ -417,8 +417,12 @@ async fn peer_claim_finality(
     else {
         return json_ok(pending);
     };
-    if arkret::verify_keypackage_claim_attestation(&proof, &proof.issuer_station_id, &history)
-        .is_err()
+    if arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
+        &proof,
+        &proof.issuer_station_id,
+        &history,
+    )
+    .is_err()
     {
         return json_ok(pending);
     }
@@ -715,7 +719,7 @@ pub(crate) async fn serve_group_state_material(
         serde_json::to_value(&event.payload).map_err(|_| mls_group_state_material_not_found())?;
     let (binding, info_ref, tree_ref) = match event.kind {
         arkret_wire::EventKind::MlsGenesis => {
-            let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+            let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
                 serde_json::from_value(value).map_err(|_| mls_group_state_material_not_found())?;
             payload
                 .validate()
@@ -3576,8 +3580,10 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
         crate::routing::identity::agents::evidence::fetch_service_resolution(state, &issuer, None)
             .await
             .map_err(|_| "terminal issuer history unavailable".to_owned())?;
-    arkret::verify_peer_keypackage_terminal_receipt_signature(terminal, &issuer, &history)
-        .map_err(|e| e.to_string())?;
+    arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_terminal_receipt_signature(
+        terminal, &issuer, &history,
+    )
+    .map_err(|e| e.to_string())?;
     let state_name = match query.state {
         PeerKeyPackagesClaimQueryState::ClaimFailed => "claim_failed",
         PeerKeyPackagesClaimQueryState::UnacceptedExpired => "unaccepted_expired",
@@ -4143,8 +4149,12 @@ fn build_keypackage_consume_response(
 ) -> Result<KeyPackagesConsumeResponseBody, AppError> {
     // The projection carries exactly the key used to verify the original.
     let consume_signing_key =
-        arkret::verified_keypackage_consume_signing_key(&receipt, &history.service_id, history)
-            .map_err(|e| AppError::internal(format!("consume receipt signature: {e}")))?;
+        arkret_identity::keypackage_claim_receipt::verified_keypackage_consume_signing_key(
+            &receipt,
+            &history.service_id,
+            history,
+        )
+        .map_err(|e| AppError::internal(format!("consume receipt signature: {e}")))?;
     Ok(KeyPackagesConsumeResponseBody {
         consume_receipt: arkret_models_crypto::KeyPackageConsumeReceiptProjection::from_receipt(
             &receipt,

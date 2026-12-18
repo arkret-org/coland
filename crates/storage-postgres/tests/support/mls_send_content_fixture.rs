@@ -224,7 +224,7 @@ fn policy_principal(
 ) -> coland_test_support::pcr_genesis::PcrGenesisFixture {
     let (events, commits) = originals;
     let expected_account = events[0].actor_id.as_account_id().unwrap();
-    let authorization: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+    let authorization: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
         serde_json::from_value(serde_json::to_value(&events[1].payload).unwrap()).unwrap();
     let principal = coland_test_support::pcr_genesis::PcrGenesisFixture::new_with(
         station_did.clone(),
@@ -470,7 +470,7 @@ pub async fn prepare(
                 .unwrap();
         let key =
             ed25519_dalek::SigningKey::from_bytes(&principal.history.founding_device_signing_seed);
-        let authorization: arkret_models_collaboration::events_payloads::DeviceAuthorizePayload =
+        let authorization: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
             serde_json::from_value(
                 serde_json::to_value(&principal.history.events[1].payload).unwrap(),
             )

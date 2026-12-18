@@ -1,7 +1,9 @@
 //! One-create Organization PCR admission and immutable accepted-source verification.
 
 use arkret_event_draft::EventPayloadExt;
-use arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody;
+use arkret_models_kernel::authority_commit::{
+    OrganizationGenesisSignerFactExt as _, PeerAuthorityForwardEventRequestBody,
+};
 use arkret_wire::{
     AuthorityCommitStatus, AuthoritySubmitResponseBody, DidCoreId, Event, RealmId, ScopeRef,
     StreamCommit, StreamCommitAuthorityRef, StreamRef,
@@ -41,7 +43,7 @@ fn verify_original(
     commit: &StreamCommit,
 ) -> PersistenceResult<(
     arkret_identity::organization_pcr_genesis::VerifiedOrganizationPcrGenesis,
-    arkret_models_collaboration::authority_commit::OrganizationGenesisSignerFact,
+    arkret_models_kernel::authority_commit::OrganizationGenesisSignerFact,
 )> {
     request.validate().map_err(refused)?;
     if !request.is_organization_pcr_genesis_candidate() {
@@ -86,7 +88,7 @@ fn verify_original(
         ));
     }
     commit.validate_shape().map_err(refused)?;
-    commit.verify_commit_id_matches_content().map_err(refused)?;
+    commit.validate_content_address().map_err(refused)?;
     let (authority, fact) =
         arkret_identity::organization_pcr_genesis::verify_organization_pcr_genesis_source(
             request,
@@ -248,7 +250,7 @@ async fn original_in_connection(
         PeerAuthorityForwardEventRequestBody,
         DidCoreId,
         AuthoritySubmitResponseBody,
-        arkret_models_collaboration::authority_commit::OrganizationGenesisSignerFact,
+        arkret_models_kernel::authority_commit::OrganizationGenesisSignerFact,
     )>,
 > {
     let row = sql_query("SELECT s.principal_id,s.station_id,s.source_service_id,s.peer_request_json,s.organization_log_entries,s.organization_witness_records,s.producer_service_resolution,s.result_json,e.envelope,c.commit_json FROM organization_pcr_genesis_sources s JOIN canonical_events e ON e.pk=s.event_pk AND e.state='committed' JOIN stream_commits c ON c.commit_id=s.accepted_commit_id AND c.event_pk=e.pk WHERE s.realm_id=$1")
@@ -382,9 +384,8 @@ pub(crate) async fn fact_for_commit_in_connection(
     conn: &mut AsyncPgConnection,
     event: &Event,
     commit: &StreamCommit,
-) -> PersistenceResult<
-    Option<arkret_models_collaboration::authority_commit::OrganizationGenesisSignerFact>,
-> {
+) -> PersistenceResult<Option<arkret_models_kernel::authority_commit::OrganizationGenesisSignerFact>>
+{
     let Some((request, _, result, fact)) = original_in_connection(
         conn,
         &event
@@ -466,7 +467,10 @@ pub(crate) async fn admit_in_connection(
         write.producer_service_resolution.as_ref(),
         commit,
     )?;
-    let expected_fact = arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis(fact);
+    let expected_fact =
+        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis(
+            fact,
+        );
     if transaction.producer_signer_fact.as_ref() != Some(&expected_fact) {
         return Err(refused("candidate fact differs from its sole original native source").into());
     }

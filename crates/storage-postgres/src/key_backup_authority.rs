@@ -83,7 +83,7 @@ impl BackupWriterAdmission {
     pub(crate) fn deposit_signer(
         &self,
         backup: &KeyBackup,
-    ) -> crate::PersistenceResult<arkret_models_integration::DepositSignerKey> {
+    ) -> crate::PersistenceResult<arkret_models_applet::DepositSignerKey> {
         let missing =
             || PersistenceError::Conflict("private deposit original signer unavailable".into());
         self.verify_retained_envelope(backup)?;
@@ -93,7 +93,7 @@ impl BackupWriterAdmission {
                 .ok_or_else(missing)?,
         )
         .map_err(|_| missing())?;
-        Ok(arkret_models_integration::DepositSignerKey {
+        Ok(arkret_models_applet::DepositSignerKey {
             backup_id: backup.backup_id.clone(),
             agent_account_id: self.deposit_agent().ok_or_else(missing)?.clone(),
             agent_authorization_event_ref: self.authorization_event_ref.clone(),

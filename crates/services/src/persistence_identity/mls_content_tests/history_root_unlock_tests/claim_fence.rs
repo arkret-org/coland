@@ -660,7 +660,8 @@ async fn join_remote_target(
     use super::super::{ordinary_realm, remote_member_join};
     let did = remote_member_join::historical_claim_issuer_resolution()
         .normalized_did_document
-        .id;
+        .id
+        .clone();
     let member =
         ordinary_realm::human_profile::fixture_for_did(did.clone(), "remote-claim-member").history;
     let device = member.founding_device_id.clone();

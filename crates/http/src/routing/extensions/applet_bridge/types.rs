@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ops::Deref;
 
-use arkret_models_integration::{
+use arkret_models_applet::{
     AppletInstallEffectiveStatus, AppletInstallResponseBody, AppletPackage,
 };
 use arkret_models_kernel::governance::grant_constraint::{
@@ -162,7 +162,7 @@ impl Deref for AppletRecord {
 
 pub(crate) fn registration_epoch_evidence_from_event(
     event: &Event,
-) -> Result<arkret_models_integration::AppletRegistrationEpochEvidence, String> {
+) -> Result<arkret_models_applet::AppletRegistrationEpochEvidence, String> {
     let evidence = event
         .payload
         .get("manifest")
@@ -184,7 +184,7 @@ pub struct BotActorRecord {
 #[derive(Clone, Debug)]
 pub struct GhostActorRecord {
     pub ghost_actor_id: ActorId,
-    pub external_ref: arkret_models_integration::GhostExternalTuple,
+    pub external_ref: arkret_models_applet::GhostExternalTuple,
     pub display_name: Option<String>,
     pub creation_ref: arkret_wire::CommittedEventRef,
 }
@@ -293,7 +293,7 @@ impl AppletRecord {
             &self.identity.initial_registration_event,
             "initial registration",
         )?;
-        let initial_registration: arkret_models_integration::AppletRegistrationPayload =
+        let initial_registration: arkret_models_applet::AppletRegistrationPayload =
             serde_json::from_value(event_payload_value(
                 &self.identity.initial_registration_event,
             ))
@@ -343,10 +343,10 @@ impl AppletRecord {
             return Err("stored Applet identity bootstrap registration is invalid".to_owned());
         }
         validate_stored_event(&self.registration_event, "registration")?;
-        let registration: arkret_models_integration::AppletRegistrationPayload =
-            serde_json::from_value(event_payload_value(&self.registration_event)).map_err(
-                |error| format!("stored registration Event payload is invalid: {error}"),
-            )?;
+        let registration: arkret_models_applet::AppletRegistrationPayload = serde_json::from_value(
+            event_payload_value(&self.registration_event),
+        )
+        .map_err(|error| format!("stored registration Event payload is invalid: {error}"))?;
         let evidence = registration_epoch_evidence_from_event(&self.registration_event)?;
         self.package
             .validate_with_epoch_evidence(&evidence)
@@ -404,7 +404,7 @@ impl AppletRecord {
             {
                 return Err("stored capability grant Event envelope is invalid".to_owned());
             }
-            let payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
+            let payload: arkret_models_kernel::events_payloads::capability::CapabilityGrantPayload =
                 serde_json::from_value(event_payload_value(event)).map_err(|error| {
                     format!("stored capability grant payload is invalid: {error}")
                 })?;

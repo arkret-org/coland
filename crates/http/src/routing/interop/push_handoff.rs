@@ -120,8 +120,7 @@ pub(super) async fn register(
         .await
         .map_err(service_storage_error)?
     {
-        if previous.desired_state != arkret_push::PushRegistrationHandoffState::Active
-        {
+        if previous.desired_state != arkret_push::PushRegistrationHandoffState::Active {
             return Err(AppError::conflict("push registration is no longer active"));
         }
         if previous.client_input_digest != client_input_digest
@@ -635,8 +634,7 @@ async fn confirm_revoked_intent(
     match committed {
         coland_storage::PushRegistrationHandoffReceiptWrite::Stored(record)
         | coland_storage::PushRegistrationHandoffReceiptWrite::ExactReplay(record)
-            if record.desired_state
-                == arkret_push::PushRegistrationHandoffState::Revoked
+            if record.desired_state == arkret_push::PushRegistrationHandoffState::Revoked
                 && record.status == PushRegistrationHandoffIntentStatus::ReceiptVerified =>
         {
             Ok(())
@@ -711,7 +709,7 @@ fn verify_handoff_receipt(
             "receipt method mismatch",
         ));
     }
-    arkret::verify_push_registration_installation_receipt(
+    arkret_signatures::push_registration_receipt::verify_push_registration_installation_receipt(
         receipt,
         request,
         &intent.source_station_id,

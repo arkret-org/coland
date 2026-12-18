@@ -1,10 +1,10 @@
 //! Shared forward-only source from independently verified native Device roots.
 
-use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
 use arkret_models_crypto::{
     AccountDeviceEventAuthorization, DeviceAuthorizationWindow, DeviceStatus,
     ForwardDeviceProjectionAttestationCore,
 };
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 
 use super::*;
 
@@ -21,7 +21,7 @@ pub(crate) struct PreparedForwardDeviceSource {
     pub device: arkret_wire::DeviceId,
     pub payload: DeviceAuthorizePayload,
     pub authorization_event_id: arkret_wire::EventId,
-    pub fact: arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+    pub fact: arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     pub attested_at: chrono::DateTime<chrono::Utc>,
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }

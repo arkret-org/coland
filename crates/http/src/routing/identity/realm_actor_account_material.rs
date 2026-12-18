@@ -1,5 +1,5 @@
 //! Account-originated private audit reads, with a separate final delivery cut.
-use arkret_models_integration::{
+use arkret_models_applet::{
     AccountRealmMaterialRequest, AccountRealmMaterialResponseBody, PeerAccountRealmMaterialRequest,
 };
 use arkret_wire::{ActorId, ServiceOperationId};

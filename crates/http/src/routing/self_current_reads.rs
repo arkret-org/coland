@@ -11,7 +11,7 @@
 //! confirm fails closed with the registered unresolved code; absence is never
 //! inferred from a missing row, a snapshot omission or local Event order.
 
-use arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody;
+use arkret_models_applet::exact_current_state::ExactCurrentStateReadRequestBody;
 use arkret_models_identity::service_binding_results::MediaServiceBindingRequestBody;
 use arkret_wire::{AccountId, ErrorCode, ServiceOperationId};
 use coland_storage::{MediaServiceAnchorRead, SelfExactCurrentRead};
@@ -125,7 +125,7 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
             &format!("invalid exact current-state selector: {error}"),
         );
     }
-    if let arkret_models_collaboration::exact_current_state::ExactCurrentStateSelector::StrandWatch(
+    if let arkret_models_applet::exact_current_state::ExactCurrentStateSelector::StrandWatch(
         selector,
     ) = &request.selector
         && selector.watcher_actor_id.as_account_id() != Some(&account)
@@ -135,7 +135,7 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
     if account.station_id != state.service_core_id() {
         return not_found(res);
     }
-    if matches!(request.selector,arkret_models_collaboration::exact_current_state::ExactCurrentStateSelector::MemberJoinOrigin(_)|arkret_models_collaboration::exact_current_state::ExactCurrentStateSelector::MemberCleanupBasis(_)) && (session.human_device_id().is_none() || session.agent_session().is_some()){return not_found(res)}
+    if matches!(request.selector,arkret_models_applet::exact_current_state::ExactCurrentStateSelector::MemberJoinOrigin(_)|arkret_models_applet::exact_current_state::ExactCurrentStateSelector::MemberCleanupBasis(_)) && (session.human_device_id().is_none() || session.agent_session().is_some()){return not_found(res)}
     let authority = if let Some(realm_id) = request.stream_ref.realm_id() {
         Some(match exact_governor(state, realm_id).await {
             Ok(authority) => authority,
@@ -156,9 +156,12 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
         .filter(|a| a.service_id != state.service_core_id())
         && let Some(realm_id) = request.stream_ref.realm_id()
     {
-        let peer = arkret_models_collaboration::exact_current_state::PeerExactCurrentStateReadRequestBody {
-            realm_id:realm_id.clone(), requester_account_id: account.clone(), selector: request.selector.clone(),
-        };
+        let peer =
+            arkret_models_applet::exact_current_state::PeerExactCurrentStateReadRequestBody {
+                realm_id: realm_id.clone(),
+                requester_account_id: account.clone(),
+                selector: request.selector.clone(),
+            };
         let bytes = match arkret_canonical::canonical_json_bytes(&peer) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -201,7 +204,7 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
             );
         }
         let outcome = match serde_json::from_slice::<
-            arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+            arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
         >(&response.body)
         {
             Ok(outcome)
@@ -320,7 +323,7 @@ async fn native_exact_current_state(
     }
     if request.stream_ref.scope_ref()!=device.metadata.effective_scope
         || matches!(request.selector,
-            arkret_models_collaboration::exact_current_state::ExactCurrentStateSelector::CapabilityGrant(_) | arkret_models_collaboration::exact_current_state::ExactCurrentStateSelector::AppletRegistration(_))
+            arkret_models_applet::exact_current_state::ExactCurrentStateSelector::CapabilityGrant(_) | arkret_models_applet::exact_current_state::ExactCurrentStateSelector::AppletRegistration(_))
     { return not_found(res); }
     let result = state
         .authority_commits()
@@ -535,7 +538,7 @@ pub(super) async fn peer_exact_current_state(req: &mut Request, depot: &Depot, r
         );
     }
     let Some(request) = parse_closed_body::<
-        arkret_models_collaboration::exact_current_state::PeerExactCurrentStateReadRequestBody,
+        arkret_models_applet::exact_current_state::PeerExactCurrentStateReadRequestBody,
     >(req, res)
     .await
     else {

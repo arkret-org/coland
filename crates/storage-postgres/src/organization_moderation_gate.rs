@@ -5,7 +5,7 @@
 //! carrier: a live accepted relationship explicitly covering moderation makes
 //! a join depend on that unavailable authority, and must therefore refuse it.
 
-use arkret_models_collaboration::{
+use arkret_models_kernel::events_payloads::{
     RealmOrganizationControlScope, RealmOrganizationIssuerRole, RealmOrganizationPayload,
     RealmOrganizationStatus, SignatureMaterial,
 };
@@ -99,8 +99,10 @@ fn verify_proof(
         return Err(denied("organization_statement_unverified"));
     };
     let transcript =
-        arkret_models_collaboration::realm_organization_statement_signing_bytes(realm, value)
-            .map_err(corrupt)?;
+        arkret_models_kernel::events_payloads::realm_organization_statement_signing_bytes(
+            realm, value,
+        )
+        .map_err(corrupt)?;
     arkret_signatures::proof::verify_ed25519_raw_transcript_signature(
         &transcript,
         proof,

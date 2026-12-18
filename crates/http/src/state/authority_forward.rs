@@ -17,11 +17,13 @@
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::authority_commit::{
-    MlsGroupStateMaterial, PeerAuthorityForwardEventRequestBody,
-    PeerAuthorityForwardMlsRequestBody, PeerAuthoritySubmitRequestBody,
-    PeerAuthoritySubmitResponseBody, SelfAuthoritySubmitRequestBody,
+    PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
 };
 use arkret_models_identity::{AccountDeviceSignerEvidence, ForwardAccountDeviceSignerEvidence};
+use arkret_models_kernel::authority_commit::{
+    MlsGroupStateMaterial, PeerAuthorityForwardEventRequestBody,
+    PeerAuthorityForwardMlsRequestBody, SelfAuthoritySubmitRequestBody,
+};
 use arkret_wire::{
     AuthoritySubmitResponseBody, DidCoreId, ErrorCode, Event, EventAdmissionSubmission,
     MlsCommitSubmission,
@@ -161,11 +163,9 @@ pub(super) async fn resolve_forwarded_producer(
     arkret_signatures::PublicKeyMaterial,
 )> {
     // Structural PCR candidates must never weaken ordinary producer admission.
-    arkret_models_collaboration::authority_commit::validate_producer_agent_evidence_presence(
-        event, agent,
-    )
-    .map_err(wire_refusal)?;
-    arkret_models_collaboration::authority_commit::validate_producer_device_evidence_presence(
+    arkret_models_kernel::authority_commit::validate_producer_agent_evidence_presence(event, agent)
+        .map_err(wire_refusal)?;
+    arkret_models_kernel::authority_commit::validate_producer_device_evidence_presence(
         event, device,
     )
     .map_err(wire_refusal)?;
@@ -439,7 +439,7 @@ pub(crate) async fn admit_forwarded_event(
         &request.service_resolutions,
         &request.endpoint_auth_bundles,
         request.producer_agent_evidence.as_ref(),
-        &arkret_models_collaboration::authority_commit::authority_forward_body_digest(&request)
+        &arkret_models_kernel::authority_commit::authority_forward_body_digest(&request)
             .map_err(wire_refusal)?,
         now,
     )
@@ -539,7 +539,7 @@ pub(crate) async fn admit_forwarded_mls(
         && let Some(original) = context.replay(state).await?
     {
         return match original {
-            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
+            arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
                 outcome,
             ) => Ok(outcome),
             _ => Err(ServiceError::internal(
@@ -551,7 +551,7 @@ pub(crate) async fn admit_forwarded_mls(
         if let Some(context) = native_request.as_ref() {
             if let Some(original) = context.replay(state).await? {
                 return match original {
-                    arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(outcome) => Ok(outcome),
+                    arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(outcome) => Ok(outcome),
                     _ => Err(ServiceError::internal("complete MLS retry stored an aggregate outcome")),
                 };
             }
@@ -612,7 +612,7 @@ pub(crate) async fn admit_forwarded_mls(
         &request.service_resolutions,
         &producer_entries,
         request.producer_agent_evidence.as_ref(),
-        &arkret_models_collaboration::authority_commit::authority_forward_body_digest(&request)
+        &arkret_models_kernel::authority_commit::authority_forward_body_digest(&request)
             .map_err(wire_refusal)?,
         now,
     )
@@ -866,12 +866,12 @@ async fn fresh_device_request_inner(
     prepared.device.event_authorization.forward_body_digest = match request {
         PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => {
             v.endpoint_auth_bundles = vec![entry];
-            arkret_models_collaboration::authority_commit::authority_forward_body_digest(v)
+            arkret_models_kernel::authority_commit::authority_forward_body_digest(v)
         }
         PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => {
             v.endpoint_auth_bundles = vec![entry];
             include_add_bundles(state, v).await?;
-            arkret_models_collaboration::authority_commit::authority_forward_body_digest(v)
+            arkret_models_kernel::authority_commit::authority_forward_body_digest(v)
         }
         _ => unreachable!("checked forward branch"),
     }
@@ -1381,7 +1381,7 @@ async fn content_backup_public_evidence(
     let value = serde_json::to_value(&original.payload).map_err(invalid)?;
     let (group_info_ref, ratchet_tree_ref) = match original.kind {
         arkret_wire::EventKind::MlsGenesis => {
-            let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+            let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
                 serde_json::from_value(value).map_err(invalid)?;
             (payload.group_info_ref, payload.ratchet_tree_ref)
         }
@@ -1473,8 +1473,11 @@ pub(crate) async fn content_backup_sources(
             attestation: draft.into_attestation(signature).map_err(wire_refusal)?,
             service_resolution_index: 0,
         };
-        arkret::verify_content_backup_source_signature(&source, service_resolutions)
-            .map_err(wire_refusal)?;
+        arkret_identity::content_backup_source::verify_content_backup_source_signature(
+            &source,
+            service_resolutions,
+        )
+        .map_err(wire_refusal)?;
         source
             .attestation
             .validate_at(crate::wire::now())
@@ -1507,8 +1510,7 @@ async fn forward_self_event_inner(
     let mut service_resolutions = Vec::new();
     let mut request = PeerAuthorityForwardEventRequestBody {
         endpoint_auth_bundles: Vec::new(),
-        branch:
-            arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+        branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: inner,
         mls_group_state_material: material,
         content_backup_sources: content_backup_sources(
@@ -1565,7 +1567,7 @@ async fn forward_claim_sources(
     state: &AppState,
     governance: &DidCoreId,
     submission: &MlsCommitSubmission,
-) -> ServiceResult<Option<Vec<arkret_models_collaboration::authority_commit::MlsAddClaimSource>>> {
+) -> ServiceResult<Option<Vec<arkret_models_kernel::authority_commit::MlsAddClaimSource>>> {
     let mut sources = Vec::new();
     for welcome in &submission.welcomes {
         let recipient = crate::routing::actor_delivery_station(state, &welcome.recipient_actor_id)
@@ -1596,7 +1598,7 @@ async fn forward_claim_sources(
                 "the original claim does not bind this Welcome",
             ));
         }
-        arkret::verify_keypackage_claim_attestation(
+        arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
             proof,
             &recipient,
             &source.claim_issuer_resolution,
@@ -1680,8 +1682,7 @@ pub(super) async fn forward_self_mls(
     let mut service_resolutions = Vec::new();
     let mut request = PeerAuthorityForwardMlsRequestBody {
         endpoint_auth_bundles: Vec::new(),
-        branch:
-            arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+        branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         mls_submission: submission.clone().for_origin_forward(source),
         mls_group_state_material: public,
         mls_add_claim_sources: forward_claim_sources(state, governance, &submission).await?,
@@ -1798,7 +1799,7 @@ async fn forward_approval_supplement(
     next: &MlsCommitSubmission,
     saved: coland_storage::ForwardMlsApprovalShortfall,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
-    use arkret_models_collaboration::authority_commit::mls_approval_comparison_digest;
+    use arkret_models_kernel::authority_commit::mls_approval_comparison_digest;
     if saved.original != *active
         || mls_approval_comparison_digest(active).map_err(wire_refusal)?
             != mls_approval_comparison_digest(next).map_err(wire_refusal)?
@@ -2480,9 +2481,8 @@ pub(super) fn relay_governance_response(
             ));
         }
     };
-    let arkret_models_collaboration::authority_commit::ForwardedAuthorityResponseBody::Ordinary(
-        outcome,
-    ) = value.response_body
+    let arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::Ordinary(outcome) =
+        value.response_body
     else {
         return Err(temporarily_unavailable(
             "single Event forward received an atomic outcome",

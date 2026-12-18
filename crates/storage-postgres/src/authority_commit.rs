@@ -1547,7 +1547,7 @@ pub(crate) async fn require_planned_handoff_write_in_connection(
     if event.kind != arkret_wire::EventKind::RealmGovernanceStationChange {
         return Ok(());
     }
-    let payload: arkret_models_collaboration::events_payloads::RealmGovernanceStationChangePayload =
+    let payload: arkret_models_kernel::events_payloads::realm::RealmGovernanceStationChangePayload =
         serde_json::from_value(
             serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
         )
@@ -1623,9 +1623,7 @@ async fn handoff_originals_in_connection(
                 full.event.event_id.digest_suite_code().digest_suite(),
             )
             .map_err(invalid)?;
-        full.commit
-            .verify_commit_id_matches_content()
-            .map_err(invalid)?;
+        full.commit.validate_content_address().map_err(invalid)?;
         if previous
             .as_ref()
             .is_some_and(|previous| previous.stream_ref == full.commit.stream_ref)
@@ -1647,10 +1645,9 @@ async fn handoff_originals_in_connection(
 async fn handoff_inventory_in_connection(
     conn: &mut AsyncPgConnection,
     fulls: &[arkret_wire::CommittedEventFullView],
-) -> PersistenceResult<
-    Vec<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFactEntry>,
-> {
-    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFactEntry;
+) -> PersistenceResult<Vec<arkret_models_kernel::authority_commit::HistoricalProducerSignerFactEntry>>
+{
+    use arkret_models_kernel::authority_commit::HistoricalProducerSignerFactEntry;
     let mut entries = Vec::new();
     for full in fulls
         .iter()
@@ -3517,7 +3514,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         realm: &arkret_wire::RealmId,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::events_payloads::RealmMediaServiceValue>,
+        Option<arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue>,
     > {
         let mut conn = pg_conn(&self.pool)
             .await
@@ -3526,12 +3523,12 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     }
     async fn ordinary_realm_bootstrap_replay(
         &self,
-        submission: &arkret_models_collaboration::authority_commit::OrdinaryRealmBootstrapUnitSubmission,
+        submission: &arkret_models_kernel::authority_commit::OrdinaryRealmBootstrapUnitSubmission,
         exact_request_body: &[u8],
     ) -> PersistenceResult<Option<Vec<arkret_wire::StreamCommit>>> {
         submission.validate().map_err(invalid)?;
-        match serde_json::from_slice::<arkret_models_collaboration::authority_commit::SelfAuthoritySubmitHttpBody>(exact_request_body) {
-            Ok(arkret_models_collaboration::authority_commit::SelfAuthoritySubmitHttpBody::OrdinaryRealmBootstrap(parsed)) if *parsed == submission.http_body() => {},
+        match serde_json::from_slice::<arkret_models_kernel::authority_commit::SelfAuthoritySubmitHttpBody>(exact_request_body) {
+            Ok(arkret_models_kernel::authority_commit::SelfAuthoritySubmitHttpBody::OrdinaryRealmBootstrap(parsed)) if *parsed == submission.http_body() => {},
             _ => return Err(invalid("ordinary Realm bootstrap exact body differs")),
         }
         let mut conn = crate::pg_db(&self.pool);
@@ -3565,10 +3562,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 "stored ordinary bootstrap outcome differs from its exact unit".to_owned(),
             ));
         }
-        arkret_models_collaboration::authority_commit::OrdinaryRealmBootstrapAcceptanceOutcome {
+        arkret_models_kernel::authority_commit::OrdinaryRealmBootstrapAcceptanceOutcome {
             unit_kind: submission.unit_kind,
-            status:
-                arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus::Duplicate,
+            status: arkret_models_kernel::authority_commit::AggregateAcceptanceStatus::Duplicate,
             commits: commits.clone(),
         }
         .validate()
@@ -3713,7 +3709,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         event: &arkret_wire::Event,
         commit: &arkret_wire::StreamCommit,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+        Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
     > {
         let mut conn = pg_conn(&self.pool).await?;
         crate::agent_producer_signer_keys::account_device_source_for_commit_in_connection(
@@ -3727,7 +3723,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         event: &arkret_wire::Event,
         commit: &arkret_wire::StreamCommit,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+        Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     > {
         let mut conn = pg_conn(&self.pool).await?;
         crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
@@ -3807,11 +3803,11 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn read_realm_actor_material(
         &self,
-        request: &arkret_models_integration::RealmActorMaterialRequestBody,
+        request: &arkret_models_applet::RealmActorMaterialRequestBody,
         caller: &coland_storage::RealmActorMaterialCaller,
         governor: &arkret_wire::DidCoreId,
         sign: coland_storage::RealmActorMaterialSigner<'_>,
-    ) -> PersistenceResult<arkret_models_integration::RealmActorMaterialResponseBody> {
+    ) -> PersistenceResult<arkret_models_applet::RealmActorMaterialResponseBody> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             crate::realm_actor_material::read(conn, request, caller, governor, sign)
@@ -3824,13 +3820,13 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn resolve_applet_ghost(
         &self,
-        query: &arkret_models_integration::AppletGhostLookupQuery,
+        query: &arkret_models_applet::AppletGhostLookupQuery,
         service: &arkret_wire::DidCoreId,
-        document: &arkret_identity::DidDocument,
+        document: &arkret_identity::W3cDidDocument,
         method: &arkret_wire::DidUrl,
         expires_at: chrono::DateTime<chrono::Utc>,
         governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_models_integration::AppletGhostLookupResponseBody> {
+    ) -> PersistenceResult<arkret_models_applet::AppletGhostLookupResponseBody> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -3849,12 +3845,12 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn read_realm_ghost_material(
         &self,
-        request: &arkret_models_integration::RealmGhostMaterialRequestBody,
+        request: &arkret_models_applet::RealmGhostMaterialRequestBody,
         account: &arkret_wire::AccountId,
         expires_at: chrono::DateTime<chrono::Utc>,
         governor: &arkret_wire::DidCoreId,
         sign: coland_storage::RealmGhostMaterialSigner<'_>,
-    ) -> PersistenceResult<arkret_models_integration::RealmGhostMaterialResponseBody> {
+    ) -> PersistenceResult<arkret_models_applet::RealmGhostMaterialResponseBody> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             crate::realm_ghost::read(conn, request, account, expires_at, governor, sign)
@@ -3890,7 +3886,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn applet_registration_for_event(
         &self,
         event: &arkret_wire::Event,
-    ) -> PersistenceResult<arkret_models_integration::AppletRegistrationPayload> {
+    ) -> PersistenceResult<arkret_models_applet::AppletRegistrationPayload> {
         let mut conn = pg_conn(&self.pool).await?;
         crate::managed_message_actor::registration(&mut conn, event).await
     }
@@ -3900,7 +3896,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         realm: &arkret_wire::RealmId,
         applet: &arkret_wire::AppletId,
         service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_models_integration::AppletRegistrationPayload> {
+    ) -> PersistenceResult<arkret_models_applet::AppletRegistrationPayload> {
         let mut conn = pg_conn(&self.pool).await?;
         crate::managed_message_actor::registration_for_scope(&mut conn, realm, applet, service)
             .await
@@ -3908,7 +3904,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn realm_actor_control_carrier(
         &self,
-        metadata: &arkret_models_integration::RealmActorControlHttpMetadata,
+        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
         governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<coland_storage::AppletControlCarrier> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -3924,7 +3920,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn recheck_realm_actor_control(
         &self,
         expected: &coland_storage::AppletControlCarrier,
-        metadata: &arkret_models_integration::RealmActorControlHttpMetadata,
+        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
         signature_expires_at: chrono::DateTime<Utc>,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -3946,9 +3942,8 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         event: &arkret_wire::Event,
         at: chrono::DateTime<Utc>,
-    ) -> PersistenceResult<
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-    > {
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
+    {
         let event_realm_id = event
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?;
@@ -3988,9 +3983,8 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         event: &arkret_wire::Event,
         guard: &coland_storage::AppletEventProducerGuard,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-    > {
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
+    {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             if !matches!(
@@ -4017,9 +4011,8 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         event: &arkret_wire::Event,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<
-        arkret_models_collaboration::authority_commit::RealmDeviceHistoricalSignerFact,
-    > {
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::RealmDeviceHistoricalSignerFact>
+    {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             crate::realm_actor_device_authority::signer_fact(conn, event, at).await
@@ -4033,7 +4026,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         event: &arkret_wire::Event,
         admitted_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<
-        Option<arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact>,
+        Option<arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact>,
     > {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -4248,7 +4241,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         actor: &arkret_wire::ActorId,
         authority: &CurrentRealmAuthority,
-        terminal: &arkret_models_integration::RealmActorRequestStatus,
+        terminal: &arkret_models_applet::RealmActorRequestStatus,
     ) -> PersistenceResult<()> {
         let subject = actor
             .as_realm_actor_id()
@@ -4391,7 +4384,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         unit: &PcrGenesisCommitUnit,
         queued_at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<PcrGenesisCommitOutcome> {
-        use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
+        use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
         use arkret_models_kernel::principal_operations::PcrGenesisAdmissionResponseBody;
 
         unit.validate().map_err(invalid)?;
@@ -4659,8 +4652,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         bundles: &[arkret_wire::EndpointAuthBundleEntry],
         local_station: &arkret_wire::DidCoreId,
         received_at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus>
-    {
+    ) -> PersistenceResult<arkret_models_kernel::authority_commit::AggregateAcceptanceStatus> {
         crate::direct_conversation_founding::materialize_peer_direct_conversation_founding_unit(
             &self.pool,
             unit,
@@ -5088,7 +5080,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         let event_realm_id = event
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?;
-        use arkret_models_collaboration::authority_commit::{
+        use arkret_models_kernel::authority_commit::{
             AccountDeviceHistoricalSignerFact, SelfAuthoritySubmitRequestBody,
         };
         use arkret_models_kernel::governance::membership_invite::{
@@ -5137,7 +5129,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             )
             .map_err(invalid)?;
         commit.validate_shape().map_err(invalid)?;
-        commit.verify_commit_id_matches_content().map_err(invalid)?;
+        commit.validate_content_address().map_err(invalid)?;
         #[derive(QueryableByName)]
         struct BoundLeaveRow {
             #[diesel(sql_type=Jsonb)]
@@ -5238,7 +5230,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             if !own_join { return Ok(false); }
             join_event.verify_event_id_matches_content_with_digest_suite(join_event.event_id.digest_suite_code().digest_suite()).map_err(invalid)?;
             join_commit.validate_shape().map_err(invalid)?;
-            join_commit.verify_commit_id_matches_content().map_err(invalid)?;
+            join_commit.validate_content_address().map_err(invalid)?;
             fact.validate_commit_binding(&arkret_wire::CommittedEventFullView { event: held_event, commit: held_commit },
                 event.event_id.digest_suite_code().digest_suite()).map_err(invalid)?;
             Ok(true)
@@ -5641,10 +5633,10 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn retain_forwarded_submission(
         &self,
         event: &arkret_wire::Event,
-        submission: &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+        submission: &arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
         at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<()> {
-        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
         submission.validate().map_err(|e| invalid(e.to_string()))?;
         event
             .verify_event_id_matches_content_with_digest_suite(
@@ -5707,9 +5699,8 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     ) -> PersistenceResult<
         Box<arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody>,
     > {
-        use arkret_models_collaboration::authority_commit::{
-            PeerAuthoritySubmitRequestBody as P, SelfAuthoritySubmitRequestBody as S,
-        };
+        use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody as P;
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody as S;
         request.validate().map_err(invalid)?;
         let original = match request {
             P::AuthorityForwardEvent(v) if &v.event_submission.event == event => {
@@ -5744,7 +5735,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         }
         let incoming = serde_json::to_value(request).map_err(PersistenceError::database)?;
         let stable =
-            arkret_models_collaboration::authority_commit::authority_forward_retry_bytes(&incoming)
+            arkret_models_kernel::authority_commit::authority_forward_retry_bytes(&incoming)
                 .map_err(invalid)?;
         let original = serde_json::to_value(&original).map_err(PersistenceError::database)?;
         let event_json = serde_json::to_value(event).map_err(PersistenceError::database)?;
@@ -5756,7 +5747,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 .get_result::<Frozen>(&mut *conn).await.optional()?
                 .ok_or_else(||forward_original_conflict("frozen peer request has no exact original"))?;
             if let Some(previous)=frozen.body.as_ref() {
-                let previous_stable=arkret_models_collaboration::authority_commit::authority_forward_retry_bytes(previous)
+                let previous_stable=arkret_models_kernel::authority_commit::authority_forward_retry_bytes(previous)
                     .map_err(invalid)?;
                 if previous_stable!=stable {
                     return Err(forward_original_conflict("forward retry changed its complete stable business body").into());
@@ -5800,7 +5791,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             .map_err(invalid)?;
         outcome.validate_shape().map_err(invalid)?;
         if let AuthoritySubmitResponseBody::Accepted { commit, .. } = outcome {
-            commit.verify_commit_id_matches_content().map_err(invalid)?;
+            commit.validate_content_address().map_err(invalid)?;
             if commit.event_ref != event.event_id
                 || *commit
                     .require_realm_id()
@@ -5908,7 +5899,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn advance_forwarded_mls_supplement(
         &self,
         predecessor: &arkret_wire::UuidV7,
-        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardMlsRequestBody,
         at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -5925,7 +5916,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn retain_forwarded_mls_approval_shortfall(
         &self,
-        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardMlsRequestBody,
         problem: &arkret_wire::problem_details::Problem,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -5991,9 +5982,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 let original: arkret_wire::StreamCommit = decode_json(existing.commit_json, "original MLS Commit")?;
                 if let Some(expected) = retry_record {
                     let stored = crate::idempotency::require_mls_idempotency_in_connection(conn, expected, event).await?;
-                    let stored: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody =
+                    let stored: arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody =
                         serde_json::from_value(stored.response_body).map_err(PersistenceError::database)?;
-                    let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(outcome) = stored else {
+                    let arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(outcome) = stored else {
                         return Err(invalid("MLS retry stored an aggregate outcome").into());
                     };
                     if !matches!(&outcome, arkret_wire::AuthoritySubmitResponseBody::Accepted {commit, ..} if commit == &original) {
@@ -6044,7 +6035,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             };
             if let Some(record) = retry_record {
                 let mut record = record.clone();
-                record.response_body = serde_json::to_value(arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(outcome.clone())).map_err(PersistenceError::database)?;
+                record.response_body = serde_json::to_value(arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(outcome.clone())).map_err(PersistenceError::database)?;
                 if newly_rejected == 0 {
                     // Terminal Event identity includes its original complete retry key.
                     let stored = crate::idempotency::require_mls_idempotency_in_connection(conn, &record, event).await?;
@@ -6379,7 +6370,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn accepted_compensation(
         &self,
-        unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+        unit: &arkret_models_kernel::authority_commit::MembershipCompensationUnitSubmission,
     ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
         let mut conn = pg_conn(&self.pool).await?;
         membership_compensation::accepted(&mut conn, unit).await
@@ -6387,13 +6378,13 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn commit_compensation(
         &self,
-        unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+        unit: &arkret_models_kernel::authority_commit::MembershipCompensationUnitSubmission,
         source: &coland_storage::MembershipCompensationExecutorSource,
         local: &arkret_wire::DidCoreId,
         signer: coland_storage::MembershipCompensationSigner<'_>,
         operation: &arkret_wire::OperationId,
     ) -> PersistenceResult<
-        arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
+        arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
     > {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
@@ -6971,7 +6962,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         minimum: &coland_storage::RealmStateSnapshotMaterial,
         genesis_original: &(
             arkret_wire::CommittedEventFullView,
-            Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
+            Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
         ),
     ) -> PersistenceResult<arkret_wire::RealmStateSnapshot> {
         crate::issued_realm_snapshots::install_verified_account_snapshot(
@@ -7298,7 +7289,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         session: &arkret_wire::SessionGrantId,
         input: &coland_storage::AccountContentDeliveryInput,
     ) -> PersistenceResult<(
-        arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody,
+        arkret_models_kernel::authority_commit::OwnedAgentStreamScanRequestBody,
         Box<dyn coland_storage::HostedAgentHistoryRead>,
     )> {
         crate::account_content_delivery::hosted_project::prepare(
@@ -7319,7 +7310,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn observe_project_heads(
         &self,
         governor: &arkret_wire::DidCoreId,
-        response: &arkret_models_collaboration::authority_commit::ProjectHeadFreshness,
+        response: &arkret_models_kernel::authority_commit::ProjectHeadFreshness,
         deadline: std::time::Instant,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -7341,7 +7332,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn scan_for_remote_owned_agent(
         &self,
-        request: &arkret_models_collaboration::authority_commit::OwnedAgentStreamScanRequestBody,
+        request: &arkret_models_kernel::authority_commit::OwnedAgentStreamScanRequestBody,
         peer: &arkret_wire::DidCoreId,
         governor: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<(
@@ -7386,12 +7377,12 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn exact_current_state_for_actor(
         &self,
-        request: &arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody,
+        request: &arkret_models_applet::exact_current_state::ExactCurrentStateReadRequestBody,
         actor: &arkret_wire::ActorId,
         issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
         coland_storage::SelfExactCurrentRead<
-            arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+            arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
         >,
     > {
         crate::self_current_reads::exact_current_state_for_actor(&self.pool, request, actor, issuer)
@@ -7400,12 +7391,12 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn exact_current_state_for_account(
         &self,
-        request: &arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody,
+        request: &arkret_models_applet::exact_current_state::ExactCurrentStateReadRequestBody,
         account: &arkret_wire::AccountId,
         issuer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<
         coland_storage::SelfExactCurrentRead<
-            arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+            arkret_models_applet::exact_current_state::ExactCurrentStateReadResponseBody,
         >,
     > {
         crate::self_current_reads::exact_current_state_for_account(
@@ -7456,7 +7447,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn organization_pcr_governance_change_original(
         &self,
-        request:&arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody,
+        request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
         source: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<Option<arkret_wire::AuthoritySubmitResponseBody>> {
         let mut conn = pg_conn(&self.pool).await?;
@@ -7513,7 +7504,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         handoff: &arkret_wire::RealmAuthorityHandoff,
         heads: &[arkret_wire::CommitStreamHead],
         snapshot: &arkret_wire::RealmStateSnapshot,
-        management: &arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest,
+        management: &arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest,
     ) -> PersistenceResult<()> {
         self.install_handoff_inner(handoff, heads, snapshot, management)
             .await
@@ -7720,7 +7711,7 @@ impl PgAuthorityCommitStore {
         handoff: &arkret_wire::RealmAuthorityHandoff,
         final_stream_heads: &[arkret_wire::CommitStreamHead],
         snapshot: &arkret_wire::RealmStateSnapshot,
-        management: &arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest,
+        management: &arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest,
     ) -> PersistenceResult<()> {
         snapshot.require_full_recovery().map_err(invalid)?;
         management.validate_handoff(handoff).map_err(invalid)?;
@@ -7832,7 +7823,7 @@ impl PgAuthorityCommitStore {
                 || change.commit.governance_generation != handoff.from_generation {
                 return Err(invalid("handoff does not bind the outgoing committed change Event").into());
             }
-            let payload: arkret_models_collaboration::events_payloads::RealmGovernanceStationChangePayload =
+            let payload: arkret_models_kernel::events_payloads::realm::RealmGovernanceStationChangePayload =
                 serde_json::from_value(serde_json::to_value(&change.event.payload).map_err(PersistenceError::database)?).map_err(invalid)?;
             if payload.expected_governance_generation != handoff.from_generation
                 || payload.new_governance_station_id != handoff.to_service_id
@@ -7866,7 +7857,7 @@ impl PgAuthorityCommitStore {
                 ).await?;
             }
             let inventory = handoff_inventory_in_connection(conn, &originals).await?;
-            arkret_models_collaboration::authority_commit::validate_historical_signer_fact_inventory(&inventory, &originals).map_err(invalid)?;
+            arkret_models_kernel::authority_commit::validate_historical_signer_fact_inventory(&inventory, &originals).map_err(invalid)?;
             let material = handoff_current::frozen_material(conn, handoff, &originals).await?
                 .ok_or_else(|| invalid("handoff typed current is not imported"))?;
             if !coland_storage::signed_snapshot_matches_material(snapshot, &material) {
@@ -8088,7 +8079,7 @@ const MIMI_BINDING_CURRENT_SQL: &str = "SELECT b.mimi_room_uri,b.realm_id,b.curr
              AND c.stream_position=b.current_stream_position AND c.commit_json->>'event_id'=b.current_event_id \
              WHERE b.mimi_room_uri=$1";
 
-use arkret_models_collaboration::events_payloads::realm::{RealmGenesis, RealmPurpose};
+use arkret_models_kernel::events_payloads::realm::{RealmGenesis, RealmPurpose};
 
 pub(crate) async fn accepted_ordinary_realm_purpose_in_connection(
     conn: &mut AsyncPgConnection,

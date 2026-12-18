@@ -26,8 +26,7 @@ pub(crate) async fn list_key_backups(
     limit: QueryParam<u32, false>,
     depot: &mut Depot,
     req: &mut Request,
-) -> coland_http::result::GuardedJsonResult<arkret_models_integration::KeysBackupsListResponseBody>
-{
+) -> coland_http::result::GuardedJsonResult<arkret_models_applet::KeysBackupsListResponseBody> {
     let parameters = arkret_models_crypto::KeysBackupsListParameters::from_query_pairs(
         url::form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes()),
     )
@@ -49,7 +48,7 @@ pub(crate) async fn list_key_backups(
                 .await
                 .map_err(super::native::storage_error)?;
             return coland_http::result::guarded_json_ok(
-                arkret_models_integration::KeysBackupsListResponseBody::Sidecar(result),
+                arkret_models_applet::KeysBackupsListResponseBody::Sidecar(result),
                 Some(guard),
             );
         }
@@ -63,7 +62,7 @@ pub(crate) async fn list_key_backups(
                 .await
                 .map_err(super::native::storage_error)?;
             return coland_http::result::guarded_json_ok(
-                arkret_models_integration::KeysBackupsListResponseBody::SidecarCapture(result),
+                arkret_models_applet::KeysBackupsListResponseBody::SidecarCapture(result),
                 Some(guard),
             );
         }
@@ -100,7 +99,7 @@ pub(crate) async fn list_key_backups(
     .await
     .and_then(|(page, guard)| {
         coland_http::result::guarded_json_ok(
-            arkret_models_integration::KeysBackupsListResponseBody::Account(page),
+            arkret_models_applet::KeysBackupsListResponseBody::Account(page),
             guard,
         )
     })

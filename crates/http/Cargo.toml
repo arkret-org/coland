@@ -61,7 +61,6 @@ arkret-models-discovery.workspace = true
 arkret-models-identity.workspace = true
 arkret-models-integration.workspace = true
 arkret-policy = { workspace = true, features = ["extension-agent", "extension-applet", "extension-signal"] }
-arkret-rate-limit.workspace = true
 arkret-schema = { workspace = true }
 arkret-server.workspace = true
 arkret-signatures = { workspace = true, features = ["collaboration", "keypackages", "service-identity", "signer", "webvh"] }
